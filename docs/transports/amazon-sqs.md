@@ -65,6 +65,8 @@ An `SQSClient` you pass in needs one more setting. By default the AWS SDK sends 
 
 An `SNSClient` doesn't use queue URLs, so it needs no extra setting.
 
+A [return address](#replies) that's a URL on the endpoint, such as a LocalStack queue URL set as `replyTo`, is also only accepted with one of these settings, or the default client. Its scheme, host and port must be the endpoint's: `localhost`, `127.0.0.1` and a Compose host name such as `localstack` don't match each other. The exception is `localhost.localstack.cloud`, which LocalStack puts in the queue URLs it returns. It's accepted on any port, unless the endpoint is on AWS. The URLs the bus sets itself have an AWS host, and work with any endpoint.
+
 [Replies](#replies) to queues in other regions go to the same endpoint. A VPC endpoint only serves its own region, so to reply across regions with one set in the environment, pass an `SQSClient` with neither setting. All of its requests for a queue then go to the public AWS endpoint of the queue's region, including those for this service's own queue.
 
 The default clients also use FIPS and dual-stack endpoints when `AWS_USE_FIPS_ENDPOINT` or `AWS_USE_DUALSTACK_ENDPOINT` is `true`, including for replies to queues in other regions. SQS doesn't have a FIPS endpoint in every region, so with FIPS turned on, replies to a queue in a region without one fail.
@@ -123,7 +125,7 @@ Once provisioned, the service only sends, receives and checks. `bus provision --
 | `sqs:GetQueueAttributes`                                                 | the service and dead letter queues                                                                                         | checking the queue policy at `initialize()`, with `verifyQueuePolicy` |
 | `sns:ListSubscriptionsByTopic`                                           | each topic the queue subscribes to                                                                                         | checking the topics and subscriptions exist at `initialize()`         |
 
-A service that [replies](#replies) also needs `sqs:SendMessage` on the queues of the services it replies to. The last three are only needed while `initialize()` checks resources, which `withResourceVerification(false)` turns off.
+A service that [replies](#replies) also needs `sqs:SendMessage` on the queues of the services it replies to. Name those queues, or their accounts, rather than allowing `*`, since the sender of a request chooses where its reply goes. The last three are only needed while `initialize()` checks resources, which `withResourceVerification(false)` turns off.
 
 `initialize()` checks the queues and each subscription, which also shows whether its topic exists, at most 10 calls at a time. It doesn't check the topics of messages the bus only sends, since SNS rejects a publish to a topic that doesn't exist, and a send-only bus checks nothing. A custom handler's topic may be in another account, whose owner has to allow `sns:ListSubscriptionsByTopic`: when that's refused, the transport logs a warning and carries on.
 
@@ -162,9 +164,19 @@ Attributes are sent as SNS message attributes named `attributes.<key>`, `stickyA
 
 A [reply](/guide/workflows/request-reply) from `ctx.reply()` isn't published to SNS. It's sent straight to the requester's queue with `SendMessage`, so it isn't delivered through a subscription and no other queue receives it. The requester's transport still subscribes its queue to every message it handles, including its replies, so a reply type that's also published elsewhere reaches it that way too.
 
-The queue is the request's return address, the `replyTo` attribute. The SQS transport stamps the URL of its queue, such as `https://sqs.us-east-1.amazonaws.com/123456789012/orders-service`, so a replier in another account or region sends to it as it is. For a queue in another region, the replier's transport creates a client for that region once, with its own client's credentials, and destroys it at `dispose()`. A bare queue name, such as one set by a sender that isn't on @node-ts/bus, is looked up in the replier's own account and region.
+The queue is the request's return address, the `replyTo` attribute. The SQS transport stamps the URL of its queue, such as `https://sqs.us-east-1.amazonaws.com/123456789012/orders-service`, so a replier in another account or region sends to it as it is. For a queue in another region, the replier's transport creates a client for that region with its own client's credentials, and reuses it for later replies. It keeps up to 10 of these clients, destroys the one used longest ago when there are more, and destroys the rest at `dispose()`. A bare queue name, such as one set by a sender that isn't on @node-ts/bus, is looked up in the replier's own account and region.
+
+Whoever sends the request chooses its return address, so the transport only accepts:
+
+- the name of a standard queue
+- the `https` or `http` URL of a standard queue on an AWS host in any partition, including FIPS, dual-stack, legacy (`us-east-1.queue.amazonaws.com`) and VPC endpoint hosts
+- the URL of a queue on the endpoint its client sends requests to, such as LocalStack (see [Custom endpoints](#custom-endpoints))
+
+It takes the region, account and queue name from the address, and nothing else. The request goes to the client's own endpoint, or the public one of the queue's region, and never to the host in the address. Any other address, including one of a FIFO queue, makes `ctx.reply()` throw `ReturnAddressInvalid`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away. The error doesn't include the address. Read it from the `replyTo` attribute of the dead-lettered request.
 
 The replying service needs the `sqs:SendMessage` permission on the requester's queue. In another account, the requester's queue policy must also allow it: the [policy provisioning sets](#the-queue-policy) only allows SNS topics in its own account, so pass a `queuePolicy` that allows the replier too. A `queuePolicy` replaces the default policy rather than adding to it, so it must also keep the statement that lets the SNS topics send to the queue.
+
+A sender can have the reply sent to any queue the replier's IAM role allows, including one in the sender's own account if the role allows `sqs:SendMessage` on `*`. Limit the permission to the queues or accounts the service replies to.
 
 The body is in the same SNS envelope as a message delivered from a topic, so the requester reads it like any other message, including in a [Lambda function](/transports/sqs-lambda).
 
