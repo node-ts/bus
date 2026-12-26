@@ -1,4 +1,5 @@
 export * from './endpoint-not-found'
 export * from './in-memory-queue-disposed'
+export * from './return-address-invalid'
 export * from './transport-header-reserved'
 export * from './transport-reply-not-supported'

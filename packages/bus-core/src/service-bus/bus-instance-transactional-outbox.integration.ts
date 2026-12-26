@@ -9,6 +9,7 @@ import {
   OutgoingMessageDropReason
 } from '../middleware'
 import { OutboxNotEnabled, OutboxNotSupported } from '../outbox'
+import { OutgoingMessage } from '../outgoing-message'
 import { deadLetter, MessageFailure, retry } from '../recoverability'
 import { JsonSerializer } from '../serialization'
 import {
@@ -18,7 +19,7 @@ import {
 } from '../test'
 import { TestCommand } from '../test/test-command'
 import { TestEvent } from '../test/test-event'
-import { TransportSendOptions } from '../transport'
+import { ReturnAddressInvalid, TransportSendOptions } from '../transport'
 import {
   defineWorkflow,
   InMemoryPersistence,
@@ -91,9 +92,16 @@ class CountingPersistence extends InMemoryPersistence {
   }
 
   /**
-   * The messages left in the store, whenever they're due
+   * How many messages are left in the store, whenever they're due
    */
   async storedMessageCount(): Promise<number> {
+    return (await this.storedMessages()).length
+  }
+
+  /**
+   * The messages left in the store, whenever they're due
+   */
+  async storedMessages(): Promise<OutgoingMessage[]> {
     const farFuture = new Date(Date.now() + 24 * 60 * 60_000)
     const claimed = await this.claimDueOutgoingMessages(
       100,
@@ -104,7 +112,7 @@ class CountingPersistence extends InMemoryPersistence {
     await this.releaseOutgoingMessages(
       claimed.map(({ id, attempts }) => ({ id, attempts: attempts! }))
     )
-    return claimed.length
+    return claimed
   }
 }
 
@@ -140,6 +148,31 @@ class HangingPublishQueue extends RecordingInMemoryQueue {
       return new Promise<void>(() => undefined)
     }
     await super.publish(event, messageOptions, sendOptions)
+  }
+}
+
+/**
+ * A recording queue that resolves an alias of a queue to its address, and doesn't send to any other. The broker is
+ * always unavailable, so the replies it accepts stay stored.
+ */
+class ResolvingQueue extends RecordingInMemoryQueue {
+  constructor(
+    private readonly alias: string,
+    private readonly address: string
+  ) {
+    super(() => undefined, { receiveTimeoutMs: 50 })
+  }
+
+  resolveReturnAddress(address: string): string {
+    if (address !== this.alias && address !== this.address) {
+      throw new ReturnAddressInvalid('ResolvingQueue', 'Use its alias.')
+    }
+    return this.address
+  }
+
+  async sendToAddress(address: string): Promise<void> {
+    this.resolveReturnAddress(address)
+    throw new Error('Broker unavailable')
   }
 }
 
@@ -780,6 +813,122 @@ describe('BusInstance transactional outbox', () => {
           Times.once()
         )
       })
+    })
+  })
+
+  describe('when the transport does not send to the return address of a request', () => {
+    let bus: BusInstance
+    const persistence = new CountingPersistence()
+
+    beforeAll(async () => {
+      const queue = new ResolvingQueue('orders', 'orders-address')
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .withDelayedDelivery({ dispatch: false })
+        .withOutbox()
+        .withHandler(
+          handlerFor(TestCommand, async (_m, _a, ctx) => {
+            await ctx.publish(new TestEvent('before-the-reply'))
+            await ctx.reply(new TestEvent('reply'))
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const settled = Promise.race([
+        once(queue.settled, 'failed'),
+        once(queue.settled, 'deleted')
+      ])
+      await bus.send(new TestCommand(), { replyTo: 'http://internal.example' })
+      await settled
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should roll the transaction back', () => {
+      expect(persistence.commits).toEqual(0)
+      expect(persistence.rollbacks).toEqual(1)
+    })
+
+    it('should store nothing', async () => {
+      expect(await persistence.storedMessageCount()).toEqual(0)
+    })
+  })
+
+  describe('when a reply is stored and the bus that sends it does not send to its address', () => {
+    let bus: BusInstance
+    let scheduler: BusInstance
+    const persistence = new CountingPersistence()
+    let storedByReplier: OutgoingMessage[]
+    let storedAfterRejection: OutgoingMessage[]
+    let rejection: { messageId?: string; messageName?: string } | undefined
+
+    beforeAll(async () => {
+      const queue = new ResolvingQueue('orders', 'orders-address')
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .withDelayedDelivery({ dispatch: false })
+        .withOutbox()
+        .withHandler(
+          handlerFor(TestCommand, async (_m, _a, ctx) =>
+            ctx.reply(new TestEvent('reply'))
+          )
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const handled = once(queue.settled, 'deleted')
+      await bus.send(new TestCommand(), { replyTo: 'orders' })
+      await handled
+      storedByReplier = await persistence.storedMessages()
+
+      const logger = Mock.ofType<Logger>()
+      const rejected = new Promise<void>(resolve => {
+        logger
+          .setup(l => l.error(It.isAnyString(), It.isAny()))
+          .callback((_message: string, context: object) => {
+            rejection = context
+            resolve()
+          })
+      })
+      scheduler = Bus.configure()
+        .withLogger(() => logger.object)
+        .withTransport(new ResolvingQueue('other', 'other-address'))
+        .withPersistence(persistence)
+        .asScheduler()
+        .build()
+      await scheduler.initialize()
+      await scheduler.start()
+      await rejected
+      await scheduler.dispose()
+      storedAfterRejection = await persistence.storedMessages()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should store the address its transport resolved', () => {
+      expect(storedByReplier.map(m => m.destination)).toEqual([
+        'orders-address'
+      ])
+    })
+
+    it('should log the rejected reply as an error', () => {
+      expect(rejection).toMatchObject({
+        messageId: storedByReplier[0].id,
+        messageName: TestEvent.NAME
+      })
+    })
+
+    it('should keep the reply with its destination', () => {
+      expect(
+        storedAfterRejection.map(({ id, destination }) => ({ id, destination }))
+      ).toEqual([{ id: storedByReplier[0].id, destination: 'orders-address' }])
     })
   })
 
