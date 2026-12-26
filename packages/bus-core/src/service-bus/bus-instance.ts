@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
+import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import {
   ClassHandlerNotResolved,
   DelayedReplyNotSupported,
@@ -592,6 +593,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidOperation if the bus has already been initialized
    * @throws MessageTypesMissing if the bus receives messages, but a handled message or a workflow state has no
    * entry in the message types passed to `withMessageTypes()`
+   * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
+   * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
    * `withAutoProvision()` or `withResourceVerification(false)`
    */
@@ -605,6 +608,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     await this.registerWorkflows()
     if (!this.sendOnly) {
       this.assertMessageTypesConfigured()
+      await assertContainerResolvesClasses(
+        this.container,
+        this.handlerRegistry,
+        this.workflowRegistry
+      )
     }
     if (this.scheduler && !this.outgoingMessageDispatcher) {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
