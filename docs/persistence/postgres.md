@@ -38,7 +38,11 @@ Create a `PostgresPersistence` and pass it to the bus configuration:
 | `connection` | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                                                           |
 | `schemaName` | The schema of the workflow tables, such as `workflows`. Provisioning creates it if it doesn't exist. The name is quoted, so it's case-sensitive and used exactly as given. `public` works too. |
 
-To share a pool with the rest of your application, pass your `Pool` as the second constructor argument.
+To share a pool with the rest of your application, pass your `Pool` as the second constructor argument. Give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`: `pg` emits `error` when an idle connection is lost, as in a restart or failover, and without a listener that ends the process.
+
+## Lost connections
+
+When an idle connection of the pool that the persistence makes is lost, it logs a warning, and the pool connects again when a connection is needed. If the connection of a [transaction](#transactions) is lost, the persistence logs a warning on any pool, and the message being handled fails and is retried.
 
 ## Tables
 
