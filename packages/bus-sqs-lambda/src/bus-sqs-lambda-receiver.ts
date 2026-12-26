@@ -1,5 +1,6 @@
 import {
   MessageSerializer,
+  ReceivedBatch,
   ReceivedMessageFailure,
   Receiver,
   TransportMessage
@@ -11,9 +12,23 @@ import { SqsLambdaRecord } from './sqs-lambda-record'
 import { toSqsLambdaRecord } from './to-sqs-lambda-record'
 
 /**
+ * Whether a record comes after another in the same message group of a FIFO queue. Records on a standard queue can have
+ * a message group id too, but have no order.
+ */
+const followsInGroup = (
+  record: SqsLambdaRecord,
+  other: SqsLambdaRecord
+): boolean =>
+  record.eventSourceARN?.endsWith('.fifo') &&
+  record.attributes.MessageGroupId === other.attributes.MessageGroupId &&
+  // Sequence numbers are too long for a number to hold exactly
+  BigInt(record.attributes.SequenceNumber ?? 0) >
+    BigInt(other.attributes.SequenceNumber ?? 0)
+
+/**
  * Receives messages from an SQS event that's triggered a lambda function, and converts them into a TransportMessage
  * ready to be dispatched. A message that fails, or that a handler returns with `bus.returnMessage()`, is retried by
- * Lambda: either on its own (`reportBatchItemFailures`) or with the whole batch.
+ * Lambda. The records that were handled aren't: Lambda deletes them, or the receiver does when the invocation fails.
  *
  * @example
  * const bus = Bus.configure()
@@ -57,17 +72,29 @@ export class BusSqsLambdaReceiver implements Receiver<
   }
 
   /**
-   * Reports the records that failed back to Lambda once the whole batch has been handled.
+   * Reports the records that failed back to Lambda once the whole batch has been handled. When that fails the
+   * invocation, Lambda deletes nothing, so the records that were handled are deleted first. On a FIFO queue, those
+   * that follow a failed record in its message group are kept, so they're handled again after it, in order.
    *
    * @param failures The records that failed to be handled
+   * @param batch The records that were handled, and a way to delete them
    * @returns An `SQSBatchResponse` of the failed records when `reportBatchItemFailures` is enabled
-   * @throws the first failure's error when `reportBatchItemFailures` is disabled, so Lambda retries the whole batch
+   * @throws the first failure's error when `reportBatchItemFailures` is disabled, so Lambda retries the records left
    */
-  toReceiveResult(
-    failures: ReceivedMessageFailure<TransportMessage<SqsLambdaRecord>>[]
-  ): SQSBatchResponse | void {
+  async toReceiveResult(
+    failures: ReceivedMessageFailure<TransportMessage<SqsLambdaRecord>>[],
+    batch: ReceivedBatch<TransportMessage<SqsLambdaRecord>>
+  ): Promise<SQSBatchResponse | void> {
     if (!this.configuration.reportBatchItemFailures) {
       if (failures.length) {
+        await batch.deleteMessages(
+          batch.handled.filter(
+            message =>
+              !failures.some(failure =>
+                followsInGroup(message.raw, failure.message.raw)
+              )
+          )
+        )
         throw failures[0].error
       }
       return

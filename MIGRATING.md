@@ -170,7 +170,8 @@ Two things behave differently:
 ## @node-ts/bus-sqs-lambda
 
 - **The receiver applies the bus' recoverability policy.** A record that's retried has its visibility timeout set to the policy's delay, rather than waiting out the queue's visibility timeout, and a record that's dead-lettered, by the policy or `failMessage()`, is moved to the dead letter queue with its failure metadata and reported to Lambda as handled.
-- **Partial batch failures are opt-in.** Pass `new BusSqsLambdaReceiver({ reportBatchItemFailures: true })` and enable `ReportBatchItemFailures` on the event source mapping to retry only the failed records. Without it, a failure still fails the whole batch.
+- **Partial batch failures are opt-in.** Pass `new BusSqsLambdaReceiver({ reportBatchItemFailures: true })` and enable `ReportBatchItemFailures` on the event source mapping to retry only the failed records. Without it, a failure still fails the invocation, but the records that were handled are deleted first, so they aren't handled again. This needs `sqs:DeleteMessage` on the transport's queue, which must be the Lambda's source queue.
+- **`BusSqsLambdaReceiver.toReceiveResult(failures, batch)` needs its second argument and returns a promise.** This only matters to a receiver that wraps or extends it: pass on the `batch` the bus gives your `toReceiveResult()`, and await the result.
 - The `aws-lambda` CLI is no longer a dependency. Install `@types/aws-lambda` yourself if you use the typings.
 
 ## @node-ts/bus-test
