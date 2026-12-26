@@ -36,6 +36,9 @@ export interface TransportMessage<TransportMessageType> {
    * `receive()`, which fails the whole batch. The bus reports the message as failed with this error, without running
    * middleware, handlers or the recoverability policy, and leaves it on the queue. `domainMessage` is then only a
    * placeholder, with a `$name` that says so.
+   *
+   * A receiver that wraps another one and rebuilds its messages must keep this, otherwise the bad record is reported
+   * as handled and Lambda deletes it.
    */
   readError?: Error
 }

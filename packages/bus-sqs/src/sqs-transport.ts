@@ -314,7 +314,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param messageAttributes the attributes to publish it with, as `attributes.<key>`, `stickyAttributes.<key>` and
    * `correlationId` SNS message attributes
    * @param sendOptions native headers from outgoing middleware, each written as an SNS message attribute under its
-   * own name. They're carried in the SNS envelope, so SQS's limit of 10 message attributes, which only applies with
+   * own name. They're carried in the SNS envelope, so SQS's limit of 100 message attributes, which only applies with
    * SNS raw message delivery, doesn't apply.
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
@@ -333,7 +333,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param messageAttributes the attributes to send it with, as `attributes.<key>`, `stickyAttributes.<key>` and
    * `correlationId` SNS message attributes
    * @param sendOptions native headers from outgoing middleware, each written as an SNS message attribute under its
-   * own name. They're carried in the SNS envelope, so SQS's limit of 10 message attributes, which only applies with
+   * own name. They're carried in the SNS envelope, so SQS's limit of 100 message attributes, which only applies with
    * SNS raw message delivery, doesn't apply.
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
@@ -539,7 +539,15 @@ export class SqsTransport implements Transport<SQSMessage> {
           error: serializeError(error)
         }
       )
-      await this.sqs.send(new SendMessageCommand(copy))
+      // A replayed message still has the metadata of its earlier failure, which would give the wrong reason
+      const messageAttributes = { ...copy.MessageAttributes }
+      delete messageAttributes[FAILURE_HEADER]
+      await this.sqs.send(
+        new SendMessageCommand({
+          ...copy,
+          MessageAttributes: messageAttributes
+        })
+      )
     }
 
     await this.deleteSqsMessage(sqsMessage)

@@ -502,6 +502,37 @@ describe('sqs-transport', () => {
       })
     })
 
+    describe('and SQS rejects the copy of a replayed message that already has failure metadata', () => {
+      const messageAttributes = {
+        source: { DataType: 'String', StringValue: 'photos' }
+      }
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        let sends = 0
+        result = await readMessage(
+          toMessage('{"Records":[]}', {
+            ...messageAttributes,
+            [FAILURE_HEADER]: {
+              DataType: 'String',
+              StringValue: 'an earlier failure'
+            }
+          }),
+          async () => {
+            if (++sends === 1) {
+              throw namedError('InvalidParameterValue')
+            }
+          }
+        )
+      })
+
+      it('should not copy the old failure metadata to the dead letter queue', () => {
+        expect(result.deadLettered[1].MessageAttributes).toEqual(
+          messageAttributes
+        )
+      })
+    })
+
     describe('and SQS rejects the copy with and without failure metadata', () => {
       const error = namedError('InvalidParameterValue')
       let result: Awaited<ReturnType<typeof readMessage>>

@@ -66,6 +66,10 @@ On a FIFO queue, SQS holds back the later messages of its group until it's moved
 
 If you extend or wrap `BusSqsLambdaReceiver`, these records are in the `failures` passed to `toReceiveResult()`. There's no message to give you, so `message.domainMessage` is a placeholder named `@node-ts/bus-sqs-lambda/unreadable-record`, and `message.readError` is the `UnreadableSqsRecord`. The record is in `message.raw`.
 
+::: warning
+If your receiver wraps ours and rebuilds messages, keep `readError`. Without it, the bad record is reported as handled and Lambda deletes it.
+:::
+
 ## See also
 
 - [Amazon SQS](/transports/amazon-sqs)
