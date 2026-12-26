@@ -28,14 +28,13 @@ import { BusLifecycle } from './bus-module-options'
 import { createLazyBus } from './create-lazy-bus'
 import {
   BusAlreadyRegistered,
-  BusClassNotProvided,
   BusCoreVersionNotSupported,
   BusFeatureNotStatic,
   BusNotRegistered
 } from './error'
 import { DEFAULT_BUS_NAME } from './get-bus-token'
-import { isProvided } from './is-provided'
 import { nestContainer } from './nest-container'
+import { providerScope } from './provider-scope'
 
 type ProviderWrapper = ReturnType<DiscoveryService['getProviders']>[number]
 
@@ -339,9 +338,7 @@ export class BusLifecycleHost
    */
   private assertProvided(classes: ClassConstructor<unknown>[]): void {
     for (const type of classes) {
-      if (!isProvided(this.moduleRef, type)) {
-        throw new BusClassNotProvided(type.name)
-      }
+      providerScope(this.moduleRef, type)
     }
   }
 }

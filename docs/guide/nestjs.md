@@ -94,6 +94,8 @@ Nest also runs `BusModule`'s `onApplicationBootstrap` before the root module's, 
 
 <<< @/snippets/nestjs.ts#manual-lifecycle
 
+Provide class handlers and workflows in modules the application imports, not in ones loaded with Nest's `LazyModuleLoader`. The `ModuleRef` the bus resolves them with keeps the list of providers from the first time it's used, so it doesn't find a module loaded after that, even if you call `initialize()` again.
+
 It's still stopped and disposed with the application. To stop it before anything else shuts down, stop it before closing the application:
 
 <<< @/snippets/nestjs.ts#manual-stop

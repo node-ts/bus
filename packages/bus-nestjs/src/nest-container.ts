@@ -6,8 +6,7 @@ import {
   ContainerContext
 } from '@node-ts/bus-core'
 import { BusRequest } from './bus-request'
-import { BusClassNotProvided } from './error'
-import { isProvided } from './is-provided'
+import { providerScope } from './provider-scope'
 
 /**
  * Creates a `ContainerAdapter` that resolves class handlers and workflows from Nest's container. `BusModule`
@@ -58,18 +57,19 @@ export const nestContainer = (moduleRef: ModuleRef): ContainerAdapter => {
       type: ClassConstructor<T>,
       context?: ContainerContext
     ): T | Promise<T> {
-      let scope: Scope | undefined
-      try {
-        scope = moduleRef.introspect(type).scope
-      } catch (error) {
-        throw new BusClassNotProvided(type.name, error)
-      }
-      if (scope === Scope.DEFAULT) {
+      if (providerScope(moduleRef, type) === Scope.DEFAULT) {
         return moduleRef.get(type, { strict: false })
       }
       return moduleRef.resolve(type, scopeFor(context), { strict: false })
     },
 
-    isRegistered: type => isProvided(moduleRef, type)
+    isRegistered(type: ClassConstructor<unknown>): boolean {
+      try {
+        providerScope(moduleRef, type)
+        return true
+      } catch {
+        return false
+      }
+    }
   }
 }

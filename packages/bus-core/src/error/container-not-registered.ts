@@ -15,7 +15,8 @@ export class ContainerNotRegistered extends Error {
     this.help =
       `Call Bus.configure().withContainer(...) with an adapter to your IoC container that resolves ${className},` +
       ` give ${className} a constructor with no arguments, or use a function handler declared with handlerFor` +
-      ` or a workflow declared with defineWorkflow, which get their dependencies from closures.`
+      ` or a workflow declared with defineWorkflow, which get their dependencies from closures.` +
+      ` Optional parameters (clock?: Clock) count as arguments, but parameters with a default value don't.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

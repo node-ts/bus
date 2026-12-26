@@ -732,6 +732,12 @@ describe('BusModule', () => {
         expect(notProvided.className).toEqual(OrderPlacedHandler.name)
         expect(notProvided.help).toContain('providers')
       })
+
+      it("should keep Nest's error as its cause", () => {
+        const { cause } = error as BusClassNotProvided
+        expect(cause).toBeInstanceOf(Error)
+        expect((cause as Error).message).toContain(OrderPlacedHandler.name)
+      })
     })
 
     describe('and the transport fails to initialize', () => {

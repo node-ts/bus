@@ -17,7 +17,7 @@ A handler doesn't need the bus injected to send or publish: it uses its [`Handle
 
 ## With a container
 
-Class handlers and class workflows are constructed for each message. Without a container, the bus constructs them with `new` and no arguments, and `build()` throws `ContainerNotRegistered` for a class handler or workflow whose constructor takes some.
+Class handlers and class workflows are constructed for each message. Without a container, the bus constructs them with `new` and no arguments, and `build()` throws `ContainerNotRegistered` for a class handler or workflow whose constructor takes some. Optional parameters count, but those with a default value don't.
 
 <<< @/snippets/dependency-injection.ts#class-handler
 
@@ -39,7 +39,7 @@ Classes are only resolved to handle a message, so one you forgot to register wou
 | --------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | inversify | `container.isBound(type)`              | The container uses `autobind`, or `autoBindInjectable` before version 7                                 |
 | tsyringe  | `container.isRegistered(type, true)`   | You don't register every handler and workflow, since tsyringe constructs classes that aren't registered |
-| awilix    | `container.hasRegistration(type.name)` | Never. Use the name that `get` resolves the class by                                                    |
+| awilix    | `container.hasRegistration(type.name)` | `get` uses `container.build(type)`, which constructs classes that aren't registered                     |
 | NestJS    | Included in `nestContainer(moduleRef)` |                                                                                                         |
 
 ::: warning

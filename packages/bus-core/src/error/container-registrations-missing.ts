@@ -1,3 +1,15 @@
+import { inspect } from 'node:util'
+
+/**
+ * Describes what `isRegistered()` threw. `String()` throws for some values, such as an object with no prototype.
+ */
+const describeThrown = (thrown: unknown): string => {
+  if (thrown instanceof Error) {
+    return thrown.message
+  }
+  return typeof thrown === 'string' ? thrown : inspect(thrown)
+}
+
 /**
  * Thrown by `initialize()` when the container given to `withContainer()` can't resolve every class handler and
  * class workflow of the bus, according to its adapter's `isRegistered()`
@@ -17,7 +29,7 @@ export class ContainerRegistrationsMissing extends Error {
     const described = missing.map(({ className, error }) =>
       error === undefined
         ? className
-        : `${className} (isRegistered() threw: ${error instanceof Error ? error.message : String(error)})`
+        : `${className} (isRegistered() threw: ${describeThrown(error)})`
     )
     super(
       `The container can't resolve these class handlers and workflows of the bus: ${described.join(', ')}`,

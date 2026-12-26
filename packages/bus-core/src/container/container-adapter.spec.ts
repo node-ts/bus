@@ -540,6 +540,7 @@ describe('ContainerAdapter', () => {
           'WorkflowWithDependency has constructor arguments, but no container has been registered to resolve it'
         )
         expect(containerNotRegistered.help).toContain('defineWorkflow')
+        expect(containerNotRegistered.help).toContain('default')
       })
     })
 

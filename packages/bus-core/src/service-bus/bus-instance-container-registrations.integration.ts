@@ -235,6 +235,34 @@ describe('BusInstance container registrations', () => {
     })
   })
 
+  describe('when checking a class throws a value that cannot be converted to a string', () => {
+    const cause: unknown = Object.assign(Object.create(null), {
+      code: 'CLOSED'
+    })
+    let error: unknown
+
+    beforeAll(async () => {
+      bus = configure({
+        get: type => new type(),
+        isRegistered: type => {
+          if (type === EventHandler) {
+            throw cause
+          }
+          return true
+        }
+      }).build()
+      error = await errorFrom(bus.initialize())
+    })
+
+    it('should still name the class and what was thrown', () => {
+      expect(error).toBeInstanceOf(ContainerRegistrationsMissing)
+      const missing = error as ContainerRegistrationsMissing
+      expect(missing.classNames).toEqual(['EventHandler'])
+      expect(missing.message).toContain('CLOSED')
+      expect(missing.cause).toBe(cause)
+    })
+  })
+
   describe('when the adapter has no isRegistered', () => {
     beforeAll(async () => {
       bus = configure({ get: type => new type() }).build()
