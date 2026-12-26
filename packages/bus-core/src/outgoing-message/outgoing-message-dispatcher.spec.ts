@@ -1,6 +1,7 @@
 import { IMock, It, Mock, Times } from 'typemoq'
 import { Logger } from '../logger'
 import { TestCommand } from '../test/test-command'
+import { ReturnAddressInvalid } from '../transport/error'
 import { CoreDependencies, sleep } from '../util'
 import { InMemoryPersistence, Persistence } from '../workflow/persistence'
 import { OutgoingMessage } from './outgoing-message'
@@ -245,6 +246,84 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
+  describe('when the transport does not send to the addresses of two replies in a row', () => {
+    const rejected = [
+      outgoingMessage('rejected-1'),
+      outgoingMessage('rejected-2')
+    ]
+    const good = outgoingMessage('good')
+
+    beforeAll(async () => {
+      createSut()
+      claims([...rejected, good])
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          if (message.id !== 'good') {
+            throw new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
+          }
+        })
+      await sut.dispatchDueMessages()
+    })
+
+    it('should not pause sending', () => {
+      expect(sut.paused).toEqual(false)
+    })
+
+    it('should send the message after them', () => {
+      expect(wasSent(good)).toEqual(true)
+    })
+
+    it('should keep both replies', () => {
+      store.verify(
+        async s => s.deleteOutgoingMessages(It.isAny()),
+        Times.once()
+      )
+      store.verify(
+        async s => s.deleteOutgoingMessages(It.isValue(['good'])),
+        Times.once()
+      )
+    })
+
+    it('should log each of them as an error', () => {
+      rejected.forEach(({ id }) =>
+        logger.verify(
+          l =>
+            l.error(
+              It.isAnyString(),
+              It.isObjectWith({ messageId: id, messageName: TestCommand.NAME })
+            ),
+          Times.once()
+        )
+      )
+    })
+  })
+
+  describe('when a message fails to send either side of a reply to an address the transport does not send to', () => {
+    beforeAll(async () => {
+      createSut()
+      claims(
+        [outgoingMessage('failing-1')],
+        [outgoingMessage('rejected')],
+        [outgoingMessage('failing-2')]
+      )
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          throw message.id === 'rejected'
+            ? new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
+            : new Error('broker is unreachable')
+        })
+      await sut.dispatchDueMessages()
+      await sut.dispatchDueMessages()
+      await sut.dispatchDueMessages()
+    })
+
+    it('should still pause sending, since two messages failed in a row', () => {
+      expect(sut.paused).toEqual(true)
+    })
+  })
+
   describe('when the same message fails again', () => {
     const rejected = outgoingMessage('rejected')
 
@@ -446,6 +525,95 @@ describe('OutgoingMessageDispatcher', () => {
     it('should try another message straight away, and resume once that is sent', () => {
       expect(claimLimits.slice(1, 3)).toEqual([1, 1])
       expect(sut.paused).toEqual(false)
+    })
+  })
+
+  describe('when sending is paused and the probe finds replies to addresses the transport does not send to', () => {
+    const pauseMs = 20
+    const failing = [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
+    const rejected = [
+      outgoingMessage('rejected-1'),
+      outgoingMessage('rejected-2')
+    ]
+    const good = outgoingMessage('good')
+
+    beforeAll(async () => {
+      createSut({ pauseMs })
+      claims(failing, [rejected[0]], [rejected[1]], [good])
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          if (message.id.startsWith('rejected')) {
+            throw new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
+          }
+          if (message.id.startsWith('failing')) {
+            throw new Error('broker is unreachable')
+          }
+        })
+      await sut.dispatchDueMessages()
+      // One probe, which tries each of them in turn
+      await sut.dispatchDueMessages()
+    })
+
+    it('should resume sending on the message after them', () => {
+      expect(wasSent(good)).toEqual(true)
+      expect(sut.paused).toEqual(false)
+    })
+
+    it('should keep both replies', () => {
+      store.verify(
+        async s => s.deleteOutgoingMessages(It.isAny()),
+        Times.once()
+      )
+    })
+
+    it('should log each of them as an error', () => {
+      rejected.forEach(({ id }) =>
+        logger.verify(
+          l => l.error(It.isAnyString(), It.isObjectWith({ messageId: id })),
+          Times.once()
+        )
+      )
+    })
+  })
+
+  describe('when every message a probe tries is a reply to an address the transport does not send to', () => {
+    let claimTimes: number[]
+
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      createSut({ pauseMs: 20, maxPauseMs: 1_000 })
+      claimTimes = []
+      store
+        .setup(async s =>
+          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
+        )
+        .returns(async limit => {
+          claimTimes.push(Date.now())
+          return limit === 1
+            ? [outgoingMessage(`rejected-${claimTimes.length}`)]
+            : [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
+        })
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          throw message.id.startsWith('rejected')
+            ? new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
+            : new Error('broker is unreachable')
+        })
+      sut.start()
+      await jest.advanceTimersByTimeAsync(100)
+      const stopped = sut.stop()
+      await jest.advanceTimersByTimeAsync(100)
+      await stopped
+      jest.useRealTimers()
+    })
+
+    it('should try a few messages in each probe, and not wait longer before the next', () => {
+      const probes = claimTimes.slice(1).map(time => time - claimTimes[0])
+      expect(probes.slice(0, 3).every(time => time === probes[0])).toEqual(true)
+      expect(probes.slice(3, 6).every(time => time === probes[3])).toEqual(true)
+      expect(probes[3] - probes[0]).toBeLessThan(2 * 20)
     })
   })
 

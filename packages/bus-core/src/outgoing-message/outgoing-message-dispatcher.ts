@@ -1,6 +1,8 @@
+import { Message } from '@node-ts/bus-messages'
 import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { Logger } from '../logger'
+import { ReturnAddressInvalid } from '../transport/error'
 import type { Persistence } from '../workflow/persistence'
 import { OutgoingMessage } from './outgoing-message'
 import { OutgoingMessageClaim } from './outgoing-message-claim'
@@ -153,6 +155,10 @@ export interface PeriodicTask {
  * broker keeps failing, it claims and sends one due message as a probe, and resumes once one is sent. A broker that's
  * down or refusing credentials pauses scheduled sends until it's fixed.
  *
+ * A stored reply whose address the transport doesn't send to (`ReturnAddressInvalid`) never reached the broker, so it
+ * says nothing about it: it's logged as an error, keeps its lease and is retried when the lease ends, and never
+ * counts towards pausing.
+ *
  * It can also run a periodic task on a timer of its own while it runs, such as removing the inbox records a bus
  * configured with `withOutbox()` no longer needs.
  */
@@ -294,7 +300,8 @@ export class OutgoingMessageDispatcher {
   /**
    * Claims and sends one due message at a time to see whether sending works again, and resumes once one is sent.
    * It tries up to `PROBE_SENDS` messages, since one may be a message the broker always rejects, and stops at two
-   * that hadn't failed before. If they all fail, the pause gets longer.
+   * that hadn't failed before. If they all fail, the pause gets longer. A reply whose address the transport doesn't
+   * send to uses up one of those tries, but isn't a failure.
    */
   private async probe(): Promise<void> {
     let sawFailure = false
@@ -321,6 +328,11 @@ export class OutgoingMessageDispatcher {
       if (result.sent) {
         this.resume()
         return
+      }
+      if (result.error instanceof ReturnAddressInvalid) {
+        // Says nothing about the broker, so try the next message
+        this.logInvalidAddress(result.error, outgoingMessage)
+        continue
       }
       sawFailure = true
       this.logWhilePaused('Sending a scheduled message failed again', {
@@ -362,6 +374,8 @@ export class OutgoingMessageDispatcher {
           const result = await this.send(outgoingMessage)
           if (result.sent) {
             this.lastFailedMessageId = undefined
+          } else if (result.error instanceof ReturnAddressInvalid) {
+            this.logInvalidAddress(result.error, outgoingMessage)
           } else {
             this.failed(result.error, outgoingMessage)
           }
@@ -401,6 +415,25 @@ export class OutgoingMessageDispatcher {
       'Failed to send a scheduled message. It will be retried when its lease ends, and the next message sent shows whether only this one is rejected.',
       {
         messageId: outgoingMessage.id,
+        attempts: outgoingMessage.attempts,
+        error: serializeError(error)
+      }
+    )
+  }
+
+  /**
+   * Logs a stored reply whose address the transport doesn't send to. It's kept, since another bus that shares the
+   * store, or this one once its transport is configured differently, may send to that address.
+   */
+  private logInvalidAddress(
+    error: ReturnAddressInvalid,
+    outgoingMessage: OutgoingMessage
+  ): void {
+    this.logger.error(
+      "Failed to send a stored reply, because this bus' transport doesn't send to its address. It's kept, and will be retried when its lease ends. Fix the configuration of this bus' transport, or delete the reply from the store.",
+      {
+        messageId: outgoingMessage.id,
+        messageName: (outgoingMessage.message as Message).$name,
         attempts: outgoingMessage.attempts,
         error: serializeError(error)
       }

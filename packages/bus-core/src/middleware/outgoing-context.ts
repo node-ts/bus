@@ -154,7 +154,8 @@ export interface OutgoingReplyContext {
 
   /**
    * The endpoint the reply is sent to, which is the return address (`replyTo` attribute) of the message being
-   * handled. The reply goes straight to that endpoint's queue.
+   * handled, as the transport resolved it (see `Transport.resolveReturnAddress()`). The reply goes straight to that
+   * endpoint's queue.
    * @example order-booking-service
    */
   readonly destination: string
