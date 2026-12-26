@@ -149,7 +149,7 @@ The transport creates nothing when the service starts. Create its consumer group
 | `redis-consumer-group` | The consumer group the service reads it as, named after the queue, from the start of the stream                                                         |
 | `redis-subscription`   | The queue in the subscription set of each message the bus handles, and of each `topicIdentifier` of a [custom handler](/guide/messages/system-messages) |
 
-A send-only bus provisions nothing, since sending needs no resources of its own. The delayed set and the dead letter stream are created when they're first used. Provisioning never removes anything, so a subscription for a message the service no longer handles stays until you remove it with `SREM`. Its messages are then discarded by the service, as it has no handler for them. Provisioning needs the `XGROUP CREATE` and `SADD` commands.
+A send-only bus provisions nothing, since sending needs no resources of its own. The delayed set and the dead letter stream are created when they're first used. Provisioning never removes anything, so a subscription for a message the service no longer handles stays until you remove it with `SREM`. Until then its messages are [retried and then dead-lettered](/guide/recoverability#leftover-subscriptions), as the service has no handler for them. Provisioning needs the `XGROUP CREATE` and `SADD` commands.
 
 At `initialize()`, unless the bus only sends, the transport checks that its stream and consumer group exist (`XINFO GROUPS`), and that its queue is in the subscription set of each message it handles (`SISMEMBER`). It throws `ResourcesNotProvisioned` naming each one that's missing. `withResourceVerification(false)` turns the check off.
 

@@ -147,7 +147,7 @@ The transport creates nothing when the service starts. Create its tables at depl
 | `postgres-transport-queue`        | The service's row in `transport_queues`                                                                                                                |
 | `postgres-transport-subscription` | A row in `transport_subscriptions` for each message the bus handles, and each `topicIdentifier` of a [custom handler](/guide/messages/system-messages) |
 
-A send-only bus only provisions the schema and tables. Provisioning never removes anything, so a subscription for a message the service no longer handles stays until you delete its row. Its messages are then discarded by the service, as it has no handler for them. Deploy credentials need permission to create the schema, or to create in it if it exists.
+A send-only bus only provisions the schema and tables. Provisioning never removes anything, so a subscription for a message the service no longer handles stays until you delete its row. Until then its messages are [retried and then dead-lettered](/guide/recoverability#leftover-subscriptions), as the service has no handler for them. Deploy credentials need permission to create the schema, or to create in it if it exists.
 
 ### Runtime permissions
 

@@ -38,7 +38,7 @@ Configure the bus with the SQS transport and a `BusSqsLambdaReceiver`, initializ
 
 <<< @/snippets/sqs-lambda.ts
 
-Each record is dispatched to its handlers, at most `withConcurrency()` at a time. Records that succeed are left for Lambda to delete. Records whose message has no handler are discarded, not retried. A record that fails is settled by the [recoverability policy](/guide/recoverability#receivers): when it's retried, its visibility timeout is set to the policy's delay and it's treated as failed, so that Lambda retries it. When it's dead-lettered, or a handler calls `ctx.failMessage()`, it's moved to the dead letter queue with its failure metadata and treated as handled. A record whose handler calls `ctx.returnMessage()` is retried the same way.
+Each record is dispatched to its handlers, at most `withConcurrency()` at a time. Records that succeed are left for Lambda to delete. A record whose message has [no handler](/guide/recoverability#messages-with-no-handler) fails, unless `withUnhandledMessages()` discards it. A record that fails is settled by the [recoverability policy](/guide/recoverability#receivers): when it's retried, its visibility timeout is set to the policy's delay and it's treated as failed, so that Lambda retries it. When it's dead-lettered, or a handler calls `ctx.failMessage()`, it's moved to the dead letter queue with its failure metadata and treated as handled. A record whose handler calls `ctx.returnMessage()` is retried the same way.
 
 Messages sent from the Lambda's bus carry the URL of the transport's queue as their return address, so [replies](/guide/workflows/request-reply) to them go to that queue. Configure the transport with the Lambda's source queue, as `queueArn` or as `queueName` with `awsAccountId` and `awsRegion`, as it already needs for retries and dead-lettering.
 
@@ -54,7 +54,7 @@ To report the failed records to Lambda instead of failing the invocation, pass `
 The Lambda's SQS event source mapping must include `ReportBatchItemFailures` in its `FunctionResponseTypes`. Without it, Lambda ignores the response, and deletes the failed records along with the rest of the batch.
 :::
 
-Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled. Without `reportBatchItemFailures`, those later records are kept on the queue and handled again after the failed one, in order.
+Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled. Without `reportBatchItemFailures`, those later records are kept on the queue and handled again after the failed one, in order. That includes a failed record that has no handler, so its later records can be handled several times before it's dead-lettered. If its handler isn't coming, [discard it by name](/guide/recoverability#discarding-them).
 
 ## Records that can't be read
 
@@ -67,7 +67,7 @@ On a FIFO queue, SQS holds back the later messages of its group until it's moved
 If you extend or wrap `BusSqsLambdaReceiver`, these records are in the `failures` passed to `toReceiveResult()`. There's no message to give you, so `message.domainMessage` is a placeholder named `@node-ts/bus-sqs-lambda/unreadable-record`, and `message.readError` is the `UnreadableSqsRecord`. The record is in `message.raw`.
 
 ::: warning
-If your receiver wraps ours and rebuilds messages, keep `readError`. Without it, the bad record is reported as handled and Lambda deletes it.
+If your receiver wraps ours and rebuilds messages, keep `readError`. Without it, the bus treats the placeholder as a message with no handler, and what's dead-lettered says so instead of why the record couldn't be read. If you discard every message with no handler, the record is lost.
 :::
 
 ## See also

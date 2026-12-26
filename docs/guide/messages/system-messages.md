@@ -30,6 +30,12 @@ Register the handler with `withCustomHandler()`. Its second argument has:
 
 Messages handled this way don't need [message types](/guide/serializers).
 
+## Messages no resolver matches
+
+Other systems can send messages you didn't expect. S3, for example, sends a test event when you set up its notifications. A message that no resolver or handler takes is [retried, then moved to the dead letter queue](/guide/recoverability#messages-with-no-handler). To delete the ones you know you don't need, match them by their shape, since they have no `$name`:
+
+<<< @/snippets/system-messages.ts#discard
+
 ## See also
 
 - [Events](/guide/messages/events)

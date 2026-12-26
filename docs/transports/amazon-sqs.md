@@ -151,6 +151,14 @@ The body is in the same SNS envelope as a message delivered from a topic, so the
 
 A reply is sent when the handler's outbox is flushed, after the handler resolved. If SQS reports that the requester's queue doesn't exist, the reply throws `EndpointNotFound`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away, since retrying can't help. Any other error, such as a missing permission, fails the request, which is retried like any failed message, and its handler runs again.
 
+## Messages waiting to be retried
+
+A message that's waiting to be retried is in flight: SQS hides it for the policy's delay. A standard queue allows [about 120,000 messages in flight](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html). At the limit, SQS returns no new messages, and since the transport uses long polling, it gets no error either.
+
+With the default [recoverability policy](/guide/recoverability#the-default-policy), a message that always fails is in flight for about 41 minutes, so around 49 of them a second would reach the limit. A busy topic that the queue is subscribed to but the service doesn't handle can do that, so [remove leftover subscriptions](/guide/recoverability#leftover-subscriptions), and watch the queue's `ApproximateNumberOfMessagesNotVisible` metric.
+
+On your own FIFO queues, the later messages of a message's group wait until it's handled, discarded or dead-lettered, which includes a message with no handler.
+
 ## Messages that can't be read
 
 The transport reads messages wrapped in an SNS envelope, which is how topics and [replies](#replies) deliver them. Anything else on the queue can't be read: malformed JSON, a message sent straight to the queue, such as an S3 or EventBridge notification, or one from a subscription with raw message delivery on.

@@ -98,7 +98,7 @@ The message's [`messageId`](/guide/message-attributes/message-id) is sent as the
 
 A [reply](/guide/workflows/request-reply) from `ctx.reply()` is sent through the default exchange with the requester's queue name as its routing key, so it goes straight to the requester's queue and no other queue receives it, even one bound to the reply's exchange. The queue is the request's return address, its `replyTo` property, which is the `queueName` of the bus that sent it. RabbitMQ drops a reply to a queue that doesn't exist, without an error, so the handler succeeds and the reply is lost.
 
-Every message from a bus that receives messages has the AMQP `replyTo` property set. A consumer that isn't on @node-ts/bus and answers messages that have one, such as a listener that returns a value, sends its answer to the bus' queue.
+Every message from a bus that receives messages has the AMQP `replyTo` property set. A consumer that isn't on @node-ts/bus and answers messages that have one, such as a listener that returns a value, sends its answer to the bus' queue, where it's dead-lettered unless the bus [has a handler for it](/guide/recoverability#messages-with-no-handler).
 
 ## Running RabbitMQ locally
 
