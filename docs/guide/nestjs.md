@@ -100,11 +100,13 @@ It's still stopped and disposed with the application. To stop it before anything
 
 ## Request-scoped providers
 
-The bus resolves class handlers and workflows for each message. Request-scoped providers, and providers that depend on them, get a request scope for each received message, shared by every handler and workflow that handles it. Nest's `REQUEST` is a `BusRequest`, with the message and its attributes:
+The bus resolves class handlers and workflows for each message. Request-scoped providers, and providers that depend on them, get a request scope for each delivery of a message, shared by every handler and workflow that handles it, including all the workflow instances a `when` matches. A retry of the message is a new delivery, so it gets new request-scoped providers rather than those of the attempt that failed, and so does each send of the same message object. Nest's `REQUEST` is a `BusRequest`, with the message and its attributes:
 
 <<< @/snippets/nestjs.ts#request-scope
 
 Class workflows are only resolved to handle a message, so a request-scoped workflow, and the request-scoped providers it depends on, can read `REQUEST` in their constructors. The bus reads a class workflow's `configureWorkflow()` without creating it (see [Creating a workflow](/guide/workflows/creating-a-workflow#declaring-the-workflow)).
+
+[Durable providers](https://docs.nestjs.com/fundamentals/injection-scopes#durable-providers) are also created for each delivery, since the bus doesn't apply Nest's `ContextIdStrategy`.
 
 Outside `BusModule`, `nestContainer(moduleRef)` gives `withContainer()` the same container adapter.
 
