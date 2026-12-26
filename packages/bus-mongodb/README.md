@@ -1,6 +1,6 @@
 # @node-ts/bus-mongodb
 
-A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://node-ts.github.io/bus), which stores the state of workflows between messages. It supports the transactional outbox on a replica set. It uses version 7 of the `mongodb` driver (MongoDB server 4.2 or later).
+A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://node-ts.github.io/bus), which stores the state of workflows between messages. It supports the transactional outbox on a replica set. It uses version 7 of the `mongodb` driver, 7.9 or later (MongoDB server 4.2 or later).
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-mongodb)](https://www.npmjs.com/package/@node-ts/bus-mongodb)
 
@@ -56,7 +56,7 @@ The example uses top-level `await`, so it runs as an ES module. In CommonJS, wra
 | `connection`   |         | The connection string: a single server, a replica set, or a `mongodb+srv` connection. |
 | `databaseName` |         | The database of the workflow collections.                                             |
 
-To share a client with the rest of your application, pass your `MongoClient`, from `mongodb` 7, as the second constructor argument.
+To share a client with the rest of your application, pass your `MongoClient`, from `mongodb` 7 (7.9 or later), as the second constructor argument.
 
 ## Learn more
 
