@@ -1351,6 +1351,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   ): Promise<Settlement | undefined> {
     let settlement: Settlement
     try {
+      if (message.readError) {
+        throw message.readError
+      }
       Object.freeze(message)
 
       this.logger.debug('Message read from transport', { message })

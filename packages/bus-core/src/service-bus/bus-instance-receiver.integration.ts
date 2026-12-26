@@ -116,6 +116,46 @@ class DeleteFailedReceiver
   }
 }
 
+/**
+ * Can't read any `TestCommand2`, and gives a wrapping receiver's worst case: it reads the name of each message that
+ * failed, then asks for them to be deleted
+ */
+class UnreadableMessageReceiver
+  extends PassthroughReceiver
+  implements Receiver<Message, TransportMessage<unknown>, string[]>
+{
+  static readonly readError = new Error('Message is not JSON')
+
+  async receive(
+    receivedMessage: Message | Message[],
+    messageSerializer: MessageSerializer
+  ): Promise<TransportMessage<unknown>[]> {
+    const messages = (await super.receive(
+      receivedMessage,
+      messageSerializer
+    )) as TransportMessage<unknown>[]
+    return messages.map(message =>
+      message.domainMessage.$name === TestCommand2.NAME
+        ? {
+            ...message,
+            domainMessage: { $name: 'unreadable', $version: 0 },
+            readError: UnreadableMessageReceiver.readError
+          }
+        : message
+    )
+  }
+
+  async toReceiveResult(
+    failures: ReceivedMessageFailure[],
+    batch: ReceivedBatch
+  ): Promise<string[]> {
+    await batch.deleteMessages(failures.map(({ message }) => message))
+    return failures.map(
+      ({ message, error }) => `${message.domainMessage.$name}: ${error.message}`
+    )
+  }
+}
+
 const RETRY_DELAY = 1_000
 
 const buildBus = async (
@@ -591,6 +631,60 @@ describe('BusInstance Receiver', () => {
     it('should reject with the error of the failed message', async () => {
       await expect(result).rejects.toBeInstanceOf(
         ReceivedMessageReturnedToQueue
+      )
+    })
+  })
+
+  describe('when configuring Bus with a Receiver that cannot read a message', () => {
+    let bus: BusInstance
+    const checker = Mock.ofType<HandleChecker>()
+    const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    const policy = Mock.ofType<RecoverabilityPolicy>()
+    let result: string[]
+
+    beforeAll(async () => {
+      bus = await buildBus(
+        new UnreadableMessageReceiver(),
+        checker.object,
+        queue.object,
+        policy.object,
+        logger.object
+      )
+      result = await bus.receive<string[]>([
+        new TestCommand(),
+        new TestCommand2(),
+        new TestCommand()
+      ])
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    it('should handle the other messages', () => {
+      checker.verify(c => c.check(It.isAny(), It.isAny()), Times.exactly(2))
+    })
+
+    it('should report only that message, with why it could not be read', () => {
+      expect(result).toEqual(['unreadable: Message is not JSON'])
+    })
+
+    it('should leave it on the queue without consulting the policy', () => {
+      policy.verify(p => p(It.isAny()), Times.never())
+      queue.verify(q => q.returnMessage(It.isAny(), It.isAny()), Times.never())
+      queue.verify(q => q.fail(It.isAny(), It.isAny()), Times.never())
+    })
+
+    it('should log and keep it when the receiver asks to delete it', () => {
+      queue.verify(q => q.deleteMessage(It.isAny()), Times.never())
+      logger.verify(
+        l =>
+          l.error(
+            "Receiver asked to delete a message that wasn't handled, so it was kept. Only pass messages from batch.handled to deleteMessages().",
+            It.isObjectWith({ id: '1', messageName: 'unreadable' })
+          ),
+        Times.once()
       )
     })
   })
