@@ -42,7 +42,8 @@ import {
   BusAlreadyInitialized,
   ConcurrencyInvalid,
   InvalidOperation,
-  TransportAlreadyInUse
+  TransportAlreadyInUse,
+  UnhandledMessagesOptionsInvalid
 } from './error'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
@@ -673,10 +674,12 @@ export class BusConfiguration {
    * instance reads it.
    *
    * Discard the messages of a subscription that's no longer needed until the subscription is removed, or those of
-   * another system that no custom handler matches. Middleware sees a discarded message as handled.
+   * another system that no custom handler matches. Middleware sees a discarded message as handled. The bus logs a
+   * warning the first time it deletes a message of each name.
    * @param options which messages to discard
    * @default { discard: false }
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws UnhandledMessagesOptionsInvalid if `discard` is anything but a boolean or a function
    * @example
    * // Delete the messages of a handler that was removed, and keep any other
    * Bus.configure().withUnhandledMessages({
@@ -689,6 +692,13 @@ export class BusConfiguration {
   withUnhandledMessages(options: UnhandledMessagesOptions): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
+    }
+
+    // Checked at runtime for JavaScript, where a mistake would silently discard nothing
+    const discard: unknown = (options as UnhandledMessagesOptions | undefined)
+      ?.discard
+    if (typeof discard !== 'boolean' && typeof discard !== 'function') {
+      throw new UnhandledMessagesOptionsInvalid(discard)
     }
 
     this.discardUnhandled = options.discard

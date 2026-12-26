@@ -21,8 +21,12 @@ import {
   MessageName
 } from './handler-registry'
 
+// Has no prototype, so a message named "constructor" or "toString" isn't mistaken for one with handlers
+const createRegistrations = (): HandlerRegistrations =>
+  Object.create(null) as HandlerRegistrations
+
 export class DefaultHandlerRegistry implements HandlerRegistry {
-  private registry: HandlerRegistrations = {}
+  private registry = createRegistrations()
   // Messages with no name are counted as one, under undefined
   private unhandledMessages = new Set<MessageName | undefined>()
   private handlerResolvers: HandlerResolver[] = []
@@ -145,7 +149,7 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
   }
 
   reset(): void {
-    this.registry = {}
+    this.registry = createRegistrations()
     this.handlerResolvers = []
   }
 

@@ -295,6 +295,12 @@ const OUTBOX_SEND_CONCURRENCY = 10
 const MAX_CONCURRENT_DELETES = 10
 
 /**
+ * How many failed attempts at a message with no handler there are between warnings, so a policy that never
+ * dead-letters it is noticed. The default policy stops well before the first.
+ */
+const UNHANDLED_WARNING_INTERVAL_ATTEMPTS = 100
+
+/**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
  * name, and the workflow registry names the handlers it registers after their workflow.
  */
@@ -1469,10 +1475,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     const messageName = message.domainMessage.$name
 
     // The handler registry warns once about each unhandled message, as rolling deployments cause many of them
-    if (
-      handlingFailure &&
-      !(handlingFailure.error instanceof HandlerNotRegistered)
-    ) {
+    const isUnhandled = handlingFailure?.error instanceof HandlerNotRegistered
+    if (handlingFailure && !isUnhandled) {
       this.logger.error('Message was unsuccessfully handled', {
         busMessage: message,
         error: serializeError(handlingFailure.error)
@@ -1506,10 +1510,23 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       return { outcome: 'deadLettered' }
     }
 
+    const failedAttempts = this.failedAttemptsOf(message)
+    if (
+      isUnhandled &&
+      failedAttempts % UNHANDLED_WARNING_INTERVAL_ATTEMPTS === 0
+    ) {
+      this.logger.warn('Message still has no handler and is being retried', {
+        messageName,
+        messageId: message.attributes.messageId,
+        failedAttempts,
+        help: "It's retried until the recoverability policy returns deadLetter(), so check that the policy stops at some point."
+      })
+    }
+
     this.logger.debug('Returning message to the queue for retry', {
       messageName,
       messageId: message.attributes.messageId,
-      failedAttempts: this.failedAttemptsOf(message),
+      failedAttempts,
       delay: action.delay
     })
     try {

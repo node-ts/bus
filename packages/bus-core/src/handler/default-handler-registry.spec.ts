@@ -1,4 +1,4 @@
-import { Command } from '@node-ts/bus-messages'
+import { Command, defineCommand } from '@node-ts/bus-messages'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { Logger, LoggerFactory } from '../logger'
 import {
@@ -264,6 +264,24 @@ describe('HandlerRegistry', () => {
       )
     })
   })
+
+  describe.each(['constructor', '__proto__', 'toString'])(
+    'when a message is named %p, like an inherited property',
+    $name => {
+      it('should have no handlers or constructor unless it is registered', () => {
+        expect(handlerRegistry.get(loggerFactory, { $name })).toEqual([])
+        expect(handlerRegistry.getMessageConstructor($name)).toBeUndefined()
+      })
+
+      it('should return its handler once it is registered', () => {
+        handlerRegistry.register(defineCommand($name)(), genericHandler)
+        expect(handlerRegistry.get(loggerFactory, { $name })).toEqual([
+          genericHandler
+        ])
+        expect(handlerRegistry.getMessageNames()).toEqual([$name])
+      })
+    }
+  )
 
   describe('when getting the list of messages registered with the handler', () => {
     it('should return the full set as an array', () => {

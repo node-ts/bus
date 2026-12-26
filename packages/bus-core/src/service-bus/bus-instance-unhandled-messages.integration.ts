@@ -4,9 +4,11 @@ import { It, Mock, Times } from 'typemoq'
 import { handlerFor, HandlerNotRegistered } from '../handler'
 import { Logger } from '../logger'
 import {
+  deadLetter,
   defaultRecoverability,
   MessageFailure,
-  RecoverabilityPolicy
+  RecoverabilityPolicy,
+  retry
 } from '../recoverability'
 import {
   RecordingInMemoryQueue,
@@ -28,12 +30,14 @@ import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
 const MAX_ATTEMPTS = 3
 
+// Names that every plain object inherits a property for
+const INHERITED_NAMES = ['constructor', '__proto__', 'toString']
+
 const retryQuickly = (maxAttempts: number): RecoverabilityPolicy =>
   defaultRecoverability({ maxAttempts, delay: 5 })
 
 /**
- * Queues `TestCommand2` and messages without a name even if they have no handler, as a broker does.
- * `InMemoryQueue` drops them.
+ * Queues the messages these tests send even if they have no handler, as a broker does. `InMemoryQueue` drops them.
  */
 class BrokerQueue extends RecordingInMemoryQueue {
   constructor() {
@@ -49,6 +53,7 @@ class BrokerQueue extends RecordingInMemoryQueue {
           value: () => [
             ...handlerRegistry.getMessageNames(),
             TestCommand2.NAME,
+            ...INHERITED_NAMES,
             undefined
           ]
         }
@@ -56,6 +61,9 @@ class BrokerQueue extends RecordingInMemoryQueue {
     })
   }
 }
+
+const DISCARDED_WARNING =
+  'Message has no handler, so it was deleted, as withUnhandledMessages() is set to'
 
 /**
  * Runs a bus that handles `TestCommand` until the message it's given is deleted or dead-lettered
@@ -267,6 +275,61 @@ describe('BusInstance unhandled messages', () => {
     })
   })
 
+  describe.each(INHERITED_NAMES)(
+    'when a message is named %p, like an inherited property',
+    $name => {
+      const message = { $name, $version: 0 }
+
+      it('should dead-letter it as a message with no handler', async () => {
+        const { failure } = await settle(message)
+        expect(failure?.error.name).toEqual('HandlerNotRegistered')
+      })
+
+      it('should delete it when it is discarded', async () => {
+        const { deleted } = await settle(message, configuration =>
+          configuration.withUnhandledMessages({ discard: true })
+        )
+        expect(deleted).toEqual(true)
+      })
+    }
+  )
+
+  describe('when a policy keeps retrying a message with no handler', () => {
+    let result: Awaited<ReturnType<typeof settle>>
+
+    beforeAll(async () => {
+      result = await settle(new TestCommand2(), configuration =>
+        configuration.withRecoverability(({ failedAttempts }) =>
+          failedAttempts <= 250 ? retry(0) : deadLetter()
+        )
+      )
+    })
+
+    it('should warn again every 100 attempts', () => {
+      ;[100, 200].forEach(failedAttempts =>
+        result.logger.verify(
+          l =>
+            l.warn(
+              'Message still has no handler and is being retried',
+              It.isObjectWith({
+                messageName: TestCommand2.NAME,
+                failedAttempts
+              })
+            ),
+          Times.once()
+        )
+      )
+      result.logger.verify(
+        l =>
+          l.warn(
+            'Message still has no handler and is being retried',
+            It.isAny()
+          ),
+        Times.exactly(2)
+      )
+    })
+  })
+
   describe('when unhandled messages are discarded', () => {
     const cases: {
       name: string
@@ -318,6 +381,45 @@ describe('BusInstance unhandled messages', () => {
       it("should resolve the middleware's next()", () => {
         expect(settledInMiddleware).toEqual(['resolved'])
       })
+
+      it('should warn that the message was deleted', () => {
+        result.logger.verify(
+          l =>
+            l.warn(
+              DISCARDED_WARNING,
+              It.is<{ messageName?: string }>(
+                ({ messageName }) =>
+                  messageName === (message as Partial<Message>).$name
+              )
+            ),
+          Times.once()
+        )
+      })
+    })
+
+    describe('and several have the same name', () => {
+      const logger = Mock.ofType<Logger>()
+
+      beforeAll(async () => {
+        const queue = new BrokerQueue()
+        const bus = Bus.configure()
+          .withMessageTypes(testMessageTypes)
+          .withLogger(() => logger.object)
+          .withTransport(queue)
+          .withUnhandledMessages({ discard: true })
+          .withHandler(handlerFor(TestCommand, async () => undefined))
+          .build()
+        await bus.initialize()
+        await queue.send(new TestCommand2())
+        await queue.send(new TestCommand2())
+        await bus.start()
+        await queue.idle()
+        await bus.dispose()
+      })
+
+      it('should warn once for the name', () => {
+        logger.verify(l => l.warn(DISCARDED_WARNING, It.isAny()), Times.once())
+      })
     })
   })
 
@@ -360,6 +462,58 @@ describe('BusInstance unhandled messages', () => {
         expect(result.returns).toEqual(MAX_ATTEMPTS - 1)
         expect(result.failure?.error.name).toEqual(errorName)
         expect(result.deleted).toEqual(false)
+      })
+    })
+  })
+
+  describe('when the discard function returns a promise', () => {
+    const cases = [
+      { name: 'that resolves to true', discard: async () => true },
+      {
+        name: 'that rejects',
+        discard: async () => {
+          throw new Error('Lookup failed')
+        }
+      }
+    ]
+
+    describe.each(cases)('$name', ({ discard }) => {
+      const unhandledRejections: unknown[] = []
+      const onUnhandledRejection = (reason: unknown) =>
+        unhandledRejections.push(reason)
+      let result: Awaited<ReturnType<typeof settle>>
+
+      beforeAll(async () => {
+        process.on('unhandledRejection', onUnhandledRejection)
+        result = await settle(new TestCommand2(), configuration =>
+          configuration.withUnhandledMessages({
+            discard: discard as unknown as () => boolean
+          })
+        )
+      })
+
+      afterAll(() => {
+        process.off('unhandledRejection', onUnhandledRejection)
+      })
+
+      it('should keep the message', () => {
+        expect(result.deleted).toEqual(false)
+        expect(result.failure?.error.name).toEqual('HandlerNotRegistered')
+      })
+
+      it('should not leave a rejection unhandled', () => {
+        expect(unhandledRejections).toEqual([])
+      })
+
+      it('should log one error over all its attempts', () => {
+        result.logger.verify(
+          l =>
+            l.error(
+              'withUnhandledMessages() was given a discard function that returns a promise, so it discards nothing',
+              It.isAny()
+            ),
+          Times.once()
+        )
       })
     })
   })
