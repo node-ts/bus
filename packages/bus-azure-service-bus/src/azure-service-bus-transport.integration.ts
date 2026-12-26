@@ -2,6 +2,7 @@ import { ServiceBusClient, ServiceBusReceivedMessage } from '@azure/service-bus'
 import {
   Bus,
   BusInstance,
+  CoreDependencies,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -10,6 +11,7 @@ import {
   MessageFailure,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  retry,
   TransportHeaderReserved
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
@@ -373,6 +375,113 @@ describe('AzureServiceBusTransport', () => {
         headerName: 'sentAt',
         transportName: 'AzureServiceBusTransport'
       })
+    })
+  })
+
+  describe('when retrying messages another client sent as AMQP values', () => {
+    const queueName = `${resourcePrefix}-value-bodies`
+    const command = new TestCommand('value-body')
+    const attempts: Record<string, number[]> = { string: [], object: [] }
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const handled = new EventEmitter()
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new AzureServiceBusTransport(
+            { queueName, deadLetterQueueName: `${queueName}-dead-letter` },
+            client,
+            administrationClient
+          )
+        )
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withRecoverability(() => retry(0))
+        .withHandler(
+          handlerFor(TestCommand, async (_, { attributes }, ctx) => {
+            const seen = attempts[attributes.form as string]
+            seen.push(seen.length)
+            if (seen.length < 4) {
+              return ctx.returnMessage()
+            }
+            handled.emit(attributes.form as string)
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+
+      const received = Promise.all([
+        once(handled, 'string'),
+        once(handled, 'object')
+      ])
+      const sender = client.createSender(queueName)
+      const bodies = { string: JSON.stringify(command), object: { ...command } }
+      for (const [form, body] of Object.entries(bodies)) {
+        await sender.sendMessages({
+          body,
+          bodyType: 'value',
+          applicationProperties: { 'attributes.form': form }
+        })
+      }
+      await sender.close()
+      await received
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      await administrationClient.deleteTopic(
+        'node-ts-bus-azure-service-bus-test-command'
+      )
+      await administrationClient.deleteQueue(queueName)
+      await administrationClient.deleteQueue(`${queueName}-dead-letter`)
+    })
+
+    it('should handle a string body on every attempt', () => {
+      expect(attempts.string).toHaveLength(4)
+    })
+
+    it('should handle an object body on every attempt', () => {
+      expect(attempts.object).toHaveLength(4)
+    })
+  })
+
+  describe('when returning a message whose lock is gone', () => {
+    const queueName = `${resourcePrefix}-lost-lock`
+    let error: unknown
+    let copies: ServiceBusReceivedMessage[]
+
+    beforeAll(async () => {
+      const sut = new AzureServiceBusTransport({ queueName }, client)
+      await administrationClient.createQueue(queueName)
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          serialize: (message: Message) => JSON.stringify(message),
+          deserialize: (body: string) => JSON.parse(body) as Message
+        }
+      } as unknown as CoreDependencies)
+      await sut.connect({ concurrency: 1 })
+      await sut.start()
+      await sut.sendToAddress(queueName, new TestCommand('lost'))
+      const message = await sut.readNextMessage()
+      // Settling it gives up the lock, as letting it expire does
+      await sut.deleteMessage(message!)
+      error = await sut.returnMessage(message!, 0).catch((e: unknown) => e)
+      await sut.stop()
+      await sut.disconnect()
+      copies = await receiveAll(client, queueName)
+    })
+
+    afterAll(async () => administrationClient.deleteQueue(queueName))
+
+    it('should throw the error from Service Bus', () => {
+      expect(error).toMatchObject({ code: 'MessageLockLost' })
+    })
+
+    it('should not add a copy to the queue', () => {
+      expect(copies).toHaveLength(0)
     })
   })
 

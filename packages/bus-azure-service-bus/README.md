@@ -54,18 +54,18 @@ await bus.start()
 
 ## Configuration
 
-| Option                           | Default       | Description                                                                                                                           |
-| -------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `queueName`                      |               | The service queue to read messages from, and the name of its subscription on each topic.                                              |
-| `connectionString`               |               | A connection string for the namespace. Give this, or `fullyQualifiedNamespace` and `credential`.                                      |
-| `fullyQualifiedNamespace`        |               | The namespace's host name, such as `my-namespace.servicebus.windows.net`.                                                             |
-| `credential`                     |               | A Microsoft Entra ID `TokenCredential`, such as `new DefaultAzureCredential()` from `@azure/identity`.                                |
-| `deadLetterQueueName`            | `dead-letter` | Where messages go once they're out of attempts, or when a handler fails them. Every service shares the default, so give each its own. |
-| `lockDuration`                   | `PT1M`        | How long a received message is locked to the service, as an ISO 8601 duration of at most 5 minutes.                                   |
-| `maxAutoLockRenewalDurationInMs` | `300000`      | How long the transport keeps renewing the lock of a message that's being handled.                                                     |
-| `maxDeliveryCount`               | `10`          | How many deliveries Service Bus allows before it dead-letters a message itself, which only catches messages that crash the process.   |
-| `resolveTopicName`               |               | Maps a message name to its topic. By default a leading `@` is dropped and characters Service Bus doesn't allow become `-`.            |
-| `verifySubscriptions`            | `false`       | Whether `initialize()` also checks the dead letter queue and the service's subscriptions, which needs the Manage right.               |
+| Option                           | Default       | Description                                                                                                                                                   |
+| -------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queueName`                      |               | The service queue to read messages from, and the name of its subscription on each topic.                                                                      |
+| `connectionString`               |               | A connection string for the namespace. Give this, or `fullyQualifiedNamespace` and `credential`.                                                              |
+| `fullyQualifiedNamespace`        |               | The namespace's host name, such as `my-namespace.servicebus.windows.net`.                                                                                     |
+| `credential`                     |               | A Microsoft Entra ID `TokenCredential`, such as `new DefaultAzureCredential()` from `@azure/identity`.                                                        |
+| `deadLetterQueueName`            | `dead-letter` | Where messages go once they're out of attempts, or when a handler fails them. Every service shares the default, so give each its own.                         |
+| `lockDuration`                   | `PT1M`        | How long a received message is locked to the service, as an ISO 8601 duration of at most 5 minutes.                                                           |
+| `maxAutoLockRenewalDurationInMs` | `300000`      | How long the transport keeps renewing the lock of a message that's being handled.                                                                             |
+| `maxDeliveryCount`               | `10`          | How many deliveries Service Bus allows before it dead-letters a message itself, which only catches messages that crash the process or keep losing their lock. |
+| `resolveTopicName`               |               | Maps a message name to its topic. By default a leading `@` is dropped and characters Service Bus doesn't allow become `-`.                                    |
+| `verifySubscriptions`            | `false`       | Whether `initialize()` also checks the dead letter queue and the service's subscriptions, which needs the Manage right.                                       |
 
 The namespace must be on the Standard or Premium tier. Retries are scheduled copies of the message, and dead-lettered messages carry why they failed in a `bus-failure` application property. Pass your own `ServiceBusClient` and `ServiceBusAdministrationClient` to the constructor to share a client, or to use the Service Bus emulator.
 

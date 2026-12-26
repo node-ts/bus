@@ -59,8 +59,9 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
   /**
    * How many times Service Bus delivers a message from the service queue before it dead-letters it itself. The bus'
    * recoverability policy decides when a failed message is dead-lettered, and each retry is a new copy of the
-   * message, so this is only a backstop for a message that crashes the process before the bus can settle it. Such a
-   * message reaches the dead letter queue without failure metadata. `provision()` sets it on the service queue.
+   * message, so this is only a backstop for a message that crashes the process before the bus can settle it, or keeps
+   * losing its lock because its handler outruns `maxAutoLockRenewalDurationInMs`. Such a message reaches the dead
+   * letter queue without failure metadata. `provision()` sets it on the service queue.
    * @default 10
    */
   maxDeliveryCount?: number
@@ -77,7 +78,7 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
 
   /**
    * Whether `initialize()` also checks, with the administration client, that the dead letter queue and the
-   * subscription of each topic the service handles exist. Reading them needs the Manage right (or the Azure Service
+   * subscription of each topic the service handles exist, and that the subscriptions forward to them. Reading them needs the Manage right (or the Azure Service
    * Bus Data Owner role), which a service shouldn't usually have at runtime, so by default only the service queue is
    * checked, with a peek that only needs Listen.
    * @default false

@@ -80,6 +80,12 @@ const alreadyExists = () =>
     code: 'MessageEntityAlreadyExistsError'
   })
 
+/**
+ * Service Bus' number for a message on a queue, which the client gives as a `Long`
+ */
+const sequenceNumber = (value: number) =>
+  value as unknown as ServiceBusReceivedMessage['sequenceNumber']
+
 const receivedMessage = (
   properties: Partial<ServiceBusReceivedMessage> = {}
 ): ServiceBusReceivedMessage =>
@@ -90,14 +96,15 @@ const receivedMessage = (
     contentType: 'application/json',
     correlationId: 'correlation-1',
     replyTo: 'orders',
+    sequenceNumber: sequenceNumber(41),
     applicationProperties: { messageId: 'message-1', 'attributes.a': 1 },
     ...properties
   }) as ServiceBusReceivedMessage
 
 /**
- * A started transport over mocked clients
+ * A started transport over mocked clients, and a `deliver` that hands it a message as the client's receiver does
  */
-const startedTransport = async () => {
+const startedTransport = async (concurrency = 1) => {
   const client = Mock.ofType<ServiceBusClient>()
   const receiver = Mock.ofType<ServiceBusReceiver>()
   const sender = Mock.ofType<ServiceBusSender>()
@@ -105,14 +112,25 @@ const startedTransport = async () => {
     .setup(c => c.createReceiver(It.isAny(), It.isAny()))
     .returns(() => receiver.object)
   client.setup(c => c.createSender(It.isAny())).returns(() => sender.object)
+  receiver.setup(r => r.close()).returns(async () => undefined)
+  let deliver: (message: ServiceBusReceivedMessage) => Promise<void>
   receiver
     .setup(r => r.subscribe(It.isAny(), It.isAny()))
+    .callback(({ processMessage }) => {
+      deliver = processMessage
+    })
     .returns(() => ({ close: async () => undefined }))
   const sut = new AzureServiceBusTransport(configuration, client.object)
   prepare(sut)
-  await sut.connect({ concurrency: 1 })
+  await sut.connect({ concurrency })
   await sut.start()
-  return { sut, client, receiver, sender }
+  return {
+    sut,
+    client,
+    receiver,
+    sender,
+    deliver: async (message: ServiceBusReceivedMessage) => deliver(message)
+  }
 }
 
 const toTransportMessage = (
@@ -462,12 +480,294 @@ describe('AzureServiceBusTransport', () => {
       })
     })
 
-    it("should give the copy a native message id of the bus' id and the attempt", () => {
-      expect(scheduled.messageId).toEqual('message-1:3')
+    it("should give the copy a native message id of the bus' id, the original's sequence number and the attempt", () => {
+      expect(scheduled.messageId).toEqual('message-1:41:3')
+    })
+
+    it('should renew the lock of the original', () => {
+      receiver.verify(r => r.renewMessageLock(raw), Times.once())
     })
 
     it('should complete the original', () => {
       receiver.verify(r => r.completeMessage(raw), Times.once())
+    })
+  })
+
+  describe('when returning a message whose lock is lost', () => {
+    const raw = receivedMessage()
+    let receiver: IMock<ServiceBusReceiver>
+    let sender: IMock<ServiceBusSender>
+    let error: unknown
+
+    beforeAll(async () => {
+      const started = await startedTransport()
+      receiver = started.receiver
+      sender = started.sender
+      receiver
+        .setup(r => r.renewMessageLock(It.isAny()))
+        .returns(async () => Promise.reject(serviceBusError('MessageLockLost')))
+      error = await started.sut
+        .returnMessage(toTransportMessage(raw), 5_000)
+        .catch(e => e)
+    })
+
+    it('should throw the error from Service Bus', () => {
+      expect(error).toMatchObject({ code: 'MessageLockLost' })
+    })
+
+    it('should not schedule a copy, since the original is delivered again', () => {
+      sender.verify(
+        s => s.scheduleMessages(It.isAny(), It.isAny()),
+        Times.never()
+      )
+    })
+
+    it('should not complete the original', () => {
+      receiver.verify(r => r.completeMessage(It.isAny()), Times.never())
+    })
+  })
+
+  describe('when returning messages with the same id and attempt', () => {
+    const copyIds: unknown[] = []
+
+    beforeAll(async () => {
+      const { sut, sender } = await startedTransport()
+      sender
+        .setup(s => s.sendMessages(It.isAny()))
+        .callback((message: ServiceBusMessage) =>
+          copyIds.push(message.messageId)
+        )
+        .returns(async () => undefined)
+      // As when a dead letter is replayed with its failed attempts reset, and gets a new sequence number
+      for (const sequence of [41, 97]) {
+        await sut.returnMessage(
+          toTransportMessage(
+            receivedMessage({ sequenceNumber: sequenceNumber(sequence) })
+          ),
+          0
+        )
+      }
+    })
+
+    it("should give each copy its own id, so duplicate detection doesn't drop one", () => {
+      expect(copyIds).toEqual(['message-1:41:1', 'message-1:97:1'])
+    })
+  })
+
+  describe('when returning a message whose id is as long as Service Bus allows', () => {
+    let copyId: string
+
+    beforeAll(async () => {
+      const { sut, sender } = await startedTransport()
+      sender
+        .setup(s => s.sendMessages(It.isAny()))
+        .callback((message: ServiceBusMessage) => {
+          copyId = message.messageId as string
+        })
+        .returns(async () => undefined)
+      await sut.returnMessage(
+        toTransportMessage(
+          receivedMessage({
+            applicationProperties: { messageId: 'x'.repeat(128) }
+          })
+        ),
+        0
+      )
+    })
+
+    it("should shorten it, so the copy's id isn't rejected", () => {
+      expect(copyId).toEqual(`${'x'.repeat(123)}:41:1`)
+    })
+  })
+
+  describe('when retrying a message several times', () => {
+    const json = JSON.stringify(new TestEvent())
+    // Every form the client gives a body in: the bytes of one or several data sections, or an AMQP value
+    const bodies: [string, unknown][] = [
+      ['bytes', Buffer.from(json)],
+      [
+        'several sections of bytes',
+        [Buffer.from(json.slice(0, 9)), Buffer.from(json.slice(9))]
+      ],
+      ['a string value', json],
+      ['an object value', { ...new TestEvent() }]
+    ]
+
+    describe.each(bodies)('with a body of %s', (_, body) => {
+      const messageNames: (string | undefined)[] = []
+
+      beforeAll(async () => {
+        const { sut, sender, deliver } = await startedTransport()
+        let next = receivedMessage({ body })
+        sender
+          .setup(s => s.sendMessages(It.isAny()))
+          .callback((copy: ServiceBusMessage) => {
+            // The client sends bytes as they are, and anything else as JSON
+            next = receivedMessage({
+              ...(copy as Partial<ServiceBusReceivedMessage>),
+              body: Buffer.isBuffer(copy.body)
+                ? copy.body
+                : Buffer.from(JSON.stringify(copy.body))
+            })
+          })
+          .returns(async () => undefined)
+        for (let attempt = 0; attempt < 4; attempt++) {
+          // Not awaited: the callback is held until the message is settled
+          void deliver(next)
+          const message = await sut.readNextMessage()
+          messageNames.push(message?.domainMessage.$name)
+          if (message) {
+            await sut.returnMessage(message, 0)
+          }
+        }
+      })
+
+      it('should read the same message each time', () => {
+        expect(messageNames).toEqual(Array(4).fill(TestEvent.NAME))
+      })
+    })
+  })
+
+  describe('when more messages are delivered than the concurrency, as after a reconnect', () => {
+    const released: string[] = []
+
+    beforeAll(async () => {
+      const { sut, deliver } = await startedTransport(1)
+      const messages = ['first', 'second'].map(messageId =>
+        receivedMessage({ messageId })
+      )
+      messages.forEach(message => {
+        // The client asks for another message when the callback is released
+        void deliver(message).then(() =>
+          released.push(message.messageId as string)
+        )
+      })
+      for (const message of messages) {
+        await sut.deleteMessage(toTransportMessage(message))
+      }
+    })
+
+    it('should not ask for another message until it holds no more than the concurrency', () => {
+      expect(released).toEqual(['second'])
+    })
+  })
+
+  describe('when the transport is started again while a message is being handled', () => {
+    const released: string[] = []
+
+    beforeAll(async () => {
+      const { sut, deliver } = await startedTransport(1)
+      void deliver(receivedMessage({ messageId: 'before' }))
+      await sut.readNextMessage()
+      await sut.stop()
+      await sut.start()
+      const message = receivedMessage({ messageId: 'after' })
+      void deliver(message).then(() => released.push('after'))
+      await sut.deleteMessage(toTransportMessage(message))
+    })
+
+    it("should not count the previous receiver's message towards the concurrency", () => {
+      expect(released).toEqual(['after'])
+    })
+  })
+
+  describe('when the lock of a delivered message expires before it is read', () => {
+    const expired = () =>
+      receivedMessage({
+        messageId: 'expired',
+        lockedUntilUtc: new Date(Date.now() - 1_000)
+      })
+
+    describe('and the lock is lost', () => {
+      let result: TransportMessage<ServiceBusReceivedMessage> | undefined
+
+      beforeAll(async () => {
+        const { sut, receiver, deliver } = await startedTransport(2)
+        receiver
+          .setup(r => r.renewMessageLock(It.isAny()))
+          .returns(async () =>
+            Promise.reject(serviceBusError('MessageLockLost'))
+          )
+        void deliver(expired())
+        void deliver(
+          receivedMessage({
+            messageId: 'locked',
+            lockedUntilUtc: new Date(Date.now() + 60_000)
+          })
+        )
+        result = await sut.readNextMessage()
+      })
+
+      it('should skip it and read the next message', () => {
+        expect(result?.id).toEqual('locked')
+      })
+    })
+
+    describe('and the lock can be renewed, as when the clock is ahead of Service Bus', () => {
+      let result: TransportMessage<ServiceBusReceivedMessage> | undefined
+
+      beforeAll(async () => {
+        const { sut, deliver } = await startedTransport()
+        void deliver(expired())
+        result = await sut.readNextMessage()
+      })
+
+      it('should read it', () => {
+        expect(result?.id).toEqual('expired')
+      })
+    })
+  })
+
+  describe('when verifying a subscription that forwards elsewhere', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      const { client, receiver } = await startedTransport()
+      client
+        .setup(c => c.createReceiver(It.isAny()))
+        .returns(() => receiver.object)
+      const administrationClient = Mock.ofType<ServiceBusAdministrationClient>()
+      administrationClient
+        .setup(a => a.queueExists(It.isAny()))
+        .returns(async () => true)
+      administrationClient
+        .setup(a => a.topicExists(It.isAny()))
+        .returns(async () => true)
+      administrationClient
+        .setup(a => a.subscriptionExists(It.isAny(), It.isAny()))
+        .returns(async () => true)
+      administrationClient
+        .setup(a => a.getSubscription(It.isAny(), It.isAny()))
+        .returns(
+          async (topicName: string) =>
+            ({
+              forwardTo: `sb://ns.servicebus.windows.net/${topicName === 'system-topic' ? 'orders' : 'billing'}`,
+              forwardDeadLetteredMessagesTo:
+                'sb://ns.servicebus.windows.net/orders-dead-letter'
+            }) as any
+        )
+      const sut = new AzureServiceBusTransport(
+        { ...configuration, verifySubscriptions: true },
+        client.object,
+        administrationClient.object
+      )
+      prepare(sut)
+      error = await sut
+        .initialize({
+          handlerRegistry,
+          sendOnly: false,
+          messageNames: [],
+          verifyResources: true,
+          autoProvision: false
+        })
+        .catch(e => e)
+    })
+
+    it('should throw ResourcesNotProvisioned naming only that subscription and where it should forward', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect((error as ResourcesNotProvisioned).missingResources).toEqual([
+        'Service Bus subscription orders on topic node-ts-bus-azure-service-bus-test-event, forwarding to orders and its dead letters to orders-dead-letter'
+      ])
     })
   })
 

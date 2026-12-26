@@ -67,9 +67,14 @@ const CONTENT_TYPE = 'application/json'
 const TRANSPORT_NAME = 'AzureServiceBusTransport'
 
 /**
- * A retry copy's native message id: the bus' message id and the attempt it's for
+ * What a retry copy's native message id ends with: the sequence number of the message it copies, and the attempt
+ * it's for
  */
-const RETRY_MESSAGE_ID_SUFFIX = /:\d+$/
+const RETRY_MESSAGE_ID_SUFFIX = /:\d+:\d+$/
+/**
+ * The most characters Service Bus allows in a native message id
+ */
+const MAX_MESSAGE_ID_LENGTH = 128
 
 /**
  * Azure's built-in Service Bus roles
@@ -175,7 +180,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   private readonly receivedMessages: ServiceBusReceivedMessage[] = []
   private readonly receivedEvents = new EventEmitter()
   /**
-   * Releases the handler callback holding each delivered message, once the message is settled
+   * Releases the handler callback holding each message the current receiver delivered, once the message is settled
    */
   private readonly settlements = new Map<
     ServiceBusReceivedMessage,
@@ -236,8 +241,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    */
   async disconnect(): Promise<void> {
     // Settled messages have released their callbacks, so this only frees callbacks of messages that weren't settled
-    this.settlements.forEach(release => release())
-    this.settlements.clear()
+    this.releaseAll()
     await this.receiver?.close()
     this.receiver = undefined
     this.subscription = undefined
@@ -258,6 +262,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     // A restarted bus would otherwise leave the previous receiver's link open. Messages it delivered that are still
     // being handled settle by their lock tokens, which doesn't need the receiver they came from.
     await this.receiver?.close()
+    // Those messages don't use up the new receiver's concurrency
+    this.releaseAll()
     this.isStarted = true
     this.receiver = this.getClient().createReceiver(this.endpointName, {
       receiveMode: 'peekLock',
@@ -513,9 +519,11 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   /**
    * Schedules a copy of a message on the service queue for `delay` from now, with one more failed attempt in its
    * `failedAttempts` property and its own native message id, then completes the original. The copy is scheduled
-   * first, so if completing fails the message is handled again rather than lost.
+   * first, so if completing fails the message is handled again rather than lost. It's only scheduled once the
+   * original's lock is renewed: Service Bus delivers a message whose lock is lost again, so a copy would add to it.
    * @param message the message to return
    * @param delay how long until the copy can be received, in milliseconds
+   * @throws ServiceBusError if the lock can't be renewed, in which case there's no copy
    */
   async returnMessage(
     message: TransportMessage<unknown>,
@@ -525,6 +533,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     const failedAttempts = message.failedAttempts + 1
     const copy = toRetryCopy(raw, failedAttempts)
     await this.settle(raw, 'returned', async () => {
+      await this.receiver!.renewMessageLock(raw)
       const sender = this.senderFor(this.endpointName)
       if (delay > 0) {
         await sender.scheduleMessages(copy, new Date(Date.now() + delay))
@@ -595,9 +604,45 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
-   * Waits for a message to be delivered, or for the transport to stop
+   * Waits for a message to be delivered that's still locked to this service, or for the transport to stop
    */
   private async nextReceivedMessage(): Promise<
+    ServiceBusReceivedMessage | undefined
+  > {
+    let message = await this.takeReceivedMessage()
+    while (message && !(await this.isLocked(message))) {
+      this.release(message)
+      message = await this.takeReceivedMessage()
+    }
+    return message
+  }
+
+  /**
+   * Checks a message's lock hasn't expired while it waited to be read. The client moves `lockedUntilUtc` on each time
+   * it renews the lock. A lock that looks expired is renewed rather than given up on, since Service Bus sets the time
+   * and this machine's clock may be ahead of it.
+   * @returns false if the lock is lost, so Service Bus delivers the message again
+   */
+  private async isLocked(message: ServiceBusReceivedMessage): Promise<boolean> {
+    if (!message.lockedUntilUtc || +message.lockedUntilUtc > Date.now()) {
+      return true
+    }
+    try {
+      await this.receiver!.renewMessageLock(message)
+      return true
+    } catch (error) {
+      this.logger.warn(
+        'Skipped a message whose lock expired before it was handled. Service Bus delivers it again.',
+        { messageId: message.messageId, error: serializeError(error) }
+      )
+      return false
+    }
+  }
+
+  /**
+   * Takes the next delivered message, waiting for one unless the transport stops
+   */
+  private async takeReceivedMessage(): Promise<
     ServiceBusReceivedMessage | undefined
   > {
     const message = this.receivedMessages.shift()
@@ -643,9 +688,30 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       })
       throw error
     } finally {
-      this.settlements.get(message)?.()
-      this.settlements.delete(message)
+      this.release(message)
     }
+  }
+
+  /**
+   * Releases a message's receiver callback, which makes the client ask for another message. Each time its link
+   * reconnects, the client asks for `concurrency` more messages without counting the ones it's already holding, so
+   * while there are more than that, the callback is dropped instead, until the limit is restored.
+   */
+  private release(message: ServiceBusReceivedMessage): void {
+    const releaseCallback = this.settlements.get(message)
+    const isOverLimit = this.settlements.size > this.concurrency
+    this.settlements.delete(message)
+    if (!isOverLimit) {
+      releaseCallback?.()
+    }
+  }
+
+  /**
+   * Releases every callback of a receiver that's closing, which asks for no more messages
+   */
+  private releaseAll(): void {
+    this.settlements.forEach(releaseCallback => releaseCallback())
+    this.settlements.clear()
   }
 
   private toTransportMessage(
@@ -789,7 +855,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
 
   /**
    * Checks the dead letter queue, and the topic and subscription of each topic the service handles, through the
-   * administration client
+   * administration client, and that each subscription forwards where the transport needs it to
    * @returns the description of each one that's missing
    */
   private async findMissingSubscriptions(
@@ -803,17 +869,36 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     const subscriptionChecks = await mapWithConcurrency(
       resources.subscriptions,
       ADMINISTRATION_CONCURRENCY,
-      async ({ topicName, subscriptionName }) => {
+      async ({
+        topicName,
+        subscriptionName,
+        forwardTo,
+        forwardDeadLetteredMessagesTo
+      }) => {
         const subscription = `Service Bus subscription ${subscriptionName} on topic ${topicName}`
         if (!(await administrationClient.topicExists(topicName))) {
           return [`Service Bus topic ${topicName}`, subscription]
         }
-        return (await administrationClient.subscriptionExists(
+        if (
+          !(await administrationClient.subscriptionExists(
+            topicName,
+            subscriptionName
+          ))
+        ) {
+          return [subscription]
+        }
+        const existing = await administrationClient.getSubscription(
           topicName,
           subscriptionName
-        ))
-          ? []
-          : [subscription]
+        )
+        return settingsDiffer(existing, {
+          forwardTo,
+          forwardDeadLetteredMessagesTo
+        })
+          ? [
+              `${subscription}, forwarding to ${forwardTo} and its dead letters to ${forwardDeadLetteredMessagesTo}`
+            ]
+          : []
       }
     )
     return [...missingResources, ...subscriptionChecks.flat()]
@@ -1080,8 +1165,12 @@ const describeResources = (
 
 /**
  * Builds the copy of a message that `returnMessage` schedules: the same body, native fields and application
- * properties, with the new `failedAttempts`, and a native message id of the bus' message id and the attempt, so
- * duplicate detection doesn't drop it as a copy of the original
+ * properties, with the new `failedAttempts`, and a native message id of the bus' message id, the original's sequence
+ * number and the attempt. The sequence number is unique to each message on the queue, so duplicate detection doesn't
+ * drop the copy, even when a replayed dead letter has the same attempts again.
+ *
+ * The original's `timeToLive` is left out. It limits how long a message waits to be received, which this one has
+ * been, and Service Bus could otherwise drop the copy without a trace before the recoverability policy is done.
  */
 const toRetryCopy = (
   message: ServiceBusReceivedMessage,
@@ -1092,13 +1181,15 @@ const toRetryCopy = (
     typeof busMessageId === 'string'
       ? busMessageId
       : String(message.messageId ?? '').replace(RETRY_MESSAGE_ID_SUFFIX, '')
+  const suffix = `:${message.sequenceNumber}:${failedAttempts}`
   return {
-    body: message.body,
+    // As bytes, since the client would encode a string or an object as JSON again
+    body: Buffer.from(bodyToString(message.body), 'utf8'),
     contentType: message.contentType,
     subject: message.subject,
     correlationId: message.correlationId,
     replyTo: message.replyTo,
-    messageId: `${baseId}:${failedAttempts}`,
+    messageId: `${baseId.slice(0, MAX_MESSAGE_ID_LENGTH - suffix.length)}${suffix}`,
     applicationProperties: {
       ...message.applicationProperties,
       [FAILED_ATTEMPTS_PROPERTY]: failedAttempts
@@ -1107,8 +1198,9 @@ const toRetryCopy = (
 }
 
 /**
- * Reads a message body as the string the serializer wrote: bytes as UTF-8, a string as it is, and anything else,
- * such as an object another sender wrote as an AMQP value, as JSON
+ * Reads a message body as the string the serializer wrote: bytes as UTF-8, including those another sender split over
+ * several AMQP data sections, a string as it is, and anything else, such as an object another sender wrote as an AMQP
+ * value, as JSON
  */
 const bodyToString = (body: unknown): string => {
   if (typeof body === 'string') {
@@ -1116,6 +1208,13 @@ const bodyToString = (body: unknown): string => {
   }
   if (body instanceof Uint8Array) {
     return Buffer.from(body).toString('utf8')
+  }
+  if (
+    Array.isArray(body) &&
+    body.length &&
+    body.every(section => section instanceof Uint8Array)
+  ) {
+    return Buffer.concat(body).toString('utf8')
   }
   return JSON.stringify(body)
 }
