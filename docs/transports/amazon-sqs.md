@@ -31,7 +31,7 @@ Configure an `SqsTransport` and pass it to the bus configuration:
 
 <<< @/snippets/amazon-sqs.ts#configure
 
-The transport uses the AWS SDK's default credentials. Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them.
+The transport uses the AWS SDK's default credentials. Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
 
 ## Configuration
 
@@ -53,6 +53,19 @@ Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAcco
 | `resolveTopicName`       | the `$name` with invalid characters as `-` | Maps a message's `$name` to its SNS topic name, for example to add an environment prefix.                                                                                                                    |
 | `resolveTopicArn`        | `arn:aws:sns:<region>:<account>:<topic>`   | Maps a topic name to its ARN.                                                                                                                                                                                |
 | `verifyQueuePolicy`      | `false`                                    | Whether `initialize()` also checks the service queue has an access policy. Needs `sqs:GetQueueAttributes`.                                                                                                   |
+
+## Custom endpoints
+
+The default clients send every request to the endpoint set in the environment with `AWS_ENDPOINT_URL`, or `AWS_ENDPOINT_URL_SQS` and `AWS_ENDPOINT_URL_SNS`, such as LocalStack or a VPC endpoint.
+
+An `SQSClient` you pass in needs one more setting. By default the AWS SDK sends requests for a queue to the host in its URL, which is AWS, even when `AWS_ENDPOINT_URL` is set. Set one of these on the client:
+
+- `endpoint`, to give the endpoint in code
+- `useQueueUrlAsEndpoint: false`, to use the endpoint from the environment
+
+An `SNSClient` doesn't use queue URLs, so it needs no extra setting.
+
+[Replies](#replies) to queues in other regions go to the same endpoint. A VPC endpoint only serves its own region, so to reply across regions with one set in the environment, pass an `SQSClient` with neither setting. All of its requests for a queue then go to the public AWS endpoint of the queue's region.
 
 ## Provisioning
 
@@ -143,6 +156,16 @@ A reply is sent when the handler's outbox is flushed, after the handler resolved
 ```sh
 docker run -d -e SERVICES=sqs,sns -p 4566:4566 localstack/localstack
 ```
+
+Point the default clients at it with environment variables, and use dummy credentials so nothing can reach a real account:
+
+```sh
+export AWS_ENDPOINT_URL=http://localhost:4566
+export AWS_ACCESS_KEY_ID=test
+export AWS_SECRET_ACCESS_KEY=test
+```
+
+LocalStack's account id is `000000000000`, so use that as `awsAccountId`. If you pass your own `SQSClient`, `AWS_ENDPOINT_URL` isn't enough: see [Custom endpoints](#custom-endpoints).
 
 ## See also
 
