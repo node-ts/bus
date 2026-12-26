@@ -18,7 +18,8 @@ export interface TransportSendOptions {
 
   /**
    * How long the bus waits for this send, in milliseconds. It's only set for a message the bus has stored, which it
-   * sends again if this send fails: one sent with `withOutbox()`, `deliverAfter` or `deliverAt`.
+   * sends again if this send fails: one sent from a handler or `bus.transaction()` with `withOutbox()`, or one sent with
+   * `deliverAfter` or `deliverAt`.
    *
    * A transport that holds messages back, such as while it reconnects, must reject within this time, and must not
    * send the message after that. Otherwise it's sent twice. A transport that doesn't hold messages back can ignore it.
