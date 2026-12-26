@@ -280,6 +280,11 @@ interface CommittedMessage {
 const OUTBOX_SEND_CONCURRENCY = 10
 
 /**
+ * How many handled messages are deleted from the transport at once when a receiver asks for it
+ */
+const MAX_CONCURRENT_DELETES = 10
+
+/**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
  * name, and the workflow registry names the handlers it registers after their workflow.
  */
@@ -555,19 +560,26 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       messagesToDispatch.map(handleMessage)
     )
     const failures: ReceivedMessageFailure[] = []
+    const handled: TransportMessage<unknown>[] = []
     results.forEach((result, index) => {
+      const message = messagesToDispatch[index]
       if (result.status === 'rejected') {
-        failures.push({
-          message: messagesToDispatch[index],
-          error: result.reason as Error
-        })
+        failures.push({ message, error: result.reason as Error })
+      } else if (result.value?.outcome === 'handled') {
+        handled.push(message)
       }
     })
 
     this.logger.debug('All received messages dispatched to handlers', {
       numFailed: failures.length
     })
-    return (await this.receiver.toReceiveResult(failures)) as TReceiveResult
+    return (await this.receiver.toReceiveResult(failures, {
+      handled,
+      deleteMessages: async messages =>
+        this.deleteHandledMessages(
+          messages as TransportMessage<TTransportMessage>[]
+        )
+    })) as TReceiveResult
   }
 
   /**
@@ -1219,12 +1231,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Handles a message and settles it on the transport exactly once, after the incoming middleware and handlers
    * finish: deleted when handled, moved to the dead letter queue when failed with `failMessage()`, or retried or
    * dead-lettered as the recoverability policy decides when handling failed or `returnMessage()` was called.
+   * @returns how the message was settled, or `undefined` if settling it failed
    * @throws (with a Receiver) the handling error of a message that's being retried, so the host doesn't delete it,
    * or the transport's error if it couldn't be dead-lettered
    */
   private async handleReceivedMessage(
     message: TransportMessage<TTransportMessage>
-  ): Promise<void> {
+  ): Promise<Settlement | undefined> {
     let settlement: Settlement
     try {
       Object.freeze(message)
@@ -1265,7 +1278,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       if (this.receiver) {
         throw error
       }
-      return
+      return undefined
     } finally {
       this.messagesBeingHandled.delete(message)
     }
@@ -1278,6 +1291,35 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
       throw settlement.error
     }
+    return settlement
+  }
+
+  /**
+   * Deletes messages that a receiver's host won't delete, because it's about to retry the batch they came in. One
+   * that can't be deleted is only logged, so it doesn't hide why the batch failed.
+   */
+  private async deleteHandledMessages(
+    messages: TransportMessage<TTransportMessage>[]
+  ): Promise<void> {
+    const throttle = throat(MAX_CONCURRENT_DELETES)
+    await Promise.all(
+      messages.map(message =>
+        throttle(async () => {
+          try {
+            await this.transport.deleteMessage(message)
+          } catch (error) {
+            this.logger.error(
+              'Failed to delete handled message, so it may be handled again',
+              {
+                id: message.id,
+                messageName: message.domainMessage.$name,
+                error: serializeError(error)
+              }
+            )
+          }
+        })
+      )
+    )
   }
 
   /**

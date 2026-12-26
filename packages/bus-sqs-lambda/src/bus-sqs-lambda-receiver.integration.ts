@@ -377,7 +377,7 @@ describe('BusSqsLambdaReceiver', () => {
         ))
         const { event } = await sendBatch(bus, transport, prefix)
 
-        // Lambda deletes nothing when the invocation fails
+        // Lambda deletes nothing when the invocation fails, so the receiver has to
         error = await bus.receive(event).catch(e => e)
         messagesThatCameBack = await drainQueue(transport.queueUrl)
       })
@@ -386,7 +386,7 @@ describe('BusSqsLambdaReceiver', () => {
         await disposeBus(bus, transport)
       })
 
-      it('should reject with a record failure so that Lambda retries the whole batch', () => {
+      it('should reject with a record failure so that the Lambda invocation fails', () => {
         // The first failed record in the batch decides the error, and SQS doesn't guarantee the order
         const recordFailures = [
           HandlerDispatchRejected,
@@ -397,12 +397,10 @@ describe('BusSqsLambdaReceiver', () => {
         )
       })
 
-      it('should return the whole batch to the queue', () => {
+      it('should only return the failed records to the queue', () => {
         expect(messagesThatCameBack).toEqual([
           `${prefix}-return`,
-          `${prefix}-succeed`,
-          `${prefix}-throw`,
-          `${prefix}-unhandled`
+          `${prefix}-throw`
         ])
       })
     })

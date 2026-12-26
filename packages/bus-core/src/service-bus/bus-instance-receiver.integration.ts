@@ -3,6 +3,7 @@ import { It, Mock, Times } from 'typemoq'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
 import {
+  ReceivedBatch,
   ReceivedMessageFailure,
   ReceivedMessageReturnedToQueue,
   Receiver
@@ -80,13 +81,30 @@ class ThrowingResultReceiver
   }
 }
 
+/**
+ * For a host that retries the whole batch when any message fails, so handled messages have to be deleted first
+ */
+class DeleteHandledReceiver
+  extends PassthroughReceiver
+  implements Receiver<Message, TransportMessage<unknown>>
+{
+  async toReceiveResult(
+    failures: ReceivedMessageFailure[],
+    batch: ReceivedBatch
+  ): Promise<void> {
+    await batch.deleteMessages(batch.handled)
+    throw failures[0].error
+  }
+}
+
 const RETRY_DELAY = 1_000
 
 const buildBus = async (
   receiver: Receiver,
   checker: HandleChecker,
   queue: InMemoryQueue,
-  recoverability: RecoverabilityPolicy = () => retry(RETRY_DELAY)
+  recoverability: RecoverabilityPolicy = () => retry(RETRY_DELAY),
+  logger: Logger = Mock.ofType<Logger>().object
 ): Promise<BusInstance> => {
   const bus: BusInstance = Bus.configure()
     .withMessageTypes(testMessageTypes)
@@ -108,7 +126,7 @@ const buildBus = async (
       })
     )
     .withTransport(queue)
-    .withLogger(() => Mock.ofType<Logger>().object)
+    .withLogger(() => logger)
     .build()
   await bus.initialize()
   return bus
@@ -407,6 +425,104 @@ describe('BusInstance Receiver', () => {
 
     it('should report it to the receiver host as handled', () => {
       expect(result).toEqual({ failures: [] })
+    })
+  })
+
+  describe('when configuring Bus with a Receiver that deletes the handled messages of a failed batch', () => {
+    let bus: BusInstance
+    const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    // Handled, dead-lettered, returned and handled
+    const batch = [
+      new TestCommand(),
+      new TestEvent(),
+      new TestCommand3(),
+      new TestCommand()
+    ]
+
+    beforeAll(async () => {
+      bus = await buildBus(
+        new DeleteHandledReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        queue.object,
+        ({ message }) =>
+          (message as Message).$name === TestEvent.NAME
+            ? deadLetter()
+            : retry(RETRY_DELAY),
+        logger.object
+      )
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    describe('and a batch with handled, dead-lettered and returned messages is received', () => {
+      let result: Promise<unknown>
+      const deletedIds: (string | undefined)[] = []
+
+      beforeAll(async () => {
+        queue.reset()
+        queue
+          .setup(q => q.deleteMessage(It.isAny()))
+          .callback((message: TransportMessage<unknown>) =>
+            deletedIds.push(message.id)
+          )
+          .returns(async () => undefined)
+        result = bus.receive(batch)
+        await result.catch(() => undefined)
+      })
+
+      it('should delete only the handled messages', () => {
+        expect(deletedIds).toEqual(['0', '3'])
+      })
+
+      it('should reject with the error of the failed message', async () => {
+        await expect(result).rejects.toBeInstanceOf(
+          ReceivedMessageReturnedToQueue
+        )
+      })
+    })
+
+    describe('and a handled message cannot be deleted', () => {
+      let result: Promise<unknown>
+      const deletedIds: (string | undefined)[] = []
+
+      beforeAll(async () => {
+        queue.reset()
+        logger.reset()
+        queue
+          .setup(q => q.deleteMessage(It.isAny()))
+          .returns(async message => {
+            if (message.id === '0') {
+              throw new Error('Receipt handle has expired')
+            }
+            deletedIds.push(message.id)
+          })
+        result = bus.receive(batch)
+        await result.catch(() => undefined)
+      })
+
+      it('should still delete the others', () => {
+        expect(deletedIds).toEqual(['3'])
+      })
+
+      it('should log the failed delete', () => {
+        logger.verify(
+          l =>
+            l.error(
+              'Failed to delete handled message, so it may be handled again',
+              It.isObjectWith({ id: '0' })
+            ),
+          Times.once()
+        )
+      })
+
+      it('should reject with the error of the failed message', async () => {
+        await expect(result).rejects.toBeInstanceOf(
+          ReceivedMessageReturnedToQueue
+        )
+      })
     })
   })
 
