@@ -43,6 +43,12 @@ Configure a `RabbitMqTransport` and pass it to the bus configuration:
 
 When the connection is lost, the transport reconnects and carries on consuming. With `withAutoProvision()`, it declares its topology again first. Messages that were being handled are redelivered by the broker. The first connection, at `initialize()`, isn't retried: it fails straight away if the broker can't be reached. Once recovery gives up after `connectionRecovery.maxRetries` attempts, sending and publishing throw `RabbitMqConnectionRecoveryFailed`.
 
+RabbitMQ can also cancel the consumer while the connection stays open, such as when the service queue is deleted. The transport logs a warning and consumes again, with the same backoff. With `withAutoProvision()` it declares the queue again first. Otherwise it waits for the queue to exist, logging an error that names it after each attempt. Meanwhile the bus can still send, and settle the messages it was handling. If the connection or channel is also lost while the queue is missing, sending waits until the queue exists too, or throws `RabbitMqConnectionRecoveryFailed` once recovery gives up. RabbitMQ drops messages routed to the queue while it's missing, including retries that fall due.
+
+If recovery is disabled or gives up, the bus receives nothing more until it's restarted, and an error is logged. Restarting a bus while its queue is missing waits for the queue in the same way. With recovery disabled, `start()` throws `ResourcesNotProvisioned` instead, unless the bus uses `withAutoProvision()`, which declares the queue again.
+
+When the bus stops, the transport cancels its consumer and returns the messages it had received but not started handling to the queue, so another instance can take them straight away.
+
 ## Persistent messages
 
 By default, messages are sent as transient, so a broker restart loses every message in the queues. Transient messages are faster, since the broker doesn't write them to disk, which can suit messages that are cheap to lose. **In production, set `persistentMessages: true`** so that messages survive a restart, as in the example above. The queues are always durable.
