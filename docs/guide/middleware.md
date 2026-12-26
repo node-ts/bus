@@ -103,7 +103,7 @@ Outgoing middleware can also set native headers for the transport in `context.he
 | [Amazon SQS](/transports/amazon-sqs) | an SNS message attribute under its own name   | `correlationId`, `messageId`, `sentAt`, `replyTo`, `bus-failure`, and names starting `attributes.` or `stickyAttributes.`                      |
 | In-memory queue                      | an entry in the raw message's `headers`       | `bus-failure`                                                                                                                                  |
 
-Setting a reserved name makes the `send()`, `publish()` or `reply()` throw `TransportHeaderReserved`, before the message is buffered or sent. AWS's limit of 10 message attributes on SQS only applies with SNS raw message delivery, which the SQS transport doesn't use.
+Setting a reserved name makes the `send()`, `publish()` or `reply()` throw `TransportHeaderReserved`, before the message is buffered or sent. AWS's limit of 100 message attributes on SQS only applies with SNS raw message delivery, which the SQS transport doesn't use.
 
 ::: warning RabbitMQ delayed messages
 The delayed message plugin only delays a message with an `x-delay` header when its exchange has the plugin's `x-delayed-message` type. The RabbitMQ transport declares a fanout exchange for each message, so an `x-delay` header alone doesn't delay it. To send a message later on any transport, use [delayed delivery](/guide/delayed-delivery) instead.

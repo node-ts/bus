@@ -151,6 +151,18 @@ The body is in the same SNS envelope as a message delivered from a topic, so the
 
 A reply is sent when the handler's outbox is flushed, after the handler resolved. If SQS reports that the requester's queue doesn't exist, the reply throws `EndpointNotFound`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away, since retrying can't help. Any other error, such as a missing permission, fails the request, which is retried like any failed message, and its handler runs again.
 
+## Messages that can't be read
+
+The transport reads messages wrapped in an SNS envelope, which is how topics and [replies](#replies) deliver them. Anything else on the queue can't be read: malformed JSON, a message sent straight to the queue, such as an S3 or EventBridge notification, or one from a subscription with raw message delivery on.
+
+Such a message is moved to the dead letter queue the first time it's received, since it would fail the same way every time. Its body and SQS message attributes are unchanged, and its [`bus-failure`](/guide/recoverability#failure-metadata) attribute says why. The error is `SnsEnvelopeMissing` when the body is JSON without an envelope. If adding `bus-failure` takes the message over one of SQS's limits, such as the maximum message size of the dead letter queue, it's moved without it, and the reason is only logged.
+
+If you use your own FIFO queues, the message keeps its message group in the dead letter queue, which SQS requires to be FIFO too. Set `deadLetterQueueArn` to it, since `deadLetterQueueName` can't have the `.` of `.fifo`.
+
+If it still can't be sent to the dead letter queue, for example because the queue was deleted or has a smaller maximum message size than the service queue, it stays on the service queue, the error is logged, and it's tried again after the visibility timeout, until the queue's redrive policy moves it. On a FIFO queue, the later messages of its group wait until then.
+
+In a [Lambda function](/transports/sqs-lambda#records-that-can-t-be-read), these messages are reported to Lambda as failed instead.
+
 ## Running SQS locally
 
 [LocalStack](https://www.localstack.cloud/) emulates SQS and SNS:

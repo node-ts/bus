@@ -24,7 +24,7 @@ Describe the message with an interface or class. If the other system doesn't pub
 Register the handler with `withCustomHandler()`. Its second argument has:
 
 - `resolveWith`, which is called with every message read from the queue and returns whether this handler handles it. Messages could be anything, so check their shape.
-- `topicIdentifier`, optionally, the topic the other system publishes to. The transport subscribes the service queue to it: for Amazon SQS it's an SNS topic ARN, and for RabbitMQ an exchange name. Without it, subscribe the queue yourself.
+- `topicIdentifier`, optionally, the topic the other system publishes to. The transport subscribes the service queue to it: for Amazon SQS it's an SNS topic ARN, and for RabbitMQ an exchange name. Without it, subscribe the queue yourself. On Amazon SQS, messages have to come through a topic: one sent [straight to the queue](/transports/amazon-sqs#messages-that-can-t-be-read) can't be read.
 
 <<< @/snippets/system-messages.ts#custom-handler
 
