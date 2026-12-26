@@ -14,6 +14,12 @@ const describe = (
         ' configured, so its export was undefined. Move the handler into a module that nothing it imports depends on.'
     }
   }
+  if (Array.isArray(handler)) {
+    return {
+      message: `The handler${target} is an array, which is neither a function nor a handler class`,
+      help: 'Pass each handler as its own argument, by spreading the array: withHandler(...handlers).'
+    }
+  }
   if (typeof handler !== 'function') {
     const className = (handler as object).constructor?.name
     const isInstance =
@@ -33,16 +39,19 @@ const describe = (
   }
   const name = handler.name || 'The handler'
   if (isClass(handler)) {
+    const isStatic =
+      typeof (handler as { handle?: unknown }).handle === 'function'
     return {
       message: `${name}${target} is a class with no handle() method, so the bus would never call it`,
-      help:
-        `Declare \`handle(message, attributes, ctx)\` as a method of ${name}, not as a property holding an arrow` +
-        ' function: the bus reads it from the class without constructing it, so properties are never set.'
+      help: isStatic
+        ? `Remove \`static\` from ${name}.handle: the bus calls it on an instance of the class.`
+        : `Declare \`handle(message, attributes, ctx)\` as a method of ${name}, not as a property holding an arrow` +
+          ' function: the bus reads it from the class without constructing it, so properties are never set.'
     }
   }
   return {
     message: `${name} is a function, so the bus can't tell which messages it handles`,
-    help: `Declare the message it handles with handlerFor(Message, ${handler.name || 'handler'}), and pass what that returns.`
+    help: `Declare the message it handles with handlerFor(Message, ${handler.name || 'handler'}), and pass what that returns. If it's a class compiled to ES5, declare \`handle\` as a method of it instead.`
   }
 }
 

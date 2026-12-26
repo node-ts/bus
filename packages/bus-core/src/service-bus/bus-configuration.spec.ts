@@ -1,6 +1,13 @@
-import { handlerFor, HandlerNotRecognized } from '../handler'
+import {
+  CompilerOptions,
+  ModuleKind,
+  ScriptTarget,
+  transpileModule
+} from 'typescript'
+import { Handler, handlerFor, HandlerNotRecognized } from '../handler'
 import { TestCommand, testCommandHandler, TestDefinedCommand } from '../test'
 import { TestEventClassHandler } from '../test/test-event-class-handler'
+import { ClassConstructor } from '../util'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import { ConcurrencyInvalid } from './error'
@@ -31,6 +38,34 @@ class InheritedMethodHandler extends BaseHandler {
   get messageType() {
     return TestCommand
   }
+}
+
+class StaticMethodHandler {
+  messageType = TestCommand
+
+  static handle(): void {
+    // Not on the prototype, so the bus can't call it on an instance
+  }
+}
+
+/**
+ * Compiles a decorated class handler whose `handle` is an arrow function property, as an app's build would
+ */
+const compileArrowPropertyHandler = (
+  compilerOptions: CompilerOptions
+): ClassConstructor<Handler> => {
+  const { outputText } = transpileModule(
+    `const decorate = (type: any, _?: any): any => type
+    @decorate
+    class CompiledHandler {
+      handle = async () => undefined
+    }
+    exports.CompiledHandler = CompiledHandler`,
+    { compilerOptions: { module: ModuleKind.CommonJS, ...compilerOptions } }
+  )
+  const exported: Record<string, ClassConstructor<Handler>> = {}
+  new Function('exports', outputText)(exported)
+  return exported.CompiledHandler
 }
 
 /**
@@ -101,6 +136,28 @@ describe('BusConfiguration', () => {
     })
   })
 
+  describe('when handlerFor() is given a compiled class whose handle is an arrow function property', () => {
+    it.each<[string, CompilerOptions]>([
+      [
+        'with legacy decorators',
+        { target: ScriptTarget.ES2022, experimentalDecorators: true }
+      ],
+      ['with standard decorators', { target: ScriptTarget.ES2022 }],
+      [
+        'to ES2015',
+        { target: ScriptTarget.ES2015, experimentalDecorators: true }
+      ]
+    ])(
+      'should throw HandlerNotRecognized for one compiled %s',
+      (_, compilerOptions) => {
+        const compiled = compileArrowPropertyHandler(compilerOptions)
+        expect(
+          errorOf(() => sut.withHandler(handlerFor(TestCommand, compiled)))
+        ).toBeInstanceOf(HandlerNotRecognized)
+      }
+    )
+  })
+
   describe('when withHandler() is given something else it cannot call', () => {
     const cases: [string, unknown, string, string][] = [
       ['undefined', undefined, 'The handler is undefined', 'circular import'],
@@ -109,6 +166,18 @@ describe('BusConfiguration', () => {
         new InheritedMethodHandler(),
         'an instance of InheritedMethodHandler',
         'Pass the class InheritedMethodHandler'
+      ],
+      [
+        'an array of handlers that was not spread',
+        [handlerFor(TestCommand, testCommandHandler)],
+        'The handler is an array',
+        'withHandler(...handlers)'
+      ],
+      [
+        'a class whose handle method is static',
+        StaticMethodHandler,
+        'StaticMethodHandler is a class with no handle() method',
+        'Remove `static` from StaticMethodHandler.handle'
       ],
       [
         'a function without its message type',
@@ -177,6 +246,18 @@ describe('BusConfiguration', () => {
             handlerFor(TestCommand, function handleTestCommand() {
               return undefined
             })
+          )
+      ],
+      [
+        'a frozen function',
+        config =>
+          config.withHandler(
+            handlerFor(
+              TestCommand,
+              Object.freeze(function handleTestCommand() {
+                return undefined
+              })
+            )
           )
       ],
       [
