@@ -6,7 +6,7 @@ import {
   mergeMessageTypes
 } from '@node-ts/bus-messages'
 import { ContainerAdapter } from '../container'
-import { ContainerNotRegistered } from '../error'
+import { assertConstructibleWithoutContainer } from '../container/assert-classes-resolvable'
 import { CustomResolver, DefaultHandlerRegistry, Handler } from '../handler'
 import {
   assertHandlerRecognized,
@@ -95,7 +95,8 @@ export class BusConfiguration {
   /**
    * Constructs an instance of a bus from the configuration
    * @throws BusAlreadyInitialized if the bus has already been built
-   * @throws ContainerNotRegistered if a class handler's constructor takes arguments and no container is registered
+   * @throws ContainerNotRegistered if the constructor of a class handler or class workflow takes arguments and no
+   * container is registered
    * @throws TransportAlreadyInUse if the transport is already used by another bus
    * @throws OutboxNotSupported if `withOutbox()` was called and the persistence doesn't support it
    * @throws MessageTypesConflict if the message types passed to `withMessageTypes()` define a `$name` or type
@@ -109,13 +110,11 @@ export class BusConfiguration {
     }
 
     if (!this.container) {
-      // Without a container class handlers are constructed with no arguments, so fail now rather than on each message
-      const classHandlerWithArguments = (
-        this.handlerRegistry.getClassHandlers() as unknown as ClassConstructor<Handler>[]
-      ).find(classHandler => classHandler.length > 0)
-      if (classHandlerWithArguments) {
-        throw new ContainerNotRegistered(classHandlerWithArguments.name)
-      }
+      // Fail now rather than on each message
+      assertConstructibleWithoutContainer(
+        this.handlerRegistry,
+        this.workflowRegistry
+      )
     }
 
     if (this.scheduler) {
@@ -553,7 +552,7 @@ export class BusConfiguration {
 
   /**
    * Use a local dependency injection/IoC container to resolve handlers
-   * and workflows.
+   * and workflows. If the adapter has `isRegistered`, `initialize()` checks every class handler and workflow with it.
    * @param container An adapter to an existing DI container to fetch class instances from
    * @throws BusAlreadyInitialized if called after the bus has been built
    */

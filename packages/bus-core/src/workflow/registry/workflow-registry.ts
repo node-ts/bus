@@ -125,6 +125,7 @@ const workflowNameOf = (workflow: RegisteredWorkflow): string =>
  */
 export class WorkflowRegistry {
   private workflowRegistry: RegisteredWorkflow[] = []
+  private classWorkflows: ClassConstructor<Workflow<WorkflowState>>[] = []
   private workflowStateNames: string[] = []
   private persistedWorkflows: PersistedWorkflow[] = []
   private isInitialized = false
@@ -191,6 +192,9 @@ export class WorkflowRegistry {
     }
 
     this.workflowRegistry.push(workflow)
+    if (!isFunctionWorkflow(workflow)) {
+      this.classWorkflows.push(workflow)
+    }
   }
 
   /**
@@ -262,6 +266,15 @@ export class WorkflowRegistry {
    */
   hasWorkflowsToInitialize(): boolean {
     return this.workflowRegistry.length > 0
+  }
+
+  /**
+   * Gets every registered class workflow, before or after they're initialized, which the bus resolves from its
+   * container or constructs to handle a message
+   * @returns the workflow classes
+   */
+  getClassWorkflows(): ClassConstructor<Workflow<WorkflowState>>[] {
+    return [...this.classWorkflows]
   }
 
   /**
