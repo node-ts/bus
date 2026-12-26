@@ -6,7 +6,7 @@ Report security vulnerabilities privately, as described in [SECURITY.md](./SECUR
 
 ## Setup
 
-You need Node.js 24.11.1 (`.nvmrc`), pnpm 12.4.1 (`packageManager`; `corepack enable` installs it) and Docker with Compose.
+You need Node.js 24.11.1 (`.nvmrc`), pnpm 12.10.0 (`packageManager`; `corepack enable` installs it) and Docker with Compose.
 
 ```sh
 pnpm i
