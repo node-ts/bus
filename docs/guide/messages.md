@@ -26,6 +26,8 @@ A message is a class that extends `Command` or `Event` from `@node-ts/bus-messag
 
 The bus reads the static `NAME` without constructing the class, so constructors can take arguments. A subclass needs its own `NAME`, or the bus rejects it.
 
+Handlers are subscribed to `NAME`, and messages are sent under their `$name`, so a message whose class has a different `NAME` would never reach its handlers. Sending, publishing or replying with one throws `MessageNameMismatch`. If a handler sent it, the message being handled goes to the [dead letter queue](/guide/recoverability#the-default-policy).
+
 ::: tip
 Declare your messages in a package of their own that the services which send and receive them share. Generate their message types in that package, and export them from its entry, so every service can pass them to its bus.
 :::
