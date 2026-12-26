@@ -6,9 +6,11 @@ import {
 import {
   DeleteMessageCommand,
   DeleteQueueCommand,
+  GetQueueAttributesCommand,
   GetQueueUrlCommand,
   PurgeQueueCommand,
   ReceiveMessageCommand,
+  SendMessageCommand,
   SetQueueAttributesCommandInput,
   SQSClient,
   Message as SQSMessage
@@ -448,6 +450,98 @@ describe('SqsTransport', () => {
 
     it('should not deliver the reply to another service that handles its type', () => {
       expect(bystanderReplies.filter(r => r.id === request.id)).toHaveLength(0)
+    })
+  })
+
+  describe('when a message without an SNS envelope is sent straight to the queue', () => {
+    const sut = new SqsTransport(
+      {
+        awsRegion: AWS_REGION,
+        awsAccountId: AWS_ACCOUNT_ID,
+        queueName: `${resourcePrefix}-unreadable`,
+        deadLetterQueueName: `${resourcePrefix}-unreadable-dead-letter`
+      },
+      sqs,
+      sns
+    )
+    const body = JSON.stringify({
+      Records: [{ eventSource: 'aws:s3', eventName: 'ObjectCreated:Put' }]
+    })
+    let bus: BusInstance
+    let deadLetters: SQSMessage[]
+    let messagesLeft: string | undefined
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withHandler(handlerFor(AttributeRoundTripCommand, () => undefined))
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await sqs.send(
+        new SendMessageCommand({
+          QueueUrl: sut.queueUrl,
+          MessageBody: body,
+          MessageAttributes: {
+            source: { DataType: 'String', StringValue: 'photos' }
+          }
+        })
+      )
+
+      const received = await sqs.send(
+        new ReceiveMessageCommand({
+          QueueUrl: sut.deadLetterQueueUrl,
+          WaitTimeSeconds: 10,
+          MaxNumberOfMessages: 10,
+          MessageAttributeNames: ['All']
+        })
+      )
+      deadLetters = received.Messages ?? []
+      // Waits for the read in progress, so the message has been deleted too
+      await bus.stop()
+      const { Attributes } = await sqs.send(
+        new GetQueueAttributesCommand({
+          QueueUrl: sut.queueUrl,
+          AttributeNames: ['ApproximateNumberOfMessagesNotVisible']
+        })
+      )
+      messagesLeft = Attributes?.ApproximateNumberOfMessagesNotVisible
+    }, 30_000)
+
+    afterAll(async () => {
+      await bus.dispose()
+      await sqs.send(new DeleteQueueCommand({ QueueUrl: sut.queueUrl }))
+      await sqs.send(
+        new DeleteQueueCommand({ QueueUrl: sut.deadLetterQueueUrl })
+      )
+    })
+
+    it('should move it to the dead letter queue with its body and attributes unchanged', () => {
+      expect(deadLetters).toHaveLength(1)
+      expect(deadLetters[0].Body).toEqual(body)
+      expect(deadLetters[0].MessageAttributes?.source).toMatchObject({
+        DataType: 'String',
+        StringValue: 'photos'
+      })
+    })
+
+    it('should say why in its failure metadata', () => {
+      expect(
+        fromFailureHeader(
+          deadLetters[0].MessageAttributes?.[FAILURE_HEADER]?.StringValue
+        )
+      ).toMatchObject({
+        error: { name: 'SnsEnvelopeMissing' },
+        failedAttempts: 1,
+        endpoint: sut.endpointName
+      })
+    })
+
+    it('should delete it from the service queue', () => {
+      expect(messagesLeft).toEqual('0')
     })
   })
 

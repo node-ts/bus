@@ -326,16 +326,15 @@ describe('sqs-transport', () => {
     })
   })
 
-  describe('when reading a message that cannot be parsed', () => {
-    const sqs = Mock.ofType<SQSClient>()
-    const poisonMessage: Message = {
-      MessageId: randomUUID(),
-      ReceiptHandle: 'receipt-handle',
-      Body: JSON.stringify({ Message: '{not json' })
-    }
-    let result: TransportMessage<Message> | undefined
-
-    beforeAll(async () => {
+  describe('when reading a message that cannot be read', () => {
+    /**
+     * Reads a message from a mocked queue, returning what was read, any error, and the commands that were sent
+     */
+    const readMessage = async (
+      message: Message,
+      sendToDeadLetterQueue: () => Promise<unknown> = async () => ({})
+    ) => {
+      const sqs = Mock.ofType<SQSClient>()
       const sut = new SqsTransport(
         {
           queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
@@ -352,63 +351,142 @@ describe('sqs-transport', () => {
       } as any as CoreDependencies)
       sut.deadLetterQueueUrl = 'dead-letter-queue-url'
 
+      const deadLettered: SendMessageCommand['input'][] = []
+      const deletedReceiptHandles: (string | undefined)[] = []
       sqs
-        .setup(s =>
-          s.send(
-            It.is((command: any) => command instanceof ReceiveMessageCommand)
-          )
-        )
-        .returns(async () => ({ Messages: [poisonMessage] }) as any)
-      sqs
-        .setup(s =>
-          s.send(It.is((command: any) => command instanceof SendMessageCommand))
-        )
-        .returns(async () => ({}) as any)
-      sqs
-        .setup(s =>
-          s.send(
-            It.is((command: any) => command instanceof DeleteMessageCommand)
-          )
-        )
-        .returns(async () => ({}) as any)
+        .setup(s => s.send(It.isAny()))
+        .returns(async (command: unknown): Promise<any> => {
+          if (command instanceof ReceiveMessageCommand) {
+            return { Messages: [message] }
+          }
+          if (command instanceof SendMessageCommand) {
+            deadLettered.push(command.input)
+            return sendToDeadLetterQueue()
+          }
+          if (command instanceof DeleteMessageCommand) {
+            deletedReceiptHandles.push(command.input.ReceiptHandle)
+          }
+          return {}
+        })
 
-      result = await sut.readNextMessage()
+      const [read] = await Promise.allSettled([sut.readNextMessage()])
+      return { read, deadLettered, deletedReceiptHandles }
+    }
+    const failureOf = ({ MessageAttributes }: SendMessageCommand['input']) =>
+      fromFailureHeader(MessageAttributes?.[FAILURE_HEADER]?.StringValue)
+
+    const toMessage = (
+      body: string,
+      messageAttributes?: Message['MessageAttributes']
+    ): Message => ({
+      MessageId: randomUUID(),
+      ReceiptHandle: 'receipt-handle',
+      Body: body,
+      Attributes: { ApproximateReceiveCount: '1' },
+      MessageAttributes: messageAttributes
     })
 
-    it('should not return it', () => {
-      expect(result).toBeUndefined()
+    describe.each([
+      ['is not JSON', '{not json', 'SyntaxError'],
+      [
+        'has an envelope whose message is not JSON',
+        JSON.stringify({ Message: '{not json' }),
+        'SyntaxError'
+      ],
+      [
+        'is an S3 notification with no envelope',
+        JSON.stringify({ Records: [{ eventSource: 'aws:s3' }] }),
+        'SnsEnvelopeMissing'
+      ],
+      [
+        'has a Message that is not a string',
+        JSON.stringify({ Message: { id: 1 } }),
+        'SnsEnvelopeMissing'
+      ],
+      ['is null', 'null', 'SnsEnvelopeMissing']
+    ])('and its body %s', (_, body, errorName) => {
+      const message = toMessage(body, {
+        source: { DataType: 'String', StringValue: 'another-service' }
+      })
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(message)
+      })
+
+      it('should not return it', () => {
+        expect(result.read).toEqual({ status: 'fulfilled', value: undefined })
+      })
+
+      it('should copy it unchanged to the dead letter queue', () => {
+        expect(result.deadLettered).toEqual([
+          {
+            QueueUrl: 'dead-letter-queue-url',
+            MessageBody: body,
+            MessageAttributes: {
+              ...message.MessageAttributes,
+              [FAILURE_HEADER]: expect.anything()
+            }
+          }
+        ])
+      })
+
+      it('should say why it could not be read in its failure metadata', () => {
+        expect(failureOf(result.deadLettered[0])).toMatchObject({
+          error: { name: errorName },
+          failedAttempts: 1,
+          endpoint: 'test'
+        })
+      })
+
+      it('should delete it from the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual(['receipt-handle'])
+      })
     })
 
-    it('should copy it to the dead letter queue with the parse error in its failure metadata', () => {
-      sqs.verify(
-        s =>
-          s.send(
-            It.is(
-              (command: SendMessageCommand) =>
-                command instanceof SendMessageCommand &&
-                command.input.QueueUrl === 'dead-letter-queue-url' &&
-                command.input.MessageBody === poisonMessage.Body &&
-                fromFailureHeader(
-                  command.input.MessageAttributes?.[FAILURE_HEADER]?.StringValue
-                )?.error.name === 'SyntaxError'
-            )
-          ),
-        Times.once()
+    describe('and it cannot be sent to the dead letter queue', () => {
+      const error = new QueueDoesNotExist({ message: '', $metadata: {} })
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage('{"Records":[]}'), async () => {
+          throw error
+        })
+      })
+
+      it('should keep it on the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual([])
+      })
+
+      it('should throw the error, so the bus logs it', () => {
+        expect(result.read).toEqual({ status: 'rejected', reason: error })
+      })
+    })
+
+    describe('and it already has as many attributes as SQS allows', () => {
+      const messageAttributes = Object.fromEntries(
+        Array.from({ length: 10 }, (_, index) => [
+          `attribute-${index}`,
+          { DataType: 'String', StringValue: `${index}` }
+        ])
       )
-    })
+      let result: Awaited<ReturnType<typeof readMessage>>
 
-    it('should delete it from the service queue', () => {
-      sqs.verify(
-        s =>
-          s.send(
-            It.is(
-              (command: DeleteMessageCommand) =>
-                command instanceof DeleteMessageCommand &&
-                command.input.ReceiptHandle === poisonMessage.ReceiptHandle
-            )
-          ),
-        Times.once()
-      )
+      beforeAll(async () => {
+        result = await readMessage(
+          toMessage('{"Records":[]}', messageAttributes)
+        )
+      })
+
+      it('should copy it to the dead letter queue without failure metadata, which SQS would reject', () => {
+        expect(
+          result.deadLettered.map(input => input.MessageAttributes)
+        ).toEqual([messageAttributes])
+      })
+
+      it('should delete it from the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual(['receipt-handle'])
+      })
     })
   })
 

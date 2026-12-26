@@ -51,6 +51,7 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { serializeError } from 'serialize-error'
+import { SnsEnvelopeMissing } from './error'
 import { generatePolicy } from './generate-policy'
 import {
   resolveTopicArn as defaultResolveTopicArn,
@@ -68,6 +69,10 @@ export type SnsMessageAttributeMap = Record<string, MessageAttributeValue>
  * The largest visibility timeout SQS accepts. Retry delays above this are capped to it.
  */
 export const MAX_SQS_VISIBILITY_TIMEOUT_SECONDS: Seconds = 43200
+/**
+ * The most message attributes SQS accepts on a message
+ */
+const MAX_SQS_MESSAGE_ATTRIBUTES = 10
 const DEFAULT_MESSAGE_RETENTION: Seconds = 1209600
 
 const DEFAULT_VISIBILITY_TIMEOUT = 30
@@ -485,22 +490,33 @@ export class SqsTransport implements Transport<SQSMessage> {
   /**
    * Copies a message to the dead letter queue with its failure metadata, then deletes it from the service queue. The
    * SNS envelope in the body, with the message's attributes and headers, is copied as it is. The metadata is one SQS
-   * message attribute, which keeps within SQS's limit of 10.
+   * message attribute, which keeps within SQS's limit of 10. A message that wasn't sent by a bus may already have 10,
+   * so it's copied without the metadata, since SQS would reject it on every attempt.
+   *
+   * If the copy can't be sent, the message is kept on the service queue.
    */
   private async deadLetterSqsMessage(
     sqsMessage: SQSMessage,
     failure: MessageFailure
   ): Promise<void> {
+    let messageAttributes: SQSMessage['MessageAttributes'] = {
+      ...sqsMessage.MessageAttributes,
+      [FAILURE_HEADER]: {
+        DataType: 'String',
+        StringValue: toFailureHeader(failure)
+      }
+    }
+    if (Object.keys(messageAttributes).length > MAX_SQS_MESSAGE_ATTRIBUTES) {
+      this.logger.warn(
+        'Message already has as many attributes as SQS allows, so it will be sent to the dead letter queue without its failure metadata',
+        { messageId: sqsMessage.MessageId, failure }
+      )
+      messageAttributes = sqsMessage.MessageAttributes
+    }
     const command = new SendMessageCommand({
       QueueUrl: this.deadLetterQueueUrl,
       MessageBody: sqsMessage.Body!,
-      MessageAttributes: {
-        ...sqsMessage.MessageAttributes,
-        [FAILURE_HEADER]: {
-          DataType: 'String',
-          StringValue: toFailureHeader(failure)
-        }
-      }
+      MessageAttributes: messageAttributes
     })
     await this.sqs.send(command)
 
@@ -546,16 +562,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         by the consumer is wrapped in an SNS envelope. This is accounted for in order to fetch
         the actual consumer domain message.
       */
-      const snsMessage = JSON.parse(sqsMessage.Body!) as SQSMessageBody
-
-      if (!snsMessage.Message) {
-        this.logger.warn(
-          'Message is not formatted with an SNS envelope and will be discarded',
-          { sqsMessage }
-        )
-        await this.deleteSqsMessage(sqsMessage)
-        return undefined
-      }
+      const snsMessage = parseSnsEnvelope(sqsMessage.Body)
 
       const attributes = fromMessageAttributeMap(snsMessage.MessageAttributes)
       this.logger.debug('Received message attributes', {
@@ -577,9 +584,9 @@ export class SqsTransport implements Transport<SQSMessage> {
         )
       }
     } catch (error) {
-      // Parsing fails the same way on every delivery, so retrying can't help
+      // Reading it fails the same way on every delivery, so retrying can't help
       this.logger.warn(
-        'Could not parse message. It will be sent to the dead letter queue',
+        'Could not read message. It will be sent to the dead letter queue',
         { sqsMessage, error }
       )
 
@@ -1451,6 +1458,22 @@ export const toFailedAttempts = (
 ): number => {
   const receiveCount = parseInt(approximateReceiveCount ?? '', 10)
   return Number.isNaN(receiveCount) ? 0 : Math.max(receiveCount - 1, 0)
+}
+
+/**
+ * Reads the SNS envelope that a bus message is wrapped in from the body of an SQS message
+ * @param body the body of the SQS message
+ * @returns the envelope, whose `Message` is the serialized bus message
+ * @throws SyntaxError if the body isn't JSON
+ * @throws SnsEnvelopeMissing if the body is JSON but not an envelope, such as an S3 or EventBridge notification sent
+ * straight to the queue
+ */
+export const parseSnsEnvelope = (body: string | undefined): SQSMessageBody => {
+  const envelope = JSON.parse(body ?? '') as SQSMessageBody | null
+  if (!envelope?.Message || typeof envelope.Message !== 'string') {
+    throw new SnsEnvelopeMissing()
+  }
+  return envelope
 }
 
 export function fromMessageAttributeMap(

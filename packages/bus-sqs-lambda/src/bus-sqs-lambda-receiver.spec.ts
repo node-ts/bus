@@ -5,8 +5,10 @@ import {
   TransportMessage
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
+import { SnsEnvelopeMissing } from '@node-ts/bus-sqs'
 import { SQSRecord } from 'aws-lambda'
 import { BusSqsLambdaReceiver } from './bus-sqs-lambda-receiver'
+import { UnreadableSqsRecord } from './error'
 import { SqsLambdaRecord } from './sqs-lambda-record'
 
 const attributePayload = {
@@ -203,6 +205,73 @@ describe('BusSqsLambdaReceiver', () => {
     })
   })
 
+  describe('when lambda receives a batch with records that cannot be read', () => {
+    const toRecord = (messageId: string, body: string): SQSRecord =>
+      ({ ...attributePayload.Records[0], messageId, body }) as SQSRecord
+    const unreadableIds = [
+      'not-json',
+      'no-envelope',
+      'message-not-json',
+      'null'
+    ]
+    let messages: TransportMessage<SqsLambdaRecord>[]
+
+    const readError = (message: TransportMessage<SqsLambdaRecord>): unknown => {
+      try {
+        return void message.domainMessage
+      } catch (error) {
+        return error
+      }
+    }
+
+    beforeAll(async () => {
+      messages = await receiver.receive(
+        {
+          Records: [
+            toRecord('not-json', '{not json'),
+            toRecord('no-envelope', '{"Records":[{"eventSource":"aws:s3"}]}'),
+            toRecord('readable', attributePayload.Records[0].body),
+            toRecord('message-not-json', '{"Message":"{not json"}'),
+            toRecord('null', 'null')
+          ]
+        },
+        serializer
+      )
+    })
+
+    it('should still read the other records', () => {
+      const readable = messages.find(({ id }) => id === 'readable')!
+      expect(readable.domainMessage.$name).toEqual('audit/create-audit-log')
+    })
+
+    it('should throw why when the message of an unreadable record is read, so the bus fails only that record', () => {
+      expect(
+        messages.filter(message => readError(message)).map(({ id }) => id)
+      ).toEqual(['not-json', 'no-envelope', 'message-not-json', 'null'])
+      messages
+        .filter(({ id }) => unreadableIds.includes(id!))
+        .forEach(message => {
+          const error = readError(message) as UnreadableSqsRecord
+          expect(error).toBeInstanceOf(UnreadableSqsRecord)
+          expect(error.messageId).toEqual(message.id)
+        })
+    })
+
+    it('should keep the cause', () => {
+      const causeOf = (index: number) =>
+        (readError(messages[index]) as UnreadableSqsRecord).cause
+      expect(causeOf(0)).toMatchObject({ name: 'SyntaxError' })
+      expect(causeOf(1)).toBeInstanceOf(SnsEnvelopeMissing)
+    })
+
+    it('should keep the record as the raw message, so it can be reported to Lambda', () => {
+      expect(messages[0].raw).toMatchObject({
+        messageId: 'not-json',
+        body: '{not json'
+      })
+    })
+  })
+
   describe('when the batch has been handled', () => {
     const toMessage = (
       messageId: string,
@@ -373,6 +442,27 @@ describe('BusSqsLambdaReceiver', () => {
 
           it('should keep the records that follow a failed one in its group', () => {
             expect(result.deletedIds).toEqual(['a-1', 'b-5'])
+          })
+        })
+
+        describe('and an unreadable record in a FIFO queue comes before handled ones', () => {
+          let result: SettledBatch
+
+          beforeAll(async () => {
+            const unreadable = inGroup('orders.fifo', 'a', 1)
+            const [message] = await receiver.receive(
+              { Records: [{ ...unreadable.raw, body: '{not json' }] },
+              serializer
+            )
+            result = await settleBatch(
+              sut,
+              [message],
+              [inGroup('orders.fifo', 'a', 2), inGroup('orders.fifo', 'b', 3)]
+            )
+          })
+
+          it('should delete the handled records, which would never be handled after it', () => {
+            expect(result.deletedIds).toEqual(['a-2', 'b-3'])
           })
         })
 

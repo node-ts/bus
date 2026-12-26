@@ -56,6 +56,14 @@ The Lambda's SQS event source mapping must include `ReportBatchItemFailures` in 
 
 Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled. Without `reportBatchItemFailures`, those later records are kept on the queue and handled again after the failed one, in order.
 
+## Records that can't be read
+
+A record that isn't a bus message, such as malformed JSON or an S3 notification sent straight to the queue, [can't be read](/transports/amazon-sqs#messages-that-can-t-be-read). Only that record fails, with an `UnreadableSqsRecord` error that's logged with its message id and the cause. The rest of the batch is handled as usual, and middleware, handlers and the recoverability policy don't see the record.
+
+It fails on every delivery, until SQS moves it unchanged to the dead letter queue after `maxReceiveCount` receives, without [failure metadata](/guide/recoverability#failure-metadata). `bus provision` sets this up with the queue's redrive policy. If you create the queue yourself, give it one, or the record is delivered again until the queue's retention period ends and it's lost.
+
+On a FIFO queue, SQS holds back the later messages of its group until it's moved. Records of the group that were in the same batch are handled once, and aren't repeated with it.
+
 ## See also
 
 - [Amazon SQS](/transports/amazon-sqs)
