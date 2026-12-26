@@ -64,6 +64,8 @@ It fails on every delivery, until SQS moves it unchanged to the dead letter queu
 
 On a FIFO queue, SQS holds back the later messages of its group until it's moved. Records of the group that were in the same batch are handled once, and aren't repeated with it.
 
+If you extend or wrap `BusSqsLambdaReceiver`, these records are in the `failures` passed to `toReceiveResult()`. There's no message to give you, so `message.domainMessage` is a placeholder named `@node-ts/bus-sqs-lambda/unreadable-record`, and `message.readError` is the `UnreadableSqsRecord`. The record is in `message.raw`.
+
 ## See also
 
 - [Amazon SQS](/transports/amazon-sqs)

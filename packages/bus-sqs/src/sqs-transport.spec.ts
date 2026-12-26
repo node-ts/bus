@@ -332,7 +332,10 @@ describe('sqs-transport', () => {
      */
     const readMessage = async (
       message: Message,
-      sendToDeadLetterQueue: () => Promise<unknown> = async () => ({})
+      sendToDeadLetterQueue: (
+        input: SendMessageCommand['input']
+      ) => Promise<unknown> = async () => undefined,
+      deadLetterQueueUrl = 'dead-letter-queue-url'
     ) => {
       const sqs = Mock.ofType<SQSClient>()
       const sut = new SqsTransport(
@@ -349,19 +352,21 @@ describe('sqs-transport', () => {
           { messages: {}, types: {} }
         )
       } as any as CoreDependencies)
-      sut.deadLetterQueueUrl = 'dead-letter-queue-url'
+      sut.deadLetterQueueUrl = deadLetterQueueUrl
 
+      let requestedAttributes: string[] | undefined
       const deadLettered: SendMessageCommand['input'][] = []
       const deletedReceiptHandles: (string | undefined)[] = []
       sqs
         .setup(s => s.send(It.isAny()))
         .returns(async (command: unknown): Promise<any> => {
           if (command instanceof ReceiveMessageCommand) {
+            requestedAttributes = command.input.MessageSystemAttributeNames
             return { Messages: [message] }
           }
           if (command instanceof SendMessageCommand) {
             deadLettered.push(command.input)
-            return sendToDeadLetterQueue()
+            return sendToDeadLetterQueue(command.input)
           }
           if (command instanceof DeleteMessageCommand) {
             deletedReceiptHandles.push(command.input.ReceiptHandle)
@@ -370,10 +375,13 @@ describe('sqs-transport', () => {
         })
 
       const [read] = await Promise.allSettled([sut.readNextMessage()])
-      return { read, deadLettered, deletedReceiptHandles }
+      return { read, deadLettered, deletedReceiptHandles, requestedAttributes }
     }
     const failureOf = ({ MessageAttributes }: SendMessageCommand['input']) =>
       fromFailureHeader(MessageAttributes?.[FAILURE_HEADER]?.StringValue)
+
+    const namedError = (name: string) =>
+      Object.assign(new Error('Rejected'), { name })
 
     const toMessage = (
       body: string,
@@ -463,29 +471,101 @@ describe('sqs-transport', () => {
       })
     })
 
-    describe('and it already has as many attributes as SQS allows', () => {
-      const messageAttributes = Object.fromEntries(
-        Array.from({ length: 10 }, (_, index) => [
-          `attribute-${index}`,
-          { DataType: 'String', StringValue: `${index}` }
-        ])
-      )
+    describe('and SQS rejects the copy with failure metadata, such as for its size', () => {
+      const messageAttributes = {
+        source: { DataType: 'String', StringValue: 'photos' }
+      }
       let result: Awaited<ReturnType<typeof readMessage>>
 
       beforeAll(async () => {
         result = await readMessage(
-          toMessage('{"Records":[]}', messageAttributes)
+          toMessage('{"Records":[]}', messageAttributes),
+          async input => {
+            if (input.MessageAttributes?.[FAILURE_HEADER]) {
+              throw namedError('InvalidParameterValue')
+            }
+          }
         )
       })
 
-      it('should copy it to the dead letter queue without failure metadata, which SQS would reject', () => {
+      it('should copy it to the dead letter queue without the metadata', () => {
         expect(
           result.deadLettered.map(input => input.MessageAttributes)
-        ).toEqual([messageAttributes])
+        ).toEqual([
+          { ...messageAttributes, [FAILURE_HEADER]: expect.anything() },
+          messageAttributes
+        ])
       })
 
       it('should delete it from the service queue', () => {
         expect(result.deletedReceiptHandles).toEqual(['receipt-handle'])
+      })
+    })
+
+    describe('and SQS rejects the copy with and without failure metadata', () => {
+      const error = namedError('InvalidParameterValue')
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage('{"Records":[]}'), async () => {
+          throw error
+        })
+      })
+
+      it('should keep it on the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual([])
+        expect(result.read).toEqual({ status: 'rejected', reason: error })
+      })
+    })
+
+    describe('and sending the copy is throttled', () => {
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage('{"Records":[]}'), async () => {
+          throw namedError('RequestThrottled')
+        })
+      })
+
+      it('should keep it rather than send it without the metadata', () => {
+        expect(result.deadLettered).toHaveLength(1)
+        expect(result.deletedReceiptHandles).toEqual([])
+      })
+    })
+
+    describe('and it came from a message group', () => {
+      const message: Message = {
+        ...toMessage('{"Records":[]}'),
+        Attributes: { ApproximateReceiveCount: '1', MessageGroupId: 'order-1' }
+      }
+      const groupOf = ({
+        MessageGroupId,
+        MessageDeduplicationId
+      }: SendMessageCommand['input']) => ({
+        MessageGroupId,
+        MessageDeduplicationId
+      })
+
+      it('should keep the group in a FIFO dead letter queue, deduplicated by its message id', async () => {
+        const { deadLettered, requestedAttributes } = await readMessage(
+          message,
+          undefined,
+          'dead-letter-queue-url.fifo'
+        )
+        expect(requestedAttributes).toContain('MessageGroupId')
+        expect(deadLettered.map(groupOf)).toEqual([
+          {
+            MessageGroupId: 'order-1',
+            MessageDeduplicationId: message.MessageId
+          }
+        ])
+      })
+
+      it('should not send FIFO parameters to a standard dead letter queue', async () => {
+        const { deadLettered } = await readMessage(message)
+        expect(deadLettered.map(groupOf)).toEqual([
+          { MessageGroupId: undefined, MessageDeduplicationId: undefined }
+        ])
       })
     })
   })

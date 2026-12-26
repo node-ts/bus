@@ -216,14 +216,6 @@ describe('BusSqsLambdaReceiver', () => {
     ]
     let messages: TransportMessage<SqsLambdaRecord>[]
 
-    const readError = (message: TransportMessage<SqsLambdaRecord>): unknown => {
-      try {
-        return void message.domainMessage
-      } catch (error) {
-        return error
-      }
-    }
-
     beforeAll(async () => {
       messages = await receiver.receive(
         {
@@ -244,22 +236,28 @@ describe('BusSqsLambdaReceiver', () => {
       expect(readable.domainMessage.$name).toEqual('audit/create-audit-log')
     })
 
-    it('should throw why when the message of an unreadable record is read, so the bus fails only that record', () => {
+    it('should mark only the unreadable records with why, so the bus fails only them', () => {
+      const unreadable = messages.filter(({ readError }) => readError)
+      expect(unreadable.map(({ id }) => id)).toEqual(unreadableIds)
+      unreadable.forEach(({ id, readError }) => {
+        expect(readError).toBeInstanceOf(UnreadableSqsRecord)
+        expect((readError as UnreadableSqsRecord).messageId).toEqual(id)
+      })
+    })
+
+    it('should give the unreadable records a placeholder message, so reading it from a failure is safe', () => {
       expect(
-        messages.filter(message => readError(message)).map(({ id }) => id)
-      ).toEqual(['not-json', 'no-envelope', 'message-not-json', 'null'])
-      messages
-        .filter(({ id }) => unreadableIds.includes(id!))
-        .forEach(message => {
-          const error = readError(message) as UnreadableSqsRecord
-          expect(error).toBeInstanceOf(UnreadableSqsRecord)
-          expect(error.messageId).toEqual(message.id)
-        })
+        messages
+          .filter(({ readError }) => readError)
+          .map(({ domainMessage }) => domainMessage.$name)
+      ).toEqual(
+        unreadableIds.map(() => '@node-ts/bus-sqs-lambda/unreadable-record')
+      )
     })
 
     it('should keep the cause', () => {
       const causeOf = (index: number) =>
-        (readError(messages[index]) as UnreadableSqsRecord).cause
+        (messages[index].readError as UnreadableSqsRecord).cause
       expect(causeOf(0)).toMatchObject({ name: 'SyntaxError' })
       expect(causeOf(1)).toBeInstanceOf(SnsEnvelopeMissing)
     })

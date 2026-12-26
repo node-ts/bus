@@ -19,6 +19,7 @@ import {
   QueueDoesNotExist,
   ReceiveMessageCommand,
   SendMessageCommand,
+  SendMessageCommandInput,
   SetQueueAttributesCommand,
   SQSClient,
   Message as SQSMessage
@@ -69,10 +70,6 @@ export type SnsMessageAttributeMap = Record<string, MessageAttributeValue>
  * The largest visibility timeout SQS accepts. Retry delays above this are capped to it.
  */
 export const MAX_SQS_VISIBILITY_TIMEOUT_SECONDS: Seconds = 43200
-/**
- * The most message attributes SQS accepts on a message
- */
-const MAX_SQS_MESSAGE_ATTRIBUTES = 10
 const DEFAULT_MESSAGE_RETENTION: Seconds = 1209600
 
 const DEFAULT_VISIBILITY_TIMEOUT = 30
@@ -87,6 +84,10 @@ const DEFAULT_WAIT_TIME_SECONDS = 10
  * A return address that's a queue URL rather than a bare queue name
  */
 const QUEUE_URL = /^https?:\/\//
+/**
+ * What the name and URL of every FIFO queue end with
+ */
+const FIFO_SUFFIX = '.fifo'
 type Seconds = number
 type Milliseconds = number
 
@@ -489,9 +490,10 @@ export class SqsTransport implements Transport<SQSMessage> {
 
   /**
    * Copies a message to the dead letter queue with its failure metadata, then deletes it from the service queue. The
-   * SNS envelope in the body, with the message's attributes and headers, is copied as it is. The metadata is one SQS
-   * message attribute, which keeps within SQS's limit of 10. A message that wasn't sent by a bus may already have 10,
-   * so it's copied without the metadata, since SQS would reject it on every attempt.
+   * SNS envelope in the body, with the message's attributes and headers, is copied as it is. The metadata is one more
+   * SQS message attribute, which can take a message that's close to SQS's limits over them. SQS would then reject the
+   * copy on every attempt, so it's sent again without the metadata. The limits aren't checked here, since they've
+   * changed before and the maximum size is set on each queue.
    *
    * If the copy can't be sent, the message is kept on the service queue.
    */
@@ -499,26 +501,46 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqsMessage: SQSMessage,
     failure: MessageFailure
   ): Promise<void> {
-    let messageAttributes: SQSMessage['MessageAttributes'] = {
-      ...sqsMessage.MessageAttributes,
-      [FAILURE_HEADER]: {
-        DataType: 'String',
-        StringValue: toFailureHeader(failure)
-      }
-    }
-    if (Object.keys(messageAttributes).length > MAX_SQS_MESSAGE_ATTRIBUTES) {
-      this.logger.warn(
-        'Message already has as many attributes as SQS allows, so it will be sent to the dead letter queue without its failure metadata',
-        { messageId: sqsMessage.MessageId, failure }
-      )
-      messageAttributes = sqsMessage.MessageAttributes
-    }
-    const command = new SendMessageCommand({
+    const copy: SendMessageCommandInput = {
       QueueUrl: this.deadLetterQueueUrl,
       MessageBody: sqsMessage.Body!,
-      MessageAttributes: messageAttributes
-    })
-    await this.sqs.send(command)
+      MessageAttributes: sqsMessage.MessageAttributes,
+      // Standard queues reject a deduplication id. The message id, unlike the message's own deduplication id, is new
+      // each time a message is replayed, so SQS doesn't drop the copy when it's dead-lettered again.
+      ...(this.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
+        ? {
+            MessageGroupId: sqsMessage.Attributes?.MessageGroupId,
+            MessageDeduplicationId: sqsMessage.MessageId
+          }
+        : {})
+    }
+    try {
+      await this.sqs.send(
+        new SendMessageCommand({
+          ...copy,
+          MessageAttributes: {
+            ...copy.MessageAttributes,
+            [FAILURE_HEADER]: {
+              DataType: 'String',
+              StringValue: toFailureHeader(failure)
+            }
+          }
+        })
+      )
+    } catch (error) {
+      if (!isMessageInvalid(error)) {
+        throw error
+      }
+      this.logger.warn(
+        'SQS rejected the copy of a message for the dead letter queue, so it will be sent without its failure metadata',
+        {
+          messageId: sqsMessage.MessageId,
+          failure,
+          error: serializeError(error)
+        }
+      )
+      await this.sqs.send(new SendMessageCommand(copy))
+    }
 
     await this.deleteSqsMessage(sqsMessage)
   }
@@ -530,7 +552,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         this.sqsConfiguration.waitTimeSeconds ?? DEFAULT_WAIT_TIME_SECONDS,
       MaxNumberOfMessages: 1,
       MessageAttributeNames: ['.*'],
-      MessageSystemAttributeNames: ['ApproximateReceiveCount']
+      MessageSystemAttributeNames: ['ApproximateReceiveCount', 'MessageGroupId']
     })
 
     const result = await this.sqs.send(command)
@@ -1588,6 +1610,15 @@ export const regionOfQueueUrl = (queueUrl: string): string | undefined => {
 const isQueueMissing = (error: unknown): boolean =>
   error instanceof QueueDoesNotExist ||
   ['QueueDoesNotExist', 'AWS.SimpleQueueService.NonExistentQueue'].includes(
+    (error as { name?: string } | undefined)?.name ?? ''
+  )
+
+/**
+ * Whether SQS rejected a message for what's in it, such as its size, the number of its attributes or a character that
+ * isn't allowed, whichever protocol reported it
+ */
+const isMessageInvalid = (error: unknown): boolean =>
+  /^Invalid(ParameterValue|MessageContents)/.test(
     (error as { name?: string } | undefined)?.name ?? ''
   )
 

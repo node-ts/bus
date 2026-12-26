@@ -14,7 +14,7 @@ import type { SQSBatchResponse, SQSEvent } from 'aws-lambda'
 import { BusSqsLambdaReceiverConfiguration } from './bus-sqs-lambda-receiver-configuration'
 import { SqsLambdaRecord } from './sqs-lambda-record'
 import { toSqsLambdaRecord } from './to-sqs-lambda-record'
-import { UnreadableMessage } from './unreadable-message'
+import { toUnreadableMessage } from './to-unreadable-message'
 
 /**
  * Whether a record comes after another in the same message group of a FIFO queue. Records on a standard queue can have
@@ -74,7 +74,7 @@ export class BusSqsLambdaReceiver implements Receiver<
           failedAttempts
         }
       } catch (error) {
-        return new UnreadableMessage(record, failedAttempts, error)
+        return toUnreadableMessage(record, failedAttempts, error)
       }
     })
   }
@@ -98,9 +98,7 @@ export class BusSqsLambdaReceiver implements Receiver<
       if (failures.length) {
         // An unreadable record is never handled, so keeping the ones after it would only repeat them until it's
         // dead-lettered
-        const retried = failures.filter(
-          ({ message }) => !(message instanceof UnreadableMessage)
-        )
+        const retried = failures.filter(({ message }) => !message.readError)
         await batch.deleteMessages(
           batch.handled.filter(
             message =>

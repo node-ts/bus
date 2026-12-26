@@ -30,4 +30,12 @@ export interface TransportMessage<TransportMessageType> {
    * bus passes it, plus one for the current failure, to its recoverability policy.
    */
   failedAttempts: number
+
+  /**
+   * Why the message can't be read. A `Receiver` sets it so that only this message fails, rather than throwing from
+   * `receive()`, which fails the whole batch. The bus reports the message as failed with this error, without running
+   * middleware, handlers or the recoverability policy, and leaves it on the queue. `domainMessage` is then only a
+   * placeholder, with a `$name` that says so.
+   */
+  readError?: Error
 }

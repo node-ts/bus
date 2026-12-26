@@ -19,6 +19,9 @@ export interface Receiver<
    * so that it can be passed to the dispatcher and send to handlers. Return new transport messages each time, as
    * `Transport.readNextMessage()` does.
    *
+   * Throwing fails everything that was received. To fail only a message that can't be read, return it with a
+   * `readError` and a placeholder `domainMessage`, as the example of `toReceiveResult` does.
+   *
    * @param receivedMessage The message received by the app
    * @param messageSerializer The configured serializer, which can be used to deserialize the incoming message
    */
@@ -49,12 +52,24 @@ export interface Receiver<
    * // Here, a Lambda with `ReportBatchItemFailures` enabled retries only the listed SQS records and deletes the rest.
    * class SqsBatchReceiver implements Receiver<SQSEvent, TransportMessage<SQSRecord>, SQSBatchResponse> {
    *   async receive(event: SQSEvent, serializer: MessageSerializer) {
-   *     return event.Records.map(record => ({
-   *       id: record.messageId,
-   *       domainMessage: serializer.deserialize(record.body),
-   *       attributes: { attributes: {}, stickyAttributes: {} },
-   *       raw: record
-   *     }))
+   *     return event.Records.map(record => {
+   *       const message = {
+   *         id: record.messageId,
+   *         attributes: { attributes: {}, stickyAttributes: {} },
+   *         raw: record,
+   *         failedAttempts: Number(record.attributes.ApproximateReceiveCount) - 1
+   *       }
+   *       try {
+   *         return { ...message, domainMessage: serializer.deserialize(record.body) }
+   *       } catch (error) {
+   *         // Fails only this record, where throwing would fail the whole batch
+   *         return {
+   *           ...message,
+   *           domainMessage: { $name: 'unreadable', $version: 0 },
+   *           readError: error as Error
+   *         }
+   *       }
+   *     })
    *   }
    *
    *   toReceiveResult(failures: ReceivedMessageFailure<TransportMessage<SQSRecord>>[]): SQSBatchResponse {
