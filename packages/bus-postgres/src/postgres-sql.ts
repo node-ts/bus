@@ -1,5 +1,6 @@
 import { Logger } from '@node-ts/bus-core'
 import { escapeIdentifier, Pool, PoolClient } from 'pg'
+import { serializeError } from 'serialize-error'
 import { InvalidSchemaName } from './error'
 
 /**
@@ -85,3 +86,82 @@ export const createIfMissing = async (
     })
   }
 }
+
+/**
+ * Serializes an error of a connection to log it, without the `client` a pool puts on it, which would log the whole
+ * client and its connection settings
+ */
+const serializeConnectionError = (error: Error) => {
+  const serialized = serializeError(error) as Record<string, unknown>
+  delete serialized.client
+  return serialized
+}
+
+/**
+ * Logs the errors of a pool's idle connections, such as those a database restart or failover drops. Without a
+ * listener, one ends the process. Only for a pool the adapter made: the errors of a pool passed in are its owner's.
+ * @param pool the pool the adapter made
+ * @param logger returns the adapter's logger, which it doesn't have until it's prepared
+ */
+export const logIdleConnectionErrors = (
+  pool: Pool,
+  logger: () => Logger | undefined
+): void => {
+  pool.on('error', error =>
+    logger()?.warn(
+      'Lost an idle connection to Postgres. The pool connects again when one is needed.',
+      { error: serializeConnectionError(error) }
+    )
+  )
+}
+
+/**
+ * A client checked out for a transaction, which is listened to for errors until it's released
+ */
+export interface TransactionClient {
+  client: PoolClient
+  /**
+   * Removes the error listener, to call just before the client is released
+   */
+  stopLoggingErrors: () => void
+}
+
+/**
+ * Checks a client out of a pool, logging the first error of its connection while it's held. The pool stops listening
+ * as it hands a client over, and without a listener an error ends the process. The listener is added in the pool's
+ * callback, since the connection can fail before anything awaiting the pool runs again.
+ * @param pool the pool, which may have been passed in
+ * @param logger the adapter's logger
+ * @returns the client, and how to stop listening to it
+ */
+export const checkOutTransactionClient = (
+  pool: Pool,
+  logger: Logger
+): Promise<TransactionClient> =>
+  new Promise((resolve, reject) => {
+    pool.connect((connectError, client) => {
+      if (!client) {
+        reject(connectError)
+        return
+      }
+      let isLogged = false
+      // A lost connection can emit more than one error, and each needs a listener
+      const listener = (error: Error) => {
+        if (isLogged) {
+          return
+        }
+        isLogged = true
+        logger.warn(
+          'Lost the connection of a transaction, which the database rolls back.',
+          { error: serializeConnectionError(error) }
+        )
+      }
+      client.on('error', listener)
+      resolve({
+        client,
+        stopLoggingErrors: () => {
+          client.removeListener('error', listener)
+        }
+      })
+    })
+  })
