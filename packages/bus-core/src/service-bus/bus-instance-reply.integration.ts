@@ -18,8 +18,11 @@ import {
   testMessageTypes
 } from '../test'
 import {
+  InMemoryMessage,
   InMemoryQueue,
+  ReturnAddressInvalid,
   Transport,
+  TransportMessage,
   TransportReplyNotSupported,
   TransportSendOptions
 } from '../transport'
@@ -60,6 +63,20 @@ const queueWithoutReplies = (): Transport => {
   const queue = new QueueWithoutReplies()
   Object.defineProperty(queue, 'sendToAddress', { value: undefined })
   return queue
+}
+
+/**
+ * An in-memory queue that resolves the alias of an endpoint to its name, and sends to no other address
+ */
+class ResolvingQueue extends RecordingInMemoryQueue {
+  static readonly ALIAS = 'alias-of-reply-test-endpoint'
+
+  resolveReturnAddress(address: string): string {
+    if (address !== ResolvingQueue.ALIAS) {
+      throw new ReturnAddressInvalid('ResolvingQueue', 'Use the alias.')
+    }
+    return ENDPOINT_NAME
+  }
 }
 
 /**
@@ -611,6 +628,127 @@ describe('BusInstance reply', () => {
         transportName: 'QueueWithoutReplies',
         replyName: TestEvent.NAME
       })
+    })
+  })
+
+  describe('when the transport does not send to the return address', () => {
+    const { dispatched, onDispatched } = recordDispatched()
+    const outgoing = Mock.ofType<(context: OutgoingContext) => void>()
+    let bus: BusInstance
+    let replyError: unknown
+    let failedMessage: TransportMessage<InMemoryMessage>
+
+    beforeAll(async () => {
+      const queue = new ResolvingQueue(onDispatched, QUEUE_CONFIGURATION)
+      ;({ bus } = await startReplyingBus(
+        async ctx => {
+          try {
+            await ctx.reply(new TestEvent())
+          } catch (error) {
+            replyError = error
+            throw error
+          }
+        },
+        queue,
+        [
+          {
+            outgoing: async (context, next) => {
+              outgoing.object({ ...context })
+              await next()
+            }
+          }
+        ]
+      ))
+      const settled = Promise.race([
+        once(queue.settled, 'failed'),
+        once(queue.settled, 'returned'),
+        once(queue.settled, 'deleted')
+      ])
+      await bus.send(new TestCommand(), { replyTo: 'http://internal.example' })
+      ;[failedMessage] = (await settled) as [TransportMessage<InMemoryMessage>]
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it("should reject the handler's reply with ReturnAddressInvalid", () => {
+      expect(replyError).toBeInstanceOf(ReturnAddressInvalid)
+    })
+
+    it('should not run the outgoing middleware for the reply', () => {
+      outgoing.verify(
+        o => o(It.is<OutgoingContext>(context => context.kind === 'reply')),
+        Times.never()
+      )
+    })
+
+    it('should send nothing', () => {
+      expect(dispatched.map(d => d.message.$name)).toEqual([TestCommand.NAME])
+    })
+
+    it('should dead-letter the request on its first failure', () => {
+      expect(failedMessage.failedAttempts).toEqual(0)
+    })
+  })
+
+  describe('when the transport resolves the return address to another one', () => {
+    const { dispatched, onDispatched } = recordDispatched()
+    let bus: BusInstance
+    let destination: string | undefined
+
+    beforeAll(async () => {
+      let replies: EventEmitter
+      ;({ bus, replies } = await startReplyingBus(
+        async ctx => ctx.reply(new TestEvent()),
+        new ResolvingQueue(onDispatched, QUEUE_CONFIGURATION),
+        [
+          {
+            outgoing: async (context, next) => {
+              if (context.kind === 'reply') {
+                destination = context.destination
+              }
+              await next()
+            }
+          }
+        ]
+      ))
+      const received = once(replies, 'received')
+      await bus.send(new TestCommand(), { replyTo: ResolvingQueue.ALIAS })
+      await received
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should give the outgoing middleware the resolved address', () => {
+      expect(destination).toEqual(ENDPOINT_NAME)
+    })
+
+    it('should send the reply to the resolved address', () => {
+      expect(dispatched[1].address).toEqual(ENDPOINT_NAME)
+    })
+  })
+
+  describe('when a handler does not await its reply', () => {
+    const { dispatched, onDispatched } = recordDispatched()
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      let replies: EventEmitter
+      ;({ bus, replies } = await startReplyingBus(
+        async ctx => {
+          // Not awaited on purpose: the reply must be buffered before the handler resolves
+          void ctx.reply(new TestEvent())
+        },
+        new ResolvingQueue(onDispatched, QUEUE_CONFIGURATION)
+      ))
+      const received = once(replies, 'received')
+      await bus.send(new TestCommand(), { replyTo: ResolvingQueue.ALIAS })
+      await received
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should still send it', () => {
+      expect(dispatched[1].address).toEqual(ENDPOINT_NAME)
     })
   })
 

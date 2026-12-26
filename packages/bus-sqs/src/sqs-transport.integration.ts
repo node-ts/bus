@@ -349,6 +349,12 @@ describe('SqsTransport', () => {
 
   describe('when a service replies to a request and another service handles the reply type', () => {
     const request = new TestReplyRequest(randomUUID())
+    // Sent with the URL LocalStack gives the requester's queue as its return address
+    const localStackUrlRequest = new TestReplyRequest(randomUUID())
+    let localStackUrl: string
+    // Sent with a return address that isn't a queue
+    const otherHostRequest = new TestReplyRequest(randomUUID())
+    let deadLetters: SQSMessage[]
     // Published, so it reaches every service subscribed to TestReply
     const publishedReply = new TestReply(randomUUID())
     const requesterReplies: TestReply[] = []
@@ -417,6 +423,28 @@ describe('SqsTransport', () => {
       await requester.send(request)
       await replied
 
+      const { QueueUrl } = await sqs.send(
+        new GetQueueUrlCommand({
+          QueueName: `${resourcePrefix}-reply-requester`
+        })
+      )
+      localStackUrl = QueueUrl!
+      const repliedToUrl = once(requesterReceived, localStackUrlRequest.id)
+      await requester.send(localStackUrlRequest, { replyTo: localStackUrl })
+      await repliedToUrl
+
+      await requester.send(otherHostRequest, {
+        replyTo: 'http://internal.example/123456789012/orders'
+      })
+      const { Messages } = await sqs.send(
+        new ReceiveMessageCommand({
+          QueueUrl: endpoints[1].transport.deadLetterQueueUrl,
+          WaitTimeSeconds: 5,
+          MessageAttributeNames: ['All']
+        })
+      )
+      deadLetters = Messages ?? []
+
       // A positive control: the bystander gets a published TestReply, so its subscription works. The reply was
       // sent first, so had it been routed to the bystander it would have arrived by now.
       const publishedReceived = once(bystanderReceived, publishedReply.id)
@@ -440,6 +468,23 @@ describe('SqsTransport', () => {
 
     it('should deliver the reply to the requester', () => {
       expect(requesterReplies.filter(r => r.id === request.id)).toHaveLength(1)
+    })
+
+    it('should deliver a reply to the url LocalStack returns for the queue', () => {
+      expect(localStackUrl).not.toContain('amazonaws.com')
+      expect(
+        requesterReplies.filter(r => r.id === localStackUrlRequest.id)
+      ).toHaveLength(1)
+    })
+
+    it('should dead-letter a request with a return address on another host on its first failure', () => {
+      expect(deadLetters).toHaveLength(1)
+      expect(deadLetters[0].Body).toContain(otherHostRequest.id)
+      expect(
+        fromFailureHeader(
+          deadLetters[0].MessageAttributes![FAILURE_HEADER].StringValue
+        )
+      ).toMatchObject({ failedAttempts: 1 })
     })
 
     it('should deliver a published reply type to the other service', () => {

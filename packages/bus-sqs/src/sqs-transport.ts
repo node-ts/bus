@@ -34,6 +34,7 @@ import {
   MessageFailure,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  ReturnAddressInvalid,
   toFailureHeader,
   Transport,
   TransportHeaderReserved,
@@ -52,6 +53,7 @@ import {
 } from '@node-ts/bus-messages'
 import { serializeError } from 'serialize-error'
 import { generatePolicy } from './generate-policy'
+import { parseQueueAddress, QueueAddress } from './queue-address'
 import {
   resolveTopicArn as defaultResolveTopicArn,
   resolveTopicName as defaultResolveTopicName,
@@ -79,9 +81,10 @@ const DEFAULT_MAX_RECEIVE_COUNT = 15
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
- * A return address that's a queue URL rather than a bare queue name
+ * How to fix a return address the transport doesn't send to
  */
-const QUEUE_URL = /^https?:\/\//
+const RETURN_ADDRESS_HELP =
+  "The return address must be the name of a standard SQS queue, or its URL, such as https://sqs.us-east-1.amazonaws.com/123456789012/orders-service. Check the replyTo set by the sender, which is on the message being replied to. A URL on another host, such as LocalStack, is only accepted when this transport's SQSClient sends its requests there: set endpoint on the client, or useQueueUrlAsEndpoint: false to use AWS_ENDPOINT_URL."
 type Seconds = number
 type Milliseconds = number
 
@@ -219,6 +222,11 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region
    */
   private readonly regionalClients = new Map<string, SQSClient>()
+  /**
+   * The endpoint the transport's client sends requests for a queue to, instead of AWS. `url` is `undefined` if it has
+   * none, and all of it until `loadClientEndpoint` has run.
+   */
+  private clientEndpoint: { url: URL | undefined } | undefined
 
   private resolveTopicName: typeof defaultResolveTopicName
   private resolveTopicArn: typeof defaultResolveTopicArn
@@ -345,6 +353,9 @@ export class SqsTransport implements Transport<SQSMessage> {
    * isn't delivered through a subscription and only that queue receives it. The bus calls it for `ctx.reply()`. The
    * body is the same SNS envelope a subscribed queue receives, so `readNextMessage` and bus-sqs-lambda read it like
    * any other message. The sender needs `sqs:SendMessage` on the queue.
+   *
+   * The address is checked as `resolveReturnAddress` does, before any request. The request goes to the endpoint of the
+   * transport's client, or the public one of the queue's region, and never to the host of the address.
    * @param address the queue URL, which is the `returnAddress` of the transport that reads it. A bare queue name,
    * such as one set by a sender that isn't on @node-ts/bus, is resolved in this transport's account and region.
    * @param message the command or event to send
@@ -352,6 +363,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param sendOptions native headers from outgoing middleware, written as for `send`
    * @throws TransportHeaderReserved if a header has a name the transport writes message attributes under
    * @throws EndpointNotFound if SQS reports that the queue doesn't exist
+   * @throws ReturnAddressInvalid if the address isn't the name or URL of a standard SQS queue
    */
   async sendToAddress(
     address: string,
@@ -362,6 +374,9 @@ export class SqsTransport implements Transport<SQSMessage> {
     },
     sendOptions: TransportSendOptions = {}
   ): Promise<void> {
+    // A transport that only sends, such as a scheduler's, didn't load it when it was initialized
+    await this.loadClientEndpoint()
+    const { queueUrl, region } = this.parseReturnAddress(address)
     const attributeMap = {
       ...toHeaderAttributeMap(sendOptions.headers ?? {}),
       ...toMessageAttributeMap(messageAttributes)
@@ -372,26 +387,87 @@ export class SqsTransport implements Transport<SQSMessage> {
       Message: this.coreDependencies.messageSerializer.serialize(message),
       MessageAttributes: toEnvelopeAttributes(attributeMap)
     }
-    const queueUrl = QUEUE_URL.test(address)
-      ? address
-      : resolveQueueUrl(this.sqsConfiguration, address)
     const command = new SendMessageCommand({
       QueueUrl: queueUrl,
       MessageBody: JSON.stringify(envelope)
     })
-    this.logger.debug('Sending message straight to sqs queue', {
-      address,
-      command
-    })
+    this.logger.debug('Sending message straight to sqs queue', { command })
     try {
-      const sqs = this.sqsClientFor(queueUrl, await this.clientRegion())
+      const sqs = this.sqsClientFor(region, await this.clientRegion())
       await sqs.send(command)
     } catch (error) {
       if (isQueueMissing(error)) {
-        throw new EndpointNotFound(address, 'SqsTransport', error)
+        throw new EndpointNotFound(queueUrl, 'SqsTransport', error)
       }
       throw error
     }
+  }
+
+  /**
+   * Checks the return address of a message being replied to, which its sender chose, and rebuilds it. It accepts the
+   * name of a standard queue, which is in this transport's account and region, a queue URL on any host AWS serves SQS
+   * from, and one on the endpoint the transport's client sends its requests to, such as LocalStack. It takes only the
+   * region, account and queue name from the address.
+   * @param address the return address (`replyTo` attribute) of the message being replied to
+   * @returns the URL of the queue on the public SQS endpoint of its region
+   * @throws ReturnAddressInvalid if the address is anything else, such as a URL on another host
+   * @example
+   * transport.resolveReturnAddress('orders-service')
+   * // https://sqs.us-east-1.amazonaws.com/123456789012/orders-service
+   */
+  resolveReturnAddress(address: string): string {
+    return this.parseReturnAddress(address).queueUrl
+  }
+
+  /**
+   * @throws ReturnAddressInvalid if the address isn't of a standard SQS queue. It's left out of the error and the
+   * logs, since its sender controls it and it may contain credentials.
+   */
+  private parseReturnAddress(address: string): QueueAddress {
+    const queueAddress = parseQueueAddress(
+      address,
+      this.sqsConfiguration,
+      this.clientEndpoint?.url
+    )
+    if (!queueAddress) {
+      throw new ReturnAddressInvalid('SqsTransport', RETURN_ADDRESS_HELP)
+    }
+    return queueAddress
+  }
+
+  /**
+   * Finds the endpoint the transport's client sends requests for a queue to, unless that's already done, so that
+   * `resolveReturnAddress`, which can't wait for it, accepts queue URLs on it
+   */
+  private async loadClientEndpoint(): Promise<void> {
+    this.clientEndpoint ??= { url: await this.readClientEndpoint() }
+  }
+
+  /**
+   * Reads the endpoint from the client's configuration. An endpoint in the environment only counts when the client
+   * uses it for requests with a queue URL, which it doesn't by default.
+   * @returns the scheme, host and port of the endpoint, or `undefined` if the client sends requests to AWS
+   */
+  private async readClientEndpoint(): Promise<URL | undefined> {
+    // A mocked client may have no config
+    const config = this.sqs.config as SQSClient['config'] | undefined
+    if (config?.isCustomEndpoint) {
+      const endpoint = await config.endpoint?.()
+      if (!endpoint) {
+        return undefined
+      }
+      const { protocol, hostname, port } = endpoint
+      return new URL(`${protocol}//${hostname}${port ? `:${port}` : ''}`)
+    }
+    if (
+      config?.useQueueUrlAsEndpoint === false &&
+      !config.ignoreConfiguredEndpointUrls
+    ) {
+      // From AWS_ENDPOINT_URL_SQS, AWS_ENDPOINT_URL or the profile. The SDK never puts it in `endpoint`.
+      const configured = await config.serviceConfiguredEndpoint?.()
+      return configured ? new URL(configured) : undefined
+    }
+    return undefined
   }
 
   /**
@@ -404,23 +480,18 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Gets the client to send to a queue URL with. A client only signs requests for its own region, so a queue in
+   * Gets the client to send to a queue with. A client only signs requests for its own region, so a queue in
    * another region needs a client for that region. Those are created once and reused. A
    * client with a custom endpoint, such as LocalStack, sends everything to that endpoint, so it's always used.
-   * @param queueUrl the URL of the queue to send to
+   * @param queueRegion the region of the queue to send to
    * @param clientRegion the region of the transport's own client
    */
   private sqsClientFor(
-    queueUrl: string,
+    queueRegion: string,
     clientRegion: string | undefined
   ): SQSClient {
-    const queueRegion = regionOfQueueUrl(queueUrl)
     const config = this.sqs.config as SQSClient['config'] | undefined
-    if (
-      !queueRegion ||
-      queueRegion === clientRegion ||
-      config?.isCustomEndpoint
-    ) {
+    if (queueRegion === clientRegion || config?.isCustomEndpoint) {
       return this.sqs
     }
     let client = this.regionalClients.get(queueRegion)
@@ -631,6 +702,10 @@ export class SqsTransport implements Transport<SQSMessage> {
   async initialize(options: TransportInitializationOptions): Promise<void> {
     this.resolveResourceNames(options.sendOnly)
     this.autoProvision = options.autoProvision
+    if (!options.sendOnly) {
+      // Before the first message is received, since checking its return address can't wait
+      await this.loadClientEndpoint()
+    }
     if (!options.verifyResources || options.sendOnly) {
       return
     }
@@ -1539,24 +1614,6 @@ const parseJsonObject = (
   } catch {
     return undefined
   }
-}
-
-/**
- * Reads the region from an SQS queue URL, such as `https://sqs.eu-west-1.amazonaws.com/123456789012/orders`, or the
- * legacy `https://eu-west-1.queue.amazonaws.com/...` form
- * @returns the region, or `undefined` for a URL with another host, such as a VPC endpoint or LocalStack
- */
-export const regionOfQueueUrl = (queueUrl: string): string | undefined => {
-  let hostname: string
-  try {
-    hostname = new URL(queueUrl).hostname
-  } catch {
-    return undefined
-  }
-  const match =
-    /^sqs\.([a-z0-9-]+)\.amazonaws\.com(\.cn)?$/.exec(hostname) ??
-    /^([a-z0-9-]+)\.queue\.amazonaws\.com(\.cn)?$/.exec(hostname)
-  return match?.[1]
 }
 
 /**

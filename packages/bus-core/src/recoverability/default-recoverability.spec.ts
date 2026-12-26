@@ -3,6 +3,7 @@ import { HandlerDispatchRejected } from '../handler/error'
 import { TestCommand } from '../test'
 import {
   EndpointNotFound,
+  ReturnAddressInvalid,
   TransportReplyNotSupported
 } from '../transport/error'
 import { WorkflowHandlerFailed } from '../workflow/error'
@@ -109,7 +110,11 @@ describe('defaultRecoverability', () => {
       'TransportReplyNotSupported',
       new TransportReplyNotSupported('MyTransport', 'reply')
     ],
-    ['EndpointNotFound', new EndpointNotFound('requester', 'MyTransport')]
+    ['EndpointNotFound', new EndpointNotFound('requester', 'MyTransport')],
+    [
+      'ReturnAddressInvalid',
+      new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
+    ]
   ])('when a reply fails with %s', (_, replyError) => {
     const sut = defaultRecoverability({ unrecoverable: [ValidationError] })
 

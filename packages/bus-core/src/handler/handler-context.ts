@@ -50,6 +50,8 @@ export interface HandlerContext extends BusSender {
    * @throws ReplyOutsideHandlingContext if it's called outside the handling of this message, such as after its
    * handler resolved
    * @throws TransportReplyNotSupported if the bus' transport doesn't implement `sendToAddress`
+   * @throws ReturnAddressInvalid if the return address isn't one the bus' transport sends to, such as a URL on
+   * another host with Amazon SQS
    * @example
    * const checkCreditHandler = handlerFor(CheckCredit, async (request, _attributes, ctx) => {
    *   await ctx.reply(new CreditChecked(request.orderId, true))

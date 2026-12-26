@@ -1626,6 +1626,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws DelayedReplyNotSupported if `deliverAfter` or `deliverAt` is given
    * @throws ReturnAddressMissing if the message being replied to has no return address
    * @throws TransportReplyNotSupported if the transport doesn't implement `sendToAddress`
+   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like the message's return address
    */
   private async reply(
     request: TransportMessage<TTransportMessage>,
@@ -1642,8 +1643,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     ) {
       throw new DelayedReplyNotSupported(message.$name)
     }
-    const destination = request.attributes.replyTo
-    if (!destination) {
+    const { replyTo } = request.attributes
+    if (!replyTo) {
       throw new ReturnAddressMissing(request.domainMessage.$name, message.$name)
     }
     if (!this.transport.sendToAddress) {
@@ -1652,6 +1653,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         message.$name
       )
     }
+    // Checked and resolved before anything is buffered or stored, and synchronously, so that a reply the handler
+    // doesn't await still reaches its outbox
+    const destination =
+      this.transport.resolveReturnAddress?.(replyTo) ?? replyTo
     this.logger.debug('Replying to message', {
       message,
       destination,
