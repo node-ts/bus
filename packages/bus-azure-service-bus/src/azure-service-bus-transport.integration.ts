@@ -543,6 +543,19 @@ describe('AzureServiceBusTransport', () => {
       await administrationClient.deleteQueue(queueName)
     })
 
+    // Settling relies on this part of the client's messages, which its types leave out. If it changes, settling after a
+    // reconnect still works, but only after the 10 second limit.
+    it('should see the link that delivered a message close', async () => {
+      const message = await sut.readNextMessage()
+      const { delivery } = message!.raw as {
+        delivery?: { link?: { is_open?: () => boolean } }
+      }
+      expect(delivery?.link?.is_open?.()).toBe(true)
+      await reconnect()
+      expect(delivery?.link?.is_open?.()).toBe(false)
+      await sut.deleteMessage(message!)
+    })
+
     it('should delete a message that was being handled', async () => {
       const message = await sut.readNextMessage()
       await reconnect()

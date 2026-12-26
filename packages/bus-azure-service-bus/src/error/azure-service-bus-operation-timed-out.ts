@@ -14,7 +14,7 @@ export class AzureServiceBusOperationTimedOut extends Error {
     readonly timeoutMs: number
   ) {
     super(`Service Bus didn't ${operation} within ${timeoutMs} ms`)
-    this.help = `Check the connection to the namespace. A message that wasn't settled is delivered again once its lock expires, so its handler may run twice.`
+    this.help = `Check the connection to the namespace. A message that wasn't settled is delivered again once its lock expires, so its handler may run twice. The client can keep renewing the lock for up to maxAutoLockRenewalDurationInMs (5 minutes by default), so that can take that long.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }
