@@ -44,6 +44,7 @@ import {
 import {
   AzureServiceBusConnectionNotConfigured,
   AzureServiceBusMessageTooLarge,
+  AzureServiceBusOperationTimedOut,
   AzureServiceBusTierNotSupported
 } from './error'
 import { mapWithConcurrency } from './map-with-concurrency'
@@ -55,6 +56,7 @@ import {
   toFailedAttempts,
   toMessageAttributes
 } from './message-properties'
+import { withTimeLimit } from './with-time-limit'
 
 const DEFAULT_LOCK_DURATION = 'PT1M'
 const DEFAULT_MAX_AUTO_LOCK_RENEWAL_DURATION_MS: Milliseconds = 5 * 60 * 1000
@@ -63,6 +65,11 @@ const DEFAULT_MAX_DELIVERY_COUNT = 10
  * The most administration calls `provision()` and `initialize()` make at once, to stay clear of throttling
  */
 const ADMINISTRATION_CONCURRENCY = 10
+/**
+ * The longest to wait for each call that settles a message or stops receiving. The client's own timeouts and retries
+ * add up to over 5 minutes, which would hold up a worker, and stopping, while the connection is down.
+ */
+const OPERATION_TIMEOUT_MS: Milliseconds = 10 * 1000
 const CONTENT_TYPE = 'application/json'
 const TRANSPORT_NAME = 'AzureServiceBusTransport'
 
@@ -187,6 +194,10 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     () => void
   >()
   /**
+   * Callbacks of settled messages that weren't released, so the client didn't ask for more messages (see `release`)
+   */
+  private readonly heldCallbacks: (() => void)[] = []
+  /**
    * Whether the bus provisioned at startup, so the topic of a message that wasn't provisioned is created as it's sent
    */
   private autoProvision = false
@@ -237,18 +248,22 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
-   * Closes the receiver and senders, and the client if the transport created it
+   * Closes the receiver and senders, and the client if the transport created it. If Service Bus can't be reached it
+   * gives up after 20 seconds.
    */
   async disconnect(): Promise<void> {
     // Settled messages have released their callbacks, so this only frees callbacks of messages that weren't settled
     this.releaseAll()
-    await this.receiver?.close()
+    await Promise.all(
+      [this.receiver, ...this.senders.values()].map(async link =>
+        this.close('close the link', link)
+      )
+    )
     this.receiver = undefined
     this.subscription = undefined
-    await Promise.allSettled([...this.senders.values()].map(s => s.close()))
     this.senders.clear()
     if (this.ownsClient) {
-      await this.client?.close()
+      await this.close('close the client', this.client)
       this.client = undefined
       this.ownsClient = false
     }
@@ -261,9 +276,9 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   async start(): Promise<void> {
     // A restarted bus would otherwise leave the previous receiver's link open. Messages it delivered that are still
     // being handled settle by their lock tokens, which doesn't need the receiver they came from.
-    await this.receiver?.close()
-    // Those messages don't use up the new receiver's concurrency
+    // They don't use up the new receiver's concurrency either.
     this.releaseAll()
+    await this.receiver?.close()
     this.isStarted = true
     this.receiver = this.getClient().createReceiver(this.endpointName, {
       receiveMode: 'peekLock',
@@ -291,17 +306,20 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   /**
    * Stops receiving, releases any reads still waiting, and abandons messages that were delivered but not read, so
    * Service Bus delivers them again straight away. Messages being handled are still settled, through the receiver,
-   * which stays open until `disconnect()`.
+   * which stays open until `disconnect()`. If Service Bus can't be reached it gives up after 30 seconds, and the
+   * messages are delivered again once their locks expire.
    */
   async stop(): Promise<void> {
     this.isStarted = false
     this.receivedEvents.emit(ReceivedEvent.Stopped)
-    await this.subscription?.close()
+    await this.close('stop receiving', this.subscription)
     const unread = this.receivedMessages.splice(0)
     await Promise.all(
       unread.map(async message =>
         this.settle(message, 'abandoned', async () =>
-          this.receiver!.abandonMessage(message)
+          this.disposeOf(message, 'abandon the message', async delivered =>
+            this.receiver!.abandonMessage(delivered)
+          )
         ).catch(error =>
           this.logger.warn(
             "Couldn't abandon a message that wasn't handled before the transport stopped. It's delivered again once its lock expires.",
@@ -512,7 +530,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     message: TransportMessage<ServiceBusReceivedMessage>
   ): Promise<void> {
     await this.settle(message.raw, 'completed', async () =>
-      this.receiver!.completeMessage(message.raw)
+      this.complete(message.raw)
     )
   }
 
@@ -524,6 +542,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @param message the message to return
    * @param delay how long until the copy can be received, in milliseconds
    * @throws ServiceBusError if the lock can't be renewed, in which case there's no copy
+   * @throws AzureServiceBusOperationTimedOut if Service Bus doesn't answer in time
    */
   async returnMessage(
     message: TransportMessage<unknown>,
@@ -533,14 +552,19 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     const failedAttempts = message.failedAttempts + 1
     const copy = toRetryCopy(raw, failedAttempts)
     await this.settle(raw, 'returned', async () => {
-      await this.receiver!.renewMessageLock(raw)
+      await this.renewLock(raw)
       const sender = this.senderFor(this.endpointName)
-      if (delay > 0) {
-        await sender.scheduleMessages(copy, new Date(Date.now() + delay))
-      } else {
-        await sender.sendMessages(copy)
-      }
-      await this.receiver!.completeMessage(raw)
+      await withTimeLimit(
+        'schedule the retry',
+        OPERATION_TIMEOUT_MS,
+        async abortSignal =>
+          delay > 0
+            ? sender.scheduleMessages(copy, new Date(Date.now() + delay), {
+                abortSignal
+              })
+            : sender.sendMessages(copy, { abortSignal })
+      )
+      await this.complete(raw)
     })
     this.logger.debug('Message returned to the queue', {
       messageId: copy.messageId,
@@ -571,12 +595,14 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     failure: MessageFailure
   ): Promise<void> {
     await this.settle(message, 'dead-lettered', async () =>
-      this.receiver!.deadLetterMessage(message, {
-        deadLetterReason: failure.error.name,
-        deadLetterErrorDescription: failure.error.message,
-        [FAILURE_HEADER]: toFailureHeader(failure),
-        [FAILED_ATTEMPTS_PROPERTY]: 0
-      })
+      this.disposeOf(message, 'dead-letter the message', async delivered =>
+        this.receiver!.deadLetterMessage(delivered, {
+          deadLetterReason: failure.error.name,
+          deadLetterErrorDescription: failure.error.message,
+          [FAILURE_HEADER]: toFailureHeader(failure),
+          [FAILED_ATTEMPTS_PROPERTY]: 0
+        })
+      )
     )
     this.logger.debug('Message dead-lettered', {
       messageId: message.messageId,
@@ -628,7 +654,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       return true
     }
     try {
-      await this.receiver!.renewMessageLock(message)
+      await this.renewLock(message)
       return true
     } catch (error) {
       this.logger.warn(
@@ -680,7 +706,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   ): Promise<void> {
     try {
       await settlement()
-    } catch (error) {
+    } catch (settlementError) {
+      const error = lastError(settlementError)
       this.logger.warn('Could not settle message', {
         messageId: message.messageId,
         outcome,
@@ -693,16 +720,83 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
+   * Closes something of the client's. The transport is shutting down, so a failure is only logged.
+   */
+  private async close(
+    operation: string,
+    closeable: { close(): Promise<void> } | undefined
+  ): Promise<void> {
+    try {
+      await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
+        closeable?.close()
+      )
+    } catch (error) {
+      this.logger.warn("Couldn't shut down cleanly", {
+        operation,
+        error: serializeError(error)
+      })
+    }
+  }
+
+  private async complete(message: ServiceBusReceivedMessage): Promise<void> {
+    await this.disposeOf(message, 'complete the message', async delivered =>
+      this.receiver!.completeMessage(delivered)
+    )
+  }
+
+  private async renewLock(message: ServiceBusReceivedMessage): Promise<void> {
+    await withTimeLimit('renew the lock', OPERATION_TIMEOUT_MS, async () =>
+      this.receiver!.renewMessageLock(message)
+    )
+  }
+
+  /**
+   * Completes, abandons or dead-letters a message on the link that delivered it, or by its lock token if that link
+   * has closed, or closes before Service Bus answers.
+   *
+   * The client should choose between them itself, but after a reconnect it still finds its receiver under the old
+   * link's name, sees it's open again, and waits for an answer on the old link that never comes. It uses the lock
+   * token for a message with no link, so that's what it's given. Replacing the receiver would also work, but stops
+   * the lock renewal of every other message being handled.
+   */
+  private async disposeOf(
+    message: ServiceBusReceivedMessage,
+    operation: string,
+    dispose: (message: ServiceBusReceivedMessage) => Promise<void>
+  ): Promise<void> {
+    if (isLinkOpen(message)) {
+      try {
+        await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
+          dispose(message)
+        )
+        return
+      } catch (error) {
+        if (!(error instanceof AzureServiceBusOperationTimedOut)) {
+          throw error
+        }
+      }
+    }
+    await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
+      dispose(withoutLink(message))
+    )
+  }
+
+  /**
    * Releases a message's receiver callback, which makes the client ask for another message. Each time its link
    * reconnects, the client asks for `concurrency` more messages without counting the ones it's already holding, so
-   * while there are more than that, the callback is dropped instead, until the limit is restored.
+   * while there are more than that, the callback is held until the receiver closes, which restores the limit.
    */
   private release(message: ServiceBusReceivedMessage): void {
     const releaseCallback = this.settlements.get(message)
     const isOverLimit = this.settlements.size > this.concurrency
     this.settlements.delete(message)
-    if (!isOverLimit) {
-      releaseCallback?.()
+    if (!releaseCallback) {
+      return
+    }
+    if (isOverLimit) {
+      this.heldCallbacks.push(releaseCallback)
+    } else {
+      releaseCallback()
     }
   }
 
@@ -712,6 +806,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   private releaseAll(): void {
     this.settlements.forEach(releaseCallback => releaseCallback())
     this.settlements.clear()
+    this.heldCallbacks.splice(0).forEach(releaseCallback => releaseCallback())
   }
 
   private toTransportMessage(
@@ -1217,6 +1312,39 @@ const bodyToString = (body: unknown): string => {
     return Buffer.concat(body).toString('utf8')
   }
   return JSON.stringify(body)
+}
+
+/**
+ * What the client adds to a message it delivers, which its types leave out
+ */
+interface Delivered {
+  delivery?: { link?: { is_open?: () => boolean } }
+}
+
+/**
+ * Whether the link that delivered a message is still open. It closes for good when the connection drops, and the
+ * client opens another.
+ */
+const isLinkOpen = (message: ServiceBusReceivedMessage): boolean =>
+  (message as Delivered).delivery?.link?.is_open?.() ?? true
+
+/**
+ * The same message as if no link had delivered it, which the client settles by its lock token
+ */
+const withoutLink = (
+  message: ServiceBusReceivedMessage
+): ServiceBusReceivedMessage =>
+  Object.create(message, {
+    delivery: { value: {}, enumerable: true }
+  }) as ServiceBusReceivedMessage
+
+/**
+ * The error of the last attempt, when the client tried several times and gives an `AggregateError`, whose own message
+ * is empty and whose `errors` aren't logged
+ */
+const lastError = (error: unknown): unknown => {
+  const errors = (error as Partial<AggregateError> | undefined)?.errors
+  return Array.isArray(errors) && errors.length ? errors.at(-1) : error
 }
 
 /**

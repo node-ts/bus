@@ -28,8 +28,10 @@ import { toMessageAttributes } from './message-properties'
 import {
   createEmulatorAdministrationClient,
   createEmulatorClient,
+  createProxiedEmulatorClient,
   deleteAllEntities,
   messageTypes,
+  TcpProxy,
   TestCommand
 } from './test'
 
@@ -444,6 +446,151 @@ describe('AzureServiceBusTransport', () => {
 
     it('should handle an object body on every attempt', () => {
       expect(attempts.object).toHaveLength(4)
+    })
+  })
+
+  describe('when the connection drops while messages are held', () => {
+    const deadLetters = `${resourcePrefix}-reconnect-dead-letter`
+    // Longer than the test, so nothing is delivered again by a lock expiring
+    const lockDuration = 'PT1M'
+    const delivered = new EventEmitter()
+    let proxiedClient: ServiceBusClient
+    let proxy: TcpProxy
+    let sut: AzureServiceBusTransport
+    // A queue for each test, since the client carries on peeking a queue from where it got to
+    let queueName: string
+    let queues = 0
+
+    /**
+     * Sends a message without the proxy, and waits for the transport's receiver to be given it
+     */
+    const deliver = async (messageId: string) => {
+      const arrived = once(delivered, messageId)
+      const sender = client.createSender(queueName)
+      await sender.sendMessages({
+        body: Buffer.from(JSON.stringify(new TestCommand(messageId))),
+        messageId
+      })
+      await sender.close()
+      await arrived
+    }
+
+    /**
+     * Cuts the connection, and waits until a message arrives on the new link
+     */
+    const reconnect = async () => {
+      proxy.cut()
+      await deliver('after-reconnect')
+    }
+
+    /**
+     * Lists the messages on the queue, including locked ones
+     */
+    const peekAll = async () => {
+      const receiver = client.createReceiver(queueName)
+      const messages = await receiver.peekMessages(10)
+      await receiver.close()
+      return messages.map(({ messageId }) => messageId)
+    }
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(deadLetters)
+    })
+
+    afterAll(async () => administrationClient.deleteQueue(deadLetters))
+
+    beforeEach(async () => {
+      queueName = `${resourcePrefix}-reconnect-${++queues}`
+      await administrationClient.createQueue(queueName, {
+        lockDuration,
+        forwardDeadLetteredMessagesTo: deadLetters
+      })
+      ;({ client: proxiedClient, proxy } = await createProxiedEmulatorClient())
+      const createReceiver = proxiedClient.createReceiver.bind(proxiedClient)
+      proxiedClient.createReceiver = (...args: unknown[]) => {
+        const receiver = createReceiver(...(args as [string]))
+        const subscribe = receiver.subscribe.bind(receiver)
+        receiver.subscribe = (handlers, options) =>
+          subscribe(
+            {
+              ...handlers,
+              processMessage: async message => {
+                delivered.emit(message.messageId as string)
+                await handlers.processMessage(message)
+              }
+            },
+            options
+          )
+        return receiver
+      }
+      sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          deserialize: (body: string) => JSON.parse(body) as Message
+        }
+      } as unknown as CoreDependencies)
+      await sut.connect({ concurrency: 1 })
+      await sut.start()
+      await deliver('held')
+    })
+
+    afterEach(async () => {
+      await sut.stop()
+      await sut.disconnect()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should delete a message that was being handled', async () => {
+      const message = await sut.readNextMessage()
+      await reconnect()
+      await sut.deleteMessage(message!)
+      expect(await peekAll()).toEqual(['after-reconnect'])
+    })
+
+    it('should return a message that was being handled, as one copy', async () => {
+      const message = await sut.readNextMessage()
+      await reconnect()
+      await sut.returnMessage(message!, 60_000)
+      expect(await peekAll()).toEqual([
+        'after-reconnect',
+        expect.stringMatching(/^held:\d+:1$/)
+      ])
+    })
+
+    it('should fail a message that was being handled, with its failure metadata', async () => {
+      const message = await sut.readNextMessage()
+      await reconnect()
+      await sut.fail(message!, {
+        error: { name: 'ValidationError', message: 'Bad input' },
+        failedAttempts: 1,
+        endpoint: queueName,
+        messageId: 'held',
+        failedAt: new Date().toISOString()
+      })
+      const [deadLetter] = await receiveAll(client, deadLetters)
+      expect(deadLetter).toMatchObject({
+        messageId: 'held',
+        deadLetterReason: 'ValidationError'
+      })
+      expect(
+        fromFailureHeader(
+          deadLetter.applicationProperties?.[FAILURE_HEADER] as string
+        )
+      ).toMatchObject({ endpoint: queueName })
+      expect(await peekAll()).toEqual(['after-reconnect'])
+    })
+
+    it('should abandon messages that were not read when it stops, so they are delivered again at once', async () => {
+      await reconnect()
+      await sut.stop()
+      const messages = await receiveAll(client, queueName)
+      expect(messages.map(({ messageId }) => messageId).sort()).toEqual([
+        'after-reconnect',
+        'held'
+      ])
     })
   })
 

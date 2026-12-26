@@ -2,6 +2,7 @@ import {
   ServiceBusAdministrationClient,
   ServiceBusClient
 } from '@azure/service-bus'
+import { startTcpProxy, TcpProxy } from './tcp-proxy'
 
 // Overridable so CI and contributors can point at an emulator elsewhere. The defaults match docker-compose.yml.
 const EMULATOR_HOST = process.env.SERVICE_BUS_EMULATOR_HOST || 'localhost'
@@ -12,8 +13,8 @@ const EMULATOR_MANAGEMENT_PORT =
 /**
  * The emulator's fixed development connection string, for the given port
  */
-const emulatorConnectionString = (port: string) =>
-  `Endpoint=sb://${EMULATOR_HOST}:${port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`
+const emulatorConnectionString = (port: string, host = EMULATOR_HOST) =>
+  `Endpoint=sb://${host}:${port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`
 
 /**
  * The connection string for sending and receiving over AMQP
@@ -27,6 +28,20 @@ export const EMULATOR_CONNECTION_STRING =
  */
 export const createEmulatorClient = () =>
   new ServiceBusClient(EMULATOR_CONNECTION_STRING)
+
+/**
+ * Creates a client that reaches the emulator through a proxy, so a test can cut its connection
+ */
+export const createProxiedEmulatorClient = async (): Promise<{
+  client: ServiceBusClient
+  proxy: TcpProxy
+}> => {
+  const proxy = await startTcpProxy(EMULATOR_HOST, Number(EMULATOR_AMQP_PORT))
+  const client = new ServiceBusClient(
+    emulatorConnectionString(String(proxy.port), 'localhost')
+  )
+  return { client, proxy }
+}
 
 /**
  * Creates an administration client for the emulator's management API, which is on its own port

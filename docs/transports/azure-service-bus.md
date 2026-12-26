@@ -50,7 +50,9 @@ The namespace must be on the Standard or Premium tier. The Basic tier has no top
 
 The transport creates a `ServiceBusClient` from the configuration, and a `ServiceBusAdministrationClient` when it provisions. Pass your own as the constructor's second and third arguments to share a client between transports, or to point them somewhere else, such as [the emulator](#running-service-bus-locally). The transport doesn't close a client it's given.
 
-The transport receives `concurrency` messages at a time in peek-lock mode, and renews each one's lock while it's being handled. When the bus stops, messages that were delivered but not yet handled are abandoned, so Service Bus delivers them again straight away.
+The transport receives `concurrency` messages at a time in peek-lock mode, and renews each one's lock while it's being handled. Renewal ends after `maxAutoLockRenewalDurationInMs`, or if Service Bus closes the link the message arrived on, which it may do during maintenance. A handler that outlives its lock gets the message delivered again, possibly while it's still running, so keep handlers short or [idempotent](/guide/outbox), and set a `lockDuration` longer than they usually take. When the bus stops, messages that were delivered but not yet handled are abandoned, so Service Bus delivers them again straight away.
+
+If the connection drops while a message is being handled, the message is still completed, retried or dead-lettered once the client reconnects. When Service Bus can't be reached, the transport waits up to 10 seconds for each call, then logs `AzureServiceBusOperationTimedOut`, and the message is delivered again once its lock expires.
 
 ## Topology
 

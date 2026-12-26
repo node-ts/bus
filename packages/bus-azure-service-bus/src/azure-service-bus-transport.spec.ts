@@ -28,6 +28,7 @@ import { AzureServiceBusTransportConfiguration } from './azure-service-bus-trans
 import {
   AzureServiceBusConnectionNotConfigured,
   AzureServiceBusMessageTooLarge,
+  AzureServiceBusOperationTimedOut,
   AzureServiceBusTierNotSupported
 } from './error'
 
@@ -458,7 +459,7 @@ describe('AzureServiceBusTransport', () => {
       const started = await startedTransport()
       receiver = started.receiver
       started.sender
-        .setup(s => s.scheduleMessages(It.isAny(), It.isAny()))
+        .setup(s => s.scheduleMessages(It.isAny(), It.isAny(), It.isAny()))
         .callback((message: ServiceBusMessage, at: Date) => {
           scheduled = message
           scheduledFor = at
@@ -517,7 +518,7 @@ describe('AzureServiceBusTransport', () => {
 
     it('should not schedule a copy, since the original is delivered again', () => {
       sender.verify(
-        s => s.scheduleMessages(It.isAny(), It.isAny()),
+        s => s.scheduleMessages(It.isAny(), It.isAny(), It.isAny()),
         Times.never()
       )
     })
@@ -533,7 +534,7 @@ describe('AzureServiceBusTransport', () => {
     beforeAll(async () => {
       const { sut, sender } = await startedTransport()
       sender
-        .setup(s => s.sendMessages(It.isAny()))
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
         .callback((message: ServiceBusMessage) =>
           copyIds.push(message.messageId)
         )
@@ -560,7 +561,7 @@ describe('AzureServiceBusTransport', () => {
     beforeAll(async () => {
       const { sut, sender } = await startedTransport()
       sender
-        .setup(s => s.sendMessages(It.isAny()))
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
         .callback((message: ServiceBusMessage) => {
           copyId = message.messageId as string
         })
@@ -600,7 +601,7 @@ describe('AzureServiceBusTransport', () => {
         const { sut, sender, deliver } = await startedTransport()
         let next = receivedMessage({ body })
         sender
-          .setup(s => s.sendMessages(It.isAny()))
+          .setup(s => s.sendMessages(It.isAny(), It.isAny()))
           .callback((copy: ServiceBusMessage) => {
             // The client sends bytes as they are, and anything else as JSON
             next = receivedMessage({
@@ -649,6 +650,166 @@ describe('AzureServiceBusTransport', () => {
 
     it('should not ask for another message until it holds no more than the concurrency', () => {
       expect(released).toEqual(['second'])
+    })
+  })
+
+  describe('when the transport disconnects after holding more messages than the concurrency', () => {
+    const released: string[] = []
+
+    beforeAll(async () => {
+      const { sut, deliver } = await startedTransport(1)
+      const messages = ['first', 'second'].map(messageId =>
+        receivedMessage({ messageId })
+      )
+      messages.forEach(message => {
+        void deliver(message).then(() =>
+          released.push(message.messageId as string)
+        )
+      })
+      await sut.deleteMessage(toTransportMessage(messages[0]))
+      await sut.stop()
+      await sut.disconnect()
+    })
+
+    it('should release every callback, so the client is not left waiting for one', () => {
+      expect(released.sort()).toEqual(['first', 'second'])
+    })
+  })
+
+  describe('when settling a message whose link has closed, as after a reconnect', () => {
+    const raw = {
+      ...receivedMessage({ lockToken: 'lock-1' }),
+      delivery: { link: { is_open: () => false } }
+    }
+    const completed: any[] = []
+
+    beforeAll(async () => {
+      const { sut, receiver } = await startedTransport()
+      receiver
+        .setup(r => r.completeMessage(It.isAny()))
+        .callback(message => completed.push(message))
+        .returns(async () => undefined)
+      await sut.deleteMessage(toTransportMessage(raw))
+    })
+
+    it('should settle it once, by its lock token rather than on the link', () => {
+      expect(completed).toHaveLength(1)
+      expect(completed[0].lockToken).toEqual('lock-1')
+      expect(completed[0].delivery.link).toBeUndefined()
+    })
+  })
+
+  describe('when the client does not answer', () => {
+    const raw = {
+      ...receivedMessage({ lockToken: 'lock-1' }),
+      delivery: { link: { is_open: () => true } }
+    }
+    const unanswered = async () => new Promise<never>(() => undefined)
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it('should settle a message by its lock token if its link does not answer in 10 seconds', async () => {
+      const { sut, receiver } = await startedTransport()
+      const completed: any[] = []
+      receiver
+        .setup(r => r.completeMessage(It.isAny()))
+        .callback(message => completed.push(message))
+        .returns(async () =>
+          completed.length === 1 ? unanswered() : undefined
+        )
+      const deleted = sut.deleteMessage(toTransportMessage(raw))
+      await jest.advanceTimersByTimeAsync(10_000)
+      await deleted
+      expect(completed.map(({ delivery }) => !!delivery.link)).toEqual([
+        true,
+        false
+      ])
+    })
+
+    it('should throw AzureServiceBusOperationTimedOut if that does not answer in 10 seconds either', async () => {
+      const { sut, receiver } = await startedTransport()
+      receiver
+        .setup(r => r.completeMessage(It.isAny()))
+        .returns(async () => unanswered())
+      const error = sut.deleteMessage(toTransportMessage(raw)).catch(e => e)
+      await jest.advanceTimersByTimeAsync(20_000)
+      expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
+    })
+
+    it('should make no retry copy if the lock is not renewed in 10 seconds', async () => {
+      const { sut, receiver, sender } = await startedTransport()
+      receiver
+        .setup(r => r.renewMessageLock(It.isAny()))
+        .returns(async () => unanswered())
+      const error = sut.returnMessage(toTransportMessage(raw), 0).catch(e => e)
+      await jest.advanceTimersByTimeAsync(10_000)
+      expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
+      sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
+    })
+
+    it('should disconnect without it', async () => {
+      const receiver = Mock.ofType<ServiceBusReceiver>()
+      const client = Mock.ofType<ServiceBusClient>()
+      client
+        .setup(c => c.createReceiver(It.isAny(), It.isAny()))
+        .returns(() => receiver.object)
+      receiver
+        .setup(r => r.subscribe(It.isAny(), It.isAny()))
+        .returns(() => ({ close: async () => undefined }))
+      receiver.setup(r => r.close()).returns(async () => unanswered())
+      const sut = new AzureServiceBusTransport(configuration, client.object)
+      prepare(sut)
+      await sut.connect({ concurrency: 1 })
+      await sut.start()
+      await sut.stop()
+      const outcome = Promise.race([
+        sut.disconnect().then(() => 'disconnected'),
+        new Promise(resolve => setTimeout(resolve, 30_000, 'waiting'))
+      ])
+      await jest.advanceTimersByTimeAsync(30_000)
+      expect(await outcome).toEqual('disconnected')
+    })
+
+    it('should stop without it', async () => {
+      const { sut, receiver, deliver } = await startedTransport()
+      receiver
+        .setup(r => r.abandonMessage(It.isAny()))
+        .returns(async () => unanswered())
+      void deliver(raw)
+      const stopped = sut.stop()
+      await jest.advanceTimersByTimeAsync(20_000)
+      await expect(stopped).resolves.toBeUndefined()
+    })
+  })
+
+  describe('when the client fails to settle a message after several attempts', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      const { sut, receiver } = await startedTransport()
+      receiver
+        .setup(r => r.completeMessage(It.isAny()))
+        .returns(async () =>
+          Promise.reject(
+            new AggregateError([
+              serviceBusError('ServiceTimeout'),
+              serviceBusError('MessageLockLost')
+            ])
+          )
+        )
+      error = await sut
+        .deleteMessage(toTransportMessage(receivedMessage()))
+        .catch(e => e)
+    })
+
+    it("should throw the last attempt's error, which has the cause", () => {
+      expect(error).toMatchObject({ code: 'MessageLockLost' })
     })
   })
 
