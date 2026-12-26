@@ -31,6 +31,7 @@ import { InvalidTransportDuration } from './error'
 import {
   assertValidSchemaName,
   createIfMissing,
+  logIdleConnectionErrors,
   qualifyName,
   RUNTIME_ROLE
 } from './postgres-sql'
@@ -139,6 +140,9 @@ interface MessageRow {
  * their name, in one statement.
  *
  * It needs Postgres 13 or later. Its tables are created by `provision()`, at deploy time or with `withAutoProvision()`.
+ *
+ * When an idle connection of the pool it makes is lost, it logs a warning. A pool passed in needs an `error` listener
+ * of its own, or losing one ends the process.
  * @example
  * const transport = new PostgresTransport({
  *   queueName: 'order-booking-service',
@@ -193,7 +197,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   /**
    * @param configuration the queue, schema and connection, and how messages are received
    * @param postgres a pool to use instead of one made from `connection`. The transport doesn't end a pool it's
-   * given, and listens on a connection made with the pool's settings.
+   * given, and listens on a connection made with the pool's settings. Give it an `error` listener.
    * @throws InvalidTransportDuration if `pollIntervalMs` or `visibilityTimeoutMs` isn't a positive number
    */
   constructor(
@@ -203,6 +207,10 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     this.endpointName = configuration.queueName
     this.ownsPool = !postgres
     this.postgres = postgres ?? new Pool(configuration.connection)
+    if (this.ownsPool) {
+      // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
+      logIdleConnectionErrors(this.postgres, () => this.logger)
+    }
     this.visibilityTimeoutMs =
       configuration.visibilityTimeoutMs ?? DEFAULT_VISIBILITY_TIMEOUT_MS
     this.pollIntervalMs =

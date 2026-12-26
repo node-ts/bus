@@ -253,4 +253,31 @@ describe('PostgresTransport', () => {
       )
     })
   })
+
+  describe('when a pool it made emits an error', () => {
+    let madePool: Pool
+
+    beforeAll(async () => {
+      sut = new PostgresTransport(configuration)
+      madePool = (sut as any).postgres
+      await sut.dispose()
+    })
+
+    it('should not throw, even once disposed', () => {
+      expect(() => madePool.emit('error', new Error('lost'))).not.toThrow()
+    })
+  })
+
+  describe('when it is given a pool', () => {
+    let givenPool: Pool
+
+    beforeAll(() => {
+      givenPool = new Pool()
+      sut = new PostgresTransport(configuration, givenPool)
+    })
+
+    it('should not listen for its errors', () => {
+      expect(givenPool.listenerCount('error')).toEqual(0)
+    })
+  })
 })
