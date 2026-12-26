@@ -1,0 +1,535 @@
+import {
+  Bus,
+  BusConfiguration,
+  BusInstance,
+  deadLetter,
+  FAILURE_HEADER,
+  fromFailureHeader,
+  handlerFor,
+  MessageFailure,
+  retry
+} from '@node-ts/bus-core'
+import { Channel, ChannelModel, connect, ConsumeMessage } from 'amqplib'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
+import { MAX_HEADERS, sizeOfHeaders } from './headers-size'
+import { RabbitMqTransport } from './rabbitmq-transport'
+import {
+  createUser,
+  deleteUser,
+  EventLogger,
+  getQueues,
+  messageTypes,
+  TcpProxy,
+  TestJob,
+  TestTask
+} from './test'
+
+jest.setTimeout(30_000)
+
+const connectionString =
+  process.env.RABBITMQ_URL || 'amqp://guest:guest@0.0.0.0'
+const queueName = '@node-ts/bus-rabbitmq-settling-test'
+const deadLetterQueueName = `${queueName}-dead-letter`
+const healthy = ['1', '2', '3', '4', '5']
+
+describe('RabbitMqTransport settling', () => {
+  let connection: ChannelModel
+  let channel: Channel
+  let proxy: TcpProxy
+  let sut: RabbitMqTransport
+  let bus: BusInstance | undefined
+  let logger: EventLogger
+  /**
+   * The value of each job a handler was called with, in order
+   */
+  let handled: string[]
+  const handlings = new EventEmitter()
+
+  /**
+   * Resolves once the condition is true, checking it after each handled job
+   */
+  const handledUntil = async (condition: () => boolean) => {
+    while (!condition()) {
+      await once(handlings, 'handled')
+    }
+  }
+  const allHealthyHandled = async () =>
+    handledUntil(() => healthy.every(value => handled.includes(value)))
+  const timesHandled = (value: string) =>
+    handled.filter(v => v === value).length
+
+  /**
+   * Starts the bus under test through the proxy, with one worker, whose handler throws for the job `bad`
+   */
+  const startBus = async ({
+    policy = () => deadLetter(),
+    configure = c => c,
+    onHandled = () => undefined,
+    url = proxy.connectionString
+  }: {
+    policy?: Parameters<BusConfiguration['withRecoverability']>[0]
+    configure?: (c: BusConfiguration) => BusConfiguration
+    onHandled?: (value: string) => unknown
+    url?: string
+  } = {}) => {
+    sut = new RabbitMqTransport({
+      queueName,
+      deadLetterQueueName,
+      connectionString: url,
+      connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 }
+    })
+    // In the 256 ms retry queue
+    sut['deadLetterRetryDelayMs'] = 200
+    sut['copyRefusedPauseMs'] = 50
+    bus = configure(
+      Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withLogger(() => logger)
+        .withConcurrency(1)
+        .withRecoverability(policy)
+        .withHandler(
+          handlerFor(TestJob, async ({ value }) => {
+            handled.push(value)
+            handlings.emit('handled')
+            await onHandled(value)
+            if (value === 'bad') {
+              throw new Error(`Failure ${timesHandled('bad')}`)
+            }
+          })
+        )
+    ).build()
+    await bus.initialize()
+    await bus.start()
+    // Opens the channel copies are sent on, before a test holds back the broker's replies
+    await bus.send(new TestTask('first'))
+    return bus
+  }
+
+  const enqueue = (
+    value: string,
+    options: Parameters<Channel['sendToQueue']>[2] = {}
+  ) =>
+    channel.sendToQueue(
+      queueName,
+      Buffer.from(JSON.stringify(new TestJob(value))),
+      { messageId: `${value}-id`, persistent: true, ...options }
+    )
+
+  const enqueueBadAheadOfHealthy = () => {
+    enqueue('bad')
+    healthy.forEach(value => enqueue(value))
+  }
+
+  const nextMessage = async (queue: string): Promise<ConsumeMessage> => {
+    const consumer = await connection.createChannel()
+    const message = await new Promise<ConsumeMessage>((resolve, reject) => {
+      consumer
+        .consume(queue, received => resolve(received!), { noAck: true })
+        .catch(reject)
+    })
+    await consumer.close()
+    return message
+  }
+
+  const failureOf = ({ properties }: ConsumeMessage) =>
+    fromFailureHeader(properties.headers?.[FAILURE_HEADER])
+
+  const messageCount = async (queue: string) =>
+    (await channel.checkQueue(queue)).messageCount
+
+  const failureAt = (failedAt?: string) =>
+    ({
+      error: { name: 'Error', message: 'Earlier failure' },
+      failedAttempts: 3,
+      endpoint: queueName,
+      failedAt
+    }) as MessageFailure
+
+  /**
+   * Declares the queues again, since tests delete them
+   */
+  const provision = async () => {
+    const instance = Bus.configure()
+      .withMessageTypes(messageTypes)
+      .withTransport(
+        new RabbitMqTransport({
+          queueName,
+          deadLetterQueueName,
+          connectionString
+        })
+      )
+      .withLogger(() => new EventLogger())
+      .withHandler(handlerFor(TestJob, () => undefined))
+      .build()
+    await instance.provision()
+    await instance.dispose()
+  }
+
+  beforeAll(async () => {
+    connection = await connect(connectionString)
+  })
+
+  beforeEach(async () => {
+    channel = await connection.createChannel()
+    await channel.deleteQueue(deadLetterQueueName)
+    await provision()
+    await channel.purgeQueue(queueName)
+    proxy = new TcpProxy(connectionString)
+    await proxy.listen()
+    logger = new EventLogger()
+    handled = []
+  })
+
+  afterEach(async () => {
+    proxy.holdReplies = false
+    proxy.release()
+    await bus?.dispose()
+    bus = undefined
+    await proxy.close()
+    await channel.close()
+  })
+
+  afterAll(async () => {
+    channel = await connection.createChannel()
+    for (const { name } of await getQueues(queueName)) {
+      await channel.deleteQueue(name)
+    }
+    await channel.deleteExchange(TestJob.NAME)
+    await channel.deleteExchange(TestTask.NAME)
+    await connection.close()
+  })
+
+  describe.each<[string, () => Promise<unknown>, () => Promise<unknown>]>([
+    [
+      'missing',
+      async () => channel.deleteQueue(deadLetterQueueName),
+      async () => channel.assertQueue(deadLetterQueueName)
+    ],
+    [
+      'full',
+      async () => {
+        await channel.deleteQueue(deadLetterQueueName)
+        await channel.assertQueue(deadLetterQueueName, {
+          arguments: { 'x-max-length': 1, 'x-overflow': 'reject-publish' }
+        })
+        const filler = await connection.createConfirmChannel()
+        // A classic queue may take one more than its limit
+        for (let isFull = false; !isFull;) {
+          filler.sendToQueue(deadLetterQueueName, Buffer.from('filler'))
+          await filler.waitForConfirms().catch(() => (isFull = true))
+        }
+        await filler.close()
+      },
+      // Deleting the queue instead could lose the message, since RabbitMQ confirms what a queue has when it's deleted
+      async () => channel.purgeQueue(deadLetterQueueName)
+    ]
+  ])('when the dead letter queue is %s', (_name, breakQueue, restoreQueue) => {
+    it('should handle the messages behind a failed one, and dead-letter it once the queue takes it', async () => {
+      await startBus()
+      await breakQueue()
+      const kept = logger.logged('The dead letter queue refused a message')
+      const repeated = logger.logged('still refuses messages')
+      enqueueBadAheadOfHealthy()
+      await Promise.all([allHealthyHandled(), kept, repeated])
+
+      await restoreQueue()
+      const message = await nextMessage(deadLetterQueueName)
+      expect(handled).toEqual(['bad', ...healthy])
+      expect(failureOf(message)).toMatchObject({
+        error: { message: 'Failure 1' },
+        failedAttempts: 1
+      })
+      expect(message.properties.messageId).toEqual('bad-id')
+      expect(message.properties.headers).not.toHaveProperty('deadLetterPending')
+      expect(await messageCount(queueName)).toEqual(0)
+      expect(
+        logger.errors.filter(e => e.message.includes('refused a message'))
+      ).toHaveLength(1)
+    })
+
+    it('should do the same for a message that cannot be parsed', async () => {
+      await startBus()
+      await breakQueue()
+      const kept = logger.logged('The dead letter queue refused a message')
+      channel.sendToQueue(queueName, Buffer.from('{not json'), {
+        messageId: 'poison'
+      })
+      healthy.forEach(value => enqueue(value))
+      await Promise.all([allHealthyHandled(), kept])
+
+      await restoreQueue()
+      const message = await nextMessage(deadLetterQueueName)
+      expect(message.content.toString()).toEqual('{not json')
+      expect(failureOf(message)).toMatchObject({
+        error: { name: 'SyntaxError' }
+      })
+    })
+  })
+
+  describe('when the dead letter queue is missing and the bus provisions at startup', () => {
+    it('should declare it again and dead-letter the message straight away', async () => {
+      await startBus({ configure: c => c.withAutoProvision() })
+      await channel.deleteQueue(deadLetterQueueName)
+      const declared = logger.logged('so it was declared again')
+      enqueueBadAheadOfHealthy()
+      await Promise.all([allHealthyHandled(), declared])
+
+      const message = await nextMessage(deadLetterQueueName)
+      expect(failureOf(message)).toMatchObject({
+        error: { message: 'Failure 1' }
+      })
+      expect(handled).toEqual(['bad', ...healthy])
+      expect(message.properties.headers).not.toHaveProperty('x-death')
+    })
+  })
+
+  describe('when the retry queue is missing', () => {
+    const policy = ({ failedAttempts }: { failedAttempts: number }) =>
+      failedAttempts < 3 ? retry(1) : deadLetter()
+
+    it('should retry from the back of the service queue, up to the limit of the policy', async () => {
+      await startBus({ policy })
+      await channel.deleteQueue(`${queueName}-retry-1ms`)
+      enqueueBadAheadOfHealthy()
+
+      const message = await nextMessage(deadLetterQueueName)
+      expect(failureOf(message)).toMatchObject({
+        error: { message: 'Failure 3' },
+        failedAttempts: 3
+      })
+      expect(handled.slice(0, 6)).toEqual(['bad', ...healthy])
+      expect(timesHandled('bad')).toEqual(3)
+    })
+
+    it('should keep a dead letter on the service queue if its queue is missing too', async () => {
+      await startBus()
+      await channel.deleteQueue(`${queueName}-retry-256ms`)
+      await channel.deleteQueue(deadLetterQueueName)
+      const kept = logger.logged('The dead letter queue refused a message')
+      const repeated = logger.logged('still refuses messages')
+      enqueueBadAheadOfHealthy()
+      await Promise.all([allHealthyHandled(), kept, repeated])
+
+      await channel.assertQueue(deadLetterQueueName)
+      const message = await nextMessage(deadLetterQueueName)
+      expect(failureOf(message)).toMatchObject({
+        error: { message: 'Failure 1' }
+      })
+      expect(timesHandled('bad')).toEqual(1)
+    })
+  })
+
+  describe('when a message has a userId and an expiration, and is transient', () => {
+    beforeEach(async () => startBus({ policy: () => retry(1) }))
+
+    it('should leave them out of its copies, and make those persistent', async () => {
+      // Without a consumer, the copy stays on the service queue once its delay ends
+      const settled = once(handlings, 'handled').then(async () => sut.stop())
+      enqueue('bad', {
+        userId: 'guest',
+        expiration: '60000',
+        persistent: false
+      })
+      await settled
+      await bus!.dispose()
+      bus = undefined
+      const copy = await nextMessage(queueName)
+      expect(copy.properties.userId).toBeUndefined()
+      expect(copy.properties.expiration).toBeUndefined()
+      expect(copy.properties.deliveryMode).toEqual(2)
+      expect(copy.properties.headers).toMatchObject({ failedAttempts: 1 })
+    })
+  })
+
+  describe('when a message was sent by another user', () => {
+    const username = 'bus-rabbitmq-settling-test'
+
+    beforeEach(async () => createUser(username))
+    afterEach(async () => deleteUser(username))
+
+    it('should dead-letter it without rejecting other sends', async () => {
+      const started = await startBus()
+      const url = new URL(connectionString)
+      url.username = username
+      url.password = username
+      const other = await connect(url.toString())
+      const otherChannel = await other.createChannel()
+      otherChannel.sendToQueue(
+        queueName,
+        Buffer.from(JSON.stringify(new TestJob('bad'))),
+        { userId: username, expiration: '60000', messageId: 'bad-id' }
+      )
+      await otherChannel.close()
+      await other.close()
+      await Promise.all(
+        healthy.map(async value => started.send(new TestTask(value)))
+      )
+      const { properties } = await nextMessage(deadLetterQueueName)
+      expect(properties.messageId).toEqual('bad-id')
+      expect(properties.userId).toBeUndefined()
+      expect(properties.expiration).toBeUndefined()
+      expect(proxy.connectionCount).toEqual(1)
+    })
+  })
+
+  describe.each([
+    ['dead-lettered', deadLetter(), deadLetterQueueName],
+    ['retried', retry(60_000), `${queueName}-retry-65536ms`]
+  ])(
+    'when the copy of a %s message is not confirmed',
+    (_name, action, copyQueue) => {
+      beforeEach(async () => {
+        await channel.purgeQueue(copyQueue)
+        await startBus({
+          policy: () => action,
+          // The first use of a retry queue is checked otherwise, which would be held back too
+          configure: c => c.withResourceVerification(false),
+          onHandled: () => (proxy.holdReplies = handled.length === 1)
+        })
+        enqueue('bad')
+        await nextMessage(copyQueue)
+      })
+
+      it('should only ack the original once it is', async () => {
+        proxy.holdReplies = false
+        proxy.release()
+        await bus!.dispose()
+        bus = undefined
+        expect(await messageCount(queueName)).toEqual(0)
+        expect(handled).toEqual(['bad'])
+      })
+
+      it('should handle the original again if the connection is lost first', async () => {
+        const again = handledUntil(() => handled.length === 2)
+        proxy.holdReplies = false
+        proxy.drop()
+        await again
+        expect(handled).toEqual(['bad', 'bad'])
+        // It's settled again too, and the copy made the first time isn't sent again
+        await nextMessage(copyQueue)
+        await bus!.dispose()
+        bus = undefined
+        expect(await messageCount(queueName)).toEqual(0)
+        expect(await messageCount(copyQueue)).toEqual(0)
+      })
+
+      it('should stop within its limit, and still ack the original if it is confirmed before disconnecting', async () => {
+        sut['stopTimeoutMs'] = 200
+        const startedAt = Date.now()
+        await bus!.stop()
+        expect(Date.now() - startedAt).toBeLessThan(3_000)
+
+        proxy.holdReplies = false
+        proxy.release()
+        await bus!.dispose()
+        bus = undefined
+        expect(await messageCount(queueName)).toEqual(0)
+      })
+
+      it('should leave the original on the queue if it never is', async () => {
+        sut['stopTimeoutMs'] = 200
+        await bus!.dispose()
+        bus = undefined
+        await proxy.close()
+        await nextMessage(queueName)
+        expect(handled).toEqual(['bad'])
+      })
+    }
+  )
+
+  describe('when the bus stops while a waiting dead letter is sent again', () => {
+    it('should stop within its limit', async () => {
+      await startBus()
+      sut['stopTimeoutMs'] = 200
+      const requested = proxy.nextRequest()
+      proxy.holdRequests = true
+      const failedAt = new Date().toISOString()
+      enqueue('bad', {
+        headers: {
+          [FAILURE_HEADER]: JSON.stringify(failureAt(failedAt)),
+          deadLetterPending: failedAt
+        }
+      })
+      await requested
+      const startedAt = Date.now()
+      await bus!.stop()
+      expect(Date.now() - startedAt).toBeLessThan(3_000)
+      expect(handled).toEqual([])
+    })
+  })
+
+  describe('when a message has a deadLetterPending header', () => {
+    const failedAt = '2026-01-01T00:00:00.000Z'
+
+    it.each<[string, unknown, string | undefined]>([
+      ['another failure', '2025-01-01T00:00:00.000Z', failedAt],
+      ['no value to compare', true, failedAt],
+      ['a failure without a time', undefined, undefined]
+    ])(
+      'should handle it if it is for %s, as a replayed message',
+      async (_name, deadLetterPending, failureTime) => {
+        await startBus()
+        enqueue('1', {
+          headers: {
+            [FAILURE_HEADER]: JSON.stringify(failureAt(failureTime)),
+            deadLetterPending
+          }
+        })
+        await handledUntil(() => handled.includes('1'))
+        expect(await messageCount(deadLetterQueueName)).toEqual(0)
+      }
+    )
+
+    it('should dead-letter it without handling it if it is for its failure', async () => {
+      await startBus()
+      enqueue('1', {
+        headers: {
+          [FAILURE_HEADER]: JSON.stringify(failureAt(failedAt)),
+          deadLetterPending: failedAt
+        }
+      })
+      const message = await nextMessage(deadLetterQueueName)
+      expect(failureOf(message)).toEqual(failureAt(failedAt))
+      expect(message.properties.headers).not.toHaveProperty('deadLetterPending')
+      expect(handled).toEqual([])
+    })
+  })
+
+  describe('when the headers of a dead letter that waits only just fit', () => {
+    it('should only leave out the marker when it is dead-lettered', async () => {
+      await startBus()
+      await channel.deleteQueue(deadLetterQueueName)
+      sut['deadLetterRetryDelayMs'] = 60_000
+      const retryQueue = `${queueName}-retry-65536ms`
+      await channel.purgeQueue(retryQueue)
+      const headers = {
+        attributes: JSON.stringify({ large: 'x'.repeat(30_000) }),
+        'x-tenant': 'acme',
+        'x-large': ''
+      }
+      headers['x-large'] = 'x'.repeat(MAX_HEADERS - sizeOfHeaders(headers) - 10)
+      enqueue('bad', { headers })
+
+      const waiting = await nextMessage(retryQueue)
+      const { deadLetterPending, ...kept } = waiting.properties.headers!
+      expect(deadLetterPending).toEqual(failureOf(waiting)!.failedAt)
+      expect(kept).toMatchObject({
+        'x-tenant': 'acme',
+        droppedHeaders: ['x-large']
+      })
+
+      await channel.assertQueue(deadLetterQueueName)
+      channel.sendToQueue(retryQueue, waiting.content, {
+        ...waiting.properties,
+        headers: waiting.properties.headers,
+        expiration: '1',
+        messageId: randomUUID()
+      })
+      const message = await nextMessage(deadLetterQueueName)
+      expect(message.properties.headers).toEqual(kept)
+      expect(handled).toEqual(['bad'])
+    })
+  })
+})

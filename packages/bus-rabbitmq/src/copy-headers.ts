@@ -1,5 +1,6 @@
 import {
   FAILURE_HEADER,
+  fromFailureHeader,
   MessageFailure,
   toFailureHeader
 } from '@node-ts/bus-core'
@@ -9,6 +10,13 @@ import { MAX_HEADERS, sizeOfHeaders } from './headers-size'
  * Names the headers that were left out of a dead letter because they didn't fit
  */
 export const DROPPED_HEADERS_HEADER = 'droppedHeaders'
+
+/**
+ * Marks a dead letter that waits because the dead letter queue refused it. Its value is the `failedAt` of the message's
+ * `bus-failure`. A version without this header handles the message instead, and leaves the marker on its own dead letter
+ * with a new failure. The two then differ, so when that's replayed it's handled, not taken for one that waits.
+ */
+export const DEAD_LETTER_PENDING_HEADER = 'deadLetterPending'
 
 /**
  * The header with the broker's record of each time a message was dead-lettered
@@ -61,6 +69,20 @@ export const headersFit = (headers: Headers): boolean =>
   sizeOfHeaders(headers) <= MAX_HEADERS
 
 /**
+ * Reads the failure of a dead letter that waits for its queue
+ * @returns undefined if the message isn't one, so it should be handled
+ */
+export const pendingFailureOf = (
+  headers: Headers
+): MessageFailure | undefined => {
+  const pending = headers[DEAD_LETTER_PENDING_HEADER]
+  const failure = fromFailureHeader(headers[FAILURE_HEADER])
+  return typeof pending === 'string' && failure?.failedAt === pending
+    ? failure
+    : undefined
+}
+
+/**
  * Makes the headers of a retried message fit, by leaving out those the broker wrote if they don't
  * @param headers the headers the copy should have
  * @returns the headers to copy it with, or undefined if they can't fit
@@ -101,7 +123,10 @@ export const fitDeadLetterHeaders = (
   })
   // Always leaves room for the time of the failure, for marking a dead letter that has to wait for its queue
   const fits = () =>
-    headersFit({ ...fitted(), deadLetterPending: failure.failedAt })
+    headersFit({
+      ...fitted(),
+      [DEAD_LETTER_PENDING_HEADER]: failure.failedAt
+    })
 
   const brokerHeaders = Object.keys(headers).filter(isBrokerHeader)
   if (!fits() && brokerHeaders.length) {

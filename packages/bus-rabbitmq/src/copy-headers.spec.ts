@@ -7,7 +7,8 @@ import {
 import {
   fitDeadLetterHeaders,
   fitRetryHeaders,
-  headersFit
+  headersFit,
+  pendingFailureOf
 } from './copy-headers'
 import { MAX_HEADERS, sizeOfHeaders } from './headers-size'
 
@@ -171,6 +172,40 @@ describe('copy headers', () => {
         100
       )
       expect(fitDeadLetterHeaders(headers, failure)).toBeUndefined()
+    })
+  })
+
+  describe('when reading the failure of a dead letter that waits', () => {
+    const headersWith = (
+      deadLetterPending: unknown,
+      header: unknown = JSON.stringify(failure)
+    ) => ({ ...kept, [FAILURE_HEADER]: header, deadLetterPending })
+
+    it('should return it if the marker is the time of the failure', () => {
+      expect(pendingFailureOf(headersWith(failure.failedAt))).toEqual(failure)
+    })
+
+    it('should return undefined if there is no marker', () => {
+      expect(pendingFailureOf(headersWith(undefined))).toBeUndefined()
+    })
+
+    it('should return undefined if the marker is for another failure', () => {
+      expect(
+        pendingFailureOf(headersWith('2025-01-01T00:00:00.000Z'))
+      ).toBeUndefined()
+    })
+
+    it('should return undefined if neither has a time', () => {
+      const { failedAt: _failedAt, ...withoutTime } = failure
+      expect(
+        pendingFailureOf(headersWith(undefined, JSON.stringify(withoutTime)))
+      ).toBeUndefined()
+    })
+
+    it('should return undefined if the failure cannot be read', () => {
+      expect(
+        pendingFailureOf(headersWith(failure.failedAt, '{not json'))
+      ).toBeUndefined()
     })
   })
 })

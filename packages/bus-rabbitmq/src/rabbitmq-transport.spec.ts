@@ -18,6 +18,9 @@ const reservedHeaderNames = [
   'stickyAttributes',
   'sentAt',
   'failedAttempts',
+  'bus-failure',
+  'droppedHeaders',
+  'deadLetterPending',
   'x-death',
   'x-first-death-reason',
   'x-last-death-queue'
@@ -862,6 +865,48 @@ describe('RabbitMqTransport', () => {
           await sut.start()
           expect(channel.consumers).toHaveLength(2)
         })
+      }
+    )
+  })
+
+  describe('when waiting dead letters keep being refused', () => {
+    let logger: IMock<Logger>
+
+    beforeAll(() => {
+      jest.useFakeTimers()
+      logger = Mock.ofType<Logger>()
+      const transport = new RabbitMqTransport({
+        queueName: 'orders',
+        connectionString: 'amqp://guest:guest@0.0.0.0'
+      })
+      transport.prepare({
+        loggerFactory: () => logger.object
+      } as any as CoreDependencies)
+      // One every 10 s, for 2 minutes
+      for (let i = 0; i <= 12; i++) {
+        transport['logStillRefused'](new Error('Refused'))
+        jest.advanceTimersByTime(10_000)
+      }
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    it.each([
+      [1, Times.once()],
+      [6, Times.exactly(2)]
+    ])(
+      'should log an error once a minute, with the number refused since: %d',
+      (refusedSinceLastLogged, times) => {
+        logger.verify(
+          l =>
+            l.error(
+              It.isAnyString(),
+              It.isObjectWith({ refusedSinceLastLogged })
+            ),
+          times
+        )
       }
     )
   })

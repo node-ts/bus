@@ -53,7 +53,7 @@ When the bus stops, the transport cancels its consumer and returns the messages 
 
 ## Persistent messages
 
-Messages are sent as persistent, and the queues are always durable, so messages survive a broker restart. For messages that are cheap to lose, set `persistentMessages: false`: the broker then doesn't have to write them to disk, and a restart loses those still in the queues.
+Messages are sent as persistent, and the queues are always durable, so messages survive a broker restart. For messages that are cheap to lose, set `persistentMessages: false`: the broker then doesn't have to write them to disk, and a restart loses those still in the queues. Messages that are retried or dead-lettered are always persistent.
 
 The setting applies to each message as it's sent, so changing it needs no change to existing queues. Messages already in them stay as they were sent.
 
@@ -89,19 +89,37 @@ A message can be delivered more than once:
 
 - A send that resolves can deliver an extra copy each time the connection is lost during it, since RabbitMQ may already have had the message.
 - A stored message that isn't confirmed in time is sent again when its lease ends, 30 seconds later or more. If RabbitMQ had the first copy, the queue gets a second.
+- A message is retried or dead-lettered by copying it to another queue, and it's only removed from the service queue once RabbitMQ confirms the copy. If the connection is lost in between, the original is handled again as well.
 
 Each copy has the same `messageId`, so a receiver that uses `withOutbox()` skips the second. Otherwise, make [handlers idempotent](/guide/message-attributes/message-id).
 
 A message can be lost:
 
-- When RabbitMQ routes it to a service queue that's missing.
+- When RabbitMQ routes it to a service queue that's missing, including a retry that falls due.
 - Without `withOutbox()`, when the process is killed before a message is confirmed, or when the connection is lost while the bus stops.
 
 ### Stopping while messages are being sent
 
-After the bus starts to stop, handlers can still send. From 5 seconds after that, a send no longer waits for its confirm: it resolves once it's written, and a warning is logged that the message may be lost. A stored message is left for another instance to send instead. If the broker doesn't answer at all, `dispose()` can take about 21 seconds, plus the time your handlers need, which fits the 30 seconds Kubernetes gives a pod by default.
+After the bus starts to stop, handlers can still send. From 5 seconds after that, a send no longer waits for its confirm: it resolves once it's written, and a warning is logged that the message may be lost. A stored message is left for another instance to send instead. A message that's being retried or dead-lettered stops waiting at the same time, and if RabbitMQ never confirms its copy, it's delivered again. If the broker doesn't answer at all, `dispose()` can take about 21 seconds, plus the time your handlers need, which fits the 30 seconds Kubernetes gives a pod by default.
 
 A message that a handler sends while RabbitMQ can't be reached is different. Nothing else would send it, so `dispose()` waits until RabbitMQ is back, and logs a warning after 5 seconds and then every minute. To avoid that, use `withOutbox()`, which keeps the messages and ends the wait, or limit it with `connectionRecovery.maxRetries`, which loses them.
+
+## When a message can't be retried or dead-lettered
+
+If RabbitMQ refuses the copy of a message, such as when a queue was deleted or is full, the message goes to another queue, so that it's kept without holding up the messages behind it:
+
+| Refused by            | Then it goes to                                                    | And if that refuses it too                        |
+| --------------------- | ------------------------------------------------------------------ | ------------------------------------------------- |
+| The dead letter queue | A retry queue for 30 seconds, then the dead letter queue again     | After 5 seconds, the back of the service queue    |
+| A retry queue         | After 5 seconds, the back of the service queue, counted as a retry | The front of the service queue, to be redelivered |
+
+**A dead letter that waits isn't handled again.** The recoverability policy has already given up on it, so the transport only tries the dead letter queue again, every 30 seconds until the queue accepts it, however long that takes. It arrives with the failure it was first dead-lettered with. While it waits, a `deadLetterPending` header marks it.
+
+An error is logged when a message is first refused, with its id, the queue and RabbitMQ's reason, and then at most once a minute while messages are still refused. With `withAutoProvision()`, a missing dead letter queue is declared again straight away instead.
+
+While you upgrade a service from an earlier version, instances that still run it don't know the `deadLetterPending` header, and handle such a message again.
+
+Copies leave out the `userId` and `expiration` properties of the original. RabbitMQ refuses a message with another user's `userId`, and an `expiration` would remove the message from the dead letter queue.
 
 ### Large headers
 
@@ -111,7 +129,7 @@ A retried or dead-lettered message gets a few more headers, such as its failure.
 2. the stack trace of the error, and all but the start of its name and message
 3. the sender's own headers, the largest first
 
-The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead. If its attributes alone leave no room for the failure, it stays in the retry queue and its handler runs again every 30 seconds, with an error logged each time.
+The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead. If its attributes alone leave no room for the failure, it waits in a retry queue and its handler runs again every 30 seconds, with an error logged each time.
 
 ## Topology
 

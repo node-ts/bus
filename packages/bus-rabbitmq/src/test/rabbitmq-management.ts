@@ -9,17 +9,26 @@ interface ManagementConnection {
   client_properties?: { connection_name?: string }
 }
 
-const request = async <T>(path: string, method = 'GET'): Promise<T> => {
+const request = async <T>(
+  path: string,
+  method = 'GET',
+  body?: object
+): Promise<T> => {
   const response = await fetch(`${MANAGEMENT_URL}/api${path}`, {
     method,
-    headers: { authorization: AUTHORIZATION }
+    headers: {
+      authorization: AUTHORIZATION,
+      'content-type': 'application/json'
+    },
+    body: body && JSON.stringify(body)
   })
   if (!response.ok) {
     throw new Error(
       `RabbitMQ management ${method} ${path} failed with ${response.status}`
     )
   }
-  return (response.status === 204 ? undefined : await response.json()) as T
+  const text = await response.text()
+  return (text ? JSON.parse(text) : undefined) as T
 }
 
 /**
@@ -64,3 +73,18 @@ export const getQueues = async (
   const queues = await request<ManagementQueue[]>('/queues/%2F')
   return queues.filter(q => q.name.startsWith(namePrefix))
 }
+
+/**
+ * Creates a user with every permission on the default vhost, and its name as its password
+ */
+export const createUser = async (username: string): Promise<void> => {
+  await request(`/users/${username}`, 'PUT', { password: username, tags: '' })
+  await request(`/permissions/%2F/${username}`, 'PUT', {
+    configure: '.*',
+    write: '.*',
+    read: '.*'
+  })
+}
+
+export const deleteUser = async (username: string): Promise<void> =>
+  request(`/users/${username}`, 'DELETE')

@@ -1,3 +1,4 @@
+export * from './event-logger'
 export * from './message-types.generated'
 export * from './rabbitmq-management'
 export * from './tcp-proxy'

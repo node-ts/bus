@@ -8,7 +8,6 @@ import {
   fromFailureHeader,
   handlerFor,
   InMemoryPersistence,
-  Logger,
   MessageFailure,
   ResourcesNotProvisioned,
   retry
@@ -25,6 +24,7 @@ import { MAX_HEADERS, MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import {
+  EventLogger,
   getQueues,
   messageTypes,
   TcpProxy,
@@ -55,39 +55,6 @@ class TestUnsubscribedEvent extends Event {
   static NAME = '@node-ts/bus-rabbitmq/test-unsubscribed-event'
   $name = TestUnsubscribedEvent.NAME
   $version = 0
-}
-
-/**
- * Emits each message that's logged
- */
-class EventLogger extends EventEmitter implements Logger {
-  readonly warnings: string[] = []
-  debug = (): void => undefined
-  trace = (): void => undefined
-  info = (): void => undefined
-  warn = (message: string): void => {
-    this.warnings.push(message)
-    this.emit('logged', message)
-  }
-  error = (message: string): void => {
-    this.emit('logged', message)
-  }
-  fatal = (): void => undefined
-
-  /**
-   * Resolves once a warning or an error with the given text is logged
-   */
-  async logged(text: string): Promise<void> {
-    return new Promise(resolve => {
-      const listener = (message: string) => {
-        if (message.includes(text)) {
-          this.off('logged', listener)
-          resolve()
-        }
-      }
-      this.on('logged', listener)
-    })
-  }
 }
 
 const deferred = () => {
