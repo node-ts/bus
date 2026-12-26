@@ -118,7 +118,7 @@ jobs:
           name: Install Node.js and pnpm
           command: |
             nvm install "$(cat .nvmrc)"
-            npm install --global pnpm@12.4.1
+            npm install --global pnpm@12.10.0
       - run:
           name: Install dependencies
           command: nvm use "$(cat .nvmrc)" && pnpm i
