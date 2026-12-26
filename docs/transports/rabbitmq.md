@@ -38,20 +38,80 @@ Configure a `RabbitMqTransport` and pass it to the bus configuration:
 | `queueName`           |               | The service queue to read messages from.                                                                            |
 | `connectionString`    |               | An AMQP connection string, such as `amqp://guest:guest@localhost`.                                                  |
 | `deadLetterQueueName` | `dead-letter` | Where messages go once they're out of attempts. Every service shares the default, so give each its own.             |
-| `persistentMessages`  | `false`       | Whether messages survive a broker restart.                                                                          |
+| `persistentMessages`  | `true`        | Whether messages survive a broker restart.                                                                          |
 | `connectionRecovery`  | enabled       | How to reconnect when the connection or channel is lost: exponential backoff from 100 ms to 30 s, retrying forever. |
 
 When the connection is lost, the transport reconnects and carries on consuming. With `withAutoProvision()`, it declares its topology again first. Messages that were being handled are redelivered by the broker. The first connection, at `initialize()`, isn't retried: it fails straight away if the broker can't be reached. Once recovery gives up after `connectionRecovery.maxRetries` attempts, sending and publishing throw `RabbitMqConnectionRecoveryFailed`.
 
-RabbitMQ can also cancel the consumer while the connection stays open, such as when the service queue is deleted. The transport logs a warning and consumes again, with the same backoff. With `withAutoProvision()` it declares the queue again first. Otherwise it waits for the queue to exist, logging an error that names it after each attempt. Meanwhile the bus can still send, and settle the messages it was handling. If the connection or channel is also lost while the queue is missing, sending waits until the queue exists too, or throws `RabbitMqConnectionRecoveryFailed` once recovery gives up. RabbitMQ drops messages routed to the queue while it's missing, including retries that fall due.
+Messages are sent on a channel of their own, so one that RabbitMQ refuses doesn't disturb the messages being handled. [Publisher confirms](#publisher-confirms) covers what happens to messages being sent when the connection is lost.
+
+RabbitMQ can also cancel the consumer while the connection stays open, such as when the service queue is deleted. The transport logs a warning and consumes again, with the same backoff. With `withAutoProvision()` it declares the queue again first. Otherwise it waits for the queue to exist, logging an error that names it after each attempt. Meanwhile the bus can still send, even if the connection is lost and comes back, and settle the messages it was handling. RabbitMQ drops messages routed to the queue while it's missing, including retries that fall due.
 
 If recovery is disabled or gives up, the bus receives nothing more until it's restarted, and an error is logged. Restarting a bus while its queue is missing waits for the queue in the same way. With recovery disabled, `start()` throws `ResourcesNotProvisioned` instead, unless the bus uses `withAutoProvision()`, which declares the queue again.
 
-When the bus stops, the transport cancels its consumer and returns the messages it had received but not started handling to the queue, so another instance can take them straight away.
+When the bus stops, the transport cancels its consumer and returns the messages it had received but not started handling to the queue, so another instance can take them straight away. [Stopping while messages are being sent](#stopping-while-messages-are-being-sent) covers how long that can take.
 
 ## Persistent messages
 
-By default, messages are sent as transient, so a broker restart loses every message in the queues. Transient messages are faster, since the broker doesn't write them to disk, which can suit messages that are cheap to lose. **In production, set `persistentMessages: true`** so that messages survive a restart, as in the example above. The queues are always durable.
+Messages are sent as persistent, and the queues are always durable, so messages survive a broker restart. For messages that are cheap to lose, set `persistentMessages: false`: the broker then doesn't have to write them to disk, and a restart loses those still in the queues.
+
+The setting applies to each message as it's sent, so changing it needs no change to existing queues. Messages already in them stay as they were sent.
+
+## Publisher confirms
+
+A `send()`, `publish()` or `reply()` resolves once RabbitMQ confirms it has the message, which takes a round trip to the broker. When you send many messages from outside a handler, send them together with `Promise.all()` rather than awaiting one at a time. The bus already does that with the messages a handler sends.
+
+If the connection is lost before the confirm, the transport sends the message again once it reconnects, with the same `messageId`. If RabbitMQ closes the channel or connection with an error, any message it hadn't confirmed may be the cause, so the transport sends those one at a time to find the one it refuses, and rejects only that one.
+
+**A send waits for as long as it takes** while the broker can't be reached, or while it has a [memory or disk alarm](https://www.rabbitmq.com/docs/alarms) and stops reading from connections that publish. The transport logs a warning when an alarm starts. Code that can't wait, such as an API request, should use [`withOutbox()`](/guide/outbox) with `bus.transaction()`, which stores the message and sends it later, or stop waiting itself, knowing that the message may still arrive.
+
+### When a message is refused
+
+A send rejects with `RabbitMqMessageNotConfirmed` when RabbitMQ doesn't accept the message. Its `reason` is:
+
+| `reason`    | Why                                                                                                                                                                                    |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nacked`    | The broker refused to keep it, such as when a queue is full and has `x-overflow` set to `reject-publish`                                                                               |
+| `refused`   | It can't be sent: it or its headers are too large, the user may not write to its exchange, or the channel or connection was closed each time it was sent                               |
+| `timed-out` | A message the bus has stored, with `withOutbox()`, `deliverAfter` or `deliverAt`, wasn't confirmed within 10 seconds. The bus sends it again later, so you only see this error in logs |
+| `stopped`   | The bus was disposed before the message was confirmed                                                                                                                                  |
+
+`mayArrive` says whether a queue may have the message anyway, or get it later. If it's `true`, sending the message again could deliver it twice, unless you give both the same `messageId` and the receiver uses the [inbox](/guide/outbox#the-inbox).
+
+A message can have:
+
+- **56 KB of headers**, which include its attributes and sticky attributes. Put large data in the message itself.
+- **Content up to the broker's `max_message_size`**, 16 MiB by default on RabbitMQ 4 and 128 MiB on 3.13. After refusing one, the transport rejects larger messages without sending them, so restart the service after raising the limit.
+
+### Duplicates and losses
+
+A message can be delivered more than once:
+
+- A send that resolves can deliver an extra copy each time the connection is lost during it, since RabbitMQ may already have had the message.
+- A stored message that isn't confirmed in time is sent again when its lease ends, 30 seconds later or more. If RabbitMQ had the first copy, the queue gets a second.
+
+Each copy has the same `messageId`, so a receiver that uses `withOutbox()` skips the second. Otherwise, make [handlers idempotent](/guide/message-attributes/message-id).
+
+A message can be lost:
+
+- When RabbitMQ routes it to a service queue that's missing.
+- Without `withOutbox()`, when the process is killed before a message is confirmed, or when the connection is lost while the bus stops.
+
+### Stopping while messages are being sent
+
+After the bus starts to stop, handlers can still send. From 5 seconds after that, a send no longer waits for its confirm: it resolves once it's written, and a warning is logged that the message may be lost. A stored message is left for another instance to send instead. If the broker doesn't answer at all, `dispose()` can take about 21 seconds, plus the time your handlers need, which fits the 30 seconds Kubernetes gives a pod by default.
+
+A message that a handler sends while RabbitMQ can't be reached is different. Nothing else would send it, so `dispose()` waits until RabbitMQ is back, and logs a warning after 5 seconds and then every minute. To avoid that, use `withOutbox()`, which keeps the messages and ends the wait, or limit it with `connectionRecovery.maxRetries`, which loses them.
+
+### Large headers
+
+A retried or dead-lettered message gets a few more headers, such as its failure. The limit on what's sent leaves room for them, but a message from another client, or from an earlier version, can have too many. A dead letter then leaves out, until the rest fits:
+
+1. the broker's `x-death` headers
+2. the stack trace of the error, and all but the start of its name and message
+3. the sender's own headers, the largest first
+
+The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead. If its attributes alone leave no room for the failure, it stays in the retry queue and its handler runs again every 30 seconds, with an error logged each time.
 
 ## Topology
 
@@ -86,7 +146,7 @@ Once provisioned, the service declares nothing, so it needs no `configure` permi
 | `write`     | `amq.default` and the exchange of each message, or every exchange for a scheduler                                      | sending and publishing, and retrying, dead-lettering and replying through the default exchange |
 | `read`      | the service queue, and the dead letter and retry queues, whose names the `<queue>` and `<queue>-retry` exchanges share | consuming, and on RabbitMQ 4.3.1 or later, checking the queues and exchanges exist             |
 
-At `initialize()` the transport checks the service, retry and dead letter queues, their exchanges and the exchange of each message it handles exist, with passive declares. Before sending to an exchange or a retry queue for the first time, it checks that exists too, so a message isn't silently dropped: RabbitMQ discards a message sent to a queue that doesn't exist. A send to a missing exchange throws `ResourcesNotProvisioned`. Bindings can't be checked without the management API, so they aren't. A send-only bus checks nothing at startup.
+At `initialize()` the transport checks the service, retry and dead letter queues, their exchanges and the exchange of each message it handles exist, with passive declares. Before sending to an exchange or a retry queue for the first time, it checks that exists too, so a message isn't silently dropped: RabbitMQ discards a retried message whose queue doesn't exist. A send to a missing exchange throws `ResourcesNotProvisioned`. Bindings can't be checked without the management API, so they aren't. A send-only bus checks nothing at startup.
 
 From RabbitMQ 4.3.1, a passive declare needs some permission on what it checks, which is why `read` covers the dead letter and retry queues and the `<queue>` and `<queue>-retry` exchanges. On an earlier broker, passive declares need no permission, so `read` can be narrowed to the service queue. When the user has no permission on something it checks, the transport throws `RabbitMqResourceCheckRefused`, naming it. `withResourceVerification(false)` turns off every check, at startup and before first use, so the transport needs no permission to check anything, and trusts that its exchanges and queues exist.
 
@@ -96,7 +156,7 @@ The message's [`messageId`](/guide/message-attributes/message-id) is sent as the
 
 ## Replies
 
-A [reply](/guide/workflows/request-reply) from `ctx.reply()` is sent through the default exchange with the requester's queue name as its routing key, so it goes straight to the requester's queue and no other queue receives it, even one bound to the reply's exchange. The queue is the request's return address, its `replyTo` property, which is the `queueName` of the bus that sent it. RabbitMQ drops a reply to a queue that doesn't exist, without an error, so the handler succeeds and the reply is lost.
+A [reply](/guide/workflows/request-reply) from `ctx.reply()` is sent through the default exchange with the requester's queue name as its routing key, so it goes straight to the requester's queue and no other queue receives it, even one bound to the reply's exchange. The queue is the request's return address, its `replyTo` property, which is the `queueName` of the bus that sent it. If that queue doesn't exist, the reply throws `EndpointNotFound`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue.
 
 Every message from a bus that receives messages has the AMQP `replyTo` property set. A consumer that isn't on @node-ts/bus and answers messages that have one, such as a listener that returns a value, sends its answer to the bus' queue.
 

@@ -117,7 +117,7 @@ Adapters only: an Option | Default | Description table that matches the configur
 
 - Use absolute URLs, since npm doesn't resolve relative links, and link to the latest docs, at `https://node-ts.github.io/bus/<page>`.
 - Don't add a Development section: [CONTRIBUTING.md](../CONTRIBUTING.md) covers working on the library. Don't add support or community links either.
-- Keep short warnings that people need before they first use the package, such as setting `persistentMessages: true` in production. Behaviour and deep dives go on the site.
+- Keep short warnings that people need before they first use the package, such as giving each service its own dead letter queue. Behaviour and deep dives go on the site.
 - Every TypeScript code block comes from `snippets/`. Put a `<!-- <<< @/snippets/file.ts#region -->` marker before it, in the same form as a page's `<<<`, and run `pnpm docs:sync-readmes` to write the block. `pnpm docs:check-readmes`, which CircleCI's `docs` job runs after the build, fails if a block is out of date or has no marker, if a link to the site, its headings or a file in the repository doesn't resolve, or if a package README doesn't follow this shape.
 
 ## Components

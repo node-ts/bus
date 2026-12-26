@@ -85,7 +85,7 @@ A send-only bus and a [scheduler](/guide/delayed-delivery#running-a-dedicated-sc
 
 ### When the reply can't be delivered
 
-A reply is sent once the handler resolves, when its outbox is flushed. If the transport finds no queue at the return address, it throws `EndpointNotFound`, which the default recoverability policy also dead-letters straight away. Amazon SQS reports a missing queue this way, and so does the in-memory queue for any address but its own. RabbitMQ drops a message sent to a queue that doesn't exist without an error, so the handler succeeds and the reply is lost. Any other failure to send, such as a missing permission, fails the request, which is retried and handled again.
+A reply is sent once the handler resolves, when its outbox is flushed. If the transport finds no queue at the return address, it throws `EndpointNotFound`, which the default recoverability policy also dead-letters straight away. RabbitMQ and Amazon SQS report a missing queue this way, and so does the in-memory queue for any address but its own. Any other failure to send, such as a missing permission, fails the request, which is retried and handled again.
 
 ## When the replier can't use ctx.reply()
 
