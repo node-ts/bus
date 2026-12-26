@@ -465,6 +465,40 @@ describe('InMemoryPersistence', () => {
       })
     })
 
+    describe('and an outgoing message is stored in it with a lease', () => {
+      const leaseMs = 60_000
+      let claimedDuringLease: OutgoingMessage[]
+      let claimedAfterLease: OutgoingMessage[]
+
+      beforeEach(async () => {
+        await transaction.storeOutgoingMessages([
+          { ...createOutgoingMessage('leased'), leaseMs }
+        ])
+        await transaction.commit()
+        claimedDuringLease = await sut.claimDueOutgoingMessages(
+          100,
+          1_000,
+          1_000
+        )
+        claimedAfterLease = await sut.claimDueOutgoingMessages(
+          100,
+          1_000,
+          1_000,
+          new Date(Date.now() + leaseMs)
+        )
+      })
+
+      it('should not claim it once it is committed until the lease ends', () => {
+        expect(claimedDuringLease).toHaveLength(0)
+      })
+
+      it('should claim it once the lease ends, without the lease', () => {
+        expect(claimedAfterLease).toStrictEqual([
+          { ...createOutgoingMessage('leased'), attempts: 1 }
+        ])
+      })
+    })
+
     describe('and another transaction stores a message with the same id and commits first', () => {
       let error: unknown
 

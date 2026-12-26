@@ -1,6 +1,7 @@
 import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { Logger } from '../logger'
+import type { Milliseconds } from '../util'
 import type { Persistence } from '../workflow/persistence'
 import { OutgoingMessage } from './outgoing-message'
 import { OutgoingMessageClaim } from './outgoing-message-claim'
@@ -85,9 +86,12 @@ export type OutgoingMessageStore = Required<
 
 /**
  * Sends one stored message on the transport
+ * @param outgoingMessage the message to send
+ * @param timeoutMs how long the dispatcher waits for it, after which the message is sent again later
  */
 export type OutgoingMessageSender = (
-  outgoingMessage: OutgoingMessage
+  outgoingMessage: OutgoingMessage,
+  timeoutMs: Milliseconds
 ) => Promise<void>
 
 /**
@@ -458,7 +462,7 @@ export class OutgoingMessageDispatcher {
         })
       }, sendTimeoutMs)
     })
-    const sent = this.sendMessage(outgoingMessage).then(
+    const sent = this.sendMessage(outgoingMessage, sendTimeoutMs).then(
       (): SendResult => ({ sent: true }),
       (error: unknown): SendResult => ({ sent: false, error })
     )
