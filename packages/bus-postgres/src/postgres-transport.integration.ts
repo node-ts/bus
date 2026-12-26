@@ -882,6 +882,77 @@ describe('PostgresTransport', () => {
     })
   })
 
+  describe('when an instance that has no handler for a new message reads it before one that does', () => {
+    const queueName = 'transport-rolling-deployment'
+    const handledRunIds: string[] = []
+    const runId = randomUUID()
+    let oldInstance: BusInstance
+    let newInstance: BusInstance
+
+    const configureInstance = (events: EventEmitter) =>
+      Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new PostgresTransport({
+            connection,
+            schemaName: RECEIVING_SCHEMA,
+            queueName,
+            pollIntervalMs: 50
+          })
+        )
+        .withAutoProvision()
+        // Enough attempts that the old instance can't use them all up while both run
+        .withRecoverability(({ failedAttempts }) => {
+          events.emit('failed')
+          return failedAttempts < 1_000 ? retry(20) : deadLetter()
+        })
+        .withHandler(handlerFor(TestOutboxCommand, async () => undefined))
+
+    beforeAll(async () => {
+      const oldEvents = new EventEmitter()
+      const newEvents = new EventEmitter()
+      oldInstance = configureInstance(oldEvents).build()
+      newInstance = configureInstance(newEvents)
+        .withHandler(
+          handlerFor(TestOutboxEvent, async event => {
+            handledRunIds.push(event.runId)
+            newEvents.emit('handled')
+          })
+        )
+        .build()
+      await oldInstance.initialize()
+      // Provisions the subscription to the new message before the new instance starts, as a deployment does
+      await newInstance.initialize()
+      await oldInstance.start()
+
+      const failedOnOldInstance = once(oldEvents, 'failed')
+      await newInstance.publish(new TestOutboxEvent(runId, 'publish'))
+      await failedOnOldInstance
+
+      const handled = once(newEvents, 'handled')
+      await newInstance.start()
+      await handled
+    })
+
+    afterAll(async () => {
+      await oldInstance.dispose()
+      await newInstance.dispose()
+    })
+
+    it('should handle the message once on the new instance', () => {
+      expect(handledRunIds).toEqual([runId])
+    })
+
+    it('should not dead-letter it', async () => {
+      const { rowCount } = await postgres.query(
+        `select 1 from "${RECEIVING_SCHEMA}".transport_dead_letters where queue = $1;`,
+        [queueName]
+      )
+      expect(rowCount).toEqual(0)
+    })
+  })
+
   describe('when the idle connections of its pool are terminated', () => {
     const applicationName = 'bus-postgres-transport-lost-connections'
     const events = new EventEmitter()

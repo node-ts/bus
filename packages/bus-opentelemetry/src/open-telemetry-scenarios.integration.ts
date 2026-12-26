@@ -706,6 +706,54 @@ describe('openTelemetry', () => {
     })
   })
 
+  describe.each([
+    { mode: 'by default', discard: false },
+    { mode: 'and it is discarded', discard: true }
+  ])('when a message has no handler, $mode', ({ discard }) => {
+    const telemetry = new TestTelemetry()
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const receiver: Receiver<TracedCommand> = {
+        receive: async (
+          command: TracedCommand
+        ): Promise<TransportMessage<unknown>> => ({
+          id: 'lambda-record',
+          domainMessage: command,
+          raw: command,
+          failedAttempts: 0,
+          attributes: { attributes: {}, stickyAttributes: {} }
+        })
+      }
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withLogger(silentLogger)
+        .withReceiver(receiver)
+        .withUnhandledMessages({ discard })
+        .withMiddleware(openTelemetry(telemetry.options()))
+        .build()
+      await bus.initialize()
+      // Rejects when the message is kept, so the host retries it
+      await bus.receive(new TracedCommand('unhandled')).catch(() => undefined)
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      await telemetry.shutdown()
+    })
+
+    it(`should ${discard ? 'not record' : 'record'} the attempt as failed`, async () => {
+      const span = telemetry.span(`process ${TracedCommand.NAME}`)
+      expect(span.attributes['error.type']).toEqual(
+        discard ? undefined : 'HandlerNotRegistered'
+      )
+      const failed = await telemetry.metric('node_ts_bus.failed.messages')
+      expect(failed.map(point => point.attributes['error.type'])).toEqual(
+        discard ? [] : ['HandlerNotRegistered']
+      )
+    })
+  })
+
   describe('when a Receiver passes in a message that carries a trace context', () => {
     const telemetry = new TestTelemetry()
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
