@@ -41,7 +41,11 @@ import {
   SqsTransport
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
-import { AttributeRoundTripCommand, messageTypes } from './test'
+import {
+  AttributeRoundTripCommand,
+  isolateAwsEnvironment,
+  messageTypes
+} from './test'
 
 function getEnvVar(key: string): string {
   const value = process.env[key]
@@ -265,6 +269,81 @@ describe('SqsTransport', () => {
       expect(receivedAttributes.stickyAttributes).toEqual(
         messageOptions.stickyAttributes
       )
+    })
+  })
+
+  describe('when only AWS_ENDPOINT_URL points the default clients at LocalStack', () => {
+    const localStackHostname = new URL(LOCALSTACK_ENDPOINT).hostname
+    const requestedHostnames = new Set<string>()
+    const command = new AttributeRoundTripCommand()
+    let restoreEnvironment: () => void
+    let sut: SqsTransport
+    let bus: BusInstance
+    let received: unknown
+
+    /**
+     * Records the hostname of each request, and throws instead of sending any that isn't for LocalStack
+     */
+    const guardRequests = (client: SQSClient | SNSClient) =>
+      (client as SQSClient).middlewareStack.add(
+        next => async args => {
+          const { hostname } = args.request as { hostname: string }
+          requestedHostnames.add(hostname)
+          if (hostname !== localStackHostname) {
+            throw new Error(`Blocked a request to ${hostname}`)
+          }
+          return next(args)
+        },
+        { step: 'finalizeRequest' }
+      )
+
+    beforeAll(async () => {
+      restoreEnvironment = isolateAwsEnvironment(LOCALSTACK_ENDPOINT)
+      sut = new SqsTransport({
+        awsRegion: AWS_REGION,
+        awsAccountId: AWS_ACCOUNT_ID,
+        queueName: `${resourcePrefix}-endpoint-url`,
+        deadLetterQueueName: `${resourcePrefix}-endpoint-url-dead-letter`,
+        waitTimeSeconds: 1
+      })
+      guardRequests(sut['sqs'])
+      guardRequests(sut['sns'])
+
+      const handled = new EventEmitter()
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withHandler(
+          handlerFor(AttributeRoundTripCommand, message => {
+            handled.emit('received', message)
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+
+      const receipt = once(handled, 'received')
+      await bus.send(command)
+      ;[received] = await receipt
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      restoreEnvironment()
+      await sqs.send(new DeleteQueueCommand({ QueueUrl: sut.queueUrl }))
+      await sqs.send(
+        new DeleteQueueCommand({ QueueUrl: sut.deadLetterQueueUrl })
+      )
+    })
+
+    it('should provision, send and receive', () => {
+      expect(received).toEqual(command)
+    })
+
+    it('should send every request to LocalStack', () => {
+      expect([...requestedHostnames]).toEqual([localStackHostname])
     })
   })
 

@@ -1,5 +1,6 @@
 import { MessageSerializer } from '../serialization'
 import { TransportMessage } from '../transport'
+import { ReceivedBatch } from './received-batch'
 import { ReceivedMessageFailure } from './received-message-failure'
 
 /**
@@ -36,7 +37,11 @@ export interface Receiver<
    *
    * When not implemented, `bus.receive()` rejects as soon as any message fails.
    *
+   * If the host then retries the whole batch, first delete the messages that were handled with
+   * `batch.deleteMessages(batch.handled)`, so they aren't handled again.
+   *
    * @param failures The messages that failed to be handled, and why. Empty when all succeeded.
+   * @param batch The messages that were handled, and a way to delete them
    * @returns The value that `bus.receive()` resolves with, e.g. a partial batch response for the host.
    * @example
    * // Without this hook, one bad message in a batch of 10 makes bus.receive() reject, and the host retries all 10,
@@ -69,6 +74,7 @@ export interface Receiver<
    * export const handler: SQSHandler = event => bus.receive<SQSBatchResponse>(event)
    */
   toReceiveResult?(
-    failures: ReceivedMessageFailure<TTransportMessage>[]
+    failures: ReceivedMessageFailure<TTransportMessage>[],
+    batch: ReceivedBatch<TTransportMessage>
   ): TReceiveResult | Promise<TReceiveResult>
 }
