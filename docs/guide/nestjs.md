@@ -106,6 +106,8 @@ The bus resolves class handlers and workflows for each message. Request-scoped p
 
 Class workflows are only resolved to handle a message, so a request-scoped workflow, and the request-scoped providers it depends on, can read `REQUEST` in their constructors. The bus reads a class workflow's `configureWorkflow()` without creating it (see [Creating a workflow](/guide/workflows/creating-a-workflow#declaring-the-workflow)).
 
+[Durable providers](https://docs.nestjs.com/fundamentals/injection-scopes#durable-providers) are also created for each delivery, since the bus doesn't apply Nest's `ContextIdStrategy`.
+
 Outside `BusModule`, `nestContainer(moduleRef)` gives `withContainer()` the same container adapter.
 
 ## Provisioning
