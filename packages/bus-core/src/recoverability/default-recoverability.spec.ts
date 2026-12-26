@@ -1,5 +1,5 @@
 import { DelayedReplyNotSupported, ReturnAddressMissing } from '../error'
-import { HandlerDispatchRejected } from '../handler/error'
+import { HandlerDispatchRejected, MessageNameMismatch } from '../handler/error'
 import { TestCommand } from '../test'
 import {
   EndpointNotFound,
@@ -117,6 +117,17 @@ describe('defaultRecoverability', () => {
       expect(
         sut(failure(1, new HandlerDispatchRejected([replyError])))
       ).toEqual(deadLetter())
+    })
+  })
+
+  describe('when a handler sends a message whose NAME is not its $name', () => {
+    const sut = defaultRecoverability()
+
+    it('should dead-letter the message on its first failure, since retrying can never succeed', () => {
+      const mismatch = new MessageNameMismatch(TestCommand, 'name', '$name')
+      expect(sut(failure(1, new HandlerDispatchRejected([mismatch])))).toEqual(
+        deadLetter()
+      )
     })
   })
 })

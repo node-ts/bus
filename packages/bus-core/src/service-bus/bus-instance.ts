@@ -73,6 +73,7 @@ import {
   SendOptions
 } from '../outgoing-message'
 import { assertDeliveryOptions } from '../outgoing-message/assert-delivery-options'
+import { assertMessageName } from '../outgoing-message/assert-message-name'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   isOutgoingMessageStore,
@@ -1710,11 +1711,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * current handler's outbox, or when there's no handler running, sends it to the transport, or stores it in the
    * persistence if it's due later.
    * @param dueAt when the message is due, if it was sent with `deliverAfter` or `deliverAt`
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    */
   private async dispatchOutgoing(
     draft: OutgoingDraft,
     dueAt: Date | undefined
   ): Promise<void> {
+    assertMessageName(draft.message)
     const settle = Promise.withResolvers<void>()
     // Middleware may never look at it, so a rejection mustn't be reported as unhandled
     void settle.promise.catch(() => undefined)
