@@ -99,12 +99,13 @@ A [custom handler](/guide/messages/system-messages) without a `topicIdentifier` 
 
 Once no running version of the service handles the message, remove the subscription. On Amazon SQS and RabbitMQ, `bus prune --apply` does it. To do it by hand:
 
-| Transport                            | How to remove it                                                                                                                                                                                                              |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Amazon SQS](/transports/amazon-sqs) | List the queue's subscriptions with `aws sns list-subscriptions --query "Subscriptions[?Endpoint=='<queue ARN>']"`, then `aws sns unsubscribe --subscription-arn <ARN>`. If other tooling manages them, remove it there       |
-| [RabbitMQ](/transports/rabbitmq)     | List the bindings with `rabbitmqctl list_bindings source_name destination_name`, then unbind the message's exchange from the queue on the queue's page of the management UI. Keep the binding to the exchange named `<queue>` |
-| [Postgres](/transports/postgres)     | `delete from "<schema>".transport_subscriptions where queue = '<queue>' and message_name = '<$name>'`                                                                                                                         |
-| [Redis](/transports/redis)           | `SREM 'bus:subscriptions:<$name>' <queue>`                                                                                                                                                                                    |
+| Transport                                          | How to remove it                                                                                                                                                                                                              |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Amazon SQS](/transports/amazon-sqs)               | List the queue's subscriptions with `aws sns list-subscriptions --query "Subscriptions[?Endpoint=='<queue ARN>']"`, then `aws sns unsubscribe --subscription-arn <ARN>`. If other tooling manages them, remove it there       |
+| [RabbitMQ](/transports/rabbitmq)                   | List the bindings with `rabbitmqctl list_bindings source_name destination_name`, then unbind the message's exchange from the queue on the queue's page of the management UI. Keep the binding to the exchange named `<queue>` |
+| [Azure Service Bus](/transports/azure-service-bus) | Delete the subscription named after the queue from the message's topic, in the Azure portal or with `az servicebus topic subscription delete`                                                                                 |
+| [Postgres](/transports/postgres)                   | `delete from "<schema>".transport_subscriptions where queue = '<queue>' and message_name = '<$name>'`                                                                                                                         |
+| [Redis](/transports/redis)                         | `SREM 'bus:subscriptions:<$name>' <queue>`                                                                                                                                                                                    |
 
 Messages already in the queue are still retried and dead-lettered.
 
