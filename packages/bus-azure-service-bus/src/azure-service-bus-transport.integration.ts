@@ -3,6 +3,7 @@ import {
   Bus,
   BusInstance,
   CoreDependencies,
+  deadLetter,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -26,6 +27,7 @@ import { AzureServiceBusTransport } from './azure-service-bus-transport'
 import { AzureServiceBusMessageTooLarge } from './error'
 import { toMessageAttributes } from './message-properties'
 import {
+  amqpValue,
   createEmulatorAdministrationClient,
   createEmulatorClient,
   createProxiedEmulatorClient,
@@ -446,6 +448,182 @@ describe('AzureServiceBusTransport', () => {
 
     it('should handle an object body on every attempt', () => {
       expect(attempts.object).toHaveLength(4)
+    })
+  })
+
+  describe('when another platform sends properties of types JavaScript has none for', () => {
+    const queueName = `${resourcePrefix}-property-types`
+    const typesDeadLetterQueueName = `${queueName}-dead-letter`
+    const uuid = '00112233-4455-6677-8899-aabbccddeeff'
+    const values = {
+      long: amqpValue.long(2n ** 53n + 2n ** 48n + 1n),
+      negativeLong: amqpValue.long(-(2n ** 60n)),
+      smallLong: amqpValue.long(42n),
+      ulong: amqpValue.ulong(2n ** 63n + 1n),
+      uuid: amqpValue.uuid(uuid),
+      decimal: amqpValue.decimal(1995n, 2),
+      wholeDecimal: amqpValue.decimal(2n ** 96n - 1n, 0),
+      smallestDecimal: amqpValue.decimal(1n, 28, true),
+      hugeDouble: amqpValue.double(1e300),
+      wholeDouble: amqpValue.double(2 ** 60),
+      notANumber: amqpValue.double(NaN),
+      dateTimeOffset: amqpValue.dateTimeOffset(638000000000000001n),
+      timestamp: amqpValue.timestamp(1_767_000_000_000)
+    }
+    const expected = {
+      long: '9288674231451649',
+      negativeLong: '-1152921504606846976',
+      smallLong: 42,
+      ulong: '9223372036854775809',
+      uuid,
+      decimal: '19.95',
+      wholeDecimal: '79228162514264337593543950335',
+      smallestDecimal: '-0.0000000000000000000000000001',
+      hugeDouble: '1e+300',
+      wholeDouble: '1152921504606847000',
+      notANumber: 'NaN',
+      dateTimeOffset: '638000000000000001',
+      timestamp: 1_767_000_000_000
+    }
+    const received: Record<string, MessageAttributes[]> = {}
+    const receivedHeaders: unknown[] = []
+    let deadLetters: Record<string, ServiceBusReceivedMessage>
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const handled = new EventEmitter()
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new AzureServiceBusTransport(
+            { queueName, deadLetterQueueName: typesDeadLetterQueueName },
+            client,
+            administrationClient
+          )
+        )
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withRecoverability(({ failedAttempts }) =>
+          failedAttempts < 3 ? retry(0) : deadLetter()
+        )
+        .withMiddleware({
+          incoming: async ({ transportMessage }, next) => {
+            const raw = transportMessage.raw as ServiceBusReceivedMessage
+            if (raw.applicationProperties?.['x-uuid']) {
+              receivedHeaders.push(raw.applicationProperties['x-uuid'])
+            }
+            await next()
+          }
+        })
+        .withHandler(
+          handlerFor(TestCommand, async ({ value }, attributes, ctx) => {
+            received[value] = [...(received[value] ?? []), attributes]
+            if (value === 'fails at once') {
+              return ctx.failMessage()
+            }
+            if (value === 'always throws') {
+              throw new Error('Always throws')
+            }
+            if (value === 'sends') {
+              await ctx.send(new TestCommand('sent'))
+              return ctx.reply(new TestCommand('replied'))
+            }
+            handled.emit(value)
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+
+      const inherited = Promise.all([
+        once(handled, 'sent'),
+        once(handled, 'replied')
+      ])
+      const prefixed = (prefix: string) =>
+        Object.fromEntries(
+          Object.entries(values).map(([key, value]) => [prefix + key, value])
+        )
+      const sender = client.createSender(queueName)
+      for (const value of ['fails at once', 'always throws', 'sends']) {
+        await sender.sendMessages({
+          body: Buffer.from(JSON.stringify(new TestCommand(value))),
+          // The client sends 16 bytes as a uuid
+          correlationId: Buffer.from(uuid.replaceAll('-', ''), 'hex'),
+          replyTo: queueName,
+          applicationProperties: {
+            ...prefixed('attributes.'),
+            ...prefixed('stickyAttributes.'),
+            'x-uuid': values.uuid
+          }
+        })
+      }
+      await sender.close()
+      await inherited
+
+      deadLetters = {}
+      while (Object.keys(deadLetters).length < 2) {
+        for (const message of await receiveAll(
+          client,
+          typesDeadLetterQueueName
+        )) {
+          deadLetters[(readBody(message) as TestCommand).value] = message
+        }
+      }
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      await administrationClient.deleteTopic(
+        'node-ts-bus-azure-service-bus-test-command'
+      )
+      await administrationClient.deleteQueue(queueName)
+      await administrationClient.deleteQueue(typesDeadLetterQueueName)
+    })
+
+    it('should retry the message until the policy dead-letters it', () => {
+      expect(received['always throws']).toHaveLength(3)
+      expect(
+        fromFailureHeader(
+          deadLetters['always throws'].applicationProperties?.[
+            FAILURE_HEADER
+          ] as string
+        )
+      ).toMatchObject({ failedAttempts: 3 })
+    })
+
+    it.each([0, 1, 2])(
+      'should read the same attributes on attempt %i',
+      attempt => {
+        expect(received['always throws'][attempt]).toMatchObject({
+          attributes: expected,
+          stickyAttributes: expected,
+          correlationId: uuid
+        })
+      }
+    )
+
+    it('should give middleware the same header on every attempt', () => {
+      // One for the message that fails at once, one for the one that sends, and one for each of the three attempts
+      expect(receivedHeaders).toEqual(Array(5).fill(uuid))
+    })
+
+    it.each(['sent', 'replied'])(
+      'should send what the handler %s with the sticky attributes and correlation id it inherits',
+      value => {
+        expect(received[value]).toEqual([
+          expect.objectContaining({
+            stickyAttributes: expected,
+            correlationId: uuid
+          })
+        ])
+      }
+    )
+
+    it('should keep the types of a message that is dead-lettered without a retry', () => {
+      // The client gives a uuid as its bytes
+      expect(
+        typeof deadLetters['fails at once'].applicationProperties?.['x-uuid']
+      ).toEqual('object')
     })
   })
 

@@ -1,10 +1,13 @@
+import type { ServiceBusReceivedMessage } from '@azure/service-bus'
 import { TransportHeaderReserved } from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
 import {
   ApplicationProperties,
+  convertProperties,
   toApplicationProperties,
   toFailedAttempts,
-  toMessageAttributes
+  toMessageAttributes,
+  toPropertyValue
 } from './message-properties'
 
 describe('message-properties', () => {
@@ -68,6 +71,84 @@ describe('message-properties', () => {
           { [name]: 'x' }
         )
       ).toThrow(TransportHeaderReserved)
+    })
+  })
+
+  describe('when converting a property value', () => {
+    /**
+     * A value as the client gives it: a view of the message's bytes, in which it follows its type code
+     */
+    const received = (typeCode: number, hex: string) =>
+      Buffer.from(
+        `${typeCode.toString(16).padStart(2, '0')}${hex}`,
+        'hex'
+      ).subarray(1)
+    const uuidBytes = '00112233445566778899aabbccddeeff'
+    const uuid = '00112233-4455-6677-8899-aabbccddeeff'
+
+    it.each<[string, unknown, unknown]>([
+      ['a long', received(0x81, 'f000000000000001'), '-1152921504606846975'],
+      ['a ulong', received(0x80, 'f000000000000001'), '17293822569102704641'],
+      ['a uuid', received(0x98, uuidBytes), uuid],
+      [
+        'a decimal as Service Bus sends it',
+        received(0x94, '0c3c00000000000000000000000007cb'),
+        '19.95'
+      ],
+      [
+        'a decimal as AMQP defines it',
+        received(0x94, 'b03c00000000000000000000000007cb'),
+        '-19.95'
+      ],
+      [
+        'a decimal .NET has no value for',
+        received(0x94, '000000000000000000000000000007cb'),
+        'AAAAAAAAAAAAAAAAAAAHyw=='
+      ],
+      ['8 bytes of an unknown type', received(0x01, 'ffffffffffffffff'), '-1'],
+      ['16 bytes of an unknown type', received(0x01, uuidBytes), uuid],
+      ['other bytes', received(0x74, '00000001'), 'AAAAAQ=='],
+      ['a described value', { descriptor: 'd', value: 5 }, 5],
+      ['a date', new Date(1_767_000_000_000), 1_767_000_000_000],
+      ['a whole number over 2^53', 2 ** 60, '1152921504606847000'],
+      ['a whole number over 2^64', 1e300, '1e+300'],
+      ['a whole number under -2^63', -(2 ** 63), '-9223372036854776000'],
+      ['NaN', NaN, 'NaN'],
+      ['undefined', undefined, null]
+    ])('should convert %s', (_, value, expected) => {
+      expect(toPropertyValue(value)).toEqual(expected)
+    })
+
+    it.each([
+      ['a string', 'a'],
+      ['a boolean', false],
+      ['the largest whole number JavaScript is exact for', 2 ** 53 - 1],
+      ['a fraction', -1.5],
+      ['Infinity', Infinity],
+      ['null', null]
+    ])('should keep %s', (_, value) => {
+      expect(toPropertyValue(value)).toEqual(value)
+    })
+  })
+
+  describe("when converting a received message's properties", () => {
+    const uuidBytes = Buffer.from('00112233445566778899aabbccddeeff', 'hex')
+    const uuid = '00112233-4455-6677-8899-aabbccddeeff'
+
+    it('should convert native ids that are not strings', () => {
+      const message = {
+        messageId: 42,
+        correlationId: uuidBytes
+      } as ServiceBusReceivedMessage
+      convertProperties(message)
+      expect(message).toMatchObject({ messageId: '42', correlationId: uuid })
+    })
+
+    it('should leave out native ids the message does not have', () => {
+      const message = { body: '' } as ServiceBusReceivedMessage
+      convertProperties(message)
+      expect(message.messageId).toBeUndefined()
+      expect(message.correlationId).toBeUndefined()
     })
   })
 

@@ -111,9 +111,30 @@ At `initialize()` the transport checks the service queue exists with a peek, whi
 
 ## Message attributes
 
-The message's [`messageId`](/guide/message-attributes/message-id) is the native message id of the message as it's sent, and is also kept in a `messageId` application property, since each retry is a copy with its own native id. The `TransportMessage.id` is the native id. The correlation id and the return address are the native `correlationId` and `replyTo` fields, and the message's `$name` is its `subject`. `sentAt` is a `sentAt` application property, and `attributes` and `stickyAttributes` are application properties named `attributes.<key>` and `stickyAttributes.<key>`, keeping their types. The body is the serialized message, as UTF-8 bytes with the content type `application/json`.
+The message's [`messageId`](/guide/message-attributes/message-id) is the native message id of the message as it's sent, and is also kept in a `messageId` application property, since each retry is a copy with its own native id. The `TransportMessage.id` is the native id. The correlation id and the return address are the native `correlationId` and `replyTo` fields, and the message's `$name` is its `subject`. `sentAt` is a `sentAt` application property, and `attributes` and `stickyAttributes` are application properties named `attributes.<key>` and `stickyAttributes.<key>`, keeping their types where [JavaScript has one](#types-from-other-platforms). The body is the serialized message, as UTF-8 bytes with the content type `application/json`.
 
 [Transport headers](/guide/middleware#transport-headers) set by outgoing middleware are application properties under their own names. `messageId`, `sentAt`, `failedAttempts`, `bus-failure`, `DeadLetterReason`, `DeadLetterErrorDescription` and names starting `attributes.` or `stickyAttributes.` are reserved.
+
+### Types from other platforms
+
+A sender on another platform can write application properties of types that JavaScript has none for. The transport converts them as it receives a message, so a handler gets the same value on every attempt, and messages it sends inherit that value:
+
+| Sent as                                                                          | Read as                                                    |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| A whole number JavaScript is exact for, up to 2^53 - 1 either way, or a fraction | A number                                                   |
+| A larger 64-bit integer, such as a .NET `long` or `ulong`                        | A string of its digits, such as `'9288674231451649'`       |
+| Any other larger whole number, such as a `double` of 1e300, or `NaN`             | A string, such as `'1e+300'`                               |
+| A uuid, such as a .NET `Guid`                                                    | A string, such as `'00112233-4455-6677-8899-aabbccddeeff'` |
+| A .NET `decimal`                                                                 | A string, such as `'19.95'`                                |
+| A date, such as a .NET `DateTime`                                                | A number of milliseconds since the epoch                   |
+| A .NET `TimeSpan` or `DateTimeOffset`                                            | Its number of ticks, which is a string over 2^53 - 1       |
+| A .NET `Uri`                                                                     | A string                                                   |
+
+The same integer property can be a number in one message and a string in the next, so convert it with `BigInt(value)` if it can be that large. The Azure client rounds integers up to 2^32 past 2^53 before the transport sees them, so the last digit of those can be wrong. A number over 2^53 - 1 that you send as an attribute is read as a string too.
+
+The native message id and correlation id are always read as strings. The values on `context.transportMessage.raw` are converted as well. Each retry is a copy with the converted values, so a message that's dead-lettered after a retry has those, and one that's dead-lettered on its first attempt has the types it was sent with.
+
+### Size
 
 A message, with its application properties, can be at most 256 KB on the Standard tier, or 1 MB by default on Premium. Service Bus rejects a larger one, and the transport throws `AzureServiceBusMessageTooLarge`, naming the message. Keep large payloads elsewhere, such as in blob storage, and send a reference to them.
 
