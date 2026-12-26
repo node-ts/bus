@@ -717,7 +717,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * or binding of its queue to the topic or exchange of a message it stopped handling, and with `apply`, removes it.
    * Only what's attached to the bus' own queue is considered, never another service's, and no topic, exchange or
    * queue is ever deleted. It's worked out from the bus' handlers, workflows and custom handlers, so build the bus
-   * with exactly the environment the service runs with. A subscription or binding made by hand with default settings
+   * with the version and exactly the environment the service runs with: an older version removes what a newer one added.
+   * A subscription or binding made by hand with default settings
    * can't be told apart from the bus' own: name it in `keep`.
    *
    * Run it with deploy credentials once a new version of a service is rolled out, since the old version still needs
@@ -733,7 +734,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws PruneRefused if the bus is send-only or a scheduler, handles no message through a topic or exchange and
    * `allowEmpty` isn't set, or has a custom handler without a `topicIdentifier` and
    * `allowCustomHandlersWithoutTopic` isn't set
-   * @throws PruneResourcesMissing if a subscription or binding the bus needs, or one in `keep`, is missing and
+   * @throws PruneResourcesMissing if a subscription or binding in `keep` is missing, or one the bus needs is and
    * `allowMissing` isn't set, before anything is removed
    * @throws PruneIncomplete if some of what was found couldn't be removed, with what was removed and what failed
    * @throws the transport's own error if it can't list what to remove, such as when a permission is missing

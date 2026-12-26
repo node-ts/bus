@@ -2250,8 +2250,9 @@ describe('sqs-transport', () => {
         TopicArn,
         Protocol: 'sqs',
         Endpoint: ownArn,
-        SubscriptionArn:
-          id === 'pending' ? 'PendingConfirmation' : `${TopicArn}:${id}`
+        SubscriptionArn: ['PendingConfirmation', 'Deleted'].includes(id)
+          ? id
+          : `${TopicArn}:${id}`
       })
       const notAuthorized = () =>
         Object.assign(new Error('Not authorized'), {
@@ -2423,7 +2424,7 @@ describe('sqs-transport', () => {
             pages: [
               [
                 subscribed(own('app-a')),
-                subscribed(partner('new-events'), 'pending'),
+                subscribed(partner('new-events'), 'PendingConfirmation'),
                 subscribed(own('app-b'))
               ]
             ],
@@ -2522,6 +2523,144 @@ describe('sqs-transport', () => {
         })
       })
 
+      describe('and its topics are in a central account, without their stage prefix', () => {
+        const configuration = {
+          resolveTopicArn: (_: string, __: string, name: string) =>
+            partner(name)
+        }
+        const denied = () => {
+          throw notAuthorized()
+        }
+
+        describe("and the topics' subscriptions can't be read", () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages: [
+                [
+                  subscribed(partner('prod-app-a')),
+                  subscribed(partner('prod-app-b'))
+                ]
+              ],
+              handled: ['app/a', 'app/b'],
+              configuration,
+              listByTopic: denied
+            })
+          })
+
+          it('should refuse, naming those it could not check', () => {
+            expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+            expect(
+              (outcome.error as PruneResourcesMissing).missingResources
+            ).toEqual([
+              expect.stringContaining(partner('app-a')),
+              expect.stringContaining(partner('app-b'))
+            ])
+            expect((outcome.error as Error).message).toContain(
+              "couldn't be checked"
+            )
+          })
+
+          it('should remove nothing', () => {
+            expect(outcome.unsubscribed).toEqual([])
+          })
+        })
+
+        describe("and only a custom handler's topic there can't be checked", () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages: [
+                [
+                  subscribed(partner('app-a')),
+                  subscribed(partner('prod-events'))
+                ]
+              ],
+              external: [partner('events')],
+              configuration,
+              listByTopic: denied
+            })
+          })
+
+          it('should refuse, since its live subscription would look orphaned', () => {
+            expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+            expect(outcome.unsubscribed).toEqual([])
+          })
+        })
+      })
+
+      describe('and its topics are in another region, without their stage prefix', () => {
+        const inOtherRegion = (name: string) =>
+          `arn:aws:sns:us-east-1:123456789012:${name}`
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [
+              [
+                subscribed(inOtherRegion('prod-app-a')),
+                subscribed(inOtherRegion('prod-app-b'))
+              ]
+            ],
+            handled: ['app/a', 'app/b'],
+            configuration: {
+              resolveTopicArn: (_: string, __: string, name: string) =>
+                inOtherRegion(name)
+            }
+          })
+        })
+
+        it('should refuse, removing nothing', () => {
+          expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+          expect(outcome.unsubscribed).toEqual([])
+        })
+      })
+
+      describe('and a topic it needs is listed as deleted', () => {
+        describe('and as confirmed', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages: [
+                [
+                  subscribed(own('app-a'), 'Deleted'),
+                  subscribed(own('app-a')),
+                  subscribed(own('app-b'), '1')
+                ]
+              ]
+            })
+          })
+
+          it('should prune', () => {
+            expect(outcome.error).toBeUndefined()
+            expect(outcome.unsubscribed).toEqual([`${own('app-b')}:1`])
+          })
+        })
+
+        describe('without a confirmed subscription', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages: [
+                [
+                  subscribed(own('app-a'), 'Deleted'),
+                  subscribed(own('app-b'), '1')
+                ]
+              ]
+            })
+          })
+
+          it('should refuse, removing nothing', () => {
+            expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+            expect(outcome.unsubscribed).toEqual([])
+          })
+        })
+      })
+
       describe('and it was subscribed by hand to topics of another account and region', () => {
         const otherRegion = 'arn:aws:sns:eu-west-1:123456789012:app-a'
         const pages = [
@@ -2590,13 +2729,22 @@ describe('sqs-transport', () => {
           }
         )
 
-        describe('and the topic to keep is mistyped', () => {
+        describe.each([
+          { and: 'and the topic to keep is mistyped', allowMissing: false },
+          {
+            and: 'and the topic to keep is mistyped, with allowMissing',
+            allowMissing: true
+          }
+        ])('$and', ({ allowMissing }) => {
           let outcome: Outcome
 
           beforeAll(async () => {
             outcome = await pruneOrders({
               pages,
-              options: { keep: ['partner-evnts'] }
+              options: {
+                keep: ['partner-evnts'],
+                allowMissing
+              }
             })
           })
 

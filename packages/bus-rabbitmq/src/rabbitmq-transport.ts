@@ -389,8 +389,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * type), which needs a user with the management tag and access to the vhost. They're removed over AMQP, which
    * needs `write` permission on the service queue and `read` on the exchanges.
    *
-   * Nothing is removed or reported when the queue isn't bound to an exchange the bus handles, or to one in `keep`,
-   * unless `allowMissing` is set.
+   * Nothing is removed or reported when the queue isn't bound to an exchange in `keep`, or, unless `allowMissing` is
+   * set, when it doesn't exist or isn't bound to one the bus handles.
    *
    * With `only`, it only reports and removes what's in it, matched by exchange and queue. With `apply`, it tries every
    * binding even when one fails, each on a channel of its own since the broker closes a channel whose unbind it
@@ -399,7 +399,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @returns the bindings the bus no longer needs, and which were removed
    * @throws RabbitMqManagementUrlMissing if the transport isn't configured with a `managementUrl`
    * @throws RabbitMqManagementRequestFailed if the management API can't be reached or refuses a request
-   * @throws PruneResourcesMissing if a binding the bus needs, or one in `keep`, is missing and `allowMissing` isn't set
+   * @throws PruneResourcesMissing if a binding in `keep` is missing, or the queue or a binding the bus needs is and
+   * `allowMissing` isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
     const plan: PruningPlan = {
@@ -425,17 +426,22 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.planTopology(options).handledExchanges
     )
     const bindings = await management.getQueueBindings(queueName)
-    if (!options.allowMissing) {
-      const boundExchanges = new Set(bindings?.map(({ source }) => source))
-      const missing = [...new Set([...handledExchanges, ...options.keep])]
+    if (!bindings && !options.allowMissing) {
+      throw new PruneResourcesMissing('RabbitMqTransport', [
+        `RabbitMQ queue ${queueName} on the vhost of connectionString`
+      ])
+    }
+    const boundExchanges = new Set(bindings?.map(({ source }) => source))
+    const describeMissing = (exchanges: Iterable<string>, note = '') =>
+      [...exchanges]
         .filter(exchange => !boundExchanges.has(exchange))
-        .map(
-          exchange =>
-            `RabbitMQ binding ${exchange} -> ${queueName}${handledExchanges.has(exchange) ? '' : ' (to keep)'}`
-        )
-      if (missing.length) {
-        throw new PruneResourcesMissing('RabbitMqTransport', missing)
-      }
+        .map(exchange => `RabbitMQ binding ${exchange} -> ${queueName}${note}`)
+    const missing = [
+      ...(options.allowMissing ? [] : describeMissing(handledExchanges)),
+      ...describeMissing(options.keep, ' (to keep)')
+    ]
+    if (missing.length) {
+      throw new PruneResourcesMissing('RabbitMqTransport', missing)
     }
     if (!bindings) {
       this.logger.warn(

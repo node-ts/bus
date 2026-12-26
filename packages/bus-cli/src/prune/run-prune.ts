@@ -22,7 +22,8 @@ services' queues, and never initializes or starts the bus.
 
 Run it with deploy credentials once the new version of the service has rolled out everywhere, since the old
 version still receives through them until then. To roll back, run \`bus provision\` with the old version. Run it with
-exactly the environment the service runs with, since that's what the names of its topics or exchanges come from.
+exactly the environment the service runs with, since that's what the names of its topics or exchanges come from, and
+never with an outdated build, which removes the subscriptions a newer version added.
 
 With --apply, it only removes what it printed: anything found after that is left for the next run, and anything
 printed that's no longer found is reported and left as it is. It tries to remove each one even if another fails,
@@ -47,7 +48,8 @@ Options:
       --allow-custom-handlers
                        Prune a bus with a custom handler that has no topicIdentifier, whose messages are sent
                        straight to the queue rather than through a subscription or binding
-      --allow-missing  Prune even though a subscription or binding the bus needs, or one to --keep, is missing
+      --allow-missing  Prune even though a subscription or binding the bus needs is missing or can't be checked.
+                       One given with --keep must still be there
       --check          Remove nothing, and exit with 3 if anything would be removed. Use it in CI. If the transport
                        can't prune, it warns on stderr and exits with 0, since nothing was checked
       --json           Print a JSON report (see https://node-ts.github.io/bus/guide/provisioning#pruning)

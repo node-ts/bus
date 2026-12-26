@@ -472,12 +472,12 @@ describe('RabbitMqTransport', () => {
       configuration: Partial<RabbitMqTransportConfiguration>,
       options: Partial<TransportPruneOptions> = {},
       connection?: unknown,
-      bindings: RabbitMqManagementBinding[] | undefined = queueBindings
+      bindings: RabbitMqManagementBinding[] | null = queueBindings
     ) => {
       const management = Mock.ofType<RabbitMqManagementClient>()
       management
         .setup(m => m.getQueueBindings(It.isAny()))
-        .returns(async () => bindings)
+        .returns(async () => bindings ?? undefined)
       management
         .setup(m => m.getExchange(It.isAny()))
         .returns(async (name: string) =>
@@ -728,7 +728,45 @@ describe('RabbitMqTransport', () => {
       })
     })
 
-    describe('when the exchange to keep is mistyped', () => {
+    describe('when the service queue does not exist', () => {
+      let error: unknown
+
+      beforeAll(async () => {
+        ;({ error } = await pruneTransport({}, {}, undefined, null))
+      })
+
+      it('should refuse, naming the queue rather than its bindings', () => {
+        expect(error).toBeInstanceOf(PruneResourcesMissing)
+        expect((error as PruneResourcesMissing).missingResources).toEqual([
+          expect.stringContaining('RabbitMQ queue orders')
+        ])
+      })
+
+      describe('with allowMissing', () => {
+        let plan: PruningPlan | undefined
+
+        beforeAll(async () => {
+          ;({ plan } = await pruneTransport(
+            {},
+            { allowMissing: true },
+            undefined,
+            null
+          ))
+        })
+
+        it('should find nothing', () => {
+          expect(plan?.resources).toEqual([])
+        })
+      })
+    })
+
+    describe.each([
+      { when: 'when the exchange to keep is mistyped', allowMissing: false },
+      {
+        when: 'when the exchange to keep is mistyped, with allowMissing',
+        allowMissing: true
+      }
+    ])('$when', ({ allowMissing }) => {
       let error: unknown
       let unbound: string[]
 
@@ -737,7 +775,11 @@ describe('RabbitMqTransport', () => {
         unbound = fake.unbound
         ;({ error } = await pruneTransport(
           {},
-          { apply: true, keep: ['removed-external-topc'] },
+          {
+            apply: true,
+            keep: ['removed-external-topc'],
+            allowMissing
+          },
           fake.connection
         ))
       })

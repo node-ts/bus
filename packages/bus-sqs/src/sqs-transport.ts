@@ -866,14 +866,15 @@ export class SqsTransport implements Transport<SQSMessage> {
    * only makes for a custom handler. It needs `sns:ListSubscriptions` on `*`, `sns:GetSubscriptionAttributes` and,
    * with `apply`, `sns:Unsubscribe` on the topics.
    *
-   * Nothing is removed or reported when the queue isn't subscribed to a topic the bus handles, or to one in `keep`,
-   * unless `allowMissing` is set. A topic of another account whose subscriptions can't be read is only warned about.
+   * Nothing is removed or reported when the queue isn't subscribed to a topic in `keep`, or, unless `allowMissing` is
+   * set, to one the bus handles. A subscription that can't be checked counts as missing, except to a custom handler's
+   * topic outside the accounts and regions of the bus' own topics, which is only warned about.
    *
    * With `only`, it only reports and removes what's in it, matched by `subscriptionArn`. With `apply`, it tries every
    * subscription even when one fails, and returns those that failed in `failed`.
    * @param options the messages the bus handles, whether to remove what's found, and what may be removed
    * @returns the subscriptions the bus no longer needs, and which were removed
-   * @throws PruneResourcesMissing if a subscription the bus needs, or one in `keep`, is missing and `allowMissing`
+   * @throws PruneResourcesMissing if a subscription in `keep` is missing, or one the bus needs is and `allowMissing`
    * isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
@@ -894,16 +895,15 @@ export class SqsTransport implements Transport<SQSMessage> {
       subscriptions.map(({ topicArn }) => topicArn)
     )
     const listed = await this.listQueueSubscriptions(this.queueArn)
-    if (!options.allowMissing) {
-      await this.assertSubscribed(neededTopicArns, options.keep, listed)
-    }
+    const ownLocations = this.ownTopicLocations(topics)
+    await this.assertSubscribed(neededTopicArns, options, listed, ownLocations)
     const orphaned = this.withoutForeignTopics(
       listed.filter(
         ({ TopicArn }) =>
           !neededTopicArns.has(TopicArn!) &&
           !options.keep.some(name => isTopicNamed(TopicArn!, name))
       ),
-      topics
+      ownLocations
     )
     const pending = orphaned.filter(
       ({ SubscriptionArn }) => !SubscriptionArn?.startsWith('arn:')
@@ -982,47 +982,63 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Checks the queue is subscribed to every topic the bus needs and every topic to keep, since otherwise the bus may
-   * be configured for another environment, whose live subscriptions would look orphaned
+   * Checks the queue is subscribed to every topic to keep and, unless `allowMissing` is set, every topic the bus
+   * needs, since otherwise the bus may be configured for another environment, whose live subscriptions would look
+   * orphaned
    * @param listed the queue's subscriptions that `ListSubscriptions` returned
+   * @param ownLocations the accounts and regions of the bus' own topics
    * @throws PruneResourcesMissing if any is missing
    */
   private async assertSubscribed(
     neededTopicArns: Set<string>,
-    keep: string[],
-    listed: Subscription[]
+    {
+      keep,
+      allowMissing
+    }: Pick<TransportPruneOptions, 'keep' | 'allowMissing'>,
+    listed: Subscription[],
+    ownLocations: Set<string>
   ): Promise<void> {
-    const listedArns = new Set(listed.map(({ TopicArn }) => TopicArn))
-    const pendingArns = listed
-      .filter(({ SubscriptionArn }) => !SubscriptionArn?.startsWith('arn:'))
-      .map(({ TopicArn }) => TopicArn)
-    const unlistedChecks = await mapWithConcurrency(
-      [...neededTopicArns].filter(topicArn => !listedArns.has(topicArn)),
-      VERIFY_CONCURRENCY,
-      async topicArn => ({
-        topicArn,
-        check: await this.checkUnlistedSubscription(topicArn)
-      })
-    )
     const describe = (topic: string, note = '') =>
       `SNS subscription ${topic} -> ${this.queueArn}${note}`
-    const missing = [
-      ...unlistedChecks
-        .filter(
-          ({ check }) =>
-            check === SubscriptionCheck.TopicMissing ||
-            check === SubscriptionCheck.SubscriptionMissing
-        )
-        .map(({ topicArn }) => describe(topicArn)),
-      ...[...neededTopicArns]
-        .filter(topicArn => pendingArns.includes(topicArn))
-        .map(topicArn => describe(topicArn, ' (pending confirmation)')),
-      ...keep
-        .filter(
-          name => !listed.some(({ TopicArn }) => isTopicNamed(TopicArn!, name))
-        )
-        .map(name => describe(name, ' (to keep)'))
-    ]
+    const missing = keep
+      .filter(
+        name => !listed.some(({ TopicArn }) => isTopicNamed(TopicArn!, name))
+      )
+      .map(name => describe(name, ' (to keep)'))
+
+    if (!allowMissing) {
+      const listedArns = new Set(listed.map(({ TopicArn }) => TopicArn))
+      const confirmedArns = new Set(
+        listed
+          .filter(({ SubscriptionArn }) => SubscriptionArn?.startsWith('arn:'))
+          .map(({ TopicArn }) => TopicArn)
+      )
+      const notes = await mapWithConcurrency(
+        [...neededTopicArns].filter(topicArn => !confirmedArns.has(topicArn)),
+        VERIFY_CONCURRENCY,
+        async topicArn => {
+          if (listedArns.has(topicArn)) {
+            return describe(topicArn, ' (not confirmed)')
+          }
+          const isOwnLocation = ownLocations.has(toTopicLocation(topicArn))
+          switch (
+            await this.checkUnlistedSubscription(topicArn, isOwnLocation)
+          ) {
+            case SubscriptionCheck.Exists:
+              return undefined
+            case SubscriptionCheck.Unknown:
+              // The live subscription it may stand for is only sure to be left when it's outside the accounts and
+              // regions that are pruned
+              return isOwnLocation
+                ? describe(topicArn, " (couldn't be checked)")
+                : undefined
+            default:
+              return describe(topicArn)
+          }
+        }
+      )
+      missing.unshift(...notes.filter(note => note !== undefined))
+    }
     if (missing.length) {
       throw new PruneResourcesMissing('SqsTransport', missing)
     }
@@ -1031,45 +1047,64 @@ export class SqsTransport implements Transport<SQSMessage> {
   /**
    * Checks a subscription that `ListSubscriptions` didn't return. It returns every subscription the account made in
    * the region, so one to a topic of the same account and region doesn't exist. One to another account's topic may
-   * have been made by that account, so the topic is asked, and the SNS client can't ask one in another region.
+   * have been made by that account, so the topic is asked. A topic in another region can't be asked, since the SNS
+   * client may not be in it.
+   * @param isOwnLocation whether the topic is in an account and region of the bus' own topics. If it isn't, failing to
+   * check it is logged as a warning.
    */
   private async checkUnlistedSubscription(
-    topicArn: string
+    topicArn: string,
+    isOwnLocation: boolean
   ): Promise<SubscriptionCheck> {
     const { accountId, region } = parse(topicArn)
     const { awsAccountId, awsRegion } = this.sqsConfiguration
     if (region !== awsRegion) {
-      this.logger.warn(
-        "Couldn't check the subscription to a topic in another region, since subscriptions are only listed in the region of the queue",
-        { topicArn, queueArn: this.queueArn }
-      )
+      if (!isOwnLocation) {
+        this.logger.warn(
+          "Couldn't check the subscription to a topic in another region than the queue",
+          { topicArn, queueArn: this.queueArn }
+        )
+      }
       return SubscriptionCheck.Unknown
     }
-    return accountId === awsAccountId
-      ? SubscriptionCheck.SubscriptionMissing
-      : this.checkSubscription(topicArn, this.queueArn, true)
+    if (accountId === awsAccountId) {
+      return SubscriptionCheck.SubscriptionMissing
+    }
+    try {
+      return await this.checkSubscription(
+        topicArn,
+        this.queueArn,
+        !isOwnLocation
+      )
+    } catch (error) {
+      if (isAccessDenied(error)) {
+        return SubscriptionCheck.Unknown
+      }
+      throw error
+    }
+  }
+
+  /**
+   * The accounts and regions of the bus' own topics. When it has none, it's where they would be.
+   */
+  private ownTopicLocations(topics: SqsTopic[]): Set<string> {
+    const { awsAccountId, awsRegion } = this.sqsConfiguration
+    const topicArns = topics.length
+      ? topics.map(({ topicArn }) => topicArn)
+      : [this.resolveTopicArn(awsAccountId!, awsRegion!, '*')]
+    return new Set(topicArns.map(toTopicLocation))
   }
 
   /**
    * Leaves out, with a warning, the subscriptions to topics outside the accounts and regions of the bus' own topics,
    * since the bus only makes one for a custom handler, and it's more likely to have been made by hand
-   * @param topics the bus' own topics. When it has none, the account and region they would be in are used.
    */
   private withoutForeignTopics(
     subscriptions: Subscription[],
-    topics: SqsTopic[]
+    ownLocations: Set<string>
   ): Subscription[] {
-    const { awsAccountId, awsRegion } = this.sqsConfiguration
-    const ownTopicArns = topics.length
-      ? topics.map(({ topicArn }) => topicArn)
-      : [this.resolveTopicArn(awsAccountId!, awsRegion!, '*')]
-    const toLocation = (topicArn: string) => {
-      const { accountId, region } = parse(topicArn)
-      return `${region}:${accountId}`
-    }
-    const ownLocations = new Set(ownTopicArns.map(toLocation))
     const isForeign = ({ TopicArn }: Subscription) =>
-      !ownLocations.has(toLocation(TopicArn!))
+      !ownLocations.has(toTopicLocation(TopicArn!))
     const foreign = subscriptions.filter(isForeign)
     if (foreign.length) {
       this.logger.warn(
@@ -1964,6 +1999,14 @@ const isAccessDenied = (error: unknown): boolean =>
     'AccessDenied',
     'AccessDeniedException'
   ].includes((error as { name?: string } | undefined)?.name ?? '')
+
+/**
+ * The region and account a topic is in
+ */
+const toTopicLocation = (topicArn: string): string => {
+  const { accountId, region } = parse(topicArn)
+  return `${region}:${accountId}`
+}
 
 /**
  * Whether a topic is the one named, by its ARN or its name

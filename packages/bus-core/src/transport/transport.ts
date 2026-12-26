@@ -122,12 +122,13 @@ export interface TransportPruneOptions {
 
   /**
    * The topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, by the
-   * names or identifiers they have on the broker. One the queue isn't subscribed or bound to counts as missing.
+   * names or identifiers they have on the broker. One the queue isn't subscribed or bound to is refused with
+   * `PruneResourcesMissing`, even with `allowMissing`, since it's more often a mistyped name.
    */
   keep: string[]
 
   /**
-   * Prunes even when a subscription or binding the bus needs, or one in `keep`, is missing. Without it, the transport
+   * Prunes even when a subscription or binding the bus needs is missing or can't be checked. Without it, the transport
    * throws `PruneResourcesMissing` before removing anything, with or without `apply`.
    */
   allowMissing: boolean
@@ -343,7 +344,7 @@ export interface Transport<TransportMessageType = {}> {
    * throwing, so the caller learns exactly what was removed.
    * @param options the messages the bus handles and sends, whether to remove what's found, and what may be removed
    * @returns what the transport found, removed and failed to remove
-   * @throws PruneResourcesMissing if a subscription or binding the bus needs, or one in `keep`, is missing and
+   * @throws PruneResourcesMissing if a subscription or binding in `keep` is missing, or one the bus needs is and
    * `allowMissing` isn't set
    * @example
    * const plan = await transport.prune({ handlerRegistry, sendOnly: false, messageNames, sendsAnyMessage: false, apply: false, keep: [], allowMissing: false })
