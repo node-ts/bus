@@ -367,4 +367,33 @@ describe('HandlerRegistry', () => {
       })
     })
   })
+
+  describe('when more than 1,000 unhandled message names are received', () => {
+    beforeAll(() => {
+      logger.reset()
+      const sut = new DefaultHandlerRegistry()
+      for (let i = 0; i < 1_002; i++) {
+        sut.get(loggerFactory, { $name: `message-${i}` })
+      }
+    })
+
+    it('should warn about the first 1,000 only', () => {
+      logger.verify(l => l.warn(It.isAny(), It.isAny()), Times.exactly(1_000))
+    })
+  })
+
+  describe('when an unhandled message name is not a string', () => {
+    beforeAll(() => {
+      logger.reset()
+      const sut = new DefaultHandlerRegistry()
+      const receive = () =>
+        sut.get(loggerFactory, { $name: {} } as unknown as MessageBase)
+      receive()
+      receive()
+    })
+
+    it('should warn once', () => {
+      logger.verify(l => l.warn(It.isAny(), It.isAny()), Times.once())
+    })
+  })
 })

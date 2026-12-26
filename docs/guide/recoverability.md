@@ -67,7 +67,7 @@ The handlers of a message share one outbox, so when one of them throws or calls 
 
 A message the bus has no handler for fails with a `HandlerNotRegistered` error, which the policy retries and then dead-letters like any other. This keeps messages during a rolling deployment: `bus provision` subscribes the queue to a new message before every instance handles it, so an old instance can read it first. It returns the message to the queue, for a new instance to take.
 
-A message counts as handled when any handler, workflow or [custom handler](/guide/messages/system-messages) takes it, so a workflow's `when` handler that finds no running instance still deletes it. The bus logs one warning for each message name it has no handler for, not one per attempt, and another each time a message reaches a multiple of 100 attempts, which means the policy may never stop retrying it.
+A message counts as handled when any handler, workflow or [custom handler](/guide/messages/system-messages) takes it, so a workflow's `when` handler that finds no running instance still deletes it. The bus logs one warning for each message name it has no handler for, not one per attempt, and another each time a message reaches a multiple of 100 attempts, which means the policy may never stop retrying it. After 1,000 names, new ones are only logged at debug.
 
 ### How long a deployment can take
 
@@ -95,6 +95,8 @@ Provisioning never removes a subscription, so a queue stays subscribed to a mess
 
 ::: warning Subscriptions made by hand
 A [custom handler](/guide/messages/system-messages) without a `topicIdentifier` may get its messages through a subscription you made yourself. `bus provision --dry-run` never lists it, so check your custom handlers before you remove anything. `bus prune` refuses to run for such a bus by default.
+
+For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/provisioning#pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
 :::
 
 Once no running version of the service handles the message, remove the subscription. On Amazon SQS and RabbitMQ, `bus prune --apply` does it. To do it by hand:
@@ -115,7 +117,7 @@ To delete messages with no handler instead, choose which with `withUnhandledMess
 
 <<< @/snippets/recoverability.ts#discard-unhandled
 
-The function gets any message that has no handler, including those from other systems, so `$name` may be missing. Only returning `true` discards the message, and if the function throws, the message is kept. `discard: true` deletes them all, so a rolling deployment can lose messages. The function can't be async: if it returns a promise, the message is kept. The bus logs a warning the first time it deletes a message of each name, so look for names you didn't expect. [Middleware](/guide/middleware) sees a discarded message as handled.
+The function gets any message that has no handler, including those from other systems, so `$name` may be missing. Only returning `true` discards the message, and if the function throws, the message is kept. `discard: true` deletes them all, so a rolling deployment can lose messages. The function can't be async: if it returns a promise, the message is kept. The bus logs a warning the first time it deletes a message of each name, so look for names you didn't expect. After 1,000 names, new ones are only logged at debug. [Middleware](/guide/middleware) sees a discarded message as handled.
 
 To keep them without retrying, add `HandlerNotRegistered` to the policy's `unrecoverable` errors, which dead-letters them at once.
 

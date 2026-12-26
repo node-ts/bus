@@ -1,6 +1,7 @@
 import { Message, MessageDeclaration } from '@node-ts/bus-messages'
 import { LoggerFactory } from '../logger'
 import { ClassConstructor } from '../util'
+import { createFirstSeenTracker } from '../util/create-first-seen-tracker'
 import {
   HandlerAlreadyRegistered,
   HandlerNotRegistered,
@@ -17,8 +18,7 @@ import {
   CustomResolver,
   HandlerRegistrations,
   HandlerRegistry,
-  HandlerResolver,
-  MessageName
+  HandlerResolver
 } from './handler-registry'
 
 // Has no prototype, so a message named "constructor" or "toString" isn't mistaken for one with handlers
@@ -27,8 +27,7 @@ const createRegistrations = (): HandlerRegistrations =>
 
 export class DefaultHandlerRegistry implements HandlerRegistry {
   private registry = createRegistrations()
-  // Messages with no name are counted as one, under undefined
-  private unhandledMessages = new Set<MessageName | undefined>()
+  private readonly isFirstUnhandled = createFirstSeenTracker()
   private handlerResolvers: HandlerResolver[] = []
 
   registerCustom<TMessage>(
@@ -95,13 +94,10 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
       !customHandlers.length &&
       (!messageName || !(messageName in this.registry))
     if (noHandlersForMessage) {
-      if (!this.unhandledMessages.has(messageName)) {
-        this.unhandledMessages.add(messageName)
-        logger.warn(`No handlers were registered for message`, {
-          messageName,
-          help: new HandlerNotRegistered(messageName).help
-        })
-      }
+      logger[this.isFirstUnhandled(messageName) ? 'warn' : 'debug'](
+        `No handlers were registered for message`,
+        { messageName, help: new HandlerNotRegistered(messageName).help }
+      )
 
       logger.debug('No handlers found for message', { msg: message })
       return []

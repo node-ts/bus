@@ -1,29 +1,39 @@
 import { Message } from '@node-ts/bus-messages'
+import { serializeError } from 'serialize-error'
 import { HandlerNotRegistered } from '../handler'
 import { Logger } from '../logger'
 import { BusMiddleware } from '../middleware'
+import { createFirstSeenTracker } from '../util/create-first-seen-tracker'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
 /**
  * Middleware that marks messages with no handler as handled, so they're deleted. It has to be the innermost, so the
  * user's middleware sees a discarded message as handled.
  * @param discard which messages to discard
- * @param logger warns about the first message of each name that's discarded, and logs the rest at debug
+ * @param logger warns about the first message of each name that's discarded, up to 1,000 names, and logs the rest at debug
  */
 export const discardUnhandledMessages = (
   discard: UnhandledMessagesOptions['discard'],
   logger: Logger
 ): BusMiddleware => {
-  // Messages with no name are counted as one, under undefined
-  const discardedNames = new Set<string | undefined>()
+  const isFirstDiscard = createFirstSeenTracker()
   let hasLoggedPromise = false
+  let hasLoggedRejection = false
 
   const isDiscarded = (message: Message): boolean => {
     const result: unknown =
       typeof discard === 'function' ? discard(message) : discard
-    if (result instanceof Promise) {
+    if (typeof (result as PromiseLike<unknown> | null)?.then === 'function') {
       // Don't leave a rejection of the promise unhandled, which would end the process
-      result.catch(() => undefined)
+      Promise.resolve(result).catch(error => {
+        if (!hasLoggedRejection) {
+          hasLoggedRejection = true
+          logger.error(
+            'The promise returned by the withUnhandledMessages() discard function rejected',
+            { error: serializeError(error) }
+          )
+        }
+      })
       if (!hasLoggedPromise) {
         hasLoggedPromise = true
         logger.error(
@@ -45,9 +55,7 @@ export const discardUnhandledMessages = (
           throw error
         }
         const { messageName } = error
-        const isFirst = !discardedNames.has(messageName)
-        discardedNames.add(messageName)
-        logger[isFirst ? 'warn' : 'debug'](
+        logger[isFirstDiscard(messageName) ? 'warn' : 'debug'](
           'Message has no handler, so it was deleted, as withUnhandledMessages() is set to',
           { messageName }
         )
