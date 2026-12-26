@@ -39,6 +39,7 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
  */
 interface Container {
   get<T>(type: ClassConstructor<T>): T
+  isBound(type: ClassConstructor<unknown>): boolean
   createChild(): Container
 }
 declare const container: Container
@@ -49,7 +50,9 @@ const bus = Bus.configure()
   .withMessageTypes(messageTypes)
   .withHandler(ChargeCreditCardHandler)
   .withContainer({
-    get: <T>(type: ClassConstructor<T>) => container.get<T>(type)
+    get: <T>(type: ClassConstructor<T>) => container.get<T>(type),
+    // Checks every class handler and workflow when the bus initializes
+    isRegistered: type => container.isBound(type)
   })
   .build()
 // #endregion container
@@ -73,7 +76,8 @@ export const scopedBus = Bus.configure()
         scopes.set(delivery, scope)
       }
       return scope.get<T>(type)
-    }
+    },
+    isRegistered: type => container.isBound(type)
   })
   .build()
 // #endregion scope-per-delivery

@@ -72,6 +72,22 @@ class ThrowingClassHandler implements Handler<TestEvent2> {
   }
 }
 
+class WorkflowWithDependency extends Workflow<TestWorkflowState> {
+  constructor(private readonly messageLogger: MessageLogger) {
+    super()
+  }
+
+  configureWorkflow(
+    mapper: WorkflowMapper<TestWorkflowState, WorkflowWithDependency>
+  ): void {
+    mapper.withState(TestWorkflowState).startedBy(TestEvent2, 'start')
+  }
+
+  async start(message: TestEvent2): Promise<void> {
+    this.messageLogger.log(message)
+  }
+}
+
 describe('ContainerAdapter', () => {
   const event = new TestEvent()
   const messageLogger = Mock.ofType<MessageLogger>()
@@ -490,13 +506,41 @@ describe('ContainerAdapter', () => {
       it('should throw ContainerNotRegistered naming the class from build', () => {
         expect(error).toBeInstanceOf(ContainerNotRegistered)
         const containerNotRegistered = error as ContainerNotRegistered
-        expect(containerNotRegistered.classHandlerName).toEqual(
+        expect(containerNotRegistered.className).toEqual(
           'TestEventClassHandler'
         )
         expect(containerNotRegistered.message).toContain(
           'TestEventClassHandler'
         )
         expect(containerNotRegistered.help).toContain('withContainer')
+      })
+    })
+
+    describe('and a class workflow with constructor arguments is registered', () => {
+      let error: unknown
+
+      beforeAll(() => {
+        try {
+          Bus.configure()
+            .withMessageTypes(testMessageTypes)
+            .withWorkflow(WorkflowWithDependency)
+            .build()
+        } catch (e) {
+          error = e
+        }
+      })
+
+      it('should throw ContainerNotRegistered naming the workflow from build', () => {
+        expect(error).toBeInstanceOf(ContainerNotRegistered)
+        const containerNotRegistered = error as ContainerNotRegistered
+        expect(containerNotRegistered.className).toEqual(
+          'WorkflowWithDependency'
+        )
+        expect(containerNotRegistered.message).toEqual(
+          'WorkflowWithDependency has constructor arguments, but no container has been registered to resolve it'
+        )
+        expect(containerNotRegistered.help).toContain('defineWorkflow')
+        expect(containerNotRegistered.help).toContain('default')
       })
     })
 

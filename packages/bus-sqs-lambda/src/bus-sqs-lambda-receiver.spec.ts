@@ -5,7 +5,7 @@ import {
   TransportMessage
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
-import { SQSBatchResponse, SQSRecord } from 'aws-lambda'
+import { SQSRecord } from 'aws-lambda'
 import { BusSqsLambdaReceiver } from './bus-sqs-lambda-receiver'
 import { SqsLambdaRecord } from './sqs-lambda-record'
 
@@ -204,49 +204,88 @@ describe('BusSqsLambdaReceiver', () => {
   })
 
   describe('when the batch has been handled', () => {
-    const toFailure = (
+    const toMessage = (
       messageId: string,
-      error = new Error(messageId)
-    ): ReceivedMessageFailure<TransportMessage<SqsLambdaRecord>> => ({
-      message: {
-        id: messageId,
-        domainMessage: {} as Message,
-        attributes: { attributes: {}, stickyAttributes: {} },
-        raw: { messageId } as SqsLambdaRecord,
-        failedAttempts: 0
-      },
-      error
+      record: Partial<SQSRecord> = {}
+    ): TransportMessage<SqsLambdaRecord> => ({
+      id: messageId,
+      domainMessage: {} as Message,
+      attributes: { attributes: {}, stickyAttributes: {} },
+      raw: { messageId, ...record } as SqsLambdaRecord,
+      failedAttempts: 0
     })
+
+    const toFailure = (
+      message: TransportMessage<SqsLambdaRecord>
+    ): ReceivedMessageFailure<TransportMessage<SqsLambdaRecord>> => ({
+      message,
+      error: new Error(message.id)
+    })
+
+    /**
+     * Settles a batch, returning what the receiver resolved or rejected with and the ids of the records it deleted
+     */
+    const settleBatch = async (
+      sut: BusSqsLambdaReceiver,
+      failed: TransportMessage<SqsLambdaRecord>[],
+      handled: TransportMessage<SqsLambdaRecord>[]
+    ) => {
+      const deletedIds: (string | undefined)[] = []
+      const [outcome] = await Promise.allSettled([
+        sut.toReceiveResult(failed.map(toFailure), {
+          handled,
+          deleteMessages: async messages => {
+            deletedIds.push(...messages.map(({ id }) => id))
+          }
+        })
+      ])
+      return { outcome, deletedIds }
+    }
+    type SettledBatch = Awaited<ReturnType<typeof settleBatch>>
 
     describe('with reportBatchItemFailures enabled', () => {
       const sut = new BusSqsLambdaReceiver({ reportBatchItemFailures: true })
 
       describe('and some records failed', () => {
-        let result: SQSBatchResponse | void
+        let result: SettledBatch
 
-        beforeAll(() => {
-          result = sut.toReceiveResult([toFailure('a'), toFailure('b')])
+        beforeAll(async () => {
+          result = await settleBatch(
+            sut,
+            [toMessage('a'), toMessage('b')],
+            [toMessage('c')]
+          )
         })
 
         it('should report only the failed records', () => {
-          expect(result).toEqual({
-            batchItemFailures: [
-              { itemIdentifier: 'a' },
-              { itemIdentifier: 'b' }
-            ]
+          expect(result.outcome).toEqual({
+            status: 'fulfilled',
+            value: {
+              batchItemFailures: [
+                { itemIdentifier: 'a' },
+                { itemIdentifier: 'b' }
+              ]
+            }
           })
+        })
+
+        it('should leave the handled records for Lambda to delete', () => {
+          expect(result.deletedIds).toEqual([])
         })
       })
 
       describe('and no records failed', () => {
-        let result: SQSBatchResponse | void
+        let result: SettledBatch
 
-        beforeAll(() => {
-          result = sut.toReceiveResult([])
+        beforeAll(async () => {
+          result = await settleBatch(sut, [], [toMessage('a')])
         })
 
         it('should report no failures', () => {
-          expect(result).toEqual({ batchItemFailures: [] })
+          expect(result.outcome).toEqual({
+            status: 'fulfilled',
+            value: { batchItemFailures: [] }
+          })
         })
       })
     })
@@ -255,31 +294,98 @@ describe('BusSqsLambdaReceiver', () => {
       const sut = new BusSqsLambdaReceiver()
 
       describe('and some records failed', () => {
-        const error = new Error('first')
-        let thrown: unknown
+        let result: SettledBatch
 
-        beforeAll(() => {
-          try {
-            sut.toReceiveResult([toFailure('a', error), toFailure('b')])
-          } catch (e) {
-            thrown = e
-          }
+        beforeAll(async () => {
+          result = await settleBatch(
+            sut,
+            [toMessage('a'), toMessage('b')],
+            [toMessage('c'), toMessage('d')]
+          )
         })
 
-        it('should throw the first error so the whole batch is retried', () => {
-          expect(thrown).toBe(error)
+        it('should throw the first error so the invocation fails', () => {
+          expect(result.outcome).toEqual({
+            status: 'rejected',
+            reason: new Error('a')
+          })
+        })
+
+        it('should delete the handled records', () => {
+          expect(result.deletedIds).toEqual(['c', 'd'])
         })
       })
 
       describe('and no records failed', () => {
-        let result: SQSBatchResponse | void
+        let result: SettledBatch
 
-        beforeAll(() => {
-          result = sut.toReceiveResult([])
+        beforeAll(async () => {
+          result = await settleBatch(sut, [], [toMessage('a')])
         })
 
         it('should return nothing', () => {
-          expect(result).toBeUndefined()
+          expect(result.outcome).toEqual({
+            status: 'fulfilled',
+            value: undefined
+          })
+        })
+
+        it('should leave the handled records for Lambda to delete', () => {
+          expect(result.deletedIds).toEqual([])
+        })
+      })
+
+      describe('and the records have message group ids', () => {
+        const inGroup = (
+          queueName: string,
+          messageGroupId: string,
+          position: number
+        ) =>
+          toMessage(`${messageGroupId}-${position}`, {
+            eventSourceARN: `arn:aws:sqs:us-west-2:000000000000:${queueName}`,
+            attributes: {
+              MessageGroupId: messageGroupId,
+              // Longer than a number can hold exactly, and with a digit more from the third record on
+              SequenceNumber: (
+                99999999999999999997n + BigInt(position)
+              ).toString()
+            } as SQSRecord['attributes']
+          })
+
+        const settleGroups = async (queueName: string) =>
+          settleBatch(
+            sut,
+            [inGroup(queueName, 'a', 2)],
+            [
+              inGroup(queueName, 'a', 1),
+              inGroup(queueName, 'a', 3),
+              inGroup(queueName, 'a', 4),
+              inGroup(queueName, 'b', 5)
+            ]
+          )
+
+        describe('and come from a FIFO queue', () => {
+          let result: SettledBatch
+
+          beforeAll(async () => {
+            result = await settleGroups('orders.fifo')
+          })
+
+          it('should keep the records that follow a failed one in its group', () => {
+            expect(result.deletedIds).toEqual(['a-1', 'b-5'])
+          })
+        })
+
+        describe('and come from a standard queue', () => {
+          let result: SettledBatch
+
+          beforeAll(async () => {
+            result = await settleGroups('orders')
+          })
+
+          it('should delete every handled record, since the queue has no order', () => {
+            expect(result.deletedIds).toEqual(['a-1', 'a-3', 'a-4', 'b-5'])
+          })
         })
       })
     })
