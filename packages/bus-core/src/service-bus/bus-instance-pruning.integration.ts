@@ -83,7 +83,9 @@ describe('BusInstance pruning', () => {
       expect(transport.pruneOptions).toMatchObject({
         apply: false,
         sendOnly: false,
-        sendsAnyMessage: false
+        sendsAnyMessage: false,
+        keep: [],
+        allowMissing: false
       })
     })
 
@@ -138,6 +140,24 @@ describe('BusInstance pruning', () => {
 
     it('should pass it to the transport', () => {
       expect(transport.pruneOptions?.only).toEqual(only)
+    })
+  })
+
+  describe('when the bus is pruned with topics to keep and allowMissing', () => {
+    let sut: BusInstance
+
+    beforeAll(async () => {
+      sut = configure().build()
+      await sut.prune({ keep: ['partner-events'], allowMissing: true })
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should pass them to the transport', () => {
+      expect(transport.pruneOptions).toMatchObject({
+        keep: ['partner-events'],
+        allowMissing: true
+      })
     })
   })
 

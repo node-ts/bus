@@ -3,7 +3,9 @@ import {
   BusConfiguration,
   handlerFor,
   Logger,
+  PruneOptions,
   PruneRefused,
+  PruneResourcesMissing,
   PruningPlan
 } from '@node-ts/bus-core'
 import {
@@ -91,11 +93,12 @@ describe('RabbitMqTransport pruning', () => {
 
   const prune = async (
     busConfiguration: BusConfiguration,
-    apply: boolean
+    apply: boolean,
+    options: PruneOptions = {}
   ): Promise<PruningPlan[]> => {
     const bus = busConfiguration.build()
     try {
-      return await bus.prune({ apply })
+      return await bus.prune({ ...options, apply })
     } finally {
       await bus.dispose()
     }
@@ -185,6 +188,43 @@ describe('RabbitMqTransport pruning', () => {
     it('should not remove them', () => {
       expect(boundExchanges).toContain(TestEvent.NAME)
       expect(boundExchanges).toContain(removedExternalExchange)
+    })
+
+    describe('and it is pruned with apply before a new exchange is provisioned', () => {
+      const newExchange = `${prefix}-not-provisioned`
+      let error: unknown
+
+      beforeAll(async () => {
+        error = await prune(
+          configureCurrentVersion().withCustomHandler(
+            async (_: TestSystemMessage) => undefined,
+            { resolveWith: () => false, topicIdentifier: newExchange }
+          ),
+          true
+        ).catch((e: unknown) => e)
+      })
+
+      it('should refuse, removing nothing', async () => {
+        expect(error).toBeInstanceOf(PruneResourcesMissing)
+        expect((error as Error).message).toContain(newExchange)
+        expect(await listBoundExchanges(serviceQueue)).toEqual(boundExchanges)
+      })
+    })
+
+    describe('and it is told to keep one of them', () => {
+      let keptPlans: PruningPlan[]
+
+      beforeAll(async () => {
+        keptPlans = await prune(configureCurrentVersion(), false, {
+          keep: [removedExternalExchange]
+        })
+      })
+
+      it('should only list the other', () => {
+        expect(
+          keptPlans[0].resources.map(({ properties }) => properties?.exchange)
+        ).toEqual([TestEvent.NAME])
+      })
     })
 
     describe('and it is pruned with apply', () => {

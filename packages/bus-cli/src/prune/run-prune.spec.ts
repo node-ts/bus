@@ -628,6 +628,69 @@ describe('runPrune', () => {
     })
   })
 
+  describe('when a bus is pruned with --keep and --allow-missing', () => {
+    let transport: PrunedQueue
+
+    beforeAll(async () => {
+      transport = new PrunedQueue()
+      await run({ default: configure(transport) }, [
+        'src/bus.js',
+        '--apply',
+        '--keep',
+        'partner-events',
+        '--keep',
+        'audit-events',
+        '--allow-missing'
+      ])
+    })
+
+    it('should pass them on, both when finding and when removing', () => {
+      const passed = {
+        keep: ['partner-events', 'audit-events'],
+        allowMissing: true
+      }
+      expect(transport.pruneCalls).toHaveLength(2)
+      expect(transport.pruneCalls[0]).toMatchObject(passed)
+      expect(transport.pruneCalls[1]).toMatchObject(passed)
+    })
+  })
+
+  describe('when a bus is pruned without --keep or --allow-missing', () => {
+    let transport: PrunedQueue
+
+    beforeAll(async () => {
+      transport = new PrunedQueue()
+      await run({ default: configure(transport) }, ['src/bus.js'])
+    })
+
+    it('should keep nothing else, and not allow anything to be missing', () => {
+      expect(transport.pruneCalls[0]).toMatchObject({
+        keep: [],
+        allowMissing: false
+      })
+    })
+  })
+
+  describe('when checking a bus whose transport does not prune', () => {
+    let exitCode: number
+    let output: CapturedOutput
+
+    beforeAll(async () => {
+      ;({ exitCode, output } = await run(
+        { default: configure(new InMemoryQueue()) },
+        ['src/bus.js', '--check', '--json']
+      ))
+    })
+
+    it('should succeed, warning on stderr that nothing was checked', () => {
+      expect(exitCode).toEqual(0)
+      expect(output.errors.join('\n')).toContain('nothing was checked')
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({
+        adapters: []
+      })
+    })
+  })
+
   describe('when the transport does not prune', () => {
     let output: CapturedOutput
 

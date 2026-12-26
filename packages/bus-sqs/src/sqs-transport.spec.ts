@@ -32,6 +32,7 @@ import {
   MessageFailure,
   MessageSerializer,
   ProvisioningPlan,
+  PruneResourcesMissing,
   PruningPlan,
   ResourcesNotProvisioned,
   TransportHeaderReserved,
@@ -2061,6 +2062,8 @@ describe('sqs-transport', () => {
         messageNames: ['test-message', 'sent-message'],
         sendsAnyMessage: false,
         apply: false,
+        keep: [],
+        allowMissing: false,
         ...options
       })
       return { sns, plan }
@@ -2235,6 +2238,435 @@ describe('sqs-transport', () => {
         expect((plan.failed[0].error as Error).message).toEqual(
           'Not authorized'
         )
+      })
+    })
+
+    describe('and what is on the broker does not match the configuration', () => {
+      const ownArn = 'arn:aws:sqs:us-west-2:123456789012:orders'
+      const own = (name: string) => `arn:aws:sns:us-west-2:123456789012:${name}`
+      const partner = (name: string) =>
+        `arn:aws:sns:us-west-2:210987654321:${name}`
+      const subscribed = (TopicArn: string, id: string = randomUUID()) => ({
+        TopicArn,
+        Protocol: 'sqs',
+        Endpoint: ownArn,
+        SubscriptionArn:
+          id === 'pending' ? 'PendingConfirmation' : `${TopicArn}:${id}`
+      })
+      const notAuthorized = () =>
+        Object.assign(new Error('Not authorized'), {
+          name: 'AuthorizationErrorException'
+        })
+
+      /**
+       * Prunes a queue with apply, on a broker with the given pages of subscriptions
+       */
+      const pruneOrders = async ({
+        pages,
+        handled = ['app/a'],
+        external = [],
+        configuration = {},
+        options = {},
+        failOnPage,
+        listByTopic = () => ({ Subscriptions: [] }),
+        readAttributes = () => ({ Attributes: { RawMessageDelivery: 'false' } })
+      }: {
+        pages: ReturnType<typeof subscribed>[][]
+        handled?: string[]
+        external?: string[]
+        configuration?: Partial<SqsTransportConfiguration>
+        options?: Partial<TransportPruneOptions>
+        failOnPage?: number
+        listByTopic?: (topicArn: string) => object
+        readAttributes?: () => object
+      }) => {
+        const unsubscribed: string[] = []
+        const sns = Mock.ofType<SNSClient>()
+        sns
+          .setup(s => s.send(It.isAny()))
+          .returns(async (command: any): Promise<any> => {
+            if (command instanceof ListSubscriptionsCommand) {
+              const page = Number(command.input.NextToken ?? 0)
+              if (page === failOnPage) {
+                throw Object.assign(new Error('Rate exceeded'), {
+                  name: 'ThrottledException'
+                })
+              }
+              return {
+                Subscriptions: pages[page],
+                NextToken: page + 1 < pages.length ? `${page + 1}` : undefined
+              }
+            }
+            if (command instanceof ListSubscriptionsByTopicCommand) {
+              return listByTopic(command.input.TopicArn!)
+            }
+            if (command instanceof GetSubscriptionAttributesCommand) {
+              return readAttributes()
+            }
+            if (command instanceof UnsubscribeCommand) {
+              unsubscribed.push(command.input.SubscriptionArn!)
+              return {}
+            }
+            throw new Error(`Unexpected ${command.constructor.name}`)
+          })
+        const logger = Mock.ofType<Logger>()
+        const sut = new SqsTransport(
+          { queueArn: ownArn, ...configuration },
+          Mock.ofType<SQSClient>().object,
+          sns.object
+        )
+        sut.prepare({
+          loggerFactory: () => logger.object
+        } as any as CoreDependencies)
+        const result = await sut
+          .prune({
+            handlerRegistry: {
+              getMessageNames: () => handled,
+              getExternallyManagedTopicIdentifiers: () => external
+            } as any as TransportPruneOptions['handlerRegistry'],
+            sendOnly: false,
+            messageNames: handled,
+            sendsAnyMessage: false,
+            apply: true,
+            keep: [],
+            allowMissing: false,
+            ...options
+          })
+          .then(
+            plan => ({ plan, error: undefined }),
+            (error: unknown) => ({ plan: undefined, error })
+          )
+        return { ...result, unsubscribed, logger }
+      }
+      type Outcome = Awaited<ReturnType<typeof pruneOrders>>
+
+      describe('and the stage prefix of its topics is missing', () => {
+        const pages = [
+          [
+            subscribed(own('prod-app-a'), '1'),
+            subscribed(own('prod-app-b'), '2')
+          ]
+        ]
+        const configuration = {
+          resolveTopicName: (name: string) =>
+            `dev-${name.replace(/[^a-zA-Z0-9]/g, '-')}`
+        }
+        const handled = ['app/a', 'app/b']
+
+        describe('without allowMissing', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({ pages, configuration, handled })
+          })
+
+          it('should refuse, naming each missing subscription', () => {
+            expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+            expect(
+              (outcome.error as PruneResourcesMissing).missingResources
+            ).toEqual([
+              expect.stringContaining(own('dev-app-a')),
+              expect.stringContaining(own('dev-app-b'))
+            ])
+          })
+
+          it('should remove nothing', () => {
+            expect(outcome.unsubscribed).toEqual([])
+          })
+        })
+
+        describe('with allowMissing', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages,
+              configuration,
+              handled,
+              options: { allowMissing: true }
+            })
+          })
+
+          it('should prune anyway', () => {
+            expect(outcome.unsubscribed).toEqual([
+              `${own('prod-app-a')}:1`,
+              `${own('prod-app-b')}:2`
+            ])
+          })
+        })
+      })
+
+      describe('and a renamed topic was not provisioned', () => {
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [[subscribed(own('app-a')), subscribed(own('old-app-b'))]],
+            handled: ['app/a', 'app/b'],
+            options: { apply: false }
+          })
+        })
+
+        it('should refuse even to report the old one', () => {
+          expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+          expect(
+            (outcome.error as PruneResourcesMissing).missingResources
+          ).toHaveLength(1)
+        })
+      })
+
+      describe('and a subscription it needs is still pending', () => {
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [
+              [
+                subscribed(own('app-a')),
+                subscribed(partner('new-events'), 'pending'),
+                subscribed(own('app-b'))
+              ]
+            ],
+            external: [partner('new-events')]
+          })
+        })
+
+        it('should refuse, removing nothing', () => {
+          expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+          expect(outcome.unsubscribed).toEqual([])
+        })
+      })
+
+      describe("and another account's topic it needs is not listed", () => {
+        const pages = [
+          [subscribed(own('app-a')), subscribed(own('app-b'), '1')]
+        ]
+        const external = [partner('events')]
+
+        describe('and the topic lists its subscription', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages,
+              external,
+              listByTopic: topicArn => ({
+                Subscriptions: [subscribed(topicArn)]
+              })
+            })
+          })
+
+          it('should prune', () => {
+            expect(outcome.unsubscribed).toEqual([`${own('app-b')}:1`])
+          })
+        })
+
+        describe('and the topic does not have its subscription', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({ pages, external })
+          })
+
+          it('should refuse, removing nothing', () => {
+            expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+            expect(outcome.unsubscribed).toEqual([])
+          })
+        })
+
+        describe("and the topic's subscriptions can't be read", () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages,
+              external,
+              listByTopic: () => {
+                throw notAuthorized()
+              }
+            })
+          })
+
+          it('should warn, and prune', () => {
+            outcome.logger.verify(
+              l =>
+                l.warn(
+                  It.isAnyString(),
+                  It.isObjectWith({ topicArn: external[0] })
+                ),
+              Times.once()
+            )
+            expect(outcome.unsubscribed).toEqual([`${own('app-b')}:1`])
+          })
+        })
+
+        describe('and the topic is in another region', () => {
+          const otherRegion = 'arn:aws:sns:eu-west-1:123456789012:events'
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({ pages, external: [otherRegion] })
+          })
+
+          it('should warn, and prune', () => {
+            outcome.logger.verify(
+              l =>
+                l.warn(
+                  It.isAnyString(),
+                  It.isObjectWith({ topicArn: otherRegion })
+                ),
+              Times.once()
+            )
+            expect(outcome.unsubscribed).toEqual([`${own('app-b')}:1`])
+          })
+        })
+      })
+
+      describe('and it was subscribed by hand to topics of another account and region', () => {
+        const otherRegion = 'arn:aws:sns:eu-west-1:123456789012:app-a'
+        const pages = [
+          [
+            subscribed(own('app-a')),
+            subscribed(partner('app-a')),
+            subscribed(otherRegion),
+            subscribed(own('app-b'), '1')
+          ]
+        ]
+
+        describe('and it handles messages', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({ pages })
+          })
+
+          it('should leave them, with a warning', () => {
+            expect(outcome.unsubscribed).toEqual([`${own('app-b')}:1`])
+            outcome.logger.verify(
+              l =>
+                l.warn(
+                  It.isAnyString(),
+                  It.isObjectWith({
+                    topicArns: [partner('app-a'), otherRegion]
+                  })
+                ),
+              Times.once()
+            )
+          })
+        })
+
+        describe('and it handles nothing', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({ pages, handled: [] })
+          })
+
+          it("should only prune the topics of its queue's account and region", () => {
+            expect(outcome.unsubscribed).toHaveLength(2)
+            expect(outcome.unsubscribed).toContain(`${own('app-b')}:1`)
+          })
+        })
+      })
+
+      describe('and it was subscribed by hand to a topic of its own account', () => {
+        const pages = [
+          [subscribed(own('app-a')), subscribed(own('partner-events'))]
+        ]
+
+        describe.each(['partner-events', own('partner-events')])(
+          'and it is told to keep %s',
+          name => {
+            let outcome: Outcome
+
+            beforeAll(async () => {
+              outcome = await pruneOrders({ pages, options: { keep: [name] } })
+            })
+
+            it('should leave it', () => {
+              expect(outcome.plan?.resources).toEqual([])
+              expect(outcome.unsubscribed).toEqual([])
+            })
+          }
+        )
+
+        describe('and the topic to keep is mistyped', () => {
+          let outcome: Outcome
+
+          beforeAll(async () => {
+            outcome = await pruneOrders({
+              pages,
+              options: { keep: ['partner-evnts'] }
+            })
+          })
+
+          it('should refuse, removing nothing', () => {
+            expect(outcome.error).toBeInstanceOf(PruneResourcesMissing)
+            expect((outcome.error as PruneResourcesMissing).message).toContain(
+              'partner-evnts'
+            )
+            expect(outcome.unsubscribed).toEqual([])
+          })
+        })
+      })
+
+      describe('and listing the subscriptions fails part way', () => {
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [
+              [subscribed(own('app-a')), subscribed(own('app-b'))],
+              [subscribed(own('app-c'))]
+            ],
+            failOnPage: 1
+          })
+        })
+
+        it('should fail, removing nothing', () => {
+          expect(outcome.error).toMatchObject({ name: 'ThrottledException' })
+          expect(outcome.unsubscribed).toEqual([])
+        })
+      })
+
+      describe("and a subscription's attributes can't be read", () => {
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [[subscribed(own('app-a')), subscribed(own('app-b'))]],
+            readAttributes: () => {
+              throw notAuthorized()
+            }
+          })
+        })
+
+        it('should fail, removing nothing', () => {
+          expect(outcome.error).toMatchObject({
+            name: 'AuthorizationErrorException'
+          })
+          expect(outcome.unsubscribed).toEqual([])
+        })
+      })
+
+      describe("and a subscription's attributes are left out of the response", () => {
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [[subscribed(own('app-a')), subscribed(own('app-b'))]],
+            readAttributes: () => ({})
+          })
+        })
+
+        it('should leave it, with a warning', () => {
+          expect(outcome.plan?.resources).toEqual([])
+          expect(outcome.unsubscribed).toEqual([])
+          outcome.logger.verify(
+            l => l.warn(It.isAnyString(), It.isAny()),
+            Times.once()
+          )
+        })
       })
     })
 

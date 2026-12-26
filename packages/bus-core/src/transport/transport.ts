@@ -119,6 +119,18 @@ export interface TransportPruneOptions {
    * as a subscription's ARN), and report each one in it that isn't found now in `notFound`.
    */
   only?: ProvisionedResource[]
+
+  /**
+   * The topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, by the
+   * names or identifiers they have on the broker. One the queue isn't subscribed or bound to counts as missing.
+   */
+  keep: string[]
+
+  /**
+   * Prunes even when a subscription or binding the bus needs, or one in `keep`, is missing. Without it, the transport
+   * throws `PruneResourcesMissing` before removing anything, with or without `apply`.
+   */
+  allowMissing: boolean
 }
 
 export interface TransportConnectionOptions {
@@ -324,13 +336,17 @@ export interface Transport<TransportMessageType = {}> {
    * rolled out, since the old version still needs them until then.
    *
    * Only consider what's attached to the bus' own queue, never another service's, and only what's shaped like what
-   * `provision()` creates. Never delete topics, exchanges or queues: other services may still send to them. With
+   * `provision()` creates. Never delete topics, exchanges or queues: other services may still send to them. List
+   * first, and unless `allowMissing` is set, throw `PruneResourcesMissing` when a subscription or binding the bus
+   * needs isn't there, since the bus may then be configured for another environment. With
    * `apply`, try to remove every resource even when one fails, and return the failures in `failed` rather than
    * throwing, so the caller learns exactly what was removed.
    * @param options the messages the bus handles and sends, whether to remove what's found, and what may be removed
    * @returns what the transport found, removed and failed to remove
+   * @throws PruneResourcesMissing if a subscription or binding the bus needs, or one in `keep`, is missing and
+   * `allowMissing` isn't set
    * @example
-   * const plan = await transport.prune({ handlerRegistry, sendOnly: false, messageNames, sendsAnyMessage: false, apply: false })
+   * const plan = await transport.prune({ handlerRegistry, sendOnly: false, messageNames, sendsAnyMessage: false, apply: false, keep: [], allowMissing: false })
    */
   prune?(options: TransportPruneOptions): Promise<PruningPlan>
 

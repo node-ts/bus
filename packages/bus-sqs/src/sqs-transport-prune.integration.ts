@@ -20,6 +20,7 @@ import {
   Logger,
   PruneOptions,
   PruneRefused,
+  PruneResourcesMissing,
   PruningPlan
 } from '@node-ts/bus-core'
 import {
@@ -244,6 +245,53 @@ describe('SqsTransport pruning', () => {
     it('should not remove them', () => {
       expect(subscribedTopics).toContain(messageTopicArn(TestEvent.NAME))
       expect(subscribedTopics).toContain(topicArn(removedExternalTopic))
+    })
+
+    describe('and it is pruned with apply, by a configuration for another environment', () => {
+      let error: unknown
+
+      beforeAll(async () => {
+        error = await prune(
+          Bus.configure()
+            .withLogger(() => Mock.ofType<Logger>().object)
+            .withMessageTypes(messageTypes)
+            .withTransport(
+              new SqsTransport(
+                {
+                  ...configuration(serviceQueue),
+                  resolveTopicName: () => `${resourcePrefix}-other-stage`
+                },
+                sqs,
+                sns
+              )
+            )
+            .withHandler(handlerFor(TestCommand, () => undefined)),
+          true
+        ).catch((e: unknown) => e)
+      })
+
+      it('should refuse, removing nothing', async () => {
+        expect(error).toBeInstanceOf(PruneResourcesMissing)
+        expect(await listSubscribedTopics(serviceQueue)).toEqual(
+          subscribedTopics
+        )
+      })
+    })
+
+    describe('and it is told to keep one of them', () => {
+      let keptPlans: PruningPlan[]
+
+      beforeAll(async () => {
+        keptPlans = await prune(configureCurrentVersion(), false, {
+          keep: [removedExternalTopic]
+        })
+      })
+
+      it('should only list the other', () => {
+        expect(
+          keptPlans[0].resources.map(({ properties }) => properties?.topicArn)
+        ).toEqual([messageTopicArn(TestEvent.NAME)])
+      })
     })
 
     describe('and it is pruned with apply, approving only one of them', () => {

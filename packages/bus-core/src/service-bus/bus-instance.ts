@@ -716,19 +716,25 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Finds what the bus' transport has on the broker that its configuration no longer needs, such as a subscription
    * or binding of its queue to the topic or exchange of a message it stopped handling, and with `apply`, removes it.
    * Only what's attached to the bus' own queue is considered, never another service's, and no topic, exchange or
-   * queue is ever deleted. It's worked out from the bus' handlers, workflows and custom handlers.
+   * queue is ever deleted. It's worked out from the bus' handlers, workflows and custom handlers, so build the bus
+   * with exactly the environment the service runs with. A subscription or binding made by hand with default settings
+   * can't be told apart from the bus' own: name it in `keep`.
    *
    * Run it with deploy credentials once a new version of a service is rolled out, since the old version still needs
    * what it handled until then, usually through `bus prune` from @node-ts/bus-cli. Provisioning the old version
    * again restores what was removed. It doesn't initialize or start the bus, so call `dispose()` when it's done.
    * @param options with `apply`, removes what's found, with `only`, removes only what's in it (what an earlier
-   * `prune()` returned and someone approved), with `allowEmpty`, prunes a bus that handles nothing, and with
-   * `allowCustomHandlersWithoutTopic`, prunes a bus with a custom handler that has no `topicIdentifier`
+   * `prune()` returned and someone approved), with `keep`, leaves the topics or exchanges it names, with
+   * `allowEmpty`, prunes a bus that handles nothing, with `allowCustomHandlersWithoutTopic`, prunes a bus with a
+   * custom handler that has no `topicIdentifier`, and with `allowMissing`, prunes a bus whose own subscriptions or
+   * bindings aren't all there
    * @returns what each transport that prunes found and removed. It's empty when the transport doesn't implement
    * `prune()`.
    * @throws PruneRefused if the bus is send-only or a scheduler, handles no message through a topic or exchange and
    * `allowEmpty` isn't set, or has a custom handler without a `topicIdentifier` and
    * `allowCustomHandlersWithoutTopic` isn't set
+   * @throws PruneResourcesMissing if a subscription or binding the bus needs, or one in `keep`, is missing and
+   * `allowMissing` isn't set, before anything is removed
    * @throws PruneIncomplete if some of what was found couldn't be removed, with what was removed and what failed
    * @throws the transport's own error if it can't list what to remove, such as when a permission is missing
    * @example
@@ -781,7 +787,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       messageNames: this.getMessageNames(),
       sendsAnyMessage: false,
       apply,
-      only: options.only
+      only: options.only,
+      keep: options.keep ?? [],
+      allowMissing: options.allowMissing ?? false
     })
     this.logger.info(apply ? 'Resources pruned' : 'Resources to prune found', {
       adapter: plan.adapter,

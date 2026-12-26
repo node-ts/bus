@@ -8,6 +8,7 @@ import {
   Milliseconds,
   ProvisionedResource,
   ProvisioningPlan,
+  PruneResourcesMissing,
   PruningPlan,
   ResourcesNotProvisioned,
   toFailureHeader,
@@ -388,6 +389,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * type), which needs a user with the management tag and access to the vhost. They're removed over AMQP, which
    * needs `write` permission on the service queue and `read` on the exchanges.
    *
+   * Nothing is removed or reported when the queue isn't bound to an exchange the bus handles, or to one in `keep`,
+   * unless `allowMissing` is set.
+   *
    * With `only`, it only reports and removes what's in it, matched by exchange and queue. With `apply`, it tries every
    * binding even when one fails, each on a channel of its own since the broker closes a channel whose unbind it
    * refuses, and returns those that failed in `failed`.
@@ -395,6 +399,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @returns the bindings the bus no longer needs, and which were removed
    * @throws RabbitMqManagementUrlMissing if the transport isn't configured with a `managementUrl`
    * @throws RabbitMqManagementRequestFailed if the management API can't be reached or refuses a request
+   * @throws PruneResourcesMissing if a binding the bus needs, or one in `keep`, is missing and `allowMissing` isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
     const plan: PruningPlan = {
@@ -420,6 +425,18 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.planTopology(options).handledExchanges
     )
     const bindings = await management.getQueueBindings(queueName)
+    if (!options.allowMissing) {
+      const boundExchanges = new Set(bindings?.map(({ source }) => source))
+      const missing = [...new Set([...handledExchanges, ...options.keep])]
+        .filter(exchange => !boundExchanges.has(exchange))
+        .map(
+          exchange =>
+            `RabbitMQ binding ${exchange} -> ${queueName}${handledExchanges.has(exchange) ? '' : ' (to keep)'}`
+        )
+      if (missing.length) {
+        throw new PruneResourcesMissing('RabbitMqTransport', missing)
+      }
+    }
     if (!bindings) {
       this.logger.warn(
         "The service queue doesn't exist on the vhost of connectionString, so it has no bindings to prune",
@@ -431,7 +448,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     const candidates = bindings.filter(
       binding =>
         this.isBusShapedBinding(binding) &&
-        !handledExchanges.has(binding.source)
+        !handledExchanges.has(binding.source) &&
+        !options.keep.includes(binding.source)
     )
     const exchanges = await Promise.all(
       candidates.map(async ({ source }) => management.getExchange(source))

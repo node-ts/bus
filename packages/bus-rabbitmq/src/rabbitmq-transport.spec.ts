@@ -2,6 +2,7 @@ import {
   CoreDependencies,
   Logger,
   ProvisioningPlan,
+  PruneResourcesMissing,
   PruningPlan,
   TransportHeaderReserved,
   TransportProvisionOptions,
@@ -416,6 +417,17 @@ describe('RabbitMqTransport', () => {
       arguments: {},
       ...overrides
     })
+    const queueBindings = [
+      binding(''),
+      binding('orders'),
+      binding('handled-message'),
+      binding('external-topic'),
+      binding('removed-message'),
+      binding('removed-external-topic'),
+      binding('keyed-message', { routing_key: 'orders' }),
+      binding('header-message', { arguments: { 'x-match': 'all' } }),
+      binding('someone-elses-topic-exchange')
+    ]
     const exchangeTypes: Record<string, string> = {
       'handled-message': 'fanout',
       'external-topic': 'fanout',
@@ -459,22 +471,13 @@ describe('RabbitMqTransport', () => {
     const pruneTransport = async (
       configuration: Partial<RabbitMqTransportConfiguration>,
       options: Partial<TransportPruneOptions> = {},
-      connection?: unknown
+      connection?: unknown,
+      bindings: RabbitMqManagementBinding[] | undefined = queueBindings
     ) => {
       const management = Mock.ofType<RabbitMqManagementClient>()
       management
         .setup(m => m.getQueueBindings(It.isAny()))
-        .returns(async () => [
-          binding(''),
-          binding('orders'),
-          binding('handled-message'),
-          binding('external-topic'),
-          binding('removed-message'),
-          binding('removed-external-topic'),
-          binding('keyed-message', { routing_key: 'orders' }),
-          binding('header-message', { arguments: { 'x-match': 'all' } }),
-          binding('someone-elses-topic-exchange')
-        ])
+        .returns(async () => bindings)
       management
         .setup(m => m.getExchange(It.isAny()))
         .returns(async (name: string) =>
@@ -500,6 +503,8 @@ describe('RabbitMqTransport', () => {
           messageNames: ['handled-message', 'sent-message'],
           sendsAnyMessage: false,
           apply: false,
+          keep: [],
+          allowMissing: false,
           ...options
         })
         .then(
@@ -645,6 +650,102 @@ describe('RabbitMqTransport', () => {
         expect((plan?.failed[0].error as Error).message).toContain(
           'ACCESS-REFUSED'
         )
+      })
+    })
+
+    describe('when an exchange it handles is not bound to the queue', () => {
+      // As when another environment's exchange names were resolved, or provisioning was skipped
+      const bindings = queueBindings.filter(
+        ({ source }) => source !== 'handled-message'
+      )
+
+      describe('without allowMissing', () => {
+        let error: unknown
+        let unbound: string[]
+
+        beforeAll(async () => {
+          const fake = fakeConnection()
+          unbound = fake.unbound
+          ;({ error } = await pruneTransport(
+            {},
+            { apply: true },
+            fake.connection,
+            bindings
+          ))
+        })
+
+        it('should refuse, naming the missing binding', () => {
+          expect(error).toBeInstanceOf(PruneResourcesMissing)
+          expect((error as PruneResourcesMissing).missingResources).toEqual([
+            expect.stringContaining('handled-message -> orders')
+          ])
+        })
+
+        it('should unbind nothing', () => {
+          expect(unbound).toEqual([])
+        })
+      })
+
+      describe('with allowMissing', () => {
+        let unbound: string[]
+
+        beforeAll(async () => {
+          const fake = fakeConnection()
+          unbound = fake.unbound
+          await pruneTransport(
+            {},
+            { apply: true, allowMissing: true },
+            fake.connection,
+            bindings
+          )
+        })
+
+        it('should prune anyway', () => {
+          expect(unbound).toEqual(['removed-message', 'removed-external-topic'])
+        })
+      })
+    })
+
+    describe('when told to keep an exchange it does not handle', () => {
+      let plan: PruningPlan | undefined
+      let unbound: string[]
+
+      beforeAll(async () => {
+        const fake = fakeConnection()
+        unbound = fake.unbound
+        ;({ plan } = await pruneTransport(
+          {},
+          { apply: true, keep: ['removed-external-topic'] },
+          fake.connection
+        ))
+      })
+
+      it('should leave its binding', () => {
+        expect(unbound).toEqual(['removed-message'])
+        expect(plan?.resources.map(({ name }) => name)).toEqual([
+          'removed-message -> orders'
+        ])
+      })
+    })
+
+    describe('when the exchange to keep is mistyped', () => {
+      let error: unknown
+      let unbound: string[]
+
+      beforeAll(async () => {
+        const fake = fakeConnection()
+        unbound = fake.unbound
+        ;({ error } = await pruneTransport(
+          {},
+          { apply: true, keep: ['removed-external-topc'] },
+          fake.connection
+        ))
+      })
+
+      it('should refuse, unbinding nothing', () => {
+        expect(error).toBeInstanceOf(PruneResourcesMissing)
+        expect((error as Error).message).toContain('removed-external-topc')
+        expect(unbound).toEqual([])
       })
     })
 

@@ -21,14 +21,19 @@ It only reports them unless --apply is given. It never deletes topics, exchanges
 services' queues, and never initializes or starts the bus.
 
 Run it with deploy credentials once the new version of the service has rolled out everywhere, since the old
-version still receives through them until then. To roll back, run \`bus provision\` with the old version.
+version still receives through them until then. To roll back, run \`bus provision\` with the old version. Run it with
+exactly the environment the service runs with, since that's what the names of its topics or exchanges come from.
 
 With --apply, it only removes what it printed: anything found after that is left for the next run, and anything
 printed that's no longer found is reported and left as it is. It tries to remove each one even if another fails,
 then reports what was removed and what failed.
 
 A send-only bus or a scheduler is refused, and so is a bus that handles no message, unless --allow-empty is given,
-and a bus with a custom handler that has no topicIdentifier, unless --allow-custom-handlers is given.
+and a bus with a custom handler that has no topicIdentifier, unless --allow-custom-handlers is given. When the queue
+isn't subscribed or bound to everything the bus handles, nothing is removed, unless --allow-missing is given.
+
+A subscription or binding made by hand with default settings looks like the bus' own, so it's removed unless its
+topic or exchange is given with --keep.
 
 The module's default export, or the one named by --export, is loaded as for \`bus provision\`: a bus
 configuration, a bus that's built but not initialized, or a function that returns one.
@@ -36,11 +41,15 @@ configuration, a bus that's built but not initialized, or a function that return
 Options:
       --export <name>  The export to use (default: default)
       --apply          Remove what's found, after printing it
+      --keep <name>    Keep the subscription or binding of a topic (its name or ARN) or exchange the bus doesn't
+                       handle, such as one made by hand. Repeat it for each one
       --allow-empty    Prune a bus that handles no message, removing every subscription or binding of its queue
       --allow-custom-handlers
                        Prune a bus with a custom handler that has no topicIdentifier, whose messages are sent
                        straight to the queue rather than through a subscription or binding
-      --check          Remove nothing, and exit with 3 if anything would be removed. Use it in CI
+      --allow-missing  Prune even though a subscription or binding the bus needs, or one to --keep, is missing
+      --check          Remove nothing, and exit with 3 if anything would be removed. Use it in CI. If the transport
+                       can't prune, it warns on stderr and exits with 0, since nothing was checked
       --json           Print a JSON report (see https://node-ts.github.io/bus/guide/provisioning#pruning)
   -h, --help           Show this help
 
@@ -58,8 +67,10 @@ const parseOptions = (args: string[]) =>
     options: {
       export: { type: 'string', default: 'default' },
       apply: { type: 'boolean', default: false },
+      keep: { type: 'string', multiple: true, default: [] },
       'allow-empty': { type: 'boolean', default: false },
       'allow-custom-handlers': { type: 'boolean', default: false },
+      'allow-missing': { type: 'boolean', default: false },
       check: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false }
@@ -105,6 +116,8 @@ interface PruneCommandOptions {
   apply: boolean
   allowEmpty: boolean
   allowCustomHandlersWithoutTopic: boolean
+  allowMissing: boolean
+  keep: string[]
 }
 
 /**
@@ -114,18 +127,18 @@ interface PruneCommandOptions {
  */
 const prune = async (
   bus: BusInstance,
-  { apply, ...allowed }: PruneCommandOptions,
+  { apply, ...options }: PruneCommandOptions,
   beforeRemoving: (plans: PruningPlan[]) => void,
   output: CommandOutput
 ): Promise<PruningPlan[]> => {
   try {
-    const found = await bus.prune({ ...allowed, apply: false })
+    const found = await bus.prune({ ...options, apply: false })
     if (!apply || !hasResources(found)) {
       return found
     }
     beforeRemoving(found)
     return await bus.prune({
-      ...allowed,
+      ...options,
       apply: true,
       only: found.flatMap(({ resources }) => resources)
     })
@@ -210,7 +223,9 @@ export const runPrune = async (
       {
         apply,
         allowEmpty: values['allow-empty'],
-        allowCustomHandlersWithoutTopic: values['allow-custom-handlers']
+        allowCustomHandlersWithoutTopic: values['allow-custom-handlers'],
+        allowMissing: values['allow-missing'],
+        keep: values.keep
       },
       found => {
         const text = formatPruneReport(toReport(found, false), modulePath, true)
@@ -244,5 +259,10 @@ export const runPrune = async (
   }
 
   printReport(plans)
+  if (values.check && !plans.length) {
+    output.error(
+      `Warning: nothing was checked, since the transport of the bus in ${modulePath} doesn't implement prune()`
+    )
+  }
   return values.check && hasResources(plans) ? PRUNE_CHECK_FAILED : 0
 }

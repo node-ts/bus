@@ -1,4 +1,10 @@
-import { resolveManagementSettings } from './rabbitmq-management-client'
+import { createServer, Server } from 'node:http'
+import { AddressInfo } from 'node:net'
+import { RabbitMqManagementRequestFailed } from './error'
+import {
+  RabbitMqManagementClient,
+  resolveManagementSettings
+} from './rabbitmq-management-client'
 
 const basic = (credentials: string) =>
   `Basic ${Buffer.from(credentials).toString('base64')}`
@@ -46,6 +52,37 @@ describe('resolveManagementSettings', () => {
         authorization: basic('guest:guest'),
         vhost: '/'
       })
+    })
+  })
+})
+
+describe('RabbitMqManagementClient', () => {
+  describe('when the management api accepts a request but never responds', () => {
+    let server: Server
+    let error: unknown
+
+    beforeAll(async () => {
+      server = createServer(() => undefined)
+      await new Promise<void>(resolve =>
+        server.listen(0, '127.0.0.1', () => resolve())
+      )
+      const { port } = server.address() as AddressInfo
+      const sut = new RabbitMqManagementClient(
+        `http://127.0.0.1:${port}`,
+        'amqp://localhost',
+        50
+      )
+      error = await sut.getQueueBindings('orders').catch((e: unknown) => e)
+    })
+
+    afterAll(async () => {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+
+    it('should time out, rather than wait forever', () => {
+      expect(error).toBeInstanceOf(RabbitMqManagementRequestFailed)
+      expect((error as Error).message).toContain('timeout')
     })
   })
 })

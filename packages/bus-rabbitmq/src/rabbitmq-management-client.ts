@@ -1,6 +1,11 @@
 import { RabbitMqManagementRequestFailed } from './error'
 
 /**
+ * How long a request to the management API may take, including reading its response
+ */
+const REQUEST_TIMEOUT_MS = 30_000
+
+/**
  * A binding as the management API lists it
  */
 export interface RabbitMqManagementBinding {
@@ -81,8 +86,13 @@ export class RabbitMqManagementClient {
    * @param managementUrl the URL of the management API, such as `http://rabbitmq:15672`
    * @param connectionString the AMQP URL the transport connects with, for its vhost and, unless `managementUrl` has
    * them, its credentials
+   * @param requestTimeoutMs how long each request may take before it fails
    */
-  constructor(managementUrl: string, connectionString: string) {
+  constructor(
+    managementUrl: string,
+    connectionString: string,
+    private readonly requestTimeoutMs: number = REQUEST_TIMEOUT_MS
+  ) {
     this.settings = resolveManagementSettings(managementUrl, connectionString)
   }
 
@@ -118,10 +128,13 @@ export class RabbitMqManagementClient {
    */
   private async get<T>(path: string): Promise<T | undefined> {
     let response: Response
+    let body: string
     try {
       response = await fetch(`${this.settings.baseUrl}/api${path}`, {
-        headers: { authorization: this.settings.authorization }
+        headers: { authorization: this.settings.authorization },
+        signal: AbortSignal.timeout(this.requestTimeoutMs)
       })
+      body = await response.text()
     } catch (error) {
       throw new RabbitMqManagementRequestFailed(path, undefined, error)
     }
@@ -131,6 +144,6 @@ export class RabbitMqManagementClient {
     if (!response.ok) {
       throw new RabbitMqManagementRequestFailed(path, response.status)
     }
-    return (await response.json()) as T
+    return JSON.parse(body) as T
   }
 }

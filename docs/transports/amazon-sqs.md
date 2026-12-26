@@ -126,7 +126,9 @@ When the queues and topics are created by other tooling, such as CDK, CloudForma
 
 `ListSubscriptions` only returns the subscriptions owned by the caller's account, in the region of the transport's SNS client. A subscription of the queue made from another account, such as to a topic another account owns and subscribed from there, or to a topic in another region, is never found, so it's never pruned. Remove those by hand.
 
-It reads each subscription's attributes with `GetSubscriptionAttributes`, and leaves, with a warning, any the transport wouldn't have made: those with raw message delivery, a filter policy, a redrive policy or a subscription role. A subscription that's still pending confirmation can't be removed, so it's skipped with a warning too.
+It reads each subscription's attributes with `GetSubscriptionAttributes`, and leaves, with a warning, any the transport wouldn't have made: those with raw message delivery, a filter policy, a redrive policy or a subscription role. A subscription that's still pending confirmation can't be removed, so it's skipped with a warning too. So is one to a topic outside the accounts and regions of the bus' own topics, as `resolveTopicArn` resolves them, including the topic of a removed custom handler: remove those by hand. A plain subscription made by hand to a topic in the same account and region looks like the bus' own, so it's removed unless `--keep` names its topic.
+
+It throws `PruneResourcesMissing`, removing nothing, when the queue isn't subscribed to a topic the bus handles, unless it's run with `--allow-missing`. When the topic is in another account and its subscription isn't listed, the transport asks the topic with `ListSubscriptionsByTopic`. If that's refused, or the topic is in another region, it logs a warning and carries on.
 
 On top of provisioning's permissions, the deploy credentials need:
 
@@ -134,6 +136,7 @@ On top of provisioning's permissions, the deploy credentials need:
 | ------------------------------- | ------------------------------------------------- | --------------------------------------------------- |
 | `sns:ListSubscriptions`         | `*`, since it isn't scoped to a topic             | finding the service queue's subscriptions           |
 | `sns:GetSubscriptionAttributes` | the topics the queue is subscribed to, or `*`     | leaving the subscriptions the transport didn't make |
+| `sns:ListSubscriptionsByTopic`  | the topics it handles in other accounts, if any   | checking the queue is still subscribed to them      |
 | `sns:Unsubscribe`               | the topics the queue is unsubscribed from, or `*` | removing the subscriptions, with `--apply`          |
 
 ## Message attributes

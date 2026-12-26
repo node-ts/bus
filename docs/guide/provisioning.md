@@ -167,8 +167,16 @@ It loads and builds the bus the same way `bus provision` does, and works out wha
 It's deliberately narrow. It never:
 
 - touches another service's queue, even one subscribed to the same topic or bound to the same exchange.
-- removes what the bus wouldn't have made itself, such as an SNS subscription with raw message delivery or a filter policy, or a RabbitMQ binding with a routing key or from a topic exchange.
+- removes what's set up differently from what the bus makes, such as an SNS subscription with raw message delivery or a filter policy, or to a topic outside the accounts and regions of the bus' own topics, or a RabbitMQ binding with a routing key or from a topic exchange.
 - deletes a topic, exchange or queue, since other services may still send to them. See [Removing a queue](#removing-a-queue).
+
+A plain subscription or binding made by hand, with default settings, can't be told apart from the bus' own, so it **is** removed when the bus doesn't handle its topic or exchange. Name each one to keep with `--keep`, by the topic's name or ARN, or the exchange's name:
+
+```sh
+npx bus prune dist/bus-configuration.js --export busConfiguration --keep partner-events --keep audit-events
+```
+
+Run it with exactly the environment the service runs with, such as the variables its `resolveTopicName` adds a stage prefix from, since that's what the topics or exchanges it needs are worked out from. When the queue isn't subscribed or bound to one the bus handles, or to one given with `--keep`, it removes and reports nothing, and fails with `PruneResourcesMissing`, naming what's missing: the configuration is then more often another environment's, or one that wasn't provisioned, and the live subscriptions would look like ones that are no longer needed. Fix the environment or run `bus provision` first. `--allow-missing` prunes anyway.
 
 It refuses a send-only bus or a scheduler, which have no queue of their own. It refuses a bus that handles no message through a topic or exchange, since that's more often a module whose handlers weren't registered than a service that stopped handling everything: pass `--allow-empty` if it really is. And it refuses a bus with a [custom handler](/guide/messages/system-messages) that has no `topicIdentifier`, since its messages may arrive through a subscription or binding made by hand, which can't be told apart from one that's no longer needed. If they do, pass that topic or exchange as the handler's `topicIdentifier`, so pruning keeps it. If they're sent straight to the queue instead, such as S3 event notifications or messages another system sends to the queue, there's nothing to keep: pass `--allow-custom-handlers`. Any subscription or binding made by hand for a handler without a `topicIdentifier` is then removed.
 
@@ -182,16 +190,22 @@ Prune after the new version of a service has rolled out to every instance, not b
 2. Roll out the new version.
 3. Run `bus prune --apply` with the new version, once no instance of the old one is running.
 
+When a message's topic or exchange is renamed, every service that publishes it must have moved to the new name before the services that handle it are pruned. Until then the old one still carries messages, which pruning stops them from receiving.
+
+Two configurations that share one queue prune each other's subscriptions and bindings, since each only knows what it handles itself, so don't prune either unless `--keep` names what the other needs.
+
 To roll back after pruning, run `bus provision` with the old version before starting it, which subscribes its queue again. Messages published while the queue wasn't subscribed aren't delivered to it.
 
-| Option                    | Description                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `--export <name>`         | The export to use. `default` by default.                                                                            |
-| `--apply`                 | Removes what's found, after printing it. Without it, nothing is removed.                                            |
-| `--allow-empty`           | Prunes a bus that handles no message, which removes every subscription or binding of its queue.                     |
-| `--allow-custom-handlers` | Prunes a bus with a custom handler that has no `topicIdentifier`, whose messages are sent straight to the queue.    |
-| `--check`                 | Removes nothing, and exits with `3` if anything would be removed, so CI can flag what a deploy left behind.         |
-| `--json`                  | Prints a JSON report instead. With `--apply`, what's about to be removed is printed to stderr first, not to stdout. |
+| Option                    | Description                                                                                                                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--export <name>`         | The export to use. `default` by default.                                                                                                                                                                               |
+| `--apply`                 | Removes what's found, after printing it. Without it, nothing is removed.                                                                                                                                               |
+| `--allow-empty`           | Prunes a bus that handles no message, which removes every subscription or binding of its queue.                                                                                                                        |
+| `--allow-custom-handlers` | Prunes a bus with a custom handler that has no `topicIdentifier`, whose messages are sent straight to the queue.                                                                                                       |
+| `--keep <name>`           | Keeps the subscription or binding of a topic (its name or ARN) or exchange the bus doesn't handle, such as one made by hand. Repeat it for each one.                                                                   |
+| `--allow-missing`         | Prunes even though a subscription or binding the bus needs, or one given with `--keep`, is missing.                                                                                                                    |
+| `--check`                 | Removes nothing, and exits with `3` if anything would be removed, so CI can flag what a deploy left behind. If the transport can't prune, it prints a warning to stderr and exits with `0`, since nothing was checked. |
+| `--json`                  | Prints a JSON report instead. With `--apply`, what's about to be removed is printed to stderr first, not to stdout.                                                                                                    |
 
 The exit code is `0` on success, `1` if the module can't be loaded, pruning is refused or fails, or anything couldn't be removed, `2` for invalid options, and `3` with `--check` when something would be removed.
 
@@ -242,17 +256,17 @@ Pruning never deletes a queue. When a service is retired, or its queue renamed, 
 
 ### Pruning from code
 
-`bus.prune()` is what the command calls. It only reports unless it's passed `{ apply: true }`, and takes `allowEmpty` as `--allow-empty` and `allowCustomHandlersWithoutTopic` as `--allow-custom-handlers`. Pass what an earlier `prune()` found, once it's approved, as `only`, and only that is removed, as the command does:
+`bus.prune()` is what the command calls. It only reports unless it's passed `{ apply: true }`, and takes `allowEmpty` as `--allow-empty`, `allowCustomHandlersWithoutTopic` as `--allow-custom-handlers`, `keep` as `--keep` and `allowMissing` as `--allow-missing`. Pass what an earlier `prune()` found, once it's approved, as `only`, and only that is removed, as the command does:
 
 <<< @/snippets/provisioning.ts#prune
 
-It returns a `PruningPlan` for each transport that prunes, with the same `resources`, `removed`, `failed` and `notFound` as the JSON report. It throws `PruneRefused` for the buses the command refuses, and `PruneIncomplete`, whose `plans` say what was removed and what failed, when anything couldn't be removed.
+It returns a `PruningPlan` for each transport that prunes, with the same `resources`, `removed`, `failed` and `notFound` as the JSON report. It throws `PruneRefused` for the buses the command refuses, `PruneResourcesMissing` when a subscription or binding the bus needs is missing, and `PruneIncomplete`, whose `plans` say what was removed and what failed, when anything couldn't be removed.
 
 ## Custom adapters
 
-A [custom transport](/transports/custom) or [persistence](/persistence/custom) implements the optional `provision()` method to create what it needs, and checks it exists in `initialize()` when `verifyResources` is set. A custom transport can also implement the optional `prune()`, which gets the same options as `provision()` with `apply` instead of `dryRun`, and `only` when only approved resources may be removed, and returns a `PruningPlan` of the subscriptions or bindings of its own queue that the bus no longer needs, with what it removed and what failed. The [conformance suites](/transports/custom#testing-with-the-conformance-suite) provision their buses with `bus.provision()`, then initialize them without provisioning.
+A [custom transport](/transports/custom) or [persistence](/persistence/custom) implements the optional `provision()` method to create what it needs, and checks it exists in `initialize()` when `verifyResources` is set. A custom transport can also implement the optional `prune()`, which gets the same options as `provision()` with `apply` instead of `dryRun`, `only` when only approved resources may be removed, `keep` and `allowMissing`, and returns a `PruningPlan` of the subscriptions or bindings of its own queue that the bus no longer needs, with what it removed and what failed. The [conformance suites](/transports/custom#testing-with-the-conformance-suite) provision their buses with `bus.provision()`, then initialize them without provisioning.
 
 ## See also
 
 - [Amazon SQS](/transports/amazon-sqs#provisioning), [RabbitMQ](/transports/rabbitmq#provisioning), the [Postgres transport](/transports/postgres#provisioning), [Redis](/transports/redis#provisioning), [Postgres](/persistence/postgres#provisioning) and [MongoDB](/persistence/mongodb#provisioning), for what each provisions and the permissions it needs
-- [`BusInstance.provision`](/api/bus-core/classes/BusInstance#provision), [`ProvisioningPlan`](/api/bus-core/interfaces/ProvisioningPlan), [`ResourcesNotProvisioned`](/api/bus-core/classes/ResourcesNotProvisioned), [`BusInstance.prune`](/api/bus-core/classes/BusInstance#prune), [`PruningPlan`](/api/bus-core/interfaces/PruningPlan), [`PruneRefused`](/api/bus-core/classes/PruneRefused) and [`PruneIncomplete`](/api/bus-core/classes/PruneIncomplete) in the API reference
+- [`BusInstance.provision`](/api/bus-core/classes/BusInstance#provision), [`ProvisioningPlan`](/api/bus-core/interfaces/ProvisioningPlan), [`ResourcesNotProvisioned`](/api/bus-core/classes/ResourcesNotProvisioned), [`BusInstance.prune`](/api/bus-core/classes/BusInstance#prune), [`PruningPlan`](/api/bus-core/interfaces/PruningPlan), [`PruneRefused`](/api/bus-core/classes/PruneRefused), [`PruneResourcesMissing`](/api/bus-core/classes/PruneResourcesMissing) and [`PruneIncomplete`](/api/bus-core/classes/PruneIncomplete) in the API reference

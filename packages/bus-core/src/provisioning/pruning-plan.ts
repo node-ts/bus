@@ -84,4 +84,22 @@ export interface PruneOptions {
    * @default false
    */
   allowCustomHandlersWithoutTopic?: boolean
+
+  /**
+   * Topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, such as one
+   * the queue was subscribed or bound to by hand. One with default settings can't be told apart from the bus' own, so
+   * it's removed unless it's named here. Each is a topic's name or ARN on Amazon SQS, or an exchange's name on
+   * RabbitMQ. One the queue isn't subscribed or bound to is refused, since it's more often a mistyped name.
+   * @default []
+   * @example ['partner-events']
+   */
+  keep?: string[]
+
+  /**
+   * Prunes even though a subscription or binding the bus needs, or one in `keep`, is missing. Without it, nothing is
+   * removed and `PruneResourcesMissing` is thrown, since it's more often a configuration built with another
+   * environment's settings, whose live subscriptions would all look orphaned, or one that hasn't been provisioned.
+   * @default false
+   */
+  allowMissing?: boolean
 }

@@ -39,6 +39,7 @@ import {
   MessageFailure,
   ProvisionedResource,
   ProvisioningPlan,
+  PruneResourcesMissing,
   PruningPlan,
   ResourcesNotProvisioned,
   toFailureHeader,
@@ -214,11 +215,15 @@ const HAND_MADE_SUBSCRIPTION_ATTRIBUTES = [
 ]
 
 /**
- * Why a subscription isn't shaped like those `provision()` makes, if it isn't
+ * Why a subscription isn't shaped like those `provision()` makes, if it isn't. One whose attributes SNS left out of
+ * its response can't be told to be the bus' own, so it isn't taken for one.
  */
 const describeHandMadeSubscription = (
-  attributes: Record<string, string>
+  attributes: Record<string, string> | undefined
 ): string | undefined => {
+  if (!attributes) {
+    return 'unknown attributes'
+  }
   if (attributes.RawMessageDelivery?.toLowerCase() === 'true') {
     return 'RawMessageDelivery'
   }
@@ -857,13 +862,19 @@ export class SqsTransport implements Transport<SQSMessage> {
    * the caller's own subscriptions in the SNS client's region. It reads each candidate's attributes, and skips with a
    * warning any that `provision()` wouldn't have made: those with raw message delivery, a filter policy, a redrive
    * policy or a subscription role. A subscription still pending confirmation can't be removed, so it's skipped with a
-   * warning too. It needs `sns:ListSubscriptions` on `*`, `sns:GetSubscriptionAttributes` and, with `apply`,
-   * `sns:Unsubscribe` on the topics.
+   * warning too, and so is one to a topic outside the accounts and regions of the bus' own topics, which `provision()`
+   * only makes for a custom handler. It needs `sns:ListSubscriptions` on `*`, `sns:GetSubscriptionAttributes` and,
+   * with `apply`, `sns:Unsubscribe` on the topics.
+   *
+   * Nothing is removed or reported when the queue isn't subscribed to a topic the bus handles, or to one in `keep`,
+   * unless `allowMissing` is set. A topic of another account whose subscriptions can't be read is only warned about.
    *
    * With `only`, it only reports and removes what's in it, matched by `subscriptionArn`. With `apply`, it tries every
    * subscription even when one fails, and returns those that failed in `failed`.
    * @param options the messages the bus handles, whether to remove what's found, and what may be removed
    * @returns the subscriptions the bus no longer needs, and which were removed
+   * @throws PruneResourcesMissing if a subscription the bus needs, or one in `keep`, is missing and `allowMissing`
+   * isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
     const plan: PruningPlan = {
@@ -878,12 +889,21 @@ export class SqsTransport implements Transport<SQSMessage> {
       return plan
     }
     this.resolveResourceNames(options.sendOnly)
-    const { subscriptions } = this.planResources(options)
+    const { subscriptions, topics } = this.planResources(options)
     const neededTopicArns = new Set(
       subscriptions.map(({ topicArn }) => topicArn)
     )
-    const orphaned = (await this.listQueueSubscriptions(this.queueArn)).filter(
-      ({ TopicArn }) => !neededTopicArns.has(TopicArn!)
+    const listed = await this.listQueueSubscriptions(this.queueArn)
+    if (!options.allowMissing) {
+      await this.assertSubscribed(neededTopicArns, options.keep, listed)
+    }
+    const orphaned = this.withoutForeignTopics(
+      listed.filter(
+        ({ TopicArn }) =>
+          !neededTopicArns.has(TopicArn!) &&
+          !options.keep.some(name => isTopicNamed(TopicArn!, name))
+      ),
+      topics
     )
     const pending = orphaned.filter(
       ({ SubscriptionArn }) => !SubscriptionArn?.startsWith('arn:')
@@ -962,13 +982,115 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
+   * Checks the queue is subscribed to every topic the bus needs and every topic to keep, since otherwise the bus may
+   * be configured for another environment, whose live subscriptions would look orphaned
+   * @param listed the queue's subscriptions that `ListSubscriptions` returned
+   * @throws PruneResourcesMissing if any is missing
+   */
+  private async assertSubscribed(
+    neededTopicArns: Set<string>,
+    keep: string[],
+    listed: Subscription[]
+  ): Promise<void> {
+    const listedArns = new Set(listed.map(({ TopicArn }) => TopicArn))
+    const pendingArns = listed
+      .filter(({ SubscriptionArn }) => !SubscriptionArn?.startsWith('arn:'))
+      .map(({ TopicArn }) => TopicArn)
+    const unlistedChecks = await mapWithConcurrency(
+      [...neededTopicArns].filter(topicArn => !listedArns.has(topicArn)),
+      VERIFY_CONCURRENCY,
+      async topicArn => ({
+        topicArn,
+        check: await this.checkUnlistedSubscription(topicArn)
+      })
+    )
+    const describe = (topic: string, note = '') =>
+      `SNS subscription ${topic} -> ${this.queueArn}${note}`
+    const missing = [
+      ...unlistedChecks
+        .filter(
+          ({ check }) =>
+            check === SubscriptionCheck.TopicMissing ||
+            check === SubscriptionCheck.SubscriptionMissing
+        )
+        .map(({ topicArn }) => describe(topicArn)),
+      ...[...neededTopicArns]
+        .filter(topicArn => pendingArns.includes(topicArn))
+        .map(topicArn => describe(topicArn, ' (pending confirmation)')),
+      ...keep
+        .filter(
+          name => !listed.some(({ TopicArn }) => isTopicNamed(TopicArn!, name))
+        )
+        .map(name => describe(name, ' (to keep)'))
+    ]
+    if (missing.length) {
+      throw new PruneResourcesMissing('SqsTransport', missing)
+    }
+  }
+
+  /**
+   * Checks a subscription that `ListSubscriptions` didn't return. It returns every subscription the account made in
+   * the region, so one to a topic of the same account and region doesn't exist. One to another account's topic may
+   * have been made by that account, so the topic is asked, and the SNS client can't ask one in another region.
+   */
+  private async checkUnlistedSubscription(
+    topicArn: string
+  ): Promise<SubscriptionCheck> {
+    const { accountId, region } = parse(topicArn)
+    const { awsAccountId, awsRegion } = this.sqsConfiguration
+    if (region !== awsRegion) {
+      this.logger.warn(
+        "Couldn't check the subscription to a topic in another region, since subscriptions are only listed in the region of the queue",
+        { topicArn, queueArn: this.queueArn }
+      )
+      return SubscriptionCheck.Unknown
+    }
+    return accountId === awsAccountId
+      ? SubscriptionCheck.SubscriptionMissing
+      : this.checkSubscription(topicArn, this.queueArn, true)
+  }
+
+  /**
+   * Leaves out, with a warning, the subscriptions to topics outside the accounts and regions of the bus' own topics,
+   * since the bus only makes one for a custom handler, and it's more likely to have been made by hand
+   * @param topics the bus' own topics. When it has none, the account and region they would be in are used.
+   */
+  private withoutForeignTopics(
+    subscriptions: Subscription[],
+    topics: SqsTopic[]
+  ): Subscription[] {
+    const { awsAccountId, awsRegion } = this.sqsConfiguration
+    const ownTopicArns = topics.length
+      ? topics.map(({ topicArn }) => topicArn)
+      : [this.resolveTopicArn(awsAccountId!, awsRegion!, '*')]
+    const toLocation = (topicArn: string) => {
+      const { accountId, region } = parse(topicArn)
+      return `${region}:${accountId}`
+    }
+    const ownLocations = new Set(ownTopicArns.map(toLocation))
+    const isForeign = ({ TopicArn }: Subscription) =>
+      !ownLocations.has(toLocation(TopicArn!))
+    const foreign = subscriptions.filter(isForeign)
+    if (foreign.length) {
+      this.logger.warn(
+        "Skipping subscriptions of the queue to topics outside the accounts and regions of the bus' own topics, since they may have been made by hand. Remove any that aren't needed by hand.",
+        {
+          queueArn: this.queueArn,
+          topicArns: foreign.map(({ TopicArn }) => TopicArn)
+        }
+      )
+    }
+    return subscriptions.filter(subscription => !isForeign(subscription))
+  }
+
+  /**
    * Leaves out the subscriptions `provision()` wouldn't have made, such as one with raw message delivery or a filter
    * policy, with a warning, and those that were removed since they were listed
    */
   private async withoutHandMadeSubscriptions(
     subscriptions: Subscription[]
   ): Promise<Subscription[]> {
-    const attributes = await mapWithConcurrency(
+    const checks = await mapWithConcurrency(
       subscriptions,
       VERIFY_CONCURRENCY,
       async ({ SubscriptionArn }) => {
@@ -978,10 +1100,13 @@ export class SqsTransport implements Transport<SQSMessage> {
               SubscriptionArn
             })
           )
-          return response.Attributes ?? {}
+          return {
+            exists: true,
+            handMadeBy: describeHandMadeSubscription(response.Attributes)
+          }
         } catch (error) {
           if (isTopicMissing(error)) {
-            return undefined
+            return { exists: false, handMadeBy: undefined }
           }
           throw error
         }
@@ -990,8 +1115,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     const handMade = subscriptions
       .map((subscription, index) => ({
         topicArn: subscription.TopicArn,
-        attribute:
-          attributes[index] && describeHandMadeSubscription(attributes[index])
+        attribute: checks[index].handMadeBy
       }))
       .filter(({ attribute }) => !!attribute)
     if (handMade.length) {
@@ -1001,8 +1125,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       )
     }
     return subscriptions.filter(
-      (_, index) =>
-        !!attributes[index] && !describeHandMadeSubscription(attributes[index])
+      (_, index) => checks[index].exists && !checks[index].handMadeBy
     )
   }
 
@@ -1841,6 +1964,12 @@ const isAccessDenied = (error: unknown): boolean =>
     'AccessDenied',
     'AccessDeniedException'
   ].includes((error as { name?: string } | undefined)?.name ?? '')
+
+/**
+ * Whether a topic is the one named, by its ARN or its name
+ */
+const isTopicNamed = (topicArn: string, name: string): boolean =>
+  topicArn === name || parse(topicArn).resource === name
 
 /**
  * The subscription ARNs of the approved resources that are SNS subscriptions
