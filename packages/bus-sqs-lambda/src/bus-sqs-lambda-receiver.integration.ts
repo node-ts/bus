@@ -392,7 +392,7 @@ describe('BusSqsLambdaReceiver', () => {
 
         ;[outcome] = await Promise.allSettled([
           bus.receive<SQSBatchResponse>({
-            Records: messages.map(toLambdaRecord)
+            Records: messages.map(message => toLambdaRecord(message))
           })
         ])
         if (outcome.status === 'fulfilled') {
@@ -496,7 +496,9 @@ describe('BusSqsLambdaReceiver', () => {
         })
         while (messages.length) {
           await Promise.allSettled([
-            bus.receive({ Records: messages.map(toLambdaRecord) })
+            bus.receive({
+              Records: messages.map(message => toLambdaRecord(message))
+            })
           ])
           messages = await receiveRaw(transport.queueUrl, {
             count: 1,
