@@ -41,7 +41,11 @@ import {
   SqsTransport
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
-import { AttributeRoundTripCommand, messageTypes } from './test'
+import {
+  AttributeRoundTripCommand,
+  isolateAwsEnvironment,
+  messageTypes
+} from './test'
 
 function getEnvVar(key: string): string {
   const value = process.env[key]
@@ -269,10 +273,10 @@ describe('SqsTransport', () => {
   })
 
   describe('when only AWS_ENDPOINT_URL points the default clients at LocalStack', () => {
-    const previousEndpointUrl = process.env.AWS_ENDPOINT_URL
     const localStackHostname = new URL(LOCALSTACK_ENDPOINT).hostname
     const requestedHostnames = new Set<string>()
     const command = new AttributeRoundTripCommand()
+    let restoreEnvironment: () => void
     let sut: SqsTransport
     let bus: BusInstance
     let received: unknown
@@ -294,7 +298,7 @@ describe('SqsTransport', () => {
       )
 
     beforeAll(async () => {
-      process.env.AWS_ENDPOINT_URL = LOCALSTACK_ENDPOINT
+      restoreEnvironment = isolateAwsEnvironment(LOCALSTACK_ENDPOINT)
       sut = new SqsTransport({
         awsRegion: AWS_REGION,
         awsAccountId: AWS_ACCOUNT_ID,
@@ -327,11 +331,7 @@ describe('SqsTransport', () => {
 
     afterAll(async () => {
       await bus.dispose()
-      if (previousEndpointUrl === undefined) {
-        delete process.env.AWS_ENDPOINT_URL
-      } else {
-        process.env.AWS_ENDPOINT_URL = previousEndpointUrl
-      }
+      restoreEnvironment()
       await sqs.send(new DeleteQueueCommand({ QueueUrl: sut.queueUrl }))
       await sqs.send(
         new DeleteQueueCommand({ QueueUrl: sut.deadLetterQueueUrl })

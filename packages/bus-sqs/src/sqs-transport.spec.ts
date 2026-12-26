@@ -54,6 +54,7 @@ import {
   toMessageAttributeMap
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
+import { isolateAwsEnvironment } from './test'
 
 /**
  * The handler registry of a bus that handles `test-message`
@@ -804,15 +805,7 @@ describe('sqs-transport', () => {
       endpointUrl: string | undefined,
       sqs?: SQSClient
     ) => {
-      const previousEndpointUrl = process.env.AWS_ENDPOINT_URL
-      const setEndpointUrl = (value: string | undefined) => {
-        if (value === undefined) {
-          delete process.env.AWS_ENDPOINT_URL
-        } else {
-          process.env.AWS_ENDPOINT_URL = value
-        }
-      }
-      setEndpointUrl(endpointUrl)
+      const restoreEnvironment = isolateAwsEnvironment(endpointUrl)
       const sut = new HostRecordingSqsTransport(
         { awsAccountId: '12345678', awsRegion: 'us-west-2' },
         sqs
@@ -834,7 +827,7 @@ describe('sqs-transport', () => {
           )
         }
       } finally {
-        setEndpointUrl(previousEndpointUrl)
+        restoreEnvironment()
         await sut.dispose()
       }
       return sut.requests

@@ -65,7 +65,9 @@ An `SQSClient` you pass in needs one more setting. By default the AWS SDK sends 
 
 An `SNSClient` doesn't use queue URLs, so it needs no extra setting.
 
-[Replies](#replies) to queues in other regions go to the same endpoint. A VPC endpoint only serves its own region, so to reply across regions with one set in the environment, pass an `SQSClient` with neither setting. All of its requests for a queue then go to the public AWS endpoint of the queue's region.
+[Replies](#replies) to queues in other regions go to the same endpoint. A VPC endpoint only serves its own region, so to reply across regions with one set in the environment, pass an `SQSClient` with neither setting. All of its requests for a queue then go to the public AWS endpoint of the queue's region, including those for this service's own queue.
+
+The default clients also use FIPS and dual-stack endpoints when `AWS_USE_FIPS_ENDPOINT` or `AWS_USE_DUALSTACK_ENDPOINT` is `true`, including for replies to queues in other regions. SQS doesn't have a FIPS endpoint in every region, so with FIPS turned on, replies to a queue in a region without one fail.
 
 ## Provisioning
 
