@@ -281,6 +281,11 @@ interface CommittedMessage {
 const OUTBOX_SEND_CONCURRENCY = 10
 
 /**
+ * How many handled messages are deleted from the transport at once when a receiver asks for it
+ */
+const MAX_CONCURRENT_DELETES = 10
+
+/**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
  * name, and the workflow registry names the handlers it registers after their workflow.
  */
@@ -556,19 +561,26 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       messagesToDispatch.map(handleMessage)
     )
     const failures: ReceivedMessageFailure[] = []
+    const handled: TransportMessage<TTransportMessage>[] = []
     results.forEach((result, index) => {
+      const message = messagesToDispatch[index]
       if (result.status === 'rejected') {
-        failures.push({
-          message: messagesToDispatch[index],
-          error: result.reason as Error
-        })
+        failures.push({ message, error: result.reason as Error })
+      } else if (result.value?.outcome === 'handled') {
+        handled.push(message)
       }
     })
 
     this.logger.debug('All received messages dispatched to handlers', {
       numFailed: failures.length
     })
-    return (await this.receiver.toReceiveResult(failures)) as TReceiveResult
+    // A copy, since the receiver gets the list itself
+    const deletable = new Set(handled)
+    return (await this.receiver.toReceiveResult(failures, {
+      handled,
+      deleteMessages: async messages =>
+        this.deleteHandledMessages(messages, deletable)
+    })) as TReceiveResult
   }
 
   /**
@@ -1222,12 +1234,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Handles a message and settles it on the transport exactly once, after the incoming middleware and handlers
    * finish: deleted when handled, moved to the dead letter queue when failed with `failMessage()`, or retried or
    * dead-lettered as the recoverability policy decides when handling failed or `returnMessage()` was called.
+   * @returns how the message was settled, or `undefined` if settling it failed
    * @throws (with a Receiver) the handling error of a message that's being retried, so the host doesn't delete it,
    * or the transport's error if it couldn't be dead-lettered
    */
   private async handleReceivedMessage(
     message: TransportMessage<TTransportMessage>
-  ): Promise<void> {
+  ): Promise<Settlement | undefined> {
     let settlement: Settlement
     try {
       Object.freeze(message)
@@ -1268,7 +1281,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       if (this.receiver) {
         throw error
       }
-      return
+      return undefined
     } finally {
       this.messagesBeingHandled.delete(message)
     }
@@ -1281,6 +1294,52 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
       throw settlement.error
     }
+    return settlement
+  }
+
+  /**
+   * Deletes messages that a receiver's host won't delete, because it's about to retry the batch they came in. One
+   * that can't be deleted is only logged, so it doesn't hide why the batch failed. So is one that wasn't handled, which
+   * is kept, since deleting a message that's waiting to be retried would lose it.
+   * @param messages the messages the receiver asked to delete
+   * @param handled the messages of the batch that were handled, which are the only ones deleted
+   */
+  private async deleteHandledMessages(
+    messages: TransportMessage<unknown>[],
+    handled: Set<TransportMessage<TTransportMessage>>
+  ): Promise<void> {
+    const toDelete: TransportMessage<TTransportMessage>[] = []
+    messages.forEach(message => {
+      const handledMessage = message as TransportMessage<TTransportMessage>
+      if (handled.has(handledMessage)) {
+        toDelete.push(handledMessage)
+        return
+      }
+      this.logger.error(
+        "Receiver asked to delete a message that wasn't handled, so it was kept. Only pass messages from batch.handled to deleteMessages().",
+        { id: message.id, messageName: message.domainMessage.$name }
+      )
+    })
+
+    const throttle = throat(MAX_CONCURRENT_DELETES)
+    await Promise.all(
+      toDelete.map(message =>
+        throttle(async () => {
+          try {
+            await this.transport.deleteMessage(message)
+          } catch (error) {
+            this.logger.error(
+              'Failed to delete handled message, so it may be handled again',
+              {
+                id: message.id,
+                messageName: message.domainMessage.$name,
+                error: serializeError(error)
+              }
+            )
+          }
+        })
+      )
+    )
   }
 
   /**
