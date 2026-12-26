@@ -1,7 +1,6 @@
 import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { Logger } from '../logger'
-import type { Milliseconds } from '../util'
 import type { Persistence } from '../workflow/persistence'
 import { OutgoingMessage } from './outgoing-message'
 import { OutgoingMessageClaim } from './outgoing-message-claim'
@@ -91,7 +90,7 @@ export type OutgoingMessageStore = Required<
  */
 export type OutgoingMessageSender = (
   outgoingMessage: OutgoingMessage,
-  timeoutMs: Milliseconds
+  timeoutMs: number
 ) => Promise<void>
 
 /**
