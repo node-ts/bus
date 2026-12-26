@@ -137,6 +137,25 @@ When the queues and topics are created by other tooling, such as CDK, CloudForma
 
 `initialize()` checks the service queue, the dead letter queue, and each subscription of the service queue and its topic exist, and throws `ResourcesNotProvisioned` naming any that are missing.
 
+### Pruning
+
+[`bus prune`](/guide/provisioning#pruning) removes the service queue's subscriptions to topics the bus no longer handles, including the topics of custom handlers that were removed. SNS can't list the subscriptions of one queue, so the transport reads every subscription with `ListSubscriptions`, and only considers those whose endpoint is the service queue's ARN: other queues' subscriptions to the same topics are left as they are. It never deletes a topic or queue, or changes the queue policy.
+
+`ListSubscriptions` only returns the subscriptions owned by the caller's account, in the region of the transport's SNS client. A subscription of the queue made from another account, such as to a topic another account owns and subscribed from there, or to a topic in another region, is never found, so it's never pruned. Remove those by hand.
+
+It reads each subscription's attributes with `GetSubscriptionAttributes`, and leaves, with a warning, any the transport wouldn't have made: those with raw message delivery, a filter policy, a redrive policy or a subscription role. A subscription that's still pending confirmation can't be removed, so it's skipped with a warning too. So is one to a topic outside the accounts and regions of the bus' own topics, as `resolveTopicArn` resolves them, including the topic of a removed custom handler: remove those by hand. A plain subscription made by hand to a topic in the same account and region looks like the bus' own, so it's removed unless `--keep` names its topic.
+
+It throws `PruneResourcesMissing`, removing nothing, when the queue isn't subscribed to a topic the bus handles, unless it's run with `--allow-missing`. When the topic is in another account and its subscription isn't listed, the transport asks the topic with `ListSubscriptionsByTopic`. If that's refused, or the topic is in another region than the queue, the subscription can't be checked, so it counts as missing: allow the deploy credentials to call it, or check the subscription yourself and pass `--allow-missing`. Only a custom handler's topic outside the accounts and regions of the bus' own topics is logged as a warning instead, since nothing there is ever removed.
+
+On top of provisioning's permissions, the deploy credentials need:
+
+| Action                          | On                                                | Why                                                 |
+| ------------------------------- | ------------------------------------------------- | --------------------------------------------------- |
+| `sns:ListSubscriptions`         | `*`, since it isn't scoped to a topic             | finding the service queue's subscriptions           |
+| `sns:GetSubscriptionAttributes` | the topics the queue is subscribed to, or `*`     | leaving the subscriptions the transport didn't make |
+| `sns:ListSubscriptionsByTopic`  | the topics it handles in other accounts, if any   | checking the queue is still subscribed to them      |
+| `sns:Unsubscribe`               | the topics the queue is unsubscribed from, or `*` | removing the subscriptions, with `--apply`          |
+
 ## Message attributes
 
 Attributes are sent as SNS message attributes named `attributes.<key>`, `stickyAttributes.<key>`, `correlationId`, `messageId`, `sentAt` and `replyTo`. Strings use the `String` type and numbers `Number`. SNS has no boolean type, so booleans are sent as `String.boolean`, with the value `true` or `false`, and read back as booleans. Keep this in mind when writing SNS subscription filter policies. Empty strings are left out, because SNS rejects them.
