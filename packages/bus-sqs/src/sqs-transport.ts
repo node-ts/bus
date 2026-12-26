@@ -226,7 +226,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   /**
    * An AWS SQS Transport adapter for @node-ts/bus
    * @param sqsConfiguration Settings to use when resolving queues and topics
-   * @param sqs A preconfigured SQS service to use instead of the default
+   * @param sqs A preconfigured SQS service to use instead of the default. Unless it sets `endpoint` or
+   * `useQueueUrlAsEndpoint: false`, the SDK sends requests for a queue to AWS even when `AWS_ENDPOINT_URL` is set.
    * @param sns A preconfigured SNS service to use instead of the default
    */
   constructor(
@@ -234,7 +235,14 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqs?: SQSClient,
     sns?: SNSClient
   ) {
-    this.sqs = sqs || new SQSClient({ region: sqsConfiguration.awsRegion })
+    this.sqs =
+      sqs ||
+      new SQSClient({
+        region: sqsConfiguration.awsRegion,
+        // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
+        // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
+        useQueueUrlAsEndpoint: false
+      })
     this.sns = sns || new SNSClient({ region: sqsConfiguration.awsRegion })
   }
 
@@ -396,8 +404,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Gets the client to send to a queue URL with. The SDK sends to the URL's host but signs requests for its client's
-   * region, so a queue in another region needs a client for that region. Those are created once and reused. A
+   * Gets the client to send to a queue URL with. A client only signs requests for its own region, so a queue in
+   * another region needs a client for that region. Those are created once and reused. A
    * client with a custom endpoint, such as LocalStack, sends everything to that endpoint, so it's always used.
    * @param queueUrl the URL of the queue to send to
    * @param clientRegion the region of the transport's own client
@@ -424,7 +432,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Creates a client for another region, with the credentials and retry settings of the transport's own client
+   * Creates a client for another region, with the credentials, retry and endpoint settings of the transport's own
+   * client
    * @param region the region of the queue to send to
    */
   protected createRegionalClient(region: string): SQSClient {
@@ -435,6 +444,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       logger,
       useFipsEndpoint,
       useDualstackEndpoint,
+      useQueueUrlAsEndpoint,
       customUserAgent
     } = this.sqs.config
     // The request handler isn't shared, since destroying this client destroys its handler
@@ -446,6 +456,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       logger,
       useFipsEndpoint,
       useDualstackEndpoint,
+      useQueueUrlAsEndpoint,
       customUserAgent
     })
   }
