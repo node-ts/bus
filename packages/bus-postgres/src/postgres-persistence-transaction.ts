@@ -11,7 +11,7 @@ import { PoolClient } from 'pg'
 /**
  * What a transaction does on its client, other than ending it
  */
-type TransactionOperations = Pick<
+export type TransactionOperations = Pick<
   PersistenceTransaction,
   | 'getWorkflowState'
   | 'saveWorkflowState'
@@ -42,11 +42,13 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
    * @param transactionClient the client the transaction was begun on, which it holds until it ends
    * @param logger the persistence's logger, if it has one
    * @param operations the persistence's queries, run on the client
+   * @param beforeRelease called before the client is released or destroyed
    */
   constructor(
     private readonly transactionClient: PoolClient,
     private readonly logger: Logger | undefined,
-    private readonly operations: TransactionOperations
+    private readonly operations: TransactionOperations,
+    private readonly beforeRelease?: () => void
   ) {
     const query = (...args: unknown[]): unknown => {
       // A client kept after the transaction ended would run in another message's transaction
@@ -130,9 +132,11 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     try {
       command = (await this.transactionClient.query(statement)).command
     } catch (error) {
+      this.beforeRelease?.()
       this.transactionClient.release(error as Error)
       throw error
     }
+    this.beforeRelease?.()
     this.transactionClient.release()
     return command
   }

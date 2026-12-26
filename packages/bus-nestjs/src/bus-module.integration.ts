@@ -14,12 +14,14 @@ import {
   BusState,
   ContainerRegistrationsMissing,
   Handler,
+  HandlerNotRecognized,
   InMemoryQueue,
   Logger,
   handlerFor,
   retry
 } from '@node-ts/bus-core'
 import { Mock } from 'typemoq'
+import { BusHandler } from './bus-handler'
 import { BusModule } from './bus-module'
 import {
   BusAlreadyRegistered,
@@ -67,6 +69,16 @@ class UnprovidedHandler implements Handler<ChargeCreditCard> {
     // Never reached, the bus can't resolve it
   }
 }
+
+/**
+ * Class handlers whose `handle` only exists on their instances, so the bus can't find it
+ */
+class ArrowPropertyHandler implements Handler<ChargeCreditCard> {
+  messageType = ChargeCreditCard
+  handle = async (): Promise<void> => undefined
+}
+class DecoratedArrowPropertyHandler extends ArrowPropertyHandler {}
+BusHandler()(DecoratedArrowPropertyHandler)
 
 /**
  * Compiles a testing module with the tests' logger and runs its bootstrap hooks
@@ -739,6 +751,43 @@ describe('BusModule', () => {
         expect((cause as Error).message).toContain(OrderPlacedHandler.name)
       })
     })
+
+    describe.each([
+      [
+        'registered with forFeature()',
+        [BusModule.forFeature({ handlers: [ArrowPropertyHandler] })],
+        ArrowPropertyHandler
+      ],
+      [
+        'declared with handlerFor()',
+        [
+          BusModule.forFeature({
+            handlers: [handlerFor(ChargeCreditCard, ArrowPropertyHandler)]
+          })
+        ],
+        ArrowPropertyHandler
+      ],
+      ['decorated with @BusHandler()', [], DecoratedArrowPropertyHandler]
+    ])(
+      'and the handle of a class handler %s is an arrow function property',
+      (_, features, handler) => {
+        let error: unknown
+
+        beforeAll(async () => {
+          error = await startFails({
+            imports: [forRoot(), ...features],
+            providers: [handler]
+          })
+        })
+
+        it('should throw HandlerNotRecognized, naming the class', () => {
+          expect(error).toBeInstanceOf(HandlerNotRecognized)
+          expect((error as HandlerNotRecognized).message).toContain(
+            handler.name
+          )
+        })
+      }
+    )
 
     describe('and the transport fails to initialize', () => {
       const transportError = new Error('Connection refused')
