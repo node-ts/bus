@@ -42,11 +42,11 @@ Each record is dispatched to its handlers, at most `withConcurrency()` at a time
 
 Messages sent from the Lambda's bus carry the URL of the transport's queue as their return address, so [replies](/guide/workflows/request-reply) to them go to that queue. Configure the transport with the Lambda's source queue, as `queueArn` or as `queueName` with `awsAccountId` and `awsRegion`, as it already needs for retries and dead-lettering.
 
-By default, if any record fails, `bus.receive()` rejects once the whole batch has been handled, and Lambda retries the **whole** batch, including the records that succeeded.
+By default, if any record fails, `bus.receive()` rejects once the whole batch has been handled, which fails the invocation. Lambda then deletes nothing, so the bus first deletes the records that succeeded from the transport's queue, and only the failed ones are delivered again. This uses `sqs:DeleteMessage`, which is in the transport's [runtime permissions](/transports/amazon-sqs#runtime-permissions). A record that can't be deleted is logged and delivered again, and so is the rest of the batch if the function times out first, so make handlers idempotent, or use [`withOutbox()`](/guide/outbox), whose inbox skips a record that was already handled.
 
 ## Partial batch failures
 
-To retry only the records that failed, pass `reportBatchItemFailures: true`. `bus.receive()` then resolves with an [`SQSBatchResponse`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html#services-sqs-batchfailurereporting) listing the failed records instead of rejecting:
+To report the failed records to Lambda instead of failing the invocation, pass `reportBatchItemFailures: true`. Lambda then deletes the records that succeeded itself. `bus.receive()` resolves with an [`SQSBatchResponse`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html#services-sqs-batchfailurereporting) listing the failed records:
 
 <<< @/snippets/sqs-lambda-batch-failures.ts
 
@@ -54,7 +54,7 @@ To retry only the records that failed, pass `reportBatchItemFailures: true`. `bu
 The Lambda's SQS event source mapping must include `ReportBatchItemFailures` in its `FunctionResponseTypes`. Without it, Lambda ignores the response, and deletes the failed records along with the rest of the batch.
 :::
 
-Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled.
+Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled. Without `reportBatchItemFailures`, those later records are kept on the queue and handled again after the failed one, in order.
 
 ## See also
 

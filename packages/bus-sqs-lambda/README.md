@@ -56,15 +56,15 @@ export const handler: SQSHandler = event => bus.receive(event)
 
 The example uses top-level `await`, so it runs as an ES module. In CommonJS, wrap it in an `async` function.
 
-By default, if any record fails, `bus.receive()` rejects once the batch has been handled, and Lambda retries the **whole** batch, including the records that succeeded.
+By default, if any record fails, the bus deletes the records that succeeded and `bus.receive()` rejects once the batch has been handled, so Lambda only retries the failed ones.
 
 ## Configuration
 
 `BusSqsLambdaReceiver` takes an optional configuration:
 
-| Option                    | Default | Description                                                                                                                                    |
-| ------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reportBatchItemFailures` | `false` | Whether `bus.receive()` resolves with an `SQSBatchResponse` listing the records that failed, rather than rejecting, so only those are retried. |
+| Option                    | Default | Description                                                                                                                                     |
+| ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reportBatchItemFailures` | `false` | Whether `bus.receive()` resolves with an `SQSBatchResponse` listing the records that failed, rather than rejecting, so the invocation succeeds. |
 
 > **With `reportBatchItemFailures`, the Lambda's SQS event source mapping must include `ReportBatchItemFailures` in its `FunctionResponseTypes`.** Without it, Lambda ignores the response, and deletes the failed records along with the rest of the batch.
 
