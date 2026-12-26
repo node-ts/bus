@@ -11,3 +11,9 @@ allowBuilds:
   esbuild: false
   typemoq: false
   unrs-resolver: false
+# vitepress 1.x, the latest stable major, only accepts vite 5, which has no fix
+# for GHSA-p4f5-76q4-ffq7 (remote code execution through an exposed dev server)
+# and others. @vitejs/plugin-vue 5 already supports vite 6. Remove this once
+# docs/ uses a vitepress that depends on vite 6.4.6 or later by itself.
+overrides:
+  'vite@<6.4.6': ^6.4.6
