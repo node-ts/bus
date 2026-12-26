@@ -46,7 +46,7 @@ Classes are only resolved to handle a message, so one you forgot to register wou
 Leave `isRegistered` out if the container can construct a class it has no registration for. It returns `false` for those, so a bus that works would fail to start.
 :::
 
-Only the classes themselves are checked, not their dependencies. Send-only buses aren't checked, since they handle nothing, and neither is [provisioning](/guide/provisioning), which never uses the container.
+Only the classes themselves are checked, not their dependencies. Send-only buses aren't checked, since they handle nothing, and neither is [provisioning or pruning](/guide/provisioning), which never use the container.
 
 ## A scope per message
 

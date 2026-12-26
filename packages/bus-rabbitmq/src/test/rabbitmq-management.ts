@@ -92,3 +92,22 @@ export const createUser = async (username: string): Promise<void> => {
 
 export const deleteUser = async (username: string): Promise<void> =>
   request(`/users/${username}`, 'DELETE')
+
+/**
+ * A binding as listed by the management API
+ */
+export interface ManagementBinding {
+  source: string
+  routing_key: string
+  arguments: Record<string, unknown>
+}
+
+/**
+ * Lists the bindings of a queue on the default vhost
+ */
+export const getQueueBindings = async (
+  queueName: string
+): Promise<ManagementBinding[]> =>
+  request<ManagementBinding[]>(
+    `/queues/%2F/${encodeURIComponent(queueName)}/bindings`
+  )

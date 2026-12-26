@@ -81,7 +81,14 @@ import {
   OutgoingMessageDispatcher,
   PeriodicTask
 } from '../outgoing-message/outgoing-message-dispatcher'
-import { ProvisioningPlan, ProvisionOptions } from '../provisioning'
+import {
+  ProvisioningPlan,
+  ProvisionOptions,
+  PruneIncomplete,
+  PruneOptions,
+  PruneRefused,
+  PruningPlan
+} from '../provisioning'
 import {
   ReceivedMessageFailure,
   ReceivedMessageReturnedToQueue,
@@ -731,6 +738,99 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       }
     )
     return plans
+  }
+
+  /**
+   * Finds what the bus' transport has on the broker that its configuration no longer needs, such as a subscription
+   * or binding of its queue to the topic or exchange of a message it stopped handling, and with `apply`, removes it.
+   * Only what's attached to the bus' own queue is considered, never another service's, and no topic, exchange or
+   * queue is ever deleted. It's worked out from the bus' handlers, workflows and custom handlers, so build the bus
+   * with the version and exactly the environment the service runs with: an older version removes what a newer one added.
+   * A subscription or binding made by hand with default settings
+   * can't be told apart from the bus' own: name it in `keep`.
+   *
+   * Run it with deploy credentials once a new version of a service is rolled out, since the old version still needs
+   * what it handled until then, usually through `bus prune` from @node-ts/bus-cli. Provisioning the old version
+   * again restores what was removed. It doesn't initialize or start the bus, so call `dispose()` when it's done.
+   * @param options with `apply`, removes what's found, with `only`, removes only what's in it (what an earlier
+   * `prune()` returned and someone approved), with `keep`, leaves the topics or exchanges it names, with
+   * `allowEmpty`, prunes a bus that handles nothing, with `allowCustomHandlersWithoutTopic`, prunes a bus with a
+   * custom handler that has no `topicIdentifier`, and with `allowMissing`, prunes a bus whose own subscriptions or
+   * bindings aren't all there
+   * @returns what each transport that prunes found and removed. It's empty when the transport doesn't implement
+   * `prune()`.
+   * @throws PruneRefused if the bus is send-only or a scheduler, handles no message through a topic or exchange and
+   * `allowEmpty` isn't set, or has a custom handler without a `topicIdentifier` and
+   * `allowCustomHandlersWithoutTopic` isn't set
+   * @throws PruneResourcesMissing if a subscription or binding in `keep` is missing, or one the bus needs is and
+   * `allowMissing` isn't set, before anything is removed
+   * @throws PruneIncomplete if some of what was found couldn't be removed, with what was removed and what failed
+   * @throws the transport's own error if it can't list what to remove, such as when a permission is missing
+   * @example
+   * const bus = Bus.configure().withTransport(transport).withHandler(orderPlacedHandler).build()
+   * try {
+   *   const [plan] = await bus.prune()
+   *   console.log(plan?.resources)
+   * } finally {
+   *   await bus.dispose()
+   * }
+   */
+  async prune(options: PruneOptions = {}): Promise<PruningPlan[]> {
+    const apply = options.apply ?? false
+    if (this.sendOnly || this.scheduler) {
+      throw new PruneRefused(
+        this.transport.endpointName,
+        this.sendOnly ? 'send-only' : 'scheduler'
+      )
+    }
+    await this.registerWorkflows()
+    const handlesNothing =
+      this.handlerRegistry.getMessageNames().length === 0 &&
+      this.handlerRegistry.getExternallyManagedTopicIdentifiers().length === 0
+    if (handlesNothing && !options.allowEmpty) {
+      throw new PruneRefused(this.transport.endpointName, 'handles-nothing')
+    }
+    // Its queue may be subscribed by hand, to a topic the bus doesn't know, so that subscription would look orphaned
+    if (
+      !options.allowCustomHandlersWithoutTopic &&
+      this.handlerRegistry
+        .getResolvers()
+        .some(({ topicIdentifier }) => !topicIdentifier)
+    ) {
+      throw new PruneRefused(
+        this.transport.endpointName,
+        'custom-handler-without-topic'
+      )
+    }
+    if (!this.transport.prune) {
+      return []
+    }
+
+    this.logger.info(
+      apply ? 'Pruning resources...' : 'Finding resources to prune'
+    )
+    await this.connectTransport()
+    const plan = await this.transport.prune({
+      handlerRegistry: this.handlerRegistry,
+      sendOnly: false,
+      messageNames: this.getMessageNames(),
+      sendsAnyMessage: false,
+      apply,
+      only: options.only,
+      keep: options.keep ?? [],
+      allowMissing: options.allowMissing ?? false
+    })
+    this.logger.info(apply ? 'Resources pruned' : 'Resources to prune found', {
+      adapter: plan.adapter,
+      resources: plan.resources.length,
+      removed: plan.removed.length,
+      failed: plan.failed.length,
+      notFound: plan.notFound.length
+    })
+    if (plan.failed.length) {
+      throw new PruneIncomplete(this.transport.endpointName, [plan])
+    }
+    return [plan]
   }
 
   /**
