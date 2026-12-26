@@ -54,7 +54,17 @@ To report the failed records to Lambda instead of failing the invocation, pass `
 The Lambda's SQS event source mapping must include `ReportBatchItemFailures` in its `FunctionResponseTypes`. Without it, Lambda ignores the response, and deletes the failed records along with the rest of the batch.
 :::
 
-Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled. Without `reportBatchItemFailures`, those later records are kept on the queue and handled again after the failed one, in order. That includes a failed record that has no handler, so its later records can be handled several times before it's dead-lettered. If its handler isn't coming, [discard it by name](/guide/recoverability#discarding-them).
+Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled. Without `reportBatchItemFailures`, those later records are kept on the queue and handled again after the failed one, in order.
+
+::: warning FIFO queues without `reportBatchItemFailures`
+The later records are handled again on every retry of the failed one. With the default policy, a record that has no handler makes them run 10 times over about 41 minutes. To avoid it, do one of these:
+
+- Turn on `reportBatchItemFailures`, so they're handled once and deleted, though before the failed record rather than after it.
+- Use [`withOutbox()`](/guide/outbox), whose inbox skips those already handled.
+- [Discard by name](/guide/recoverability#discarding-them) messages whose handler isn't coming.
+
+Each delivery also counts towards the queue's `maxReceiveCount`, even with `withOutbox()`. If that's below the policy's attempts, SQS dead-letters the later records even though they were handled.
+:::
 
 ## Records that can't be read
 

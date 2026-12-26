@@ -186,9 +186,11 @@ A reply is sent when the handler's outbox is flushed, after the handler resolved
 
 A message that's waiting to be retried is in flight: SQS hides it for the policy's delay. A standard queue allows [about 120,000 messages in flight](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html). At the limit, SQS returns no new messages, and since the transport uses long polling, it gets no error either.
 
-With the default [recoverability policy](/guide/recoverability#the-default-policy), a message that always fails is in flight for about 41 minutes, so around 49 of them a second would reach the limit. A busy topic that the queue is subscribed to but the service doesn't handle can do that, so [remove leftover subscriptions](/guide/recoverability#leftover-subscriptions), and watch the queue's `ApproximateNumberOfMessagesNotVisible` metric.
+With the default [recoverability policy](/guide/recoverability#the-default-policy), a message that always fails is in flight for about 41 minutes, so around 49 of them a second would reach the limit. The service slows down long before that, since each one is received about 10 times: allow for 10 times its rate when you size the service. A busy topic that the queue is subscribed to but the service doesn't handle can do that, so [remove leftover subscriptions](/guide/recoverability#leftover-subscriptions), and watch the queue's `ApproximateNumberOfMessagesNotVisible` metric.
 
-On your own FIFO queues, the later messages of a message's group wait until it's handled, discarded or dead-lettered, which includes a message with no handler.
+::: warning FIFO queues
+On your own FIFO queues, a message that's being retried blocks the later messages of its group. With the default policy, one message with no handler delays them for about 41 minutes, and several in a group add up, since each is retried in turn: five take over 3 hours. [Discard by name](/guide/recoverability#discarding-them) the messages the service will never handle.
+:::
 
 ## Messages that can't be read
 

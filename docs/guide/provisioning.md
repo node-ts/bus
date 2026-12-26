@@ -155,7 +155,7 @@ Pass `{ dryRun: true }` to only work out the plan. It returns the same plans the
 
 ## Pruning
 
-Provisioning only ever adds. When a service stops handling a message, its queue stays subscribed to that message's topic, or bound to its exchange, so it still receives the message, and the bus discards it. `bus prune` finds those subscriptions and bindings and, with `--apply`, removes them:
+Provisioning only ever adds. When a service stops handling a message, its queue stays subscribed to that message's topic, or bound to its exchange, so it still receives the message, which the bus [retries and then dead-letters](/guide/recoverability#leftover-subscriptions). `bus prune` finds those subscriptions and bindings and, with `--apply`, removes them:
 
 ```sh
 npx bus prune dist/bus-configuration.js --export busConfiguration
