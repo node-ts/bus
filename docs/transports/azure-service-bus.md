@@ -90,6 +90,8 @@ The transport creates nothing when the service starts. Create its entities at de
 
 A send-only bus only creates the topics of its messages. The topics of custom handlers are managed outside the bus, so they're subscribed to but not created. Provisioning is idempotent: an entity that exists is left as it is, except that the settings in the table are updated when they differ. Provisioning needs the Manage right, or the Azure Service Bus Data Owner role, on the namespace: Service Bus only lets an identity that can manage both a subscription and the queue it forwards to set up the forwarding.
 
+Provisioning never removes anything, and [`bus prune`](/guide/provisioning#pruning) doesn't support Azure Service Bus yet: it says there's nothing to prune without checking. A subscription for a message the service no longer handles stays until you delete it from the message's topic. Its messages are then discarded by the service, as it has no handler for them.
+
 ### Runtime permissions
 
 Once provisioned, the service doesn't need the Manage right. `bus provision --dry-run --permissions` prints the role assignments it needs, in the `azure-rbac` format: each one has the role's name, its `roleDefinitionId` and a `scope` relative to the namespace's resource ID, such as `/queues/orders`, where `''` is the namespace itself.
