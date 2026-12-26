@@ -1192,12 +1192,14 @@ describe('RabbitMqTransport', () => {
 
       beforeAll(async () => {
         retryDelays = [longDelay, shortDelay]
+        // Listens before sending, since a message can be handled before its send is confirmed
+        const slowHandled = handled('slow', 1)
         const slowRetried = handled('slow', 2)
         const fastHandled = handled('fast', 1)
         const fastRetried = handled('fast', 2)
 
         await bus.send(new TestRetryCommand('slow', 1))
-        await handled('slow', 1)
+        await slowHandled
         await bus.send(new TestRetryCommand('fast', 1))
         await fastHandled
         await fastRetried
