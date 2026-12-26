@@ -25,6 +25,7 @@ import {
   HandlerContext,
   HandlerDefinition,
   HandlerDispatchRejected,
+  HandlerNotRegistered,
   HandlerRegistry,
   isClassHandler
 } from '../handler'
@@ -1367,7 +1368,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.messageLifecycleContext.get()
     const messageName = message.domainMessage.$name
 
-    if (handlingFailure) {
+    // The handler registry warns once about each unhandled message, as rolling deployments cause many of them
+    if (
+      handlingFailure &&
+      !(handlingFailure.error instanceof HandlerNotRegistered)
+    ) {
       this.logger.error('Message was unsuccessfully handled', {
         busMessage: message,
         error: serializeError(handlingFailure.error)
@@ -1506,11 +1511,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       message
     )
     if (handlers.length === 0) {
-      this.logger.error(
-        `No handlers registered for message. Message will be discarded`,
-        { messageName: message.$name }
-      )
-      return
+      throw new HandlerNotRegistered(message.$name)
     }
 
     // The handlers share one outbox, so a handler that fails drops what the others sent too, rather than leaving it

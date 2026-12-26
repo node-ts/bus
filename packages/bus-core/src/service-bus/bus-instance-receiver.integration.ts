@@ -1,6 +1,6 @@
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { It, Mock, Times } from 'typemoq'
-import { handlerFor } from '../handler'
+import { handlerFor, HandlerNotRegistered } from '../handler'
 import { Logger } from '../logger'
 import {
   ReceivedBatch,
@@ -351,12 +351,16 @@ describe('BusInstance Receiver', () => {
         )
       })
 
-      it('should report only the failed and returned messages', () => {
-        expect(result.failures.map(f => f.id)).toEqual(['1', '3'])
+      it('should report the failed, unhandled and returned messages', () => {
+        expect(result.failures.map(f => f.id)).toEqual(['1', '2', '3'])
+      })
+
+      it('should report the unhandled message with a HandlerNotRegistered error', () => {
+        expect(result.failures[1].error).toBeInstanceOf(HandlerNotRegistered)
       })
 
       it('should report the returned message with a ReceivedMessageReturnedToQueue error', () => {
-        expect(result.failures[1].error).toBeInstanceOf(
+        expect(result.failures[2].error).toBeInstanceOf(
           ReceivedMessageReturnedToQueue
         )
       })
@@ -365,10 +369,10 @@ describe('BusInstance Receiver', () => {
         queue.verify(q => q.deleteMessage(It.isAny()), Times.never())
       })
 
-      it('should return the failed and the returned messages to the transport', () => {
+      it('should return the failed, unhandled and returned messages to the transport', () => {
         queue.verify(
           q => q.returnMessage(It.isAny(), RETRY_DELAY),
-          Times.exactly(2)
+          Times.exactly(3)
         )
       })
     })
@@ -379,7 +383,7 @@ describe('BusInstance Receiver', () => {
       beforeAll(async () => {
         result = await bus.receive<BatchResult>([
           new TestCommand(),
-          new TestCommand2()
+          new TestCommand()
         ])
       })
 

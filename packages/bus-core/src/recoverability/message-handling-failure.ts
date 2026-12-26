@@ -6,8 +6,9 @@ import { Message, MessageAttributes } from '@node-ts/bus-messages'
 export interface MessageHandlingFailure {
   /**
    * Why handling failed. When handlers threw, it's a `HandlerDispatchRejected` with each handler's error in
-   * `rejections`; use `causedBy()` to look for a type of error anywhere in it. When `returnMessage()` was called
-   * without anything throwing, it's a `ReturnMessageRequested`.
+   * `rejections`; use `causedBy()` to look for a type of error anywhere in it. When the bus has no handler for the
+   * message, it's a `HandlerNotRegistered`. When `returnMessage()` was called without anything throwing, it's a
+   * `ReturnMessageRequested`.
    */
   readonly error: unknown
 

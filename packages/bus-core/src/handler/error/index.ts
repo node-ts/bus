@@ -1,6 +1,7 @@
 export * from './handler-already-registered'
 export * from './handler-dispatch-rejected'
 export * from './handler-not-recognized'
+export * from './handler-not-registered'
 export * from './message-name-inherited'
 export * from './message-name-mismatch'
 export * from './message-name-missing'

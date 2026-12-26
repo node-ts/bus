@@ -3,6 +3,7 @@ import { LoggerFactory } from '../logger'
 import { ClassConstructor } from '../util'
 import {
   HandlerAlreadyRegistered,
+  HandlerNotRegistered,
   MessageNameInherited,
   MessageNameMissing
 } from './error'
@@ -22,7 +23,8 @@ import {
 
 export class DefaultHandlerRegistry implements HandlerRegistry {
   private registry: HandlerRegistrations = {}
-  private unhandledMessages: MessageName[] = []
+  // Messages with no name are counted as one, under undefined
+  private unhandledMessages = new Set<MessageName | undefined>()
   private handlerResolvers: HandlerResolver[] = []
 
   registerCustom<TMessage>(
@@ -89,15 +91,11 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
       !customHandlers.length &&
       (!messageName || !(messageName in this.registry))
     if (noHandlersForMessage) {
-      const warnNoHandlersForMessageType =
-        messageName && !this.unhandledMessages.some(m => m === messageName)
-      if (warnNoHandlersForMessageType) {
-        this.unhandledMessages.push(messageName!)
-        logger.error(`No handlers were registered for message`, {
+      if (!this.unhandledMessages.has(messageName)) {
+        this.unhandledMessages.add(messageName)
+        logger.warn(`No handlers were registered for message`, {
           messageName,
-          help:
-            `This could mean that either the handlers haven't been registered with bootstrap.registerHandler(),` +
-            ` or that the underlying transport is subscribed to messages that aren't handled and should be removed.`
+          help: new HandlerNotRegistered(messageName).help
         })
       }
 

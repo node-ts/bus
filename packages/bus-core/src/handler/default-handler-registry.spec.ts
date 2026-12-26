@@ -217,10 +217,10 @@ describe('HandlerRegistry', () => {
       expect(handlers).toHaveLength(0)
     })
 
-    it('should log an error', () => {
+    it('should log a warning', () => {
       logger.verify(
         l =>
-          l.error(
+          l.warn(
             `No handlers were registered for message`,
             It.isObjectWith({ messageName: unregisteredMessage.$name })
           ),
@@ -229,19 +229,39 @@ describe('HandlerRegistry', () => {
     })
 
     describe('when the same message is handled again', () => {
-      it('should not keep logging the error', () => {
+      it('should not keep logging the warning', () => {
         handlerRegistry.get(loggerFactory, unregisteredMessage)
         handlerRegistry.get(loggerFactory, unregisteredMessage)
         handlerRegistry.get(loggerFactory, unregisteredMessage)
         logger.verify(
           l =>
-            l.error(
+            l.warn(
               `No handlers were registered for message`,
               It.isObjectWith({ messageName: unregisteredMessage.$name })
             ),
           Times.once()
         )
       })
+    })
+  })
+
+  describe('when getting a handler for messages that have no name', () => {
+    beforeEach(() => {
+      handlerRegistry.get(loggerFactory, {})
+      handlerRegistry.get(loggerFactory, {})
+    })
+
+    it('should log one warning', () => {
+      logger.verify(
+        l =>
+          l.warn(
+            `No handlers were registered for message`,
+            It.is<{ messageName?: string }>(
+              ({ messageName }) => messageName === undefined
+            )
+          ),
+        Times.once()
+      )
     })
   })
 
