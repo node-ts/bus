@@ -151,6 +151,8 @@ export interface Transport<TransportMessageType = {}> {
    * @param sendOptions How to send this message, such as the native headers set by outgoing middleware
    * @throws TransportHeaderReserved if a header in `sendOptions` has a name the transport uses itself
    * @throws EndpointNotFound if the transport finds there's no queue at `address`, which retrying can't fix
+   * @throws ReturnAddressInvalid if `address` isn't one the transport sends to, which retrying can't fix. Check it
+   * here as well as in `resolveReturnAddress()`, before making any request.
    * @example
    * await transport.sendToAddress('orders-service', new CreditChecked('order-1', true), attributes)
    */
@@ -160,6 +162,28 @@ export interface Transport<TransportMessageType = {}> {
     messageAttributes?: MessageAttributes,
     sendOptions?: TransportSendOptions
   ): Promise<void>
+
+  /**
+   * Checks the return address of a message being replied to, and returns the address to send the reply to.
+   * `ctx.reply()` calls it before the outgoing middleware runs and the reply is buffered or stored, so the caller's
+   * `reply()` rejects. The bus uses the returned address from then on: it's the `destination` middleware sees, what
+   * the outbox stores, and what `sendToAddress()` is called with, maybe by another bus that shares the persistence.
+   *
+   * Whoever sent the message chose the address, so implement it when an address could reach something other than a
+   * queue, and check again in `sendToAddress()`. Without it, the return address is used as it is. It's synchronous,
+   * so that a reply a handler doesn't await is still buffered before the handler resolves.
+   * @param address the return address (`replyTo` attribute) of the message being replied to
+   * @returns the address to send the reply to. `sendToAddress()` must accept it.
+   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like it
+   * @example
+   * resolveReturnAddress(address: string): string {
+   *   if (!QUEUE_NAME.test(address)) {
+   *     throw new ReturnAddressInvalid('MyTransport', 'The return address must be the name of a queue.')
+   *   }
+   *   return address
+   * }
+   */
+  resolveReturnAddress?(address: string): string
 
   /**
    * An optional check of the options a message will be sent with. The bus calls it as soon as `send()` or

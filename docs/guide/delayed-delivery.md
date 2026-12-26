@@ -46,6 +46,8 @@ When one message fails to send, or takes longer than 10 seconds, the bus logs a 
 
 A message that has failed before never pauses sending, however often it fails. When a different message fails for the first time too, or the persistence can't be read, the broker is probably down or refusing the bus' credentials, so the bus pauses its scheduled sends and logs a warning with the error. Messages it had claimed but not tried are released for the next try. While it's paused, it tries up to three due messages, one at a time, after a second, then waits twice as long after each try that fails, up to a minute, and logs a warning at most once a minute. Stopping the bus stops these tries straight away. Once a message is sent, it logs that it resumed and sends the rest.
 
+A [reply](/guide/workflows/request-reply) stored by the [outbox](/guide/outbox) whose address the dispatching bus' transport doesn't send to (`ReturnAddressInvalid`) never pauses sending either. It's kept and logged as an error each time it's tried. Fix the configuration of the bus that sends it, such as its region or endpoint, or delete the reply from the persistence yourself.
+
 So a broker outage pauses scheduled sends until the broker is back, and they're all sent once it is.
 
 ## Why transports don't delay messages

@@ -30,6 +30,7 @@ import {
   MessageSerializer,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  ReturnAddressInvalid,
   TransportHeaderReserved,
   TransportInitializationOptions,
   TransportMessage,
@@ -41,11 +42,11 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
+import { serializeError } from 'serialize-error'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
   fromMessageAttributeMap,
   MAX_SQS_VISIBILITY_TIMEOUT_SECONDS,
-  regionOfQueueUrl,
   SnsMessageAttributeMap,
   SqsMessageAttributes,
   SqsTransport,
@@ -906,6 +907,186 @@ describe('sqs-transport', () => {
     })
   })
 
+  describe('when sending messages to queue urls in many regions', () => {
+    const MAX_REGIONAL_CLIENTS = 10
+    const reply = { $name: 'my-app/reply', $version: 0 } as BusMessage
+
+    /**
+     * Records which regions' clients exist, and holds each send until the test settles it
+     */
+    class HeldSqsTransport extends SqsTransport {
+      readonly created: string[] = []
+      readonly destroyed: string[] = []
+      readonly held = new Map<string, () => void>()
+      /**
+       * Regions whose sends wait for the test
+       */
+      readonly slow = new Set<string>()
+      sendError: Error | undefined
+
+      get open(): string[] {
+        return this.created.filter(region => !this.destroyed.includes(region))
+      }
+
+      protected createRegionalClient(region: string): SQSClient {
+        this.created.push(region)
+        const client = Mock.ofType<SQSClient>()
+        client
+          .setup(c => c.send(It.isAny()))
+          .returns(async () => {
+            if (this.slow.has(region)) {
+              await new Promise<void>(resolve => this.held.set(region, resolve))
+            }
+            if (this.sendError) {
+              throw this.sendError
+            }
+            return {} as any
+          })
+        client
+          .setup(c => c.destroy())
+          .callback(() => this.destroyed.push(region))
+        return client.object
+      }
+    }
+
+    const regions = (count: number) =>
+      Array.from({ length: count }, (_, i) => `eu-west-${i + 1}`)
+
+    const createSut = () => {
+      const sqs = Mock.ofType<SQSClient>()
+      sqs
+        .setup(s => s.config)
+        .returns(
+          () =>
+            ({
+              region: async () => 'us-west-2',
+              isCustomEndpoint: false
+            }) as any
+        )
+      const sut = new HeldSqsTransport(
+        { awsAccountId: '12345678', awsRegion: 'us-west-2' },
+        sqs.object
+      )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: new MessageSerializer(
+          new JsonSerializer(),
+          new DefaultHandlerRegistry(),
+          { messages: {}, types: {} }
+        )
+      } as any as CoreDependencies)
+      return sut
+    }
+
+    const sendTo = async (sut: SqsTransport, region: string) =>
+      sut.sendToAddress(
+        `https://sqs.${region}.amazonaws.com/87654321/orders-service`,
+        reply
+      )
+
+    describe('one after another', () => {
+      const [first, second, ...others] = regions(MAX_REGIONAL_CLIENTS + 1)
+      let sut: HeldSqsTransport
+
+      beforeAll(async () => {
+        sut = createSut()
+        const last = others.pop()!
+        for (const region of [first, second, ...others, first, last]) {
+          await sendTo(sut, region)
+        }
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should only destroy the client that was used longest ago', () => {
+        expect(sut.destroyed).toEqual([second])
+      })
+
+      it('should reuse the clients it keeps', () => {
+        expect(sut.created).toEqual(regions(MAX_REGIONAL_CLIENTS + 1))
+      })
+    })
+
+    describe('and every send fails', () => {
+      let sut: HeldSqsTransport
+
+      beforeAll(async () => {
+        sut = createSut()
+        sut.sendError = new Error('getaddrinfo ENOTFOUND')
+        for (const region of regions(50)) {
+          await sendTo(sut, region).catch(() => undefined)
+        }
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should keep no more clients than when they succeed', () => {
+        expect(sut.created).toHaveLength(50)
+        expect(sut.open).toHaveLength(MAX_REGIONAL_CLIENTS)
+      })
+    })
+
+    describe('and one of them takes a long time', () => {
+      const [slow, ...others] = regions(MAX_REGIONAL_CLIENTS * 2)
+      let sut: HeldSqsTransport
+      let destroyedWhileSending: string[]
+      let destroyedAfterwards: string[]
+
+      beforeAll(async () => {
+        sut = createSut()
+        sut.slow.add(slow)
+        const sending = sendTo(sut, slow)
+        for (const region of others) {
+          await sendTo(sut, region)
+        }
+        destroyedWhileSending = [...sut.destroyed]
+        sut.held.get(slow)!()
+        await sending
+        await sendTo(sut, 'ap-south-1')
+        destroyedAfterwards = [...sut.destroyed]
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should not destroy its client while the request is in flight', () => {
+        expect(destroyedWhileSending).toHaveLength(MAX_REGIONAL_CLIENTS)
+        expect(destroyedWhileSending).not.toContain(slow)
+      })
+
+      it('should destroy it once the request has finished and its turn comes', () => {
+        expect(destroyedAfterwards).toContain(slow)
+      })
+    })
+
+    describe('all at once', () => {
+      const all = regions(MAX_REGIONAL_CLIENTS + 5)
+      let sut: HeldSqsTransport
+      let destroyedWhileSending: string[]
+
+      beforeAll(async () => {
+        sut = createSut()
+        all.forEach(region => sut.slow.add(region))
+        const sending = Promise.all(all.map(async r => sendTo(sut, r)))
+        while (sut.held.size < all.length) {
+          await new Promise(resolve => setImmediate(resolve))
+        }
+        destroyedWhileSending = [...sut.destroyed]
+        sut.held.forEach(finish => finish())
+        await sending
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should send each of them without destroying a client in use', () => {
+        expect(destroyedWhileSending).toEqual([])
+      })
+
+      it('should go back to its limit once they are sent', () => {
+        expect(sut.open).toHaveLength(MAX_REGIONAL_CLIENTS)
+      })
+    })
+  })
+
   describe('when sending a message to a queue url with a client that has a custom endpoint', () => {
     let sut: SqsTransport
     const sqs = Mock.ofType<SQSClient>()
@@ -950,6 +1131,11 @@ describe('sqs-transport', () => {
      */
     class HostRecordingSqsTransport extends SqsTransport {
       readonly requests: { host: string; signingRegion?: string }[] = []
+      /**
+       * The scheme and host of each request, and the queue url in its body
+       */
+      readonly targets: { origin: string; queueUrl: string }[] = []
+      readonly createdRegions: string[] = []
 
       constructor(configuration: SqsTransportConfiguration, sqs?: SQSClient) {
         super(configuration, sqs)
@@ -957,25 +1143,34 @@ describe('sqs-transport', () => {
       }
 
       protected createRegionalClient(region: string): SQSClient {
+        this.createdRegions.push(region)
         return this.record(super.createRegionalClient(region))
       }
 
       private record(client: SQSClient): SQSClient {
         client.middlewareStack.add(
           () => async args => {
-            const { hostname, port, headers } = args.request as {
-              hostname: string
-              port?: number
-              headers: Record<string, string>
-            }
+            const { protocol, hostname, port, headers, body } =
+              args.request as {
+                protocol: string
+                hostname: string
+                port?: number
+                headers: Record<string, string>
+                body: Uint8Array
+              }
+            const host = port ? `${hostname}:${port}` : hostname
             const [, signingRegion] =
               /Credential=[^/]+\/\d+\/([^/]+)\//.exec(headers.authorization) ??
               []
-            this.requests.push({
-              host: port ? `${hostname}:${port}` : hostname,
-              signingRegion
+            this.requests.push({ host, signingRegion })
+            this.targets.push({
+              origin: `${protocol}//${host}`,
+              queueUrl: (
+                JSON.parse(Buffer.from(body).toString()) as { QueueUrl: string }
+              ).QueueUrl
             })
-            const { MessageBody } = args.input as { MessageBody: string }
+            // Only SendMessage has one
+            const { MessageBody = '' } = args.input as { MessageBody?: string }
             const MD5OfMessageBody = createHash('md5')
               .update(MessageBody)
               .digest('hex')
@@ -1074,17 +1269,335 @@ describe('sqs-transport', () => {
         ])
       })
     })
-  })
 
-  describe('when reading the region of a queue url', () => {
-    it.each([
-      ['https://sqs.eu-west-1.amazonaws.com/123/q', 'eu-west-1'],
-      ['https://sqs.cn-north-1.amazonaws.com.cn/123/q', 'cn-north-1'],
-      ['https://ap-southeast-2.queue.amazonaws.com/123/q', 'ap-southeast-2'],
-      ['http://localhost:4566/000000000000/q', undefined],
-      ['not a url', undefined]
-    ])('should read %s as %s', (queueUrl, region) => {
-      expect(regionOfQueueUrl(queueUrl)).toEqual(region)
+    describe('with an address chosen by the sender of the request', () => {
+      const LOCALSTACK = 'http://localhost:4566'
+      const QUEUE_PATH = '/123456789012/orders-service'
+      const localStackUrl = `${LOCALSTACK}${QUEUE_PATH}`
+      const reply = { $name: 'my-app/reply', $version: 0 } as BusMessage
+
+      /**
+       * Creates a transport in us-west-2, or `configuration`, with its own logger, in an environment with only
+       * `environment` set
+       */
+      const createSut = (
+        environment: Record<string, string> = {},
+        createClient: () => SQSClient | undefined = () => undefined,
+        configuration: Partial<SqsTransportConfiguration> = {}
+      ) => {
+        const restoreEnvironment = isolateAwsEnvironment(undefined)
+        Object.assign(process.env, environment)
+        const logged: unknown[] = []
+        const log = (...args: unknown[]) => logged.push(args)
+        const logger = {
+          debug: log,
+          trace: log,
+          info: log,
+          warn: log,
+          error: log,
+          fatal: log
+        } as Logger
+        const sut = new HostRecordingSqsTransport(
+          {
+            awsAccountId: '111122223333',
+            awsRegion: 'us-west-2',
+            queueName: 'credit-service',
+            ...configuration
+          },
+          createClient()
+        )
+        sut.prepare({
+          loggerFactory: () => logger,
+          messageSerializer: new MessageSerializer(
+            new JsonSerializer(),
+            new DefaultHandlerRegistry(),
+            { messages: {}, types: {} }
+          )
+        } as any as CoreDependencies)
+        return {
+          sut,
+          logged,
+          dispose: async () => {
+            // isolateAwsEnvironment restores each variable it cleared, which include those in `environment`
+            restoreEnvironment()
+            await sut.dispose()
+          }
+        }
+      }
+
+      const plainClient = () =>
+        new SQSClient({
+          region: 'us-west-2',
+          // The SDK warns about each request it redirects
+          logger: Mock.ofType<Logger>().object
+        })
+
+      const initialize = async (sut: SqsTransport, verifyResources: boolean) =>
+        sut.initialize({
+          sendOnly: false,
+          handlerRegistry: {
+            getMessageNames: () => [],
+            getExternallyManagedTopicIdentifiers: () => []
+          } as any as TransportInitializationOptions['handlerRegistry'],
+          messageNames: [],
+          verifyResources,
+          autoProvision: false
+        })
+
+      const clients: [
+        name: string,
+        environment: Record<string, string>,
+        createClient?: () => SQSClient
+      ][] = [
+        ['the default client', {}],
+        [
+          'the default client and AWS_ENDPOINT_URL',
+          { AWS_ENDPOINT_URL: LOCALSTACK }
+        ],
+        [
+          'the default client and AWS_ENDPOINT_URL_SQS',
+          { AWS_ENDPOINT_URL_SQS: LOCALSTACK }
+        ],
+        [
+          'a client passed in with an endpoint',
+          {},
+          () => new SQSClient({ region: 'us-west-2', endpoint: LOCALSTACK })
+        ],
+        [
+          'a client passed in that uses the queue url as its endpoint',
+          { AWS_ENDPOINT_URL: LOCALSTACK },
+          plainClient
+        ]
+      ]
+
+      describe.each(clients)('and %s', (_, environment, createClient) => {
+        describe.each([
+          ['another host', `http://internal.example:8080${QUEUE_PATH}`],
+          [
+            'credentials',
+            `https://some-user:some-password@sqs.us-west-2.amazonaws.com${QUEUE_PATH}`
+          ],
+          [
+            'credentials and another host',
+            `https://some-user:some-password@internal.example${QUEUE_PATH}`
+          ],
+          [
+            'an odd port',
+            `https://sqs.us-west-2.amazonaws.com:8443${QUEUE_PATH}`
+          ],
+          [
+            'the host of an S3 bucket named sqs',
+            `https://sqs.s3.amazonaws.com${QUEUE_PATH}`
+          ],
+          [
+            'a region longer than the SDK takes',
+            `https://sqs.us-${'a'.repeat(59)}-1.amazonaws.com${QUEUE_PATH}`
+          ],
+          [
+            "one of the SDK's FIPS pseudo-regions",
+            `https://sqs.fips-us-east-1.amazonaws.com${QUEUE_PATH}`
+          ]
+        ])('which has %s', (__, address) => {
+          let sut: HostRecordingSqsTransport
+          let logged: unknown[]
+          let sendError: unknown
+          let resolveError: unknown
+
+          beforeAll(async () => {
+            const created = createSut(environment, createClient)
+            ;({ sut, logged } = created)
+            sendError = await sut
+              .sendToAddress(address, reply)
+              .catch((error: unknown) => error)
+            try {
+              sut.resolveReturnAddress(address)
+            } catch (error) {
+              resolveError = error
+            }
+            await created.dispose()
+          })
+
+          it('should throw ReturnAddressInvalid', () => {
+            expect(sendError).toBeInstanceOf(ReturnAddressInvalid)
+            expect(resolveError).toBeInstanceOf(ReturnAddressInvalid)
+          })
+
+          it('should send no request', () => {
+            expect(sut.targets).toEqual([])
+          })
+
+          it('should create no client for another region', () => {
+            expect(sut.createdRegions).toEqual([])
+          })
+
+          it('should not log the address, or have it in the error', () => {
+            const written = JSON.stringify([
+              logged,
+              serializeError(sendError),
+              serializeError(resolveError)
+            ])
+            expect(written).not.toContain('some-password')
+            expect(written).not.toContain(address)
+          })
+        })
+      })
+
+      describe('and a client that uses the queue url as its endpoint', () => {
+        let sut: HostRecordingSqsTransport
+
+        beforeAll(async () => {
+          const created = createSut({}, plainClient)
+          sut = created.sut
+          await sut.sendToAddress(
+            `https://vpce-0a1b-c2d3.sqs.eu-west-1.vpce.amazonaws.com${QUEUE_PATH}`,
+            reply
+          )
+          await sut.sendToAddress(
+            `http://sqs.us-west-2.amazonaws.com${QUEUE_PATH}`,
+            reply
+          )
+          await created.dispose()
+        })
+
+        it('should send to the public https endpoint of the region, with the rebuilt queue url', () => {
+          expect(sut.targets).toEqual(
+            ['eu-west-1', 'us-west-2'].map(region => ({
+              origin: `https://sqs.${region}.amazonaws.com`,
+              queueUrl: `https://sqs.${region}.amazonaws.com${QUEUE_PATH}`
+            }))
+          )
+        })
+      })
+
+      describe.each(clients.slice(1, 4))(
+        'which is a LocalStack url, and %s',
+        (_, environment, createClient) => {
+          let sut: HostRecordingSqsTransport
+
+          beforeAll(async () => {
+            const created = createSut(environment, createClient)
+            sut = created.sut
+            // Like the transport of a scheduler, it isn't initialized to receive
+            await sut.sendToAddress(localStackUrl, reply)
+            await created.dispose()
+          })
+
+          it('should send to LocalStack with the rebuilt queue url', () => {
+            expect(sut.targets).toEqual([
+              {
+                origin: LOCALSTACK,
+                queueUrl: `https://sqs.us-west-2.amazonaws.com${QUEUE_PATH}`
+              }
+            ])
+          })
+        }
+      )
+
+      describe.each<
+        [
+          name: string,
+          environment: Record<string, string>,
+          createClient?: () => SQSClient
+        ]
+      >([
+        ['the default client and no endpoint', {}],
+        [
+          'the default client and AWS_IGNORE_CONFIGURED_ENDPOINT_URLS',
+          {
+            AWS_ENDPOINT_URL: LOCALSTACK,
+            AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
+          }
+        ],
+        [
+          'a client passed in that uses the queue url as its endpoint',
+          { AWS_ENDPOINT_URL: LOCALSTACK },
+          plainClient
+        ],
+        [
+          'a client passed in with ignoreConfiguredEndpointUrls',
+          { AWS_ENDPOINT_URL: LOCALSTACK },
+          () =>
+            new SQSClient({
+              region: 'us-west-2',
+              useQueueUrlAsEndpoint: false,
+              ignoreConfiguredEndpointUrls: true
+            })
+        ]
+      ])(
+        "which is a LocalStack url that %s doesn't send to",
+        (_, environment, createClient) => {
+          let sut: HostRecordingSqsTransport
+          let error: unknown
+
+          beforeAll(async () => {
+            const created = createSut(environment, createClient)
+            sut = created.sut
+            error = await sut
+              .sendToAddress(localStackUrl, reply)
+              .catch((e: unknown) => e)
+            await created.dispose()
+          })
+
+          it('should throw ReturnAddressInvalid without a request', () => {
+            expect(error).toBeInstanceOf(ReturnAddressInvalid)
+            expect(sut.targets).toEqual([])
+          })
+
+          it('should say how to configure the client', () => {
+            expect((error as ReturnAddressInvalid).help).toContain(
+              'useQueueUrlAsEndpoint: false'
+            )
+          })
+        }
+      )
+
+      describe.each([true, false])(
+        'and the transport is initialized with verifyResources %s',
+        verifyResources => {
+          let resolved: string
+
+          beforeAll(async () => {
+            const { sut, dispose } = createSut({ AWS_ENDPOINT_URL: LOCALSTACK })
+            await initialize(sut, verifyResources)
+            resolved = sut.resolveReturnAddress(localStackUrl)
+            await dispose()
+          })
+
+          it('should resolve a LocalStack url', () => {
+            expect(resolved).toEqual(
+              `https://sqs.us-west-2.amazonaws.com${QUEUE_PATH}`
+            )
+          })
+        }
+      )
+
+      describe('and a transport in another region sends the reply that one resolved', () => {
+        const address = `https://sqs.elasticmq.amazonaws.com${QUEUE_PATH}`
+        let resolved: string
+        let sender: HostRecordingSqsTransport
+        let error: unknown
+
+        beforeAll(async () => {
+          const replier = createSut({}, undefined, { awsRegion: 'elasticmq' })
+          resolved = replier.sut.resolveReturnAddress(address)
+          await replier.dispose()
+          const created = createSut()
+          sender = created.sut
+          error = await sender
+            .sendToAddress(resolved, reply)
+            .catch((e: unknown) => e)
+          await created.dispose()
+        })
+
+        it('should resolve an address in the region of the transport', () => {
+          expect(resolved).toEqual(address)
+        })
+
+        it("should reject a region that isn't the sending transport's or on AWS, without a request", () => {
+          expect(error).toBeInstanceOf(ReturnAddressInvalid)
+          expect(sender.targets).toEqual([])
+        })
+      })
     })
   })
 
