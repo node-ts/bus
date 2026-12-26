@@ -8,7 +8,11 @@ import {
 import { ContainerAdapter } from '../container'
 import { ContainerNotRegistered } from '../error'
 import { CustomResolver, DefaultHandlerRegistry, Handler } from '../handler'
-import { HandlerDefinition, isClassHandler } from '../handler/handler'
+import {
+  assertHandlerRecognized,
+  assertRegistrationRecognized
+} from '../handler/assert-handler-recognized'
+import { HandlerDefinition } from '../handler/handler'
 import { LoggerFactory, createDefaultLoggerFactory } from '../logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
@@ -35,6 +39,7 @@ import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
 import { BusInstance } from './bus-instance'
 import {
   BusAlreadyInitialized,
+  ConcurrencyInvalid,
   InvalidOperation,
   TransportAlreadyInUse
 } from './error'
@@ -344,6 +349,8 @@ export class BusConfiguration {
    * @param messageHandler A callback that will be invoked when the message is received
    * @param customResolver Subscribe to a topic that's created and maintained outside of the application
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws HandlerNotRecognized if a handler is neither declared with `handlerFor` nor a class with a `handle`
+   * method, such as a class that holds an arrow function in a `handle` property
    */
   withHandler(...classHandler: ClassConstructor<Handler>[]): this
   withHandler<
@@ -368,12 +375,13 @@ export class BusConfiguration {
     }
 
     for (const handlerToAdd of handler) {
+      assertRegistrationRecognized(handlerToAdd)
       if ('messageHandler' in handlerToAdd) {
         this.handlerRegistry.register(
           handlerToAdd.messageType,
           handlerToAdd.messageHandler
         )
-      } else if (isClassHandler(handlerToAdd)) {
+      } else {
         this.handlerRegistry.register(
           resolveClassHandlerMessageType(handlerToAdd),
           handlerToAdd
@@ -390,6 +398,7 @@ export class BusConfiguration {
    * @param messageHandler A handler that receives the custom message
    * @param customResolver A discriminator that determines if an incoming message should be mapped to this handler.
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws HandlerNotRecognized if the handler is neither a function nor a class with a `handle` method
    */
   withCustomHandler<MessageType>(
     messageHandler: HandlerDefinition<MessageType>,
@@ -399,6 +408,7 @@ export class BusConfiguration {
       throw new BusAlreadyInitialized()
     }
 
+    assertHandlerRecognized(messageHandler)
     this.handlerRegistry.registerCustom(messageHandler, customResolver)
     return this
   }
@@ -522,18 +532,19 @@ export class BusConfiguration {
   /**
    * Sets the message handling concurrency beyond the default value of 1, which will increase the number of messages
    * handled in parallel.
+   * @param concurrency how many messages to handle at once, an integer of 1 or more
    * @default 1
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws ConcurrencyInvalid if it isn't a positive integer, such as `NaN` from an environment variable that isn't
+   * set
    */
   withConcurrency(concurrency: number): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    if (concurrency < 1) {
-      throw new Error(
-        'Invalid concurrency setting. Must be set to 1 or greater'
-      )
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+      throw new ConcurrencyInvalid(concurrency)
     }
 
     this.concurrency = concurrency
