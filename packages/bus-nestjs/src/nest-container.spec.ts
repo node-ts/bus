@@ -192,4 +192,26 @@ describe('nestContainer', () => {
       expect((error as BusClassNotProvided).cause).toBeInstanceOf(Error)
     })
   })
+
+  describe('when asked whether classes are registered', () => {
+    const moduleRef = new FakeModuleRef()
+    let sut: ContainerAdapter
+
+    beforeAll(() => {
+      sut = nestContainer(moduleRef as unknown as ModuleRef)
+    })
+
+    it('should say a singleton provider is', () => {
+      expect(sut.isRegistered?.(SingletonHandler)).toEqual(true)
+    })
+
+    it('should say a request-scoped provider is, without resolving it', () => {
+      expect(sut.isRegistered?.(ScopedHandler)).toEqual(true)
+      expect(moduleRef.resolvedIn).toEqual([])
+    })
+
+    it('should say a class that is not a provider is not', () => {
+      expect(sut.isRegistered?.(MissingHandler)).toEqual(false)
+    })
+  })
 })
