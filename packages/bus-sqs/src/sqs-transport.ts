@@ -140,6 +140,20 @@ interface SqsResources {
 const VERIFY_CONCURRENCY = 10
 
 /**
+ * The most clients for other regions kept between replies. The sender of a request chooses the region of its return
+ * address, so without a limit made-up regions would add clients until the transport is disposed.
+ */
+const MAX_REGIONAL_CLIENTS = 10
+
+/**
+ * A client for another region, and how many requests it's sending
+ */
+interface RegionalClient {
+  client: SQSClient
+  requestsInFlight: number
+}
+
+/**
  * Maps items with an async function, running at most `concurrency` at once, keeping their order
  */
 const mapWithConcurrency = async <TItem, TResult>(
@@ -219,9 +233,10 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   private autoProvision = false
   /**
-   * Clients for the regions of queues this transport has sent replies to, other than its own client's region
+   * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
+   * the one used longest ago first
    */
-  private readonly regionalClients = new Map<string, SQSClient>()
+  private readonly regionalClients = new Map<string, RegionalClient>()
   /**
    * The endpoint the transport's client sends requests for a queue to, instead of AWS. `url` is `undefined` if it has
    * none, and all of it until `loadClientEndpoint` has run.
@@ -289,7 +304,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Destroys the clients the transport created to send replies to queues in other regions
    */
   async dispose(): Promise<void> {
-    this.regionalClients.forEach(client => client.destroy())
+    this.regionalClients.forEach(({ client }) => client.destroy())
     this.regionalClients.clear()
   }
 
@@ -393,8 +408,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     })
     this.logger.debug('Sending message straight to sqs queue', { command })
     try {
-      const sqs = this.sqsClientFor(region, await this.clientRegion())
-      await sqs.send(command)
+      await this.sendToRegion(region, command)
     } catch (error) {
       if (isQueueMissing(error)) {
         throw new EndpointNotFound(queueUrl, 'SqsTransport', error)
@@ -480,26 +494,55 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Gets the client to send to a queue with. A client only signs requests for its own region, so a queue in
-   * another region needs a client for that region. Those are created once and reused. A
-   * client with a custom endpoint, such as LocalStack, sends everything to that endpoint, so it's always used.
+   * Sends a message to a queue with a client for its region, since a client only signs requests for its own. Those
+   * for other regions are created once and reused, and the ones used longest ago are destroyed when there are more
+   * than `MAX_REGIONAL_CLIENTS`. A client with a custom endpoint, such as LocalStack, sends everything to that
+   * endpoint, so it's always used.
    * @param queueRegion the region of the queue to send to
-   * @param clientRegion the region of the transport's own client
+   * @param command the message to send
    */
-  private sqsClientFor(
+  private async sendToRegion(
     queueRegion: string,
-    clientRegion: string | undefined
-  ): SQSClient {
+    command: SendMessageCommand
+  ): Promise<void> {
     const config = this.sqs.config as SQSClient['config'] | undefined
-    if (queueRegion === clientRegion || config?.isCustomEndpoint) {
-      return this.sqs
+    if (
+      queueRegion === (await this.clientRegion()) ||
+      config?.isCustomEndpoint
+    ) {
+      await this.sqs.send(command)
+      return
     }
-    let client = this.regionalClients.get(queueRegion)
-    if (!client) {
-      client = this.createRegionalClient(queueRegion)
-      this.regionalClients.set(queueRegion, client)
+    const regionalClient = this.regionalClients.get(queueRegion) ?? {
+      client: this.createRegionalClient(queueRegion),
+      requestsInFlight: 0
     }
-    return client
+    // Set again, so that it's last, as the one used most recently
+    this.regionalClients.delete(queueRegion)
+    this.regionalClients.set(queueRegion, regionalClient)
+    regionalClient.requestsInFlight++
+    try {
+      await regionalClient.client.send(command)
+    } finally {
+      regionalClient.requestsInFlight--
+      this.destroyExcessRegionalClients()
+    }
+  }
+
+  /**
+   * Destroys the regional clients used longest ago until there are `MAX_REGIONAL_CLIENTS`. Destroying a client ends
+   * its requests, so one that's sending is kept, and there can be more until its requests finish.
+   */
+  private destroyExcessRegionalClients(): void {
+    for (const [region, regionalClient] of this.regionalClients) {
+      if (this.regionalClients.size <= MAX_REGIONAL_CLIENTS) {
+        return
+      }
+      if (regionalClient.requestsInFlight === 0) {
+        this.regionalClients.delete(region)
+        regionalClient.client.destroy()
+      }
+    }
   }
 
   /**

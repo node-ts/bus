@@ -730,6 +730,8 @@ describe('BusInstance reply', () => {
   describe('when a handler does not await its reply', () => {
     const { dispatched, onDispatched } = recordDispatched()
     let bus: BusInstance
+    let repliesPassedOn = 0
+    let repliesPassedOnWhenCallReturned: number
 
     beforeAll(async () => {
       let replies: EventEmitter
@@ -737,8 +739,20 @@ describe('BusInstance reply', () => {
         async ctx => {
           // Not awaited on purpose: the reply must be buffered before the handler resolves
           void ctx.reply(new TestEvent())
+          repliesPassedOnWhenCallReturned = repliesPassedOn
         },
-        new ResolvingQueue(onDispatched, QUEUE_CONFIGURATION)
+        new ResolvingQueue(onDispatched, QUEUE_CONFIGURATION),
+        [
+          {
+            outgoing: async ({ kind }, next) => {
+              const passedOn = next()
+              if (kind === 'reply') {
+                repliesPassedOn++
+              }
+              await passedOn
+            }
+          }
+        ]
       ))
       const received = once(replies, 'received')
       await bus.send(new TestCommand(), { replyTo: ResolvingQueue.ALIAS })
@@ -749,6 +763,10 @@ describe('BusInstance reply', () => {
 
     it('should still send it', () => {
       expect(dispatched[1].address).toEqual(ENDPOINT_NAME)
+    })
+
+    it('should pass it to the outbox before the call returns, so checking its address waits for nothing', () => {
+      expect(repliesPassedOnWhenCallReturned).toEqual(1)
     })
   })
 

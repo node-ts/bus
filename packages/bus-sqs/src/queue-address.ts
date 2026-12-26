@@ -21,10 +21,11 @@ const QUEUE_NAME = /^[A-Za-z0-9_-]{1,80}$/
 /**
  * A URL with only a scheme, host, port and path. It's matched against the address as it was received, because
  * `new URL()` hides what an address really has in it: it drops tabs, and turns backslashes, full-width letters and
- * percent-encoding into the characters they stand for.
+ * percent-encoding into the characters they stand for. No AWS host has an underscore, but the client's endpoint can,
+ * such as a Compose service named `my_localstack`.
  */
 const ADDRESS =
-  /^(https?):\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?\/([A-Za-z0-9/_-]+)$/
+  /^(https?):\/\/([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?\/([A-Za-z0-9/_-]+)$/
 
 /**
  * `<account>/<queue>`, or LocalStack's `queue/<region>/<account>/<queue>`. AWS account ids have 12 digits, but
@@ -35,9 +36,10 @@ const QUEUE_PATH =
 
 /**
  * An AWS region, such as `us-east-1` or `us-gov-west-1`. Not every label is one: `sqs.s3.amazonaws.com` is the
- * address of an S3 bucket named `sqs`.
+ * address of an S3 bucket named `sqs`. The SDK refuses a region of more than 63 characters, the most a host label can
+ * have, and reads `fips-us-east-1` as the FIPS endpoint of `us-east-1` rather than as a region.
  */
-const REGION = /^[a-z]{2,4}(?:-[a-z]+){1,2}-\d{1,2}$/
+const REGION = /^(?=.{1,63}$)(?!fips-)[a-z]{2,4}(?:-[a-z]+){1,2}-\d{1,2}$/
 
 /**
  * The region of a legacy queue URL whose host has none, `queue.amazonaws.com`

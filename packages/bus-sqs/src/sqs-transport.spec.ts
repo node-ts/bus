@@ -718,6 +718,186 @@ describe('sqs-transport', () => {
     })
   })
 
+  describe('when sending messages to queue urls in many regions', () => {
+    const MAX_REGIONAL_CLIENTS = 10
+    const reply = { $name: 'my-app/reply', $version: 0 } as BusMessage
+
+    /**
+     * Records which regions' clients exist, and holds each send until the test settles it
+     */
+    class HeldSqsTransport extends SqsTransport {
+      readonly created: string[] = []
+      readonly destroyed: string[] = []
+      readonly held = new Map<string, () => void>()
+      /**
+       * Regions whose sends wait for the test
+       */
+      readonly slow = new Set<string>()
+      sendError: Error | undefined
+
+      get open(): string[] {
+        return this.created.filter(region => !this.destroyed.includes(region))
+      }
+
+      protected createRegionalClient(region: string): SQSClient {
+        this.created.push(region)
+        const client = Mock.ofType<SQSClient>()
+        client
+          .setup(c => c.send(It.isAny()))
+          .returns(async () => {
+            if (this.slow.has(region)) {
+              await new Promise<void>(resolve => this.held.set(region, resolve))
+            }
+            if (this.sendError) {
+              throw this.sendError
+            }
+            return {} as any
+          })
+        client
+          .setup(c => c.destroy())
+          .callback(() => this.destroyed.push(region))
+        return client.object
+      }
+    }
+
+    const regions = (count: number) =>
+      Array.from({ length: count }, (_, i) => `eu-west-${i + 1}`)
+
+    const createSut = () => {
+      const sqs = Mock.ofType<SQSClient>()
+      sqs
+        .setup(s => s.config)
+        .returns(
+          () =>
+            ({
+              region: async () => 'us-west-2',
+              isCustomEndpoint: false
+            }) as any
+        )
+      const sut = new HeldSqsTransport(
+        { awsAccountId: '12345678', awsRegion: 'us-west-2' },
+        sqs.object
+      )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: new MessageSerializer(
+          new JsonSerializer(),
+          new DefaultHandlerRegistry(),
+          { messages: {}, types: {} }
+        )
+      } as any as CoreDependencies)
+      return sut
+    }
+
+    const sendTo = async (sut: SqsTransport, region: string) =>
+      sut.sendToAddress(
+        `https://sqs.${region}.amazonaws.com/87654321/orders-service`,
+        reply
+      )
+
+    describe('one after another', () => {
+      const [first, second, ...others] = regions(MAX_REGIONAL_CLIENTS + 1)
+      let sut: HeldSqsTransport
+
+      beforeAll(async () => {
+        sut = createSut()
+        const last = others.pop()!
+        for (const region of [first, second, ...others, first, last]) {
+          await sendTo(sut, region)
+        }
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should only destroy the client that was used longest ago', () => {
+        expect(sut.destroyed).toEqual([second])
+      })
+
+      it('should reuse the clients it keeps', () => {
+        expect(sut.created).toEqual(regions(MAX_REGIONAL_CLIENTS + 1))
+      })
+    })
+
+    describe('and every send fails', () => {
+      let sut: HeldSqsTransport
+
+      beforeAll(async () => {
+        sut = createSut()
+        sut.sendError = new Error('getaddrinfo ENOTFOUND')
+        for (const region of regions(50)) {
+          await sendTo(sut, region).catch(() => undefined)
+        }
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should keep no more clients than when they succeed', () => {
+        expect(sut.created).toHaveLength(50)
+        expect(sut.open).toHaveLength(MAX_REGIONAL_CLIENTS)
+      })
+    })
+
+    describe('and one of them takes a long time', () => {
+      const [slow, ...others] = regions(MAX_REGIONAL_CLIENTS * 2)
+      let sut: HeldSqsTransport
+      let destroyedWhileSending: string[]
+      let destroyedAfterwards: string[]
+
+      beforeAll(async () => {
+        sut = createSut()
+        sut.slow.add(slow)
+        const sending = sendTo(sut, slow)
+        for (const region of others) {
+          await sendTo(sut, region)
+        }
+        destroyedWhileSending = [...sut.destroyed]
+        sut.held.get(slow)!()
+        await sending
+        await sendTo(sut, 'ap-south-1')
+        destroyedAfterwards = [...sut.destroyed]
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should not destroy its client while the request is in flight', () => {
+        expect(destroyedWhileSending).toHaveLength(MAX_REGIONAL_CLIENTS)
+        expect(destroyedWhileSending).not.toContain(slow)
+      })
+
+      it('should destroy it once the request has finished and its turn comes', () => {
+        expect(destroyedAfterwards).toContain(slow)
+      })
+    })
+
+    describe('all at once', () => {
+      const all = regions(MAX_REGIONAL_CLIENTS + 5)
+      let sut: HeldSqsTransport
+      let destroyedWhileSending: string[]
+
+      beforeAll(async () => {
+        sut = createSut()
+        all.forEach(region => sut.slow.add(region))
+        const sending = Promise.all(all.map(async r => sendTo(sut, r)))
+        while (sut.held.size < all.length) {
+          await new Promise(resolve => setImmediate(resolve))
+        }
+        destroyedWhileSending = [...sut.destroyed]
+        sut.held.forEach(finish => finish())
+        await sending
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should send each of them without destroying a client in use', () => {
+        expect(destroyedWhileSending).toEqual([])
+      })
+
+      it('should go back to its limit once they are sent', () => {
+        expect(sut.open).toHaveLength(MAX_REGIONAL_CLIENTS)
+      })
+    })
+  })
+
   describe('when sending a message to a queue url with a client that has a custom endpoint', () => {
     let sut: SqsTransport
     const sqs = Mock.ofType<SQSClient>()
@@ -1019,6 +1199,14 @@ describe('sqs-transport', () => {
           [
             'the host of an S3 bucket named sqs',
             `https://sqs.s3.amazonaws.com${QUEUE_PATH}`
+          ],
+          [
+            'a region longer than the SDK takes',
+            `https://sqs.us-${'a'.repeat(59)}-1.amazonaws.com${QUEUE_PATH}`
+          ],
+          [
+            "one of the SDK's FIPS pseudo-regions",
+            `https://sqs.fips-us-east-1.amazonaws.com${QUEUE_PATH}`
           ]
         ])('which has %s', (__, address) => {
           let sut: HostRecordingSqsTransport

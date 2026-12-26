@@ -84,6 +84,8 @@ A send-only bus and a [scheduler](/guide/delayed-delivery#running-a-dedicated-sc
 
 `DelayedReplyNotSupported`, `ReturnAddressMissing`, `TransportReplyNotSupported` and `ReturnAddressInvalid` can never succeed, so the default [recoverability policy](/guide/recoverability) moves the message to the dead letter queue on its first failure instead of retrying it.
 
+Always `await` or return `ctx.reply()`. Otherwise these errors don't reach the bus: they become unhandled rejections, which end the process by default, and whoever sends a request can cause one with a bad return address.
+
 ### When the reply can't be delivered
 
 A reply is sent once the handler resolves, when its outbox is flushed. If the transport finds no queue at the return address, it throws `EndpointNotFound`, which the default recoverability policy also dead-letters straight away. Amazon SQS reports a missing queue this way, and so does the in-memory queue for any address but its own. RabbitMQ drops a message sent to a queue that doesn't exist without an error, so the handler succeeds and the reply is lost. Any other failure to send, such as a missing permission, fails the request, which is retried and handled again.

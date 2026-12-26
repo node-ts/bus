@@ -8,6 +8,12 @@ const configuration = {
 }
 const elasticmq = { ...configuration, awsRegion: 'elasticmq' }
 const localhost = 'http://localhost:4566'
+const underscored = 'http://my_localstack:4566'
+
+/**
+ * A made-up region of a given length. The AWS SDK takes regions of up to 63 characters.
+ */
+const regionOfLength = (length: number) => `us-${'a'.repeat(length - 5)}-1`
 
 /**
  * A region of each partition
@@ -98,6 +104,9 @@ describe('parseQueueAddress', () => {
       [`http://sqs.eu-west-1.localhost:4566${PATH}`, localhost, euWest1],
       [`http://localhost:4566/queue/eu-west-1${PATH}`, localhost, euWest1],
       [`http://[::1]:4566${PATH}`, 'http://[::1]:4566', usWest2],
+      // A host name with an underscore, which a Compose service can have
+      [`${underscored}${PATH}`, underscored, usWest2],
+      [`http://sqs.eu-west-1.my_localstack:4566${PATH}`, underscored, euWest1],
       [
         `https://sqs.internal.example${PATH}`,
         'https://sqs.internal.example',
@@ -207,6 +216,45 @@ describe('parseQueueAddress', () => {
     })
   })
 
+  describe('when given a queue url whose region is as long as the AWS SDK takes', () => {
+    const sdkRegion = async (region: string) =>
+      new SQSClient({ region }).config.region()
+
+    it('should accept it, and reject one the SDK refuses', async () => {
+      const longest = regionOfLength(63)
+      await expect(sdkRegion(longest)).resolves.toEqual(longest)
+      expect(parse(`https://sqs.${longest}.amazonaws.com${PATH}`)).toEqual({
+        queueUrl: `https://sqs.${longest}.amazonaws.com${PATH}`,
+        region: longest
+      })
+
+      const tooLong = regionOfLength(64)
+      await expect(sdkRegion(tooLong)).rejects.toThrow('Region not accepted')
+      expect(
+        parse(`https://sqs.${tooLong}.amazonaws.com${PATH}`)
+      ).toBeUndefined()
+    })
+
+    it.each([64, 700_000])(
+      'should reject a region of %d characters wherever it is in the address',
+      length => {
+        const region = regionOfLength(length)
+        const addresses = [
+          `https://sqs.${region}.amazonaws.com${PATH}`,
+          `https://sqs.${region}.api.aws${PATH}`,
+          `https://${region}.queue.amazonaws.com${PATH}`,
+          `https://vpce-1.sqs.${region}.vpce.amazonaws.com${PATH}`,
+          `http://sqs.${region}.localhost:4566${PATH}`,
+          `http://localhost:4566/queue/${region}${PATH}`
+        ]
+        // Not compared as text, which would print the addresses
+        expect(
+          addresses.filter(address => parse(address, localhost)).length
+        ).toEqual(0)
+      }
+    )
+  })
+
   describe('when given an address that is not of a queue', () => {
     const awsUrl = `https://sqs.us-east-1.amazonaws.com${PATH}`
     const onHost = (host: string) => `https://${host}${PATH}`
@@ -247,12 +295,20 @@ describe('parseQueueAddress', () => {
       onHost('sqs.s3.amazonaws.com'),
       onHost('sqs.s3-us-west-2.amazonaws.com'),
       onHost('sqs.s3-accelerate.amazonaws.com'),
+      // The SDK's names for the FIPS endpoints of a region, which aren't regions
+      onHost('sqs.fips-us-east-1.amazonaws.com'),
+      onHost('fips-us-east-1.queue.amazonaws.com'),
       onHost('orders.s3.us-east-1.amazonaws.com'),
       onHost('ec2-203-0-113-9.compute-1.amazonaws.com'),
       onHost('sns.us-east-1.amazonaws.com'),
       onHost('x.execute-api.us-east-1.amazonaws.com'),
       onHost('vpce-1.sns.us-east-1.vpce.amazonaws.com'),
       onHost('us-east-1.queue.api.aws'),
+      // Underscores, which no AWS host has
+      onHost('_sqs.us-east-1.amazonaws.com'),
+      onHost('sqs.us_east-1.amazonaws.com'),
+      onHost('vpce-1_a.sqs.us-east-1.vpce.amazonaws.com'),
+      `${underscored}${PATH}`,
       // Credentials
       `https://user:pass@sqs.us-east-1.amazonaws.com${PATH}`,
       `https://sqs.us-east-1.amazonaws.com@internal.example${PATH}`,
@@ -304,6 +360,7 @@ describe('parseQueueAddress', () => {
       `http://user@localhost:4566${PATH}`,
       `http://localhost.internal.example:4566${PATH}`,
       `http://xlocalhost:4566${PATH}`,
+      `http://x_localhost:4566${PATH}`,
       `http://127.0.0.1:4566${PATH}`,
       `http://sqs.eu-west-1.internal.example:4566${PATH}`,
       'http://localhost:4566/orders',
