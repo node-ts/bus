@@ -5,7 +5,11 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { HandlerRegistry } from '../handler'
-import { ProvisioningPlan } from '../provisioning'
+import {
+  ProvisionedResource,
+  ProvisioningPlan,
+  PruningPlan
+} from '../provisioning'
 import { MessageFailure } from '../recoverability'
 import { CoreDependencies, Milliseconds } from '../util'
 import { TransportMessage } from './transport-message'
@@ -74,6 +78,60 @@ export interface TransportProvisionOptions {
    * Only work out the plan, without connecting to the broker or changing anything
    */
   dryRun: boolean
+}
+
+/**
+ * What `Transport.prune()` is given: the same as `provision()`, with `apply` instead of `dryRun`, and what may be removed
+ */
+export interface TransportPruneOptions {
+  /**
+   * The handler registry that contains all of the message handlers the bus handles now. A subscription or binding of
+   * the service queue to the topic or exchange of anything it handles, including the topics of custom handlers, is
+   * kept.
+   */
+  handlerRegistry: HandlerRegistry
+
+  /**
+   * If the bus only sends, so it has no queue whose subscriptions could be pruned. `bus.prune()` refuses such a bus,
+   * so it's always `false` there.
+   */
+  sendOnly: boolean
+
+  /**
+   * The `$name` of every message the bus handles or has message types for, without workflow state
+   */
+  messageNames: string[]
+
+  /**
+   * Whether the bus may send messages of any type, such as a scheduler. `bus.prune()` refuses a scheduler, so it's
+   * always `false` there.
+   */
+  sendsAnyMessage: boolean
+
+  /**
+   * Removes what's found. Without it, the transport only reports what it would remove, with read-only calls.
+   */
+  apply: boolean
+
+  /**
+   * When set, only these resources may be removed: what an earlier `prune()` returned, once someone approved it.
+   * Report and remove only what's both in it and still found now, matched on what identifies it on the broker (such
+   * as a subscription's ARN), and report each one in it that isn't found now in `notFound`.
+   */
+  only?: ProvisionedResource[]
+
+  /**
+   * The topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, by the
+   * names or identifiers they have on the broker. One the queue isn't subscribed or bound to is refused with
+   * `PruneResourcesMissing`, even with `allowMissing`, since it's more often a mistyped name.
+   */
+  keep: string[]
+
+  /**
+   * Prunes even when a subscription or binding the bus needs is missing or can't be checked. Without it, the transport
+   * throws `PruneResourcesMissing` before removing anything, with or without `apply`.
+   */
+  allowMissing: boolean
 }
 
 export interface TransportConnectionOptions {
@@ -298,6 +356,27 @@ export interface Transport<TransportMessageType = {}> {
    * const plan = await transport.provision({ handlerRegistry, sendOnly: false, messageNames, dryRun: true })
    */
   provision?(options: TransportProvisionOptions): Promise<ProvisioningPlan>
+
+  /**
+   * Finds the subscriptions or bindings of the service queue to topics or exchanges the bus no longer handles, such
+   * as after a handler was removed, and with `apply`, removes them. It's run with deploy credentials by
+   * `bus.prune()` (and `bus prune` from @node-ts/bus-cli), after `connect()`, once a new version of a service is
+   * rolled out, since the old version still needs them until then.
+   *
+   * Only consider what's attached to the bus' own queue, never another service's, and only what's shaped like what
+   * `provision()` creates. Never delete topics, exchanges or queues: other services may still send to them. List
+   * first, and unless `allowMissing` is set, throw `PruneResourcesMissing` when a subscription or binding the bus
+   * needs isn't there, since the bus may then be configured for another environment. With
+   * `apply`, try to remove every resource even when one fails, and return the failures in `failed` rather than
+   * throwing, so the caller learns exactly what was removed.
+   * @param options the messages the bus handles and sends, whether to remove what's found, and what may be removed
+   * @returns what the transport found, removed and failed to remove
+   * @throws PruneResourcesMissing if a subscription or binding in `keep` is missing, or one the bus needs is and
+   * `allowMissing` isn't set
+   * @example
+   * const plan = await transport.prune({ handlerRegistry, sendOnly: false, messageNames, sendsAnyMessage: false, apply: false, keep: [], allowMissing: false })
+   */
+  prune?(options: TransportPruneOptions): Promise<PruningPlan>
 
   /**
    * An optional function that will be called when the service bus is shutting down. This is an
