@@ -19,6 +19,7 @@ import {
   QueueDoesNotExist,
   ReceiveMessageCommand,
   SendMessageCommand,
+  SendMessageCommandInput,
   SetQueueAttributesCommand,
   SQSClient,
   Message as SQSMessage
@@ -51,6 +52,7 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { serializeError } from 'serialize-error'
+import { SnsEnvelopeMissing } from './error'
 import { generatePolicy } from './generate-policy'
 import {
   resolveTopicArn as defaultResolveTopicArn,
@@ -82,6 +84,10 @@ const DEFAULT_WAIT_TIME_SECONDS = 10
  * A return address that's a queue URL rather than a bare queue name
  */
 const QUEUE_URL = /^https?:\/\//
+/**
+ * What the name and URL of every FIFO queue end with
+ */
+const FIFO_SUFFIX = '.fifo'
 type Seconds = number
 type Milliseconds = number
 
@@ -226,7 +232,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   /**
    * An AWS SQS Transport adapter for @node-ts/bus
    * @param sqsConfiguration Settings to use when resolving queues and topics
-   * @param sqs A preconfigured SQS service to use instead of the default
+   * @param sqs A preconfigured SQS service to use instead of the default. Unless it sets `endpoint` or
+   * `useQueueUrlAsEndpoint: false`, the SDK sends requests for a queue to AWS even when `AWS_ENDPOINT_URL` is set.
    * @param sns A preconfigured SNS service to use instead of the default
    */
   constructor(
@@ -234,7 +241,14 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqs?: SQSClient,
     sns?: SNSClient
   ) {
-    this.sqs = sqs || new SQSClient({ region: sqsConfiguration.awsRegion })
+    this.sqs =
+      sqs ||
+      new SQSClient({
+        region: sqsConfiguration.awsRegion,
+        // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
+        // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
+        useQueueUrlAsEndpoint: false
+      })
     this.sns = sns || new SNSClient({ region: sqsConfiguration.awsRegion })
   }
 
@@ -300,7 +314,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param messageAttributes the attributes to publish it with, as `attributes.<key>`, `stickyAttributes.<key>` and
    * `correlationId` SNS message attributes
    * @param sendOptions native headers from outgoing middleware, each written as an SNS message attribute under its
-   * own name. They're carried in the SNS envelope, so SQS's limit of 10 message attributes, which only applies with
+   * own name. They're carried in the SNS envelope, so SQS's limit of 100 message attributes, which only applies with
    * SNS raw message delivery, doesn't apply.
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
@@ -319,7 +333,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param messageAttributes the attributes to send it with, as `attributes.<key>`, `stickyAttributes.<key>` and
    * `correlationId` SNS message attributes
    * @param sendOptions native headers from outgoing middleware, each written as an SNS message attribute under its
-   * own name. They're carried in the SNS envelope, so SQS's limit of 10 message attributes, which only applies with
+   * own name. They're carried in the SNS envelope, so SQS's limit of 100 message attributes, which only applies with
    * SNS raw message delivery, doesn't apply.
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
@@ -396,8 +410,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Gets the client to send to a queue URL with. The SDK sends to the URL's host but signs requests for its client's
-   * region, so a queue in another region needs a client for that region. Those are created once and reused. A
+   * Gets the client to send to a queue URL with. A client only signs requests for its own region, so a queue in
+   * another region needs a client for that region. Those are created once and reused. A
    * client with a custom endpoint, such as LocalStack, sends everything to that endpoint, so it's always used.
    * @param queueUrl the URL of the queue to send to
    * @param clientRegion the region of the transport's own client
@@ -424,7 +438,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Creates a client for another region, with the credentials and retry settings of the transport's own client
+   * Creates a client for another region, with the credentials, retry and endpoint settings of the transport's own
+   * client
    * @param region the region of the queue to send to
    */
   protected createRegionalClient(region: string): SQSClient {
@@ -435,6 +450,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       logger,
       useFipsEndpoint,
       useDualstackEndpoint,
+      useQueueUrlAsEndpoint,
       customUserAgent
     } = this.sqs.config
     // The request handler isn't shared, since destroying this client destroys its handler
@@ -446,6 +462,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       logger,
       useFipsEndpoint,
       useDualstackEndpoint,
+      useQueueUrlAsEndpoint,
       customUserAgent
     })
   }
@@ -473,25 +490,65 @@ export class SqsTransport implements Transport<SQSMessage> {
 
   /**
    * Copies a message to the dead letter queue with its failure metadata, then deletes it from the service queue. The
-   * SNS envelope in the body, with the message's attributes and headers, is copied as it is. The metadata is one SQS
-   * message attribute, which keeps within SQS's limit of 10.
+   * SNS envelope in the body, with the message's attributes and headers, is copied as it is. The metadata is one more
+   * SQS message attribute, which can take a message that's close to SQS's limits over them. SQS would then reject the
+   * copy on every attempt, so it's sent again without the metadata. The limits aren't checked here, since they've
+   * changed before and the maximum size is set on each queue.
+   *
+   * If the copy can't be sent, the message is kept on the service queue.
    */
   private async deadLetterSqsMessage(
     sqsMessage: SQSMessage,
     failure: MessageFailure
   ): Promise<void> {
-    const command = new SendMessageCommand({
+    const copy: SendMessageCommandInput = {
       QueueUrl: this.deadLetterQueueUrl,
       MessageBody: sqsMessage.Body!,
-      MessageAttributes: {
-        ...sqsMessage.MessageAttributes,
-        [FAILURE_HEADER]: {
-          DataType: 'String',
-          StringValue: toFailureHeader(failure)
-        }
+      MessageAttributes: sqsMessage.MessageAttributes,
+      // Standard queues reject a deduplication id. The message id, unlike the message's own deduplication id, is new
+      // each time a message is replayed, so SQS doesn't drop the copy when it's dead-lettered again.
+      ...(this.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
+        ? {
+            MessageGroupId: sqsMessage.Attributes?.MessageGroupId,
+            MessageDeduplicationId: sqsMessage.MessageId
+          }
+        : {})
+    }
+    try {
+      await this.sqs.send(
+        new SendMessageCommand({
+          ...copy,
+          MessageAttributes: {
+            ...copy.MessageAttributes,
+            [FAILURE_HEADER]: {
+              DataType: 'String',
+              StringValue: toFailureHeader(failure)
+            }
+          }
+        })
+      )
+    } catch (error) {
+      if (!isMessageInvalid(error)) {
+        throw error
       }
-    })
-    await this.sqs.send(command)
+      this.logger.warn(
+        'SQS rejected the copy of a message for the dead letter queue, so it will be sent without its failure metadata',
+        {
+          messageId: sqsMessage.MessageId,
+          failure,
+          error: serializeError(error)
+        }
+      )
+      // A replayed message still has the metadata of its earlier failure, which would give the wrong reason
+      const messageAttributes = { ...copy.MessageAttributes }
+      delete messageAttributes[FAILURE_HEADER]
+      await this.sqs.send(
+        new SendMessageCommand({
+          ...copy,
+          MessageAttributes: messageAttributes
+        })
+      )
+    }
 
     await this.deleteSqsMessage(sqsMessage)
   }
@@ -503,7 +560,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         this.sqsConfiguration.waitTimeSeconds ?? DEFAULT_WAIT_TIME_SECONDS,
       MaxNumberOfMessages: 1,
       MessageAttributeNames: ['.*'],
-      MessageSystemAttributeNames: ['ApproximateReceiveCount']
+      MessageSystemAttributeNames: ['ApproximateReceiveCount', 'MessageGroupId']
     })
 
     const result = await this.sqs.send(command)
@@ -535,16 +592,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         by the consumer is wrapped in an SNS envelope. This is accounted for in order to fetch
         the actual consumer domain message.
       */
-      const snsMessage = JSON.parse(sqsMessage.Body!) as SQSMessageBody
-
-      if (!snsMessage.Message) {
-        this.logger.warn(
-          'Message is not formatted with an SNS envelope and will be discarded',
-          { sqsMessage }
-        )
-        await this.deleteSqsMessage(sqsMessage)
-        return undefined
-      }
+      const snsMessage = parseSnsEnvelope(sqsMessage.Body)
 
       const attributes = fromMessageAttributeMap(snsMessage.MessageAttributes)
       this.logger.debug('Received message attributes', {
@@ -566,9 +614,9 @@ export class SqsTransport implements Transport<SQSMessage> {
         )
       }
     } catch (error) {
-      // Parsing fails the same way on every delivery, so retrying can't help
+      // Reading it fails the same way on every delivery, so retrying can't help
       this.logger.warn(
-        'Could not parse message. It will be sent to the dead letter queue',
+        'Could not read message. It will be sent to the dead letter queue',
         { sqsMessage, error }
       )
 
@@ -1442,6 +1490,22 @@ export const toFailedAttempts = (
   return Number.isNaN(receiveCount) ? 0 : Math.max(receiveCount - 1, 0)
 }
 
+/**
+ * Reads the SNS envelope that a bus message is wrapped in from the body of an SQS message
+ * @param body the body of the SQS message
+ * @returns the envelope, whose `Message` is the serialized bus message
+ * @throws SyntaxError if the body isn't JSON
+ * @throws SnsEnvelopeMissing if the body is JSON but not an envelope, such as an S3 or EventBridge notification sent
+ * straight to the queue
+ */
+export const parseSnsEnvelope = (body: string | undefined): SQSMessageBody => {
+  const envelope = JSON.parse(body ?? '') as SQSMessageBody | null
+  if (!envelope?.Message || typeof envelope.Message !== 'string') {
+    throw new SnsEnvelopeMissing()
+  }
+  return envelope
+}
+
 export function fromMessageAttributeMap(
   sqsAttributes: SqsMessageAttributes | undefined
 ): MessageAttributes {
@@ -1554,6 +1618,15 @@ export const regionOfQueueUrl = (queueUrl: string): string | undefined => {
 const isQueueMissing = (error: unknown): boolean =>
   error instanceof QueueDoesNotExist ||
   ['QueueDoesNotExist', 'AWS.SimpleQueueService.NonExistentQueue'].includes(
+    (error as { name?: string } | undefined)?.name ?? ''
+  )
+
+/**
+ * Whether SQS rejected a message for what's in it, such as its size, the number of its attributes or a character that
+ * isn't allowed, whichever protocol reported it
+ */
+const isMessageInvalid = (error: unknown): boolean =>
+  /^Invalid(ParameterValue|MessageContents)/.test(
     (error as { name?: string } | undefined)?.name ?? ''
   )
 

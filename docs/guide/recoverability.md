@@ -35,7 +35,7 @@ Pass options to change the number of attempts, the delay, and the errors that ar
 | `delay`         | `exponentialBackoff()` | The delay before each retry: a number of milliseconds, or a function of how many times the message has failed so far.     |
 | `unrecoverable` | `[]`                   | Error classes that retrying can't fix, such as validation errors. A message that fails with one is dead-lettered at once. |
 
-An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `TransportReplyNotSupported` and `EndpointNotFound`, which no retry can fix.
+An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `TransportReplyNotSupported` and `EndpointNotFound`, and `MessageNameMismatch`, for sending a message whose static `NAME` [isn't its `$name`](/guide/messages#declaring-messages), which no retry can fix.
 
 ## Custom policies
 
@@ -87,7 +87,7 @@ A message that was failed with `failMessage()` without anything throwing has a `
 | [Redis](/transports/redis)                         | a `bus-failure` field of the entry in the queue's dead letter stream                                                                      |
 | In-memory queue                                    | the dead-lettered message's `raw.headers`                                                                                                 |
 
-Transports also add it to messages they dead-letter themselves because they can't be parsed. `bus-failure` is reserved, so outgoing middleware can't set it.
+Transports also add it to messages they dead-letter themselves because they can't be read. The exception is an unreadable record in a [Lambda batch](/transports/sqs-lambda#records-that-can-t-be-read), which SQS moves itself. `bus-failure` is reserved, so outgoing middleware can't set it.
 
 ## Replaying dead-lettered messages
 

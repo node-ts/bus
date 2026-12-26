@@ -18,13 +18,17 @@ import {
   handlerFor,
   Logger,
   MessageFailure,
-  ReceivedMessageReturnedToQueue
+  ReceivedBatch,
+  ReceivedMessageFailure,
+  ReceivedMessageReturnedToQueue,
+  TransportMessage
 } from '@node-ts/bus-core'
-import { SqsTransport } from '@node-ts/bus-sqs'
+import { SqsTransport, SqsTransportConfiguration } from '@node-ts/bus-sqs'
 import type { SQSBatchResponse, SQSEvent } from 'aws-lambda'
 import { Mock } from 'typemoq'
 import { BusSqsLambdaReceiver } from './bus-sqs-lambda-receiver'
 import { BusSqsLambdaReceiverConfiguration } from './bus-sqs-lambda-receiver-configuration'
+import { SqsLambdaRecord } from './sqs-lambda-record'
 import {
   messageTypes,
   TestCommand,
@@ -66,11 +70,11 @@ interface ReadMessage {
 /**
  * Reads messages from the queue until `count` have arrived, or until `waitMs` passes when no count is given
  */
-const readMessages = async (
+const receiveRaw = async (
   queueUrl: string,
   { count, waitMs }: { count?: number; waitMs: number }
-): Promise<ReadMessage[]> => {
-  const messages: ReadMessage[] = []
+): Promise<SqsMessage[]> => {
+  const messages: SqsMessage[] = []
   const deadline = Date.now() + waitMs
   while (
     Date.now() < deadline &&
@@ -86,13 +90,22 @@ const readMessages = async (
         MessageAttributeNames: ['All']
       })
     )
-    Messages.forEach(sqsMessage => {
-      const { id } = JSON.parse(JSON.parse(sqsMessage.Body!).Message)
-      messages.push({ id, sqsMessage })
-    })
+    messages.push(...Messages)
   }
   return messages
 }
+
+/**
+ * Reads messages as `receiveRaw` does, with the id of the bus message in each one's SNS envelope
+ */
+const readMessages = async (
+  queueUrl: string,
+  options: { count?: number; waitMs: number }
+): Promise<ReadMessage[]> =>
+  (await receiveRaw(queueUrl, options)).map(sqsMessage => ({
+    id: JSON.parse(JSON.parse(sqsMessage.Body!).Message).id,
+    sqsMessage
+  }))
 
 const deleteMessages = async (queueUrl: string, messages: SqsMessage[]) =>
   Promise.all(
@@ -159,14 +172,17 @@ const sendBatch = async (
 const buildBus = async (
   queueName: string,
   configuration?: BusSqsLambdaReceiverConfiguration,
-  middleware: BusMiddleware[] = []
+  middleware: BusMiddleware[] = [],
+  transportConfiguration: Partial<SqsTransportConfiguration> = {},
+  receiver = new BusSqsLambdaReceiver(configuration)
 ): Promise<{ bus: BusInstance; transport: SqsTransport }> => {
   const transport = new SqsTransport(
     {
       awsRegion: AWS_REGION,
       awsAccountId: AWS_ACCOUNT_ID,
       queueName,
-      deadLetterQueueName: `${queueName}-dead-letter`
+      deadLetterQueueName: `${queueName}-dead-letter`,
+      ...transportConfiguration
     },
     sqs,
     sns
@@ -175,7 +191,7 @@ const buildBus = async (
     .withMessageTypes(messageTypes)
     .withTransport(transport)
     .withAutoProvision()
-    .withReceiver(new BusSqsLambdaReceiver(configuration))
+    .withReceiver(receiver)
     .withRecoverability(recoverability)
     .withMiddleware(...middleware)
     .withHandler(
@@ -198,6 +214,24 @@ const buildBus = async (
     .build()
   await bus.initialize()
   return { bus, transport }
+}
+
+/**
+ * Extends the receiver as the `Receiver` docs show, reading the name of each message that failed
+ */
+class FailureCountingReceiver extends BusSqsLambdaReceiver {
+  readonly failedMessageNames: string[] = []
+
+  async toReceiveResult(
+    failures: ReceivedMessageFailure<TransportMessage<SqsLambdaRecord>>[],
+    batch: ReceivedBatch<TransportMessage<SqsLambdaRecord>>
+  ): Promise<SQSBatchResponse | void> {
+    failures.forEach(({ message }) =>
+      this.failedMessageNames.push(message.domainMessage.$name)
+    )
+    await batch.deleteMessages(failures.map(({ message }) => message))
+    return super.toReceiveResult(failures, batch)
+  }
 }
 
 const disposeBus = async (bus: BusInstance, transport: SqsTransport) => {
@@ -284,6 +318,196 @@ describe('BusSqsLambdaReceiver', () => {
           `${prefix}-return`,
           `${prefix}-throw`
         ])
+      })
+    })
+
+    describe.each([
+      {
+        mode: 'with reportBatchItemFailures enabled',
+        reportBatchItemFailures: true
+      },
+      {
+        mode: 'without reportBatchItemFailures enabled',
+        reportBatchItemFailures: false
+      }
+    ])('and a record cannot be read, $mode', ({ reportBatchItemFailures }) => {
+      const queueName = `integration-bus-sqs-lambda-unreadable-${reportBatchItemFailures}`
+      const body = '{"Records":[{"eventSource":"aws:s3"}]}'
+      const dispatchedIds: string[] = []
+      let bus: BusInstance
+      let transport: SqsTransport
+      let outcome: PromiseSettledResult<SQSBatchResponse>
+      let unreadableMessageId: string
+      let bodiesThatCameBack: (string | undefined)[]
+      let deadLetters: SqsMessage[]
+
+      beforeAll(async () => {
+        ;({ bus, transport } = await buildBus(
+          queueName,
+          { reportBatchItemFailures },
+          [
+            {
+              incoming: async (context, next) => {
+                dispatchedIds.push((context.message as TestCommand).id)
+                await next()
+              }
+            }
+          ],
+          { maxReceiveCount: 2 }
+        ))
+        const { MessageId } = await sqs.send(
+          new SendMessageCommand({
+            QueueUrl: transport.queueUrl,
+            MessageBody: body
+          })
+        )
+        unreadableMessageId = MessageId!
+        await Promise.all(
+          ['a', 'b'].map(async id =>
+            bus.send(new TestCommand(id, TestCommandOutcome.Succeed))
+          )
+        )
+        const messages = await receiveRaw(transport.queueUrl, {
+          count: 3,
+          waitMs: MESSAGE_WAIT_MS
+        })
+
+        ;[outcome] = await Promise.allSettled([
+          bus.receive<SQSBatchResponse>({
+            Records: messages.map(toLambdaRecord)
+          })
+        ])
+        if (outcome.status === 'fulfilled') {
+          // Lambda deletes every record that isn't listed as a failure
+          const failedIds = outcome.value.batchItemFailures.map(
+            f => f.itemIdentifier
+          )
+          await deleteMessages(
+            transport.queueUrl,
+            messages.filter(m => !failedIds.includes(m.MessageId!))
+          )
+        }
+
+        // The second delivery is the last that maxReceiveCount allows
+        bodiesThatCameBack = (
+          await receiveRaw(transport.queueUrl, {
+            waitMs: (VISIBILITY_TIMEOUT_SECONDS + 3) * 1000
+          })
+        ).map(({ Body }) => Body)
+        deadLetters = await receiveRaw(transport.deadLetterQueueUrl, {
+          count: 1,
+          waitMs: MESSAGE_WAIT_MS
+        })
+      })
+
+      afterAll(async () => {
+        await disposeBus(bus, transport)
+      })
+
+      it('should dispatch only the other records to middleware and handlers', () => {
+        expect([...dispatchedIds].sort()).toEqual(['a', 'b'])
+      })
+
+      it('should fail only the unreadable record', () => {
+        if (reportBatchItemFailures) {
+          expect(outcome).toEqual({
+            status: 'fulfilled',
+            value: {
+              batchItemFailures: [{ itemIdentifier: unreadableMessageId }]
+            }
+          })
+        } else {
+          expect(outcome).toMatchObject({
+            status: 'rejected',
+            reason: {
+              name: 'Error',
+              messageId: unreadableMessageId
+            }
+          })
+        }
+      })
+
+      it('should return only the unreadable record to the queue', () => {
+        expect(bodiesThatCameBack).toEqual([body])
+      })
+
+      it('should have SQS move it unchanged to the dead letter queue after maxReceiveCount receives', () => {
+        expect(deadLetters.map(({ Body }) => Body)).toEqual([body])
+      })
+    })
+
+    describe('and a receiver that extends it reads the messages that failed, including an unreadable record', () => {
+      const queueName = 'integration-bus-sqs-lambda-unreadable-extended'
+      const receiver = new FailureCountingReceiver()
+      const dispatchedIds: string[] = []
+      let bus: BusInstance
+      let transport: SqsTransport
+      let deadLetters: SqsMessage[]
+
+      beforeAll(async () => {
+        ;({ bus, transport } = await buildBus(
+          queueName,
+          undefined,
+          [
+            {
+              incoming: async (context, next) => {
+                dispatchedIds.push((context.message as TestCommand).id)
+                await next()
+              }
+            }
+          ],
+          { maxReceiveCount: 2 },
+          receiver
+        ))
+        await sqs.send(
+          new SendMessageCommand({
+            QueueUrl: transport.queueUrl,
+            MessageBody: '{not json'
+          })
+        )
+        await Promise.all(
+          ['a', 'b'].map(async id =>
+            bus.send(new TestCommand(id, TestCommandOutcome.Succeed))
+          )
+        )
+
+        // Delivers batches as Lambda does until SQS stops returning any. Each fails, so Lambda deletes nothing.
+        let messages = await receiveRaw(transport.queueUrl, {
+          count: 3,
+          waitMs: MESSAGE_WAIT_MS
+        })
+        while (messages.length) {
+          await Promise.allSettled([
+            bus.receive({ Records: messages.map(toLambdaRecord) })
+          ])
+          messages = await receiveRaw(transport.queueUrl, {
+            count: 1,
+            waitMs: (VISIBILITY_TIMEOUT_SECONDS + 3) * 1000
+          })
+        }
+        deadLetters = await receiveRaw(transport.deadLetterQueueUrl, {
+          // Shorter than the visibility timeout, so none is read twice
+          waitMs: 1_000
+        })
+      })
+
+      afterAll(async () => {
+        await disposeBus(bus, transport)
+      })
+
+      it('should handle the other records once', () => {
+        expect([...dispatchedIds].sort()).toEqual(['a', 'b'])
+      })
+
+      it('should give the unreadable record a name on each delivery', () => {
+        expect(receiver.failedMessageNames).toEqual([
+          '@node-ts/bus-sqs-lambda/unreadable-record',
+          '@node-ts/bus-sqs-lambda/unreadable-record'
+        ])
+      })
+
+      it('should only have the unreadable record dead-lettered', () => {
+        expect(deadLetters.map(({ Body }) => Body)).toEqual(['{not json'])
       })
     })
 
@@ -377,7 +601,7 @@ describe('BusSqsLambdaReceiver', () => {
         ))
         const { event } = await sendBatch(bus, transport, prefix)
 
-        // Lambda deletes nothing when the invocation fails
+        // Lambda deletes nothing when the invocation fails, so the receiver has to
         error = await bus.receive(event).catch(e => e)
         messagesThatCameBack = await drainQueue(transport.queueUrl)
       })
@@ -386,7 +610,7 @@ describe('BusSqsLambdaReceiver', () => {
         await disposeBus(bus, transport)
       })
 
-      it('should reject with a record failure so that Lambda retries the whole batch', () => {
+      it('should reject with a record failure so that the Lambda invocation fails', () => {
         // The first failed record in the batch decides the error, and SQS doesn't guarantee the order
         const recordFailures = [
           HandlerDispatchRejected,
@@ -397,12 +621,10 @@ describe('BusSqsLambdaReceiver', () => {
         )
       })
 
-      it('should return the whole batch to the queue', () => {
+      it('should only return the failed records to the queue', () => {
         expect(messagesThatCameBack).toEqual([
           `${prefix}-return`,
-          `${prefix}-succeed`,
-          `${prefix}-throw`,
-          `${prefix}-unhandled`
+          `${prefix}-throw`
         ])
       })
     })

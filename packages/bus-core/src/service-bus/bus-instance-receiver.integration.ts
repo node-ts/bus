@@ -3,6 +3,7 @@ import { It, Mock, Times } from 'typemoq'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
 import {
+  ReceivedBatch,
   ReceivedMessageFailure,
   ReceivedMessageReturnedToQueue,
   Receiver
@@ -80,13 +81,89 @@ class ThrowingResultReceiver
   }
 }
 
+/**
+ * For a host that retries the whole batch when any message fails, so handled messages have to be deleted first
+ */
+class DeleteHandledReceiver
+  extends PassthroughReceiver
+  implements Receiver<Message, TransportMessage<unknown>>
+{
+  async toReceiveResult(
+    failures: ReceivedMessageFailure[],
+    batch: ReceivedBatch
+  ): Promise<void> {
+    await batch.deleteMessages(batch.handled)
+    throw failures[0].error
+  }
+}
+
+/**
+ * Wrongly deletes the messages that failed, which are still to be retried
+ */
+class DeleteFailedReceiver
+  extends PassthroughReceiver
+  implements Receiver<Message, TransportMessage<unknown>>
+{
+  async toReceiveResult(
+    failures: ReceivedMessageFailure[],
+    batch: ReceivedBatch
+  ): Promise<void> {
+    const failed = failures.map(({ message }) => message)
+    // Adding to the list the bus passed doesn't make a message count as handled
+    batch.handled.push(...failed)
+    await batch.deleteMessages(batch.handled)
+    throw failures[0].error
+  }
+}
+
+/**
+ * Can't read any `TestCommand2`, and gives a wrapping receiver's worst case: it reads the name of each message that
+ * failed, then asks for them to be deleted
+ */
+class UnreadableMessageReceiver
+  extends PassthroughReceiver
+  implements Receiver<Message, TransportMessage<unknown>, string[]>
+{
+  static readonly readError = new Error('Message is not JSON')
+
+  async receive(
+    receivedMessage: Message | Message[],
+    messageSerializer: MessageSerializer
+  ): Promise<TransportMessage<unknown>[]> {
+    const messages = (await super.receive(
+      receivedMessage,
+      messageSerializer
+    )) as TransportMessage<unknown>[]
+    return messages.map(message =>
+      message.domainMessage.$name === TestCommand2.NAME
+        ? {
+            ...message,
+            domainMessage: { $name: 'unreadable', $version: 0 },
+            readError: UnreadableMessageReceiver.readError
+          }
+        : message
+    )
+  }
+
+  async toReceiveResult(
+    failures: ReceivedMessageFailure[],
+    batch: ReceivedBatch
+  ): Promise<string[]> {
+    await batch.deleteMessages(failures.map(({ message }) => message))
+    return failures.map(
+      ({ message, error }) => `${message.domainMessage.$name}: ${error.message}`
+    )
+  }
+}
+
 const RETRY_DELAY = 1_000
 
 const buildBus = async (
   receiver: Receiver,
   checker: HandleChecker,
   queue: InMemoryQueue,
-  recoverability: RecoverabilityPolicy = () => retry(RETRY_DELAY)
+  recoverability: RecoverabilityPolicy = () => retry(RETRY_DELAY),
+  logger: Logger = Mock.ofType<Logger>().object
 ): Promise<BusInstance> => {
   const bus: BusInstance = Bus.configure()
     .withMessageTypes(testMessageTypes)
@@ -108,7 +185,7 @@ const buildBus = async (
       })
     )
     .withTransport(queue)
-    .withLogger(() => Mock.ofType<Logger>().object)
+    .withLogger(() => logger)
     .build()
   await bus.initialize()
   return bus
@@ -407,6 +484,208 @@ describe('BusInstance Receiver', () => {
 
     it('should report it to the receiver host as handled', () => {
       expect(result).toEqual({ failures: [] })
+    })
+  })
+
+  describe('when configuring Bus with a Receiver that deletes the handled messages of a failed batch', () => {
+    let bus: BusInstance
+    const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    // Handled, dead-lettered, returned and handled
+    const batch = [
+      new TestCommand(),
+      new TestEvent(),
+      new TestCommand3(),
+      new TestCommand()
+    ]
+
+    beforeAll(async () => {
+      bus = await buildBus(
+        new DeleteHandledReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        queue.object,
+        ({ message }) =>
+          (message as Message).$name === TestEvent.NAME
+            ? deadLetter()
+            : retry(RETRY_DELAY),
+        logger.object
+      )
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    describe('and a batch with handled, dead-lettered and returned messages is received', () => {
+      let result: Promise<unknown>
+      const deletedIds: (string | undefined)[] = []
+
+      beforeAll(async () => {
+        queue.reset()
+        queue
+          .setup(q => q.deleteMessage(It.isAny()))
+          .callback((message: TransportMessage<unknown>) =>
+            deletedIds.push(message.id)
+          )
+          .returns(async () => undefined)
+        result = bus.receive(batch)
+        await result.catch(() => undefined)
+      })
+
+      it('should delete only the handled messages', () => {
+        expect(deletedIds).toEqual(['0', '3'])
+      })
+
+      it('should reject with the error of the failed message', async () => {
+        await expect(result).rejects.toBeInstanceOf(
+          ReceivedMessageReturnedToQueue
+        )
+      })
+    })
+
+    describe('and a handled message cannot be deleted', () => {
+      let result: Promise<unknown>
+      const deletedIds: (string | undefined)[] = []
+
+      beforeAll(async () => {
+        queue.reset()
+        logger.reset()
+        queue
+          .setup(q => q.deleteMessage(It.isAny()))
+          .returns(async message => {
+            if (message.id === '0') {
+              throw new Error('Receipt handle has expired')
+            }
+            deletedIds.push(message.id)
+          })
+        result = bus.receive(batch)
+        await result.catch(() => undefined)
+      })
+
+      it('should still delete the others', () => {
+        expect(deletedIds).toEqual(['3'])
+      })
+
+      it('should log the failed delete', () => {
+        logger.verify(
+          l =>
+            l.error(
+              'Failed to delete handled message, so it may be handled again',
+              It.isObjectWith({ id: '0' })
+            ),
+          Times.once()
+        )
+      })
+
+      it('should reject with the error of the failed message', async () => {
+        await expect(result).rejects.toBeInstanceOf(
+          ReceivedMessageReturnedToQueue
+        )
+      })
+    })
+  })
+
+  describe('when configuring Bus with a Receiver that deletes messages that failed', () => {
+    let bus: BusInstance
+    const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    const deletedIds: (string | undefined)[] = []
+    let result: Promise<unknown>
+
+    beforeAll(async () => {
+      bus = await buildBus(
+        new DeleteFailedReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        queue.object,
+        undefined,
+        logger.object
+      )
+      queue
+        .setup(q => q.deleteMessage(It.isAny()))
+        .returns(async message => {
+          deletedIds.push(message.id)
+        })
+      result = bus.receive([new TestCommand(), new TestCommand3()])
+      await result.catch(() => undefined)
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    it('should only delete the handled message, so the failed one is retried', () => {
+      expect(deletedIds).toEqual(['0'])
+    })
+
+    it('should log the message it did not delete', () => {
+      logger.verify(
+        l =>
+          l.error(
+            "Receiver asked to delete a message that wasn't handled, so it was kept. Only pass messages from batch.handled to deleteMessages().",
+            It.isObjectWith({ id: '1', messageName: TestCommand3.NAME })
+          ),
+        Times.once()
+      )
+    })
+
+    it('should reject with the error of the failed message', async () => {
+      await expect(result).rejects.toBeInstanceOf(
+        ReceivedMessageReturnedToQueue
+      )
+    })
+  })
+
+  describe('when configuring Bus with a Receiver that cannot read a message', () => {
+    let bus: BusInstance
+    const checker = Mock.ofType<HandleChecker>()
+    const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    const policy = Mock.ofType<RecoverabilityPolicy>()
+    let result: string[]
+
+    beforeAll(async () => {
+      bus = await buildBus(
+        new UnreadableMessageReceiver(),
+        checker.object,
+        queue.object,
+        policy.object,
+        logger.object
+      )
+      result = await bus.receive<string[]>([
+        new TestCommand(),
+        new TestCommand2(),
+        new TestCommand()
+      ])
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    it('should handle the other messages', () => {
+      checker.verify(c => c.check(It.isAny(), It.isAny()), Times.exactly(2))
+    })
+
+    it('should report only that message, with why it could not be read', () => {
+      expect(result).toEqual(['unreadable: Message is not JSON'])
+    })
+
+    it('should leave it on the queue without consulting the policy', () => {
+      policy.verify(p => p(It.isAny()), Times.never())
+      queue.verify(q => q.returnMessage(It.isAny(), It.isAny()), Times.never())
+      queue.verify(q => q.fail(It.isAny(), It.isAny()), Times.never())
+    })
+
+    it('should log and keep it when the receiver asks to delete it', () => {
+      queue.verify(q => q.deleteMessage(It.isAny()), Times.never())
+      logger.verify(
+        l =>
+          l.error(
+            "Receiver asked to delete a message that wasn't handled, so it was kept. Only pass messages from batch.handled to deleteMessages().",
+            It.isObjectWith({ id: '1', messageName: 'unreadable' })
+          ),
+        Times.once()
+      )
     })
   })
 

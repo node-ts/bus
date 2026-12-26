@@ -31,7 +31,7 @@ Configure an `SqsTransport` and pass it to the bus configuration:
 
 <<< @/snippets/amazon-sqs.ts#configure
 
-The transport uses the AWS SDK's default credentials. Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them.
+The transport uses the AWS SDK's default credentials. Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
 
 ## Configuration
 
@@ -53,6 +53,21 @@ Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAcco
 | `resolveTopicName`       | the `$name` with invalid characters as `-` | Maps a message's `$name` to its SNS topic name, for example to add an environment prefix.                                                                                                                    |
 | `resolveTopicArn`        | `arn:aws:sns:<region>:<account>:<topic>`   | Maps a topic name to its ARN.                                                                                                                                                                                |
 | `verifyQueuePolicy`      | `false`                                    | Whether `initialize()` also checks the service queue has an access policy. Needs `sqs:GetQueueAttributes`.                                                                                                   |
+
+## Custom endpoints
+
+The default clients send every request to the endpoint set in the environment with `AWS_ENDPOINT_URL`, or `AWS_ENDPOINT_URL_SQS` and `AWS_ENDPOINT_URL_SNS`, such as LocalStack or a VPC endpoint.
+
+An `SQSClient` you pass in needs one more setting. By default the AWS SDK sends requests for a queue to the host in its URL, which is AWS, even when `AWS_ENDPOINT_URL` is set. Set one of these on the client:
+
+- `endpoint`, to give the endpoint in code
+- `useQueueUrlAsEndpoint: false`, to use the endpoint from the environment
+
+An `SNSClient` doesn't use queue URLs, so it needs no extra setting.
+
+[Replies](#replies) to queues in other regions go to the same endpoint. A VPC endpoint only serves its own region, so to reply across regions with one set in the environment, pass an `SQSClient` with neither setting. All of its requests for a queue then go to the public AWS endpoint of the queue's region, including those for this service's own queue.
+
+The default clients also use FIPS and dual-stack endpoints when `AWS_USE_FIPS_ENDPOINT` or `AWS_USE_DUALSTACK_ENDPOINT` is `true`, including for replies to queues in other regions. SQS doesn't have a FIPS endpoint in every region, so with FIPS turned on, replies to a queue in a region without one fail.
 
 ## Provisioning
 
@@ -136,6 +151,18 @@ The body is in the same SNS envelope as a message delivered from a topic, so the
 
 A reply is sent when the handler's outbox is flushed, after the handler resolved. If SQS reports that the requester's queue doesn't exist, the reply throws `EndpointNotFound`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away, since retrying can't help. Any other error, such as a missing permission, fails the request, which is retried like any failed message, and its handler runs again.
 
+## Messages that can't be read
+
+The transport reads messages wrapped in an SNS envelope, which is how topics and [replies](#replies) deliver them. Anything else on the queue can't be read: malformed JSON, a message sent straight to the queue, such as an S3 or EventBridge notification, or one from a subscription with raw message delivery on.
+
+Such a message is moved to the dead letter queue the first time it's received, since it would fail the same way every time. Its body and SQS message attributes are unchanged, and its [`bus-failure`](/guide/recoverability#failure-metadata) attribute says why. The error is `SnsEnvelopeMissing` when the body is JSON without an envelope. If adding `bus-failure` takes the message over one of SQS's limits, such as the maximum message size of the dead letter queue, it's moved without it, and the reason is only logged.
+
+If you use your own FIFO queues, the message keeps its message group in the dead letter queue, which SQS requires to be FIFO too. Set `deadLetterQueueArn` to it, since `deadLetterQueueName` can't have the `.` of `.fifo`.
+
+If it still can't be sent to the dead letter queue, for example because the queue was deleted or has a smaller maximum message size than the service queue, it stays on the service queue, the error is logged, and it's tried again after the visibility timeout, until the queue's redrive policy moves it. On a FIFO queue, the later messages of its group wait until then.
+
+In a [Lambda function](/transports/sqs-lambda#records-that-can-t-be-read), these messages are reported to Lambda as failed instead.
+
 ## Running SQS locally
 
 [LocalStack](https://www.localstack.cloud/) emulates SQS and SNS:
@@ -143,6 +170,16 @@ A reply is sent when the handler's outbox is flushed, after the handler resolved
 ```sh
 docker run -d -e SERVICES=sqs,sns -p 4566:4566 localstack/localstack
 ```
+
+Point the default clients at it with environment variables, and use dummy credentials so nothing can reach a real account:
+
+```sh
+export AWS_ENDPOINT_URL=http://localhost:4566
+export AWS_ACCESS_KEY_ID=test
+export AWS_SECRET_ACCESS_KEY=test
+```
+
+LocalStack's account id is `000000000000`, so use that as `awsAccountId`. If you pass your own `SQSClient`, `AWS_ENDPOINT_URL` isn't enough: see [Custom endpoints](#custom-endpoints).
 
 ## See also
 

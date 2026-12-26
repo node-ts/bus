@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
+import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import {
   ClassHandlerNotResolved,
   DelayedReplyNotSupported,
@@ -73,6 +74,7 @@ import {
   SendOptions
 } from '../outgoing-message'
 import { assertDeliveryOptions } from '../outgoing-message/assert-delivery-options'
+import { assertMessageName } from '../outgoing-message/assert-message-name'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   isOutgoingMessageStore,
@@ -278,6 +280,11 @@ interface CommittedMessage {
  * How many messages an outbox sends to the transport at once
  */
 const OUTBOX_SEND_CONCURRENCY = 10
+
+/**
+ * How many handled messages are deleted from the transport at once when a receiver asks for it
+ */
+const MAX_CONCURRENT_DELETES = 10
 
 /**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
@@ -555,19 +562,26 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       messagesToDispatch.map(handleMessage)
     )
     const failures: ReceivedMessageFailure[] = []
+    const handled: TransportMessage<TTransportMessage>[] = []
     results.forEach((result, index) => {
+      const message = messagesToDispatch[index]
       if (result.status === 'rejected') {
-        failures.push({
-          message: messagesToDispatch[index],
-          error: result.reason as Error
-        })
+        failures.push({ message, error: result.reason as Error })
+      } else if (result.value?.outcome === 'handled') {
+        handled.push(message)
       }
     })
 
     this.logger.debug('All received messages dispatched to handlers', {
       numFailed: failures.length
     })
-    return (await this.receiver.toReceiveResult(failures)) as TReceiveResult
+    // A copy, since the receiver gets the list itself
+    const deletable = new Set(handled)
+    return (await this.receiver.toReceiveResult(failures, {
+      handled,
+      deleteMessages: async messages =>
+        this.deleteHandledMessages(messages, deletable)
+    })) as TReceiveResult
   }
 
   /**
@@ -579,6 +593,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidOperation if the bus has already been initialized
    * @throws MessageTypesMissing if the bus receives messages, but a handled message or a workflow state has no
    * entry in the message types passed to `withMessageTypes()`
+   * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
+   * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
    * `withAutoProvision()` or `withResourceVerification(false)`
    */
@@ -592,6 +608,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     await this.registerWorkflows()
     if (!this.sendOnly) {
       this.assertMessageTypesConfigured()
+      await assertContainerResolvesClasses(
+        this.container,
+        this.handlerRegistry,
+        this.workflowRegistry
+      )
     }
     if (this.scheduler && !this.outgoingMessageDispatcher) {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
@@ -788,6 +809,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
@@ -827,6 +849,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
@@ -1219,14 +1242,18 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Handles a message and settles it on the transport exactly once, after the incoming middleware and handlers
    * finish: deleted when handled, moved to the dead letter queue when failed with `failMessage()`, or retried or
    * dead-lettered as the recoverability policy decides when handling failed or `returnMessage()` was called.
+   * @returns how the message was settled, or `undefined` if settling it failed
    * @throws (with a Receiver) the handling error of a message that's being retried, so the host doesn't delete it,
    * or the transport's error if it couldn't be dead-lettered
    */
   private async handleReceivedMessage(
     message: TransportMessage<TTransportMessage>
-  ): Promise<void> {
+  ): Promise<Settlement | undefined> {
     let settlement: Settlement
     try {
+      if (message.readError) {
+        throw message.readError
+      }
       Object.freeze(message)
 
       this.logger.debug('Message read from transport', { message })
@@ -1265,7 +1292,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       if (this.receiver) {
         throw error
       }
-      return
+      return undefined
     } finally {
       this.messagesBeingHandled.delete(message)
     }
@@ -1278,6 +1305,52 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
       throw settlement.error
     }
+    return settlement
+  }
+
+  /**
+   * Deletes messages that a receiver's host won't delete, because it's about to retry the batch they came in. One
+   * that can't be deleted is only logged, so it doesn't hide why the batch failed. So is one that wasn't handled, which
+   * is kept, since deleting a message that's waiting to be retried would lose it.
+   * @param messages the messages the receiver asked to delete
+   * @param handled the messages of the batch that were handled, which are the only ones deleted
+   */
+  private async deleteHandledMessages(
+    messages: TransportMessage<unknown>[],
+    handled: Set<TransportMessage<TTransportMessage>>
+  ): Promise<void> {
+    const toDelete: TransportMessage<TTransportMessage>[] = []
+    messages.forEach(message => {
+      const handledMessage = message as TransportMessage<TTransportMessage>
+      if (handled.has(handledMessage)) {
+        toDelete.push(handledMessage)
+        return
+      }
+      this.logger.error(
+        "Receiver asked to delete a message that wasn't handled, so it was kept. Only pass messages from batch.handled to deleteMessages().",
+        { id: message.id, messageName: message.domainMessage.$name }
+      )
+    })
+
+    const throttle = throat(MAX_CONCURRENT_DELETES)
+    await Promise.all(
+      toDelete.map(message =>
+        throttle(async () => {
+          try {
+            await this.transport.deleteMessage(message)
+          } catch (error) {
+            this.logger.error(
+              'Failed to delete handled message, so it may be handled again',
+              {
+                id: message.id,
+                messageName: message.domainMessage.$name,
+                error: serializeError(error)
+              }
+            )
+          }
+        })
+      )
+    )
   }
 
   /**
@@ -1710,11 +1783,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * current handler's outbox, or when there's no handler running, sends it to the transport, or stores it in the
    * persistence if it's due later.
    * @param dueAt when the message is due, if it was sent with `deliverAfter` or `deliverAt`
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    */
   private async dispatchOutgoing(
     draft: OutgoingDraft,
     dueAt: Date | undefined
   ): Promise<void> {
+    assertMessageName(draft.message)
     const settle = Promise.withResolvers<void>()
     // Middleware may never look at it, so a rejection mustn't be reported as unhandled
     void settle.promise.catch(() => undefined)

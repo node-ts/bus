@@ -28,13 +28,13 @@ import { BusLifecycle } from './bus-module-options'
 import { createLazyBus } from './create-lazy-bus'
 import {
   BusAlreadyRegistered,
-  BusClassNotProvided,
   BusCoreVersionNotSupported,
   BusFeatureNotStatic,
   BusNotRegistered
 } from './error'
 import { DEFAULT_BUS_NAME } from './get-bus-token'
 import { nestContainer } from './nest-container'
+import { providerScope } from './provider-scope'
 
 type ProviderWrapper = ReturnType<DiscoveryService['getProviders']>[number]
 
@@ -331,16 +331,14 @@ export class BusLifecycleHost
   }
 
   /**
-   * Checks every class handler and workflow is a provider, so the bus can resolve it
+   * Checks every class handler and workflow registered through `BusModule` is a provider, so the bus can resolve it.
+   * `bus.initialize()` checks those added in `configure` or `useFactory` too, but that's later, and never runs when
+   * the application only provisions.
    * @throws BusClassNotProvided for the first that isn't
    */
   private assertProvided(classes: ClassConstructor<unknown>[]): void {
     for (const type of classes) {
-      try {
-        this.moduleRef.introspect(type)
-      } catch (error) {
-        throw new BusClassNotProvided(type.name, error)
-      }
+      providerScope(this.moduleRef, type)
     }
   }
 }

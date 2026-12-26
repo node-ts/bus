@@ -40,7 +40,7 @@ import {
   Event,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
   fromMessageAttributeMap,
@@ -54,6 +54,7 @@ import {
   toMessageAttributeMap
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
+import { isolateAwsEnvironment } from './test'
 
 /**
  * The handler registry of a bus that handles `test-message`
@@ -325,16 +326,18 @@ describe('sqs-transport', () => {
     })
   })
 
-  describe('when reading a message that cannot be parsed', () => {
-    const sqs = Mock.ofType<SQSClient>()
-    const poisonMessage: Message = {
-      MessageId: randomUUID(),
-      ReceiptHandle: 'receipt-handle',
-      Body: JSON.stringify({ Message: '{not json' })
-    }
-    let result: TransportMessage<Message> | undefined
-
-    beforeAll(async () => {
+  describe('when reading a message that cannot be read', () => {
+    /**
+     * Reads a message from a mocked queue, returning what was read, any error, and the commands that were sent
+     */
+    const readMessage = async (
+      message: Message,
+      sendToDeadLetterQueue: (
+        input: SendMessageCommand['input']
+      ) => Promise<unknown> = async () => undefined,
+      deadLetterQueueUrl = 'dead-letter-queue-url'
+    ) => {
+      const sqs = Mock.ofType<SQSClient>()
       const sut = new SqsTransport(
         {
           queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
@@ -349,65 +352,252 @@ describe('sqs-transport', () => {
           { messages: {}, types: {} }
         )
       } as any as CoreDependencies)
-      sut.deadLetterQueueUrl = 'dead-letter-queue-url'
+      sut.deadLetterQueueUrl = deadLetterQueueUrl
 
+      let requestedAttributes: string[] | undefined
+      const deadLettered: SendMessageCommand['input'][] = []
+      const deletedReceiptHandles: (string | undefined)[] = []
       sqs
-        .setup(s =>
-          s.send(
-            It.is((command: any) => command instanceof ReceiveMessageCommand)
-          )
-        )
-        .returns(async () => ({ Messages: [poisonMessage] }) as any)
-      sqs
-        .setup(s =>
-          s.send(It.is((command: any) => command instanceof SendMessageCommand))
-        )
-        .returns(async () => ({}) as any)
-      sqs
-        .setup(s =>
-          s.send(
-            It.is((command: any) => command instanceof DeleteMessageCommand)
-          )
-        )
-        .returns(async () => ({}) as any)
+        .setup(s => s.send(It.isAny()))
+        .returns(async (command: unknown): Promise<any> => {
+          if (command instanceof ReceiveMessageCommand) {
+            requestedAttributes = command.input.MessageSystemAttributeNames
+            return { Messages: [message] }
+          }
+          if (command instanceof SendMessageCommand) {
+            deadLettered.push(command.input)
+            return sendToDeadLetterQueue(command.input)
+          }
+          if (command instanceof DeleteMessageCommand) {
+            deletedReceiptHandles.push(command.input.ReceiptHandle)
+          }
+          return {}
+        })
 
-      result = await sut.readNextMessage()
+      const [read] = await Promise.allSettled([sut.readNextMessage()])
+      return { read, deadLettered, deletedReceiptHandles, requestedAttributes }
+    }
+    const failureOf = ({ MessageAttributes }: SendMessageCommand['input']) =>
+      fromFailureHeader(MessageAttributes?.[FAILURE_HEADER]?.StringValue)
+
+    const namedError = (name: string) =>
+      Object.assign(new Error('Rejected'), { name })
+
+    const toMessage = (
+      body: string,
+      messageAttributes?: Message['MessageAttributes']
+    ): Message => ({
+      MessageId: randomUUID(),
+      ReceiptHandle: 'receipt-handle',
+      Body: body,
+      Attributes: { ApproximateReceiveCount: '1' },
+      MessageAttributes: messageAttributes
     })
 
-    it('should not return it', () => {
-      expect(result).toBeUndefined()
+    describe.each([
+      ['is not JSON', '{not json', 'SyntaxError'],
+      [
+        'has an envelope whose message is not JSON',
+        JSON.stringify({ Message: '{not json' }),
+        'SyntaxError'
+      ],
+      [
+        'is an S3 notification with no envelope',
+        JSON.stringify({ Records: [{ eventSource: 'aws:s3' }] }),
+        'SnsEnvelopeMissing'
+      ],
+      [
+        'has a Message that is not a string',
+        JSON.stringify({ Message: { id: 1 } }),
+        'SnsEnvelopeMissing'
+      ],
+      ['is null', 'null', 'SnsEnvelopeMissing']
+    ])('and its body %s', (_, body, errorName) => {
+      const message = toMessage(body, {
+        source: { DataType: 'String', StringValue: 'another-service' }
+      })
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(message)
+      })
+
+      it('should not return it', () => {
+        expect(result.read).toEqual({ status: 'fulfilled', value: undefined })
+      })
+
+      it('should copy it unchanged to the dead letter queue', () => {
+        expect(result.deadLettered).toEqual([
+          {
+            QueueUrl: 'dead-letter-queue-url',
+            MessageBody: body,
+            MessageAttributes: {
+              ...message.MessageAttributes,
+              [FAILURE_HEADER]: expect.anything()
+            }
+          }
+        ])
+      })
+
+      it('should say why it could not be read in its failure metadata', () => {
+        expect(failureOf(result.deadLettered[0])).toMatchObject({
+          error: { name: errorName },
+          failedAttempts: 1,
+          endpoint: 'test'
+        })
+      })
+
+      it('should delete it from the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual(['receipt-handle'])
+      })
     })
 
-    it('should copy it to the dead letter queue with the parse error in its failure metadata', () => {
-      sqs.verify(
-        s =>
-          s.send(
-            It.is(
-              (command: SendMessageCommand) =>
-                command instanceof SendMessageCommand &&
-                command.input.QueueUrl === 'dead-letter-queue-url' &&
-                command.input.MessageBody === poisonMessage.Body &&
-                fromFailureHeader(
-                  command.input.MessageAttributes?.[FAILURE_HEADER]?.StringValue
-                )?.error.name === 'SyntaxError'
-            )
-          ),
-        Times.once()
-      )
+    describe('and it cannot be sent to the dead letter queue', () => {
+      const error = new QueueDoesNotExist({ message: '', $metadata: {} })
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage('{"Records":[]}'), async () => {
+          throw error
+        })
+      })
+
+      it('should keep it on the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual([])
+      })
+
+      it('should throw the error, so the bus logs it', () => {
+        expect(result.read).toEqual({ status: 'rejected', reason: error })
+      })
     })
 
-    it('should delete it from the service queue', () => {
-      sqs.verify(
-        s =>
-          s.send(
-            It.is(
-              (command: DeleteMessageCommand) =>
-                command instanceof DeleteMessageCommand &&
-                command.input.ReceiptHandle === poisonMessage.ReceiptHandle
-            )
-          ),
-        Times.once()
-      )
+    describe('and SQS rejects the copy with failure metadata, such as for its size', () => {
+      const messageAttributes = {
+        source: { DataType: 'String', StringValue: 'photos' }
+      }
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(
+          toMessage('{"Records":[]}', messageAttributes),
+          async input => {
+            if (input.MessageAttributes?.[FAILURE_HEADER]) {
+              throw namedError('InvalidParameterValue')
+            }
+          }
+        )
+      })
+
+      it('should copy it to the dead letter queue without the metadata', () => {
+        expect(
+          result.deadLettered.map(input => input.MessageAttributes)
+        ).toEqual([
+          { ...messageAttributes, [FAILURE_HEADER]: expect.anything() },
+          messageAttributes
+        ])
+      })
+
+      it('should delete it from the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual(['receipt-handle'])
+      })
+    })
+
+    describe('and SQS rejects the copy of a replayed message that already has failure metadata', () => {
+      const messageAttributes = {
+        source: { DataType: 'String', StringValue: 'photos' }
+      }
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        let sends = 0
+        result = await readMessage(
+          toMessage('{"Records":[]}', {
+            ...messageAttributes,
+            [FAILURE_HEADER]: {
+              DataType: 'String',
+              StringValue: 'an earlier failure'
+            }
+          }),
+          async () => {
+            if (++sends === 1) {
+              throw namedError('InvalidParameterValue')
+            }
+          }
+        )
+      })
+
+      it('should not copy the old failure metadata to the dead letter queue', () => {
+        expect(result.deadLettered[1].MessageAttributes).toEqual(
+          messageAttributes
+        )
+      })
+    })
+
+    describe('and SQS rejects the copy with and without failure metadata', () => {
+      const error = namedError('InvalidParameterValue')
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage('{"Records":[]}'), async () => {
+          throw error
+        })
+      })
+
+      it('should keep it on the service queue', () => {
+        expect(result.deletedReceiptHandles).toEqual([])
+        expect(result.read).toEqual({ status: 'rejected', reason: error })
+      })
+    })
+
+    describe('and sending the copy is throttled', () => {
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage('{"Records":[]}'), async () => {
+          throw namedError('RequestThrottled')
+        })
+      })
+
+      it('should keep it rather than send it without the metadata', () => {
+        expect(result.deadLettered).toHaveLength(1)
+        expect(result.deletedReceiptHandles).toEqual([])
+      })
+    })
+
+    describe('and it came from a message group', () => {
+      const message: Message = {
+        ...toMessage('{"Records":[]}'),
+        Attributes: { ApproximateReceiveCount: '1', MessageGroupId: 'order-1' }
+      }
+      const groupOf = ({
+        MessageGroupId,
+        MessageDeduplicationId
+      }: SendMessageCommand['input']) => ({
+        MessageGroupId,
+        MessageDeduplicationId
+      })
+
+      it('should keep the group in a FIFO dead letter queue, deduplicated by its message id', async () => {
+        const { deadLettered, requestedAttributes } = await readMessage(
+          message,
+          undefined,
+          'dead-letter-queue-url.fifo'
+        )
+        expect(requestedAttributes).toContain('MessageGroupId')
+        expect(deadLettered.map(groupOf)).toEqual([
+          {
+            MessageGroupId: 'order-1',
+            MessageDeduplicationId: message.MessageId
+          }
+        ])
+      })
+
+      it('should not send FIFO parameters to a standard dead letter queue', async () => {
+        const { deadLettered } = await readMessage(message)
+        expect(deadLettered.map(groupOf)).toEqual([
+          { MessageGroupId: undefined, MessageDeduplicationId: undefined }
+        ])
+      })
     })
   })
 
@@ -751,6 +941,138 @@ describe('sqs-transport', () => {
 
     it('should send with its own client, which sends everything to the endpoint', () => {
       sqs.verify(s => s.send(It.isAny()), Times.once())
+    })
+  })
+
+  describe('when choosing the host of a request with a queue url', () => {
+    /**
+     * Records the host and signing region of each SQS request, and answers it without sending it
+     */
+    class HostRecordingSqsTransport extends SqsTransport {
+      readonly requests: { host: string; signingRegion?: string }[] = []
+
+      constructor(configuration: SqsTransportConfiguration, sqs?: SQSClient) {
+        super(configuration, sqs)
+        this.record(this['sqs'])
+      }
+
+      protected createRegionalClient(region: string): SQSClient {
+        return this.record(super.createRegionalClient(region))
+      }
+
+      private record(client: SQSClient): SQSClient {
+        client.middlewareStack.add(
+          () => async args => {
+            const { hostname, port, headers } = args.request as {
+              hostname: string
+              port?: number
+              headers: Record<string, string>
+            }
+            const [, signingRegion] =
+              /Credential=[^/]+\/\d+\/([^/]+)\//.exec(headers.authorization) ??
+              []
+            this.requests.push({
+              host: port ? `${hostname}:${port}` : hostname,
+              signingRegion
+            })
+            const { MessageBody } = args.input as { MessageBody: string }
+            const MD5OfMessageBody = createHash('md5')
+              .update(MessageBody)
+              .digest('hex')
+            return {
+              output: { $metadata: {}, MD5OfMessageBody },
+              response: {}
+            }
+          },
+          { step: 'finalizeRequest', priority: 'low' }
+        )
+        return client
+      }
+    }
+
+    const sendToBothRegions = async (
+      endpointUrl: string | undefined,
+      sqs?: SQSClient
+    ) => {
+      const restoreEnvironment = isolateAwsEnvironment(endpointUrl)
+      const sut = new HostRecordingSqsTransport(
+        { awsAccountId: '12345678', awsRegion: 'us-west-2' },
+        sqs
+      )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: new MessageSerializer(
+          new JsonSerializer(),
+          new DefaultHandlerRegistry(),
+          { messages: {}, types: {} }
+        )
+      } as any as CoreDependencies)
+      const reply = { $name: 'my-app/reply', $version: 0 } as BusMessage
+      try {
+        for (const region of ['us-west-2', 'eu-west-1']) {
+          await sut.sendToAddress(
+            `https://sqs.${region}.amazonaws.com/87654321/orders-service`,
+            reply
+          )
+        }
+      } finally {
+        restoreEnvironment()
+        await sut.dispose()
+      }
+      return sut.requests
+    }
+
+    describe('with the default client and AWS_ENDPOINT_URL', () => {
+      let requests: HostRecordingSqsTransport['requests']
+
+      beforeAll(async () => {
+        requests = await sendToBothRegions('http://localhost:4566')
+      })
+
+      it("should send every request to it, signed for the queue's region", () => {
+        expect(requests).toEqual([
+          { host: 'localhost:4566', signingRegion: 'us-west-2' },
+          { host: 'localhost:4566', signingRegion: 'eu-west-1' }
+        ])
+      })
+    })
+
+    describe('with the default client and no AWS_ENDPOINT_URL', () => {
+      let requests: HostRecordingSqsTransport['requests']
+
+      beforeAll(async () => {
+        requests = await sendToBothRegions(undefined)
+      })
+
+      it("should send each request to the AWS endpoint of the queue's region", () => {
+        expect(requests).toEqual([
+          { host: 'sqs.us-west-2.amazonaws.com', signingRegion: 'us-west-2' },
+          { host: 'sqs.eu-west-1.amazonaws.com', signingRegion: 'eu-west-1' }
+        ])
+      })
+    })
+
+    describe('with a client passed in that uses the queue url as its endpoint', () => {
+      let requests: HostRecordingSqsTransport['requests']
+
+      beforeAll(async () => {
+        requests = await sendToBothRegions(
+          'http://localhost:4566',
+          new SQSClient({
+            region: 'us-west-2',
+            useQueueUrlAsEndpoint: true,
+            // The SDK warns about each request it redirects
+            logger: Mock.ofType<Logger>().object
+          })
+        )
+      })
+
+      it("should keep the client's setting in every region", () => {
+        expect(requests.map(({ host }) => host)).toEqual([
+          'sqs.us-west-2.amazonaws.com',
+          'sqs.eu-west-1.amazonaws.com'
+        ])
+      })
     })
   })
 
