@@ -461,7 +461,8 @@ describe('RabbitMqTransport', () => {
       sut.prepare({
         loggerFactory: () => logger.object
       } as any as CoreDependencies)
-      const channels = [channel, ...nextChannels]
+      // The second is the one start() checks the queue on
+      const channels = [channel, new FakeChannel(), ...nextChannels]
       sut['openConnection'] = async () =>
         ({
           createChannel: async () => channels.shift() ?? new FakeChannel(),
@@ -629,6 +630,91 @@ describe('RabbitMqTransport', () => {
       })
     })
 
+    describe('and the broker does not confirm the cancel while it is being stopped', () => {
+      const cancel = deferred()
+      let channel: FakeChannel
+      let logger: IMock<Logger>
+
+      beforeAll(async () => {
+        const started = await startedTransport()
+        ;({ channel, logger } = started)
+        channel.cancelReply = cancel.promise
+        channel.deliver(0, 'unread')
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+        const stopped = started.sut.stop()
+        await jest.advanceTimersByTimeAsync(5_000)
+        await stopped
+      })
+
+      afterAll(() => {
+        jest.useRealTimers()
+      })
+
+      it('should stop waiting and warn', () => {
+        logger.verify(
+          l =>
+            l.warn(
+              It.is<string>(m => m.includes('did not confirm')),
+              It.isObjectWith({ queueName: 'orders' })
+            ),
+          Times.once()
+        )
+      })
+
+      it('should return the unread messages once the broker confirms it', async () => {
+        cancel.resolve()
+        await settle()
+        expect(channel.nacked).toEqual(['unread'])
+      })
+    })
+
+    describe('and it is restarted twice while the queue is missing', () => {
+      let errors: number
+      let channel: FakeChannel
+
+      beforeAll(async () => {
+        const missingQueue = () => {
+          const checkChannel = new FakeChannel()
+          checkChannel.checkQueue = async () => {
+            throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
+          }
+          return checkChannel
+        }
+        // Every channel after the first finds the queue missing until it's back
+        const started = await startedTransport(
+          Array.from({ length: 200 }, missingQueue),
+          { initialDelay: 1_000 }
+        )
+        channel = started.channel
+        errors = 0
+        started.logger
+          .setup(l => l.error(It.isAny(), It.isAny()))
+          .callback(() => errors++)
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+        for (let restart = 0; restart < 2; restart++) {
+          await started.sut.stop()
+          await started.sut.start()
+          await settle()
+        }
+        errors = 0
+        await jest.advanceTimersByTimeAsync(1_000)
+        await settle()
+        await started.sut.disconnect()
+      })
+
+      afterAll(() => {
+        jest.useRealTimers()
+      })
+
+      it('should not consume from the missing queue', () => {
+        expect(channel.consumers).toHaveLength(1)
+      })
+
+      it('should only have one recovery in progress', () => {
+        expect(errors).toEqual(1)
+      })
+    })
+
     describe('and the broker cancels the consumer while it is being stopped', () => {
       let channel: FakeChannel
 
@@ -655,9 +741,9 @@ describe('RabbitMqTransport', () => {
         let channel: FakeChannel
         let logger: IMock<Logger>
         let sut: RabbitMqTransport
+        const checkChannel = new FakeChannel()
 
         beforeAll(async () => {
-          const checkChannel = new FakeChannel()
           checkChannel.checkQueue = async () => {
             throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
           }
@@ -683,6 +769,7 @@ describe('RabbitMqTransport', () => {
         })
 
         it('should consume again once restarted', async () => {
+          checkChannel.checkQueue = async () => undefined
           await sut.stop()
           await sut.start()
           expect(channel.consumers).toHaveLength(2)

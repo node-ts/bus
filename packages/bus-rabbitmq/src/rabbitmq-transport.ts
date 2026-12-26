@@ -187,6 +187,12 @@ export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryCon
   }
 
 /**
+ * The longest `stop()` waits for the broker to confirm it cancelled the consumer. A broker that's low on memory or disk
+ * stops reading from connections that publish, so it may not answer until that's cleared.
+ */
+const STOP_TIMEOUT_MS: Milliseconds = 5_000
+
+/**
  * Swallows the error amqplib throws when closing a channel or connection that's already closing or
  * has been lost
  */
@@ -268,6 +274,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * The consumer of the service queue, or undefined when stopped or after the broker cancelled it
    */
   private consumer: { channel: Channel; tag: string } | undefined
+  /**
+   * The latest attempt to restore the consumer, so restarting while the queue is missing replaces it
+   */
+  private consumerRecovery: symbol | undefined
   /**
    * The channel each message was received on. Acks are only valid on that channel.
    */
@@ -502,14 +512,29 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     })
   }
 
+  /**
+   * Starts receiving. If the service queue is missing, such as when it was deleted while the transport was stopped, it's
+   * declared again when the bus provisioned at startup. Otherwise the transport receives once the queue exists.
+   * @throws ResourcesNotProvisioned if the queue is missing, the bus didn't provision at startup and connection recovery
+   * is disabled
+   */
   async start(): Promise<void> {
     this.isStarted = true
     const channel = await this.getChannel()
     try {
+      if (!(await this.serviceQueueExists())) {
+        if (this.connectionRecovery.enabled) {
+          // It retries in the background and logs its own errors
+          void this.recoverConsumer(channel)
+          return
+        }
+        await this.restoreServiceQueue()
+      }
       await this.consume(channel)
     } catch (error) {
       // A lost channel resumes consuming once it's reopened
       if (this.isChannelOpen(channel)) {
+        this.isStarted = false
         throw error
       }
     }
@@ -518,6 +543,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   /**
    * Stops receiving. It cancels the consumer, releases the reads still waiting, and returns the messages that were
    * received but not read to the queue. Messages being handled can still be settled until the transport disconnects.
+   *
+   * It waits at most a few seconds for the broker to confirm the cancel. The unread messages are returned once it does,
+   * or by the broker when the transport disconnects.
    */
   async stop(): Promise<void> {
     this.isStarted = false
@@ -526,6 +554,30 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.consumer = undefined
     // Tell the .consume() subscription to exit
     this.consumptionQueueEvents.emit(ConsumptionQueueEvent.Stopped)
+    const stopped = this.cancelConsumer(consumer)
+    let timeout: NodeJS.Timeout | undefined
+    const timedOut = new Promise<void>(resolve => {
+      timeout = setTimeout(() => {
+        this.logger.warn(
+          'RabbitMQ did not confirm in time that it cancelled the consumer, so the transport stopped without waiting. The broker may be low on memory or disk',
+          { queueName: this.configuration.queueName }
+        )
+        resolve()
+      }, STOP_TIMEOUT_MS)
+    })
+    try {
+      await Promise.race([stopped, timedOut])
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  /**
+   * Cancels a consumer, if there is one, then returns the messages that weren't read
+   */
+  private async cancelConsumer(
+    consumer: { channel: Channel; tag: string } | undefined
+  ): Promise<void> {
     if (consumer) {
       try {
         await consumer.channel.cancel(consumer.tag)
@@ -1066,7 +1118,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   private async recoverConsumer(channel: Channel): Promise<void> {
     const { queueName } = this.configuration
+    const recovery = Symbol('consumer recovery')
+    this.consumerRecovery = recovery
     const isNeeded = () =>
+      this.consumerRecovery === recovery &&
       this.isStarted &&
       !this.isDisconnecting &&
       !this.consumer &&
@@ -1099,9 +1154,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Checks the service queue exists, or declares it with the rest of the topology when the bus provisioned at startup.
-   * Consuming from a missing queue would make the broker close the transport's channel, so it's checked on another,
-   * even when resources aren't verified. It needs no more permission than consuming does.
+   * Checks the service queue exists, or declares it with the rest of the topology when the bus provisioned at startup,
+   * on a channel of its own
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
    */
   private async restoreServiceQueue(): Promise<void> {
@@ -1114,15 +1168,23 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       }
       return
     }
-    const { queueName } = this.configuration
-    const [missing] = await this.findMissingResources([
-      { kind: 'queue', name: queueName }
-    ])
-    if (missing) {
+    if (!(await this.serviceQueueExists())) {
       throw new ResourcesNotProvisioned('RabbitMqTransport', [
-        `RabbitMQ queue ${queueName}`
+        `RabbitMQ queue ${this.configuration.queueName}`
       ])
     }
+  }
+
+  /**
+   * Checks the service queue exists. Consuming from a missing queue would make the broker close the transport's channel,
+   * so it's checked on another first, even when resources aren't verified. It needs no more permission than consuming
+   * does.
+   */
+  private async serviceQueueExists(): Promise<boolean> {
+    const missing = await this.findMissingResources([
+      { kind: 'queue', name: this.configuration.queueName }
+    ])
+    return missing.length === 0
   }
 
   private logNotReceiving(attempt: number, error: unknown): void {
