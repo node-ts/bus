@@ -116,23 +116,52 @@ export const logIdleConnectionErrors = (
 }
 
 /**
- * Logs the errors of a client checked out for a transaction, which the pool doesn't listen for until it's released.
- * Without a listener, one ends the process while no query is running.
- * @param client the checked out client
- * @param logger the adapter's logger
- * @returns removes the listener, to call when the client is released
+ * A client checked out for a transaction, which is listened to for errors until it's released
  */
-export const logTransactionConnectionErrors = (
-  client: PoolClient,
-  logger: Logger
-): (() => void) => {
-  const listener = (error: Error) =>
-    logger.warn(
-      'Lost the connection of a transaction, which the database rolls back.',
-      { error: serializeConnectionError(error) }
-    )
-  client.on('error', listener)
-  return () => {
-    client.removeListener('error', listener)
-  }
+export interface TransactionClient {
+  client: PoolClient
+  /**
+   * Removes the error listener, to call just before the client is released
+   */
+  stopLoggingErrors: () => void
 }
+
+/**
+ * Checks a client out of a pool, logging the first error of its connection while it's held. The pool stops listening
+ * as it hands a client over, and without a listener an error ends the process. The listener is added in the pool's
+ * callback, since the connection can fail before anything awaiting the pool runs again.
+ * @param pool the pool, which may have been passed in
+ * @param logger the adapter's logger
+ * @returns the client, and how to stop listening to it
+ */
+export const checkOutTransactionClient = (
+  pool: Pool,
+  logger: Logger
+): Promise<TransactionClient> =>
+  new Promise((resolve, reject) => {
+    pool.connect((connectError, client) => {
+      if (!client) {
+        reject(connectError)
+        return
+      }
+      let isLogged = false
+      // A lost connection can emit more than one error, and each needs a listener
+      const listener = (error: Error) => {
+        if (isLogged) {
+          return
+        }
+        isLogged = true
+        logger.warn(
+          'Lost the connection of a transaction, which the database rolls back.',
+          { error: serializeConnectionError(error) }
+        )
+      }
+      client.on('error', listener)
+      resolve({
+        client,
+        stopLoggingErrors: () => {
+          client.removeListener('error', listener)
+        }
+      })
+    })
+  })

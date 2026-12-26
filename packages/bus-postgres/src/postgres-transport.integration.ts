@@ -896,21 +896,17 @@ describe('PostgresTransport', () => {
       logger
         .setup(l => l.warn(It.isAny(), It.isAny()))
         .callback((message: string) => events.emit('warn', message))
+      const sut = new PostgresTransport({
+        queueName: 'lost-connections',
+        schemaName: RECEIVING_SCHEMA,
+        connection: { ...connection, application_name: applicationName },
+        // Long, so the pool's connections stay idle unless a message is sent
+        pollIntervalMs: 60_000
+      })
       bus = Bus.configure()
         .withLogger(() => logger.object)
         .withMessageTypes(messageTypes)
-        .withTransport(
-          new PostgresTransport({
-            queueName: 'lost-connections',
-            schemaName: RECEIVING_SCHEMA,
-            connection: {
-              ...connection,
-              application_name: applicationName
-            },
-            // Long, so the pool's connections stay idle unless a message is sent
-            pollIntervalMs: 60_000
-          })
-        )
+        .withTransport(sut)
         .withHandler(
           handlerFor(TestCommand, ({ value }) => {
             handled.push(value)
@@ -928,17 +924,12 @@ describe('PostgresTransport', () => {
         await received
       }
       await send('before')
-      // The message is deleted after it's handled
-      while (
-        (
-          await postgres.query(
-            `select 1 from "${RECEIVING_SCHEMA}".transport_messages where queue = 'lost-connections';`
-          )
-        ).rowCount
-      ) {
+      // The worker only waits again once it has deleted the message and claimed again, so then none of its queries
+      // are in flight
+      const { waiters } = sut as unknown as { waiters: unknown[] }
+      while (!waiters.length) {
         await new Promise(resolve => setTimeout(resolve, 20))
       }
-
       // Only this transport's idle pool connections, not the one it listens on
       ;({ rowCount: terminated } = await postgres.query(
         `select pg_terminate_backend(pid) from pg_stat_activity

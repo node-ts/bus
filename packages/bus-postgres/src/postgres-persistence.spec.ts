@@ -6,7 +6,7 @@ import {
   ResourcesNotProvisioned
 } from '@node-ts/bus-core'
 import { EventEmitter } from 'node:events'
-import { Pool, PoolClient } from 'pg'
+import { Pool, PoolClient, PoolConfig } from 'pg'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { TestWorkflowState } from '../test'
 import { InvalidSchemaName } from './error'
@@ -42,7 +42,7 @@ describe('PostgresPersistence', () => {
     })
 
     it('should not check out a pool client', () => {
-      pool.verify(p => p.connect(), Times.never())
+      pool.verify(p => p.connect(It.isAny()), Times.never())
     })
 
     it('should create the schema with a quoted name', () => {
@@ -347,7 +347,11 @@ describe('PostgresPersistence', () => {
         .setup(async c => c.query('begin isolation level read committed'))
         .returns(async () => Promise.reject(beginError))
       pool = Mock.ofType<Pool>()
-      pool.setup(async p => p.connect()).returns(async () => client.object)
+      pool
+        .setup(p => p.connect(It.isAny()))
+        .callback((callback: (error: undefined, client: PoolClient) => void) =>
+          callback(undefined, client.object)
+        )
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
         pool.object
@@ -419,7 +423,8 @@ describe('PostgresPersistence', () => {
         release: () => undefined
       })
       sut = new PostgresPersistence({ connection: {}, schemaName: 'bus' }, {
-        connect: async () => client
+        connect: (callback: (error: undefined, client: unknown) => void) =>
+          callback(undefined, client)
       } as unknown as Pool)
       sut.prepare(coreDependencies)
       const transaction = await sut.beginTransaction()
@@ -430,6 +435,57 @@ describe('PostgresPersistence', () => {
     it('should only listen for errors of its client while it holds it', () => {
       expect(listenersDuring).toEqual(1)
       expect(client.listenerCount('error')).toEqual(0)
+    })
+  })
+
+  describe('when the connection is lost as the pool hands its client over', () => {
+    let logger: IMock<Logger>
+    let thrown: unknown
+
+    beforeAll(async () => {
+      logger = Mock.ofType<Logger>()
+      class FakeClient extends EventEmitter {
+        connect(callback: () => void) {
+          process.nextTick(callback)
+        }
+        async query() {
+          return { command: 'COMMIT' }
+        }
+        end(callback?: () => void) {
+          callback?.()
+        }
+      }
+      const fakePool = new Pool({ Client: FakeClient } as unknown as PoolConfig)
+      // As when one read holds both the server's ready message and its error, so the error is emitted before
+      // anything awaiting the pool runs again
+      fakePool.on('acquire', client =>
+        queueMicrotask(() => {
+          const emitter = client as unknown as EventEmitter
+          try {
+            emitter.emit('error', new Error('terminating connection'))
+            emitter.emit('error', new Error('Connection terminated'))
+          } catch (error) {
+            thrown = error
+          }
+        })
+      )
+      sut = new PostgresPersistence(
+        { connection: {}, schemaName: 'bus' },
+        fakePool
+      )
+      sut.prepare({
+        loggerFactory: () => logger.object
+      } as unknown as CoreDependencies)
+      const transaction = await sut.beginTransaction()
+      await transaction.rollback()
+    })
+
+    it('should already be listening for the error', () => {
+      expect(thrown).toBeUndefined()
+    })
+
+    it('should warn once for the client', () => {
+      logger.verify(l => l.warn(It.isAnyString(), It.isAny()), Times.once())
     })
   })
 

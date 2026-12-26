@@ -27,10 +27,10 @@ import {
 } from './postgres-persistence-transaction'
 import {
   assertValidSchemaName,
+  checkOutTransactionClient,
   createIfMissing,
   isUndefinedTableError,
   logIdleConnectionErrors,
-  logTransactionConnectionErrors,
   Queryable,
   RUNTIME_ROLE
 } from './postgres-sql'
@@ -571,9 +571,8 @@ export class PostgresPersistence implements Persistence {
    * @returns the transaction
    */
   async beginTransaction(): Promise<PersistenceTransaction> {
-    const client = await this.postgres.connect()
-    const stopLoggingErrors = logTransactionConnectionErrors(
-      client,
+    const { client, stopLoggingErrors } = await checkOutTransactionClient(
+      this.postgres,
       this.logger
     )
     try {
