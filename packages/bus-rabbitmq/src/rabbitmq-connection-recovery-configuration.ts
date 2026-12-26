@@ -3,6 +3,10 @@
  *
  * Reconnect attempts back off exponentially: the delay before attempt `n` is
  * `initialDelay * factor ^ (n - 1)`, capped at `maxDelay`.
+ *
+ * It also controls how the transport consumes again after the broker cancels its consumer, such as when the service
+ * queue is deleted. If that's disabled or gives up, no more messages are received until the bus is restarted, but
+ * publishing and sending still work.
  */
 export interface RabbitMqConnectionRecoveryConfiguration {
   /**
