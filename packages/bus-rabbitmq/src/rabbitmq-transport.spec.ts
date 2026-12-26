@@ -5,8 +5,11 @@ import {
   TransportHeaderReserved,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
-import { Mock } from 'typemoq'
+import { ConsumeMessage } from 'amqplib'
+import { EventEmitter } from 'events'
+import { IMock, It, Mock, Times } from 'typemoq'
 import { RabbitMqResourceCheckRefused } from './error'
+import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { TestCommand } from './test'
 
@@ -372,5 +375,319 @@ describe('RabbitMqTransport', () => {
         write: '.*'
       })
     })
+  })
+
+  describe('when consuming', () => {
+    /**
+     * A channel whose consume, cancel and queue checks wait until the test resolves them
+     */
+    class FakeChannel extends EventEmitter {
+      readonly consumers: {
+        tag: string
+        deliver: (message: ConsumeMessage | null) => void
+      }[] = []
+      readonly cancelledTags: string[] = []
+      readonly nacked: string[] = []
+      cancelReply: Promise<void> = Promise.resolve()
+      consumeReply: Promise<void> = Promise.resolve()
+      checkReply: Promise<void> = Promise.resolve()
+
+      prefetch = async () => undefined
+      checkQueue = async () => this.checkReply
+      consume = async (
+        _queue: string,
+        deliver: (message: ConsumeMessage | null) => void,
+        { consumerTag }: { consumerTag: string }
+      ) => {
+        this.consumers.push({ tag: consumerTag, deliver })
+        await this.consumeReply
+      }
+      cancel = async (tag: string) => {
+        this.cancelledTags.push(tag)
+        await this.cancelReply
+      }
+      nack = (message: ConsumeMessage, _allUpTo: boolean, requeue: boolean) => {
+        if (requeue) {
+          this.nacked.push(message.content.toString())
+        }
+      }
+      close = async () => {
+        this.emit('close')
+      }
+
+      deliver(consumerIndex: number, content: string): void {
+        const { tag, deliver } = this.consumers[consumerIndex]
+        deliver({
+          content: Buffer.from(content),
+          fields: { consumerTag: tag },
+          properties: { headers: {} }
+        } as any as ConsumeMessage)
+      }
+
+      cancelledByBroker(consumerIndex: number): void {
+        this.consumers[consumerIndex].deliver(null)
+      }
+    }
+
+    const deferred = () => {
+      let resolve: () => void = () => undefined
+      const promise = new Promise<void>(r => (resolve = r))
+      return { promise, resolve }
+    }
+
+    /**
+     * Lets everything that isn't waiting on a timer or a deferred reply finish
+     */
+    const settle = async () => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+
+    /**
+     * A transport that opens fake channels: the first to consume on, then those given
+     */
+    const startedTransport = async (
+      nextChannels: FakeChannel[] = [],
+      connectionRecovery: RabbitMqConnectionRecoveryConfiguration = {}
+    ) => {
+      const channel = new FakeChannel()
+      const logger = Mock.ofType<Logger>()
+      const sut = new RabbitMqTransport({
+        queueName: 'orders',
+        connectionString: 'amqp://guest:guest@0.0.0.0',
+        connectionRecovery
+      })
+      sut.prepare({
+        loggerFactory: () => logger.object
+      } as any as CoreDependencies)
+      const channels = [channel, ...nextChannels]
+      sut['openConnection'] = async () =>
+        ({
+          createChannel: async () => channels.shift() ?? new FakeChannel(),
+          close: async () => undefined
+        }) as any
+      await sut.connect({ concurrency: 1 })
+      await sut.start()
+      return { sut, channel, logger }
+    }
+
+    describe('and the channel is lost while the consumer is being restored', () => {
+      const checkChannel = new FakeChannel()
+      const reopenedChannel = new FakeChannel()
+      let channel: FakeChannel
+      let sut: RabbitMqTransport
+
+      beforeAll(async () => {
+        const check = deferred()
+        checkChannel.checkReply = check.promise
+        ;({ sut, channel } = await startedTransport([
+          checkChannel,
+          reopenedChannel
+        ]))
+        channel.cancelledByBroker(0)
+        await settle()
+        channel.emit('close')
+        await settle()
+        check.resolve()
+        await settle()
+      })
+
+      afterAll(async () => sut.disconnect())
+
+      it('should only consume on the reopened channel', () => {
+        expect(channel.consumers).toHaveLength(1)
+        expect(reopenedChannel.consumers).toHaveLength(1)
+      })
+
+      it('should cancel the consumer on the reopened channel when stopped', async () => {
+        await sut.stop()
+        expect(reopenedChannel.cancelledTags).toEqual([
+          reopenedChannel.consumers[0].tag
+        ])
+      })
+    })
+
+    describe('and it is stopped while the consumer is being restored', () => {
+      let channel: FakeChannel
+
+      beforeAll(async () => {
+        const checkChannel = new FakeChannel()
+        const check = deferred()
+        checkChannel.checkReply = check.promise
+        const started = await startedTransport([checkChannel])
+        channel = started.channel
+        channel.cancelledByBroker(0)
+        await settle()
+        await started.sut.stop()
+        check.resolve()
+        await settle()
+      })
+
+      it('should not consume again', () => {
+        expect(channel.consumers).toHaveLength(1)
+      })
+    })
+
+    describe('and it is stopped while a reopened channel starts consuming', () => {
+      const reopenedChannel = new FakeChannel()
+
+      beforeAll(async () => {
+        const consume = deferred()
+        reopenedChannel.consumeReply = consume.promise
+        const { sut, channel } = await startedTransport([reopenedChannel])
+        channel.emit('close')
+        await settle()
+        await sut.stop()
+        consume.resolve()
+        await settle()
+      })
+
+      it('should cancel the consumer on the reopened channel', () => {
+        expect(reopenedChannel.cancelledTags).toHaveLength(1)
+        expect(reopenedChannel.cancelledTags).toEqual([
+          reopenedChannel.consumers[0].tag
+        ])
+      })
+    })
+
+    describe('and the broker cancels the consumer before a reopened channel is ready', () => {
+      const reopenedChannel = new FakeChannel()
+      let sut: RabbitMqTransport
+
+      beforeAll(async () => {
+        const consume = deferred()
+        reopenedChannel.consumeReply = consume.promise
+        const started = await startedTransport([reopenedChannel])
+        sut = started.sut
+        started.channel.emit('close')
+        await settle()
+        reopenedChannel.cancelledByBroker(0)
+        consume.resolve()
+        await settle()
+      })
+
+      afterAll(async () => sut.disconnect())
+
+      it('should consume again on the reopened channel', () => {
+        expect(reopenedChannel.consumers).toHaveLength(2)
+      })
+    })
+
+    describe('and the queue is missing when the channel is reopened', () => {
+      let logger: IMock<Logger>
+      let sut: RabbitMqTransport
+
+      beforeAll(async () => {
+        const reopenedChannel = new FakeChannel()
+        reopenedChannel.consume = async () => {
+          throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
+        }
+        const started = await startedTransport([reopenedChannel])
+        ;({ sut, logger } = started)
+        started.channel.emit('close')
+        await settle()
+      })
+
+      afterAll(async () => sut.disconnect())
+
+      it('should log an error naming the queue', () => {
+        logger.verify(
+          l =>
+            l.error(
+              It.is<string>(m => m.includes('no messages are being received')),
+              It.isObjectWith({ queueName: 'orders' })
+            ),
+          Times.once()
+        )
+      })
+    })
+
+    describe('and it is started again before it has finished stopping', () => {
+      let channel: FakeChannel
+
+      beforeAll(async () => {
+        const cancel = deferred()
+        const started = await startedTransport()
+        channel = started.channel
+        channel.cancelReply = cancel.promise
+        channel.deliver(0, 'before')
+        const stopped = started.sut.stop()
+        await started.sut.start()
+        channel.deliver(1, 'after')
+        cancel.resolve()
+        await stopped
+      })
+
+      it('should consume with a new consumer', () => {
+        expect(channel.consumers).toHaveLength(2)
+        expect(channel.cancelledTags).toEqual([channel.consumers[0].tag])
+      })
+
+      it('should only return the messages of the cancelled consumer', () => {
+        expect(channel.nacked).toEqual(['before'])
+      })
+    })
+
+    describe('and the broker cancels the consumer while it is being stopped', () => {
+      let channel: FakeChannel
+
+      beforeAll(async () => {
+        const started = await startedTransport()
+        channel = started.channel
+        const stopped = started.sut.stop()
+        channel.cancelledByBroker(0)
+        await stopped
+        await settle()
+      })
+
+      it('should not consume again', () => {
+        expect(channel.consumers).toHaveLength(1)
+      })
+    })
+
+    describe.each([
+      ['recovery is disabled', { enabled: false }],
+      ['recovery gives up', { maxRetries: 0 }]
+    ])(
+      'and the broker cancels the consumer when %s',
+      (_name, connectionRecovery) => {
+        let channel: FakeChannel
+        let logger: IMock<Logger>
+        let sut: RabbitMqTransport
+
+        beforeAll(async () => {
+          const checkChannel = new FakeChannel()
+          checkChannel.checkQueue = async () => {
+            throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
+          }
+          ;({ sut, channel, logger } = await startedTransport(
+            [checkChannel],
+            connectionRecovery
+          ))
+          channel.cancelledByBroker(0)
+          await settle()
+        })
+
+        it('should log an error that no more messages are received', () => {
+          logger.verify(
+            l =>
+              l.error(
+                It.is<string>(m =>
+                  m.includes('No more messages will be received')
+                ),
+                It.isObjectWith({ queueName: 'orders' })
+              ),
+            Times.once()
+          )
+        })
+
+        it('should consume again once restarted', async () => {
+          await sut.stop()
+          await sut.start()
+          expect(channel.consumers).toHaveLength(2)
+        })
+      }
+    )
   })
 })
