@@ -668,6 +668,94 @@ describe('RabbitMqTransport', () => {
       })
     })
 
+    describe('and the channel is lost while start() checks a missing queue', () => {
+      /**
+       * A channel the queue is missing on, once `reply` resolves
+       */
+      const missingQueueChannel = (
+        reply: Promise<void> = Promise.resolve()
+      ) => {
+        const checkChannel = new FakeChannel()
+        checkChannel.checkQueue = async () => {
+          await reply
+          throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
+        }
+        return checkChannel
+      }
+
+      describe('and the broker then cancels the consumer of the reopened channel', () => {
+        const reopenedChannel = new FakeChannel()
+
+        beforeAll(async () => {
+          const check = deferred()
+          const { sut, channel } = await startedTransport([
+            missingQueueChannel(check.promise),
+            reopenedChannel,
+            missingQueueChannel()
+          ])
+          await sut.stop()
+          jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+          const started = sut.start()
+          await settle()
+          channel.emit('close')
+          await settle()
+          reopenedChannel.cancelledByBroker(0)
+          await settle()
+          check.resolve()
+          await started
+          await jest.advanceTimersByTimeAsync(1_000)
+          await settle()
+          await sut.disconnect()
+        })
+
+        afterAll(() => {
+          jest.useRealTimers()
+        })
+
+        it('should consume again once the queue exists', () => {
+          expect(reopenedChannel.consumers).toHaveLength(2)
+        })
+      })
+
+      describe('and the channel cannot be reopened at first', () => {
+        const reopenedChannel = new FakeChannel()
+
+        beforeAll(async () => {
+          const check = deferred()
+          const failedChannel = new FakeChannel()
+          failedChannel.consume = async () => {
+            throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
+          }
+          const { sut, channel } = await startedTransport([
+            missingQueueChannel(check.promise),
+            failedChannel,
+            // Opened by the check, after it finds the queue missing
+            new FakeChannel(),
+            reopenedChannel
+          ])
+          await sut.stop()
+          jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+          const started = sut.start()
+          await settle()
+          channel.emit('close')
+          await settle()
+          check.resolve()
+          await started
+          await jest.advanceTimersByTimeAsync(1_000)
+          await settle()
+          await sut.disconnect()
+        })
+
+        afterAll(() => {
+          jest.useRealTimers()
+        })
+
+        it('should consume once the channel is reopened', () => {
+          expect(reopenedChannel.consumers).toHaveLength(1)
+        })
+      })
+    })
+
     describe('and it is restarted twice while the queue is missing', () => {
       let errors: number
       let channel: FakeChannel

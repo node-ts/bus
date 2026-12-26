@@ -1117,6 +1117,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * stopped, or the channel is lost, since reopening the channel consumes again too.
    */
   private async recoverConsumer(channel: Channel): Promise<void> {
+    if (this.closedChannels.has(channel)) {
+      // Lost while start() checked the queue. Replacing the recovery of the reopened channel would end both.
+      return
+    }
     const { queueName } = this.configuration
     const recovery = Symbol('consumer recovery')
     this.consumerRecovery = recovery
