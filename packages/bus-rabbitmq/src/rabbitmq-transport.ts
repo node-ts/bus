@@ -721,7 +721,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.waitingCopies(rawMessage, headers),
       (error, queue) =>
         this.logger.error(
-          'A retry queue refused a message, so it was put at the back of another queue',
+          'The retry queue refused a message, so it was put at the back of the service queue',
           { messageId, queue, error: serializeError(error) }
         )
     )

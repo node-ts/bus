@@ -62,6 +62,10 @@ export interface ManagementQueue {
   name: string
   durable: boolean
   arguments: Record<string, unknown>
+  /**
+   * Undefined until the management API has counted, which it does every few seconds
+   */
+  messages_unacknowledged?: number
 }
 
 /**

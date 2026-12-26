@@ -7,7 +7,8 @@ import {
   fromFailureHeader,
   handlerFor,
   MessageFailure,
-  retry
+  retry,
+  sleep
 } from '@node-ts/bus-core'
 import { Channel, ChannelModel, connect, ConsumeMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
@@ -131,6 +132,20 @@ describe('RabbitMqTransport settling', () => {
     })
     await consumer.close()
     return message
+  }
+
+  /**
+   * Resolves once the broker reports the number of messages that were delivered from the service queue and not acked
+   */
+  const unacked = async (count: number) => {
+    let reported: number | undefined
+    while (reported !== count) {
+      await sleep(100)
+      const [queue] = (await getQueues(queueName)).filter(
+        ({ name }) => name === queueName
+      )
+      reported = queue.messages_unacknowledged
+    }
   }
 
   const failureOf = ({ properties }: ConsumeMessage) =>
@@ -393,6 +408,7 @@ describe('RabbitMqTransport settling', () => {
       })
 
       it('should only ack the original once it is', async () => {
+        await unacked(1)
         proxy.holdReplies = false
         proxy.release()
         await bus!.dispose()
@@ -403,6 +419,7 @@ describe('RabbitMqTransport settling', () => {
 
       it('should handle the original again if the connection is lost first', async () => {
         const again = handledUntil(() => handled.length === 2)
+        await unacked(1)
         proxy.holdReplies = false
         proxy.drop()
         await again
