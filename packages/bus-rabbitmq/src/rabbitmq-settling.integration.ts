@@ -10,6 +10,7 @@ import {
   retry,
   sleep
 } from '@node-ts/bus-core'
+import { Command } from '@node-ts/bus-messages'
 import { Channel, ChannelModel, connect, ConsumeMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
@@ -22,8 +23,7 @@ import {
   getQueues,
   messageTypes,
   TcpProxy,
-  TestJob,
-  TestTask
+  TestSettlingJob
 } from './test'
 
 jest.setTimeout(30_000)
@@ -33,6 +33,19 @@ const connectionString =
 const queueName = '@node-ts/bus-rabbitmq-settling-test'
 const deadLetterQueueName = `${queueName}-dead-letter`
 const healthy = ['1', '2', '3', '4', '5']
+
+/**
+ * What the bus sends while its messages are settled. Other tests can run at the same time, so none is shared with them.
+ */
+class TestSettlingTask extends Command {
+  static NAME = '@node-ts/bus-rabbitmq/test-settling-task'
+  $name = TestSettlingTask.NAME
+  $version = 0
+
+  constructor(readonly value: string) {
+    super()
+  }
+}
 
 describe('RabbitMqTransport settling', () => {
   let connection: ChannelModel
@@ -91,7 +104,7 @@ describe('RabbitMqTransport settling', () => {
         .withConcurrency(1)
         .withRecoverability(policy)
         .withHandler(
-          handlerFor(TestJob, async ({ value }) => {
+          handlerFor(TestSettlingJob, async ({ value }) => {
             handled.push(value)
             handlings.emit('handled')
             await onHandled(value)
@@ -104,7 +117,7 @@ describe('RabbitMqTransport settling', () => {
     await bus.initialize()
     await bus.start()
     // Opens the channel copies are sent on, before a test holds back the broker's replies
-    await bus.send(new TestTask('first'))
+    await bus.send(new TestSettlingTask('first'))
     return bus
   }
 
@@ -114,7 +127,7 @@ describe('RabbitMqTransport settling', () => {
   ) =>
     channel.sendToQueue(
       queueName,
-      Buffer.from(JSON.stringify(new TestJob(value))),
+      Buffer.from(JSON.stringify(new TestSettlingJob(value))),
       { messageId: `${value}-id`, persistent: true, ...options }
     )
 
@@ -176,7 +189,7 @@ describe('RabbitMqTransport settling', () => {
         })
       )
       .withLogger(() => new EventLogger())
-      .withHandler(handlerFor(TestJob, () => undefined))
+      .withHandler(handlerFor(TestSettlingJob, () => undefined))
       .build()
     await instance.provision()
     await instance.dispose()
@@ -189,6 +202,7 @@ describe('RabbitMqTransport settling', () => {
   beforeEach(async () => {
     channel = await connection.createChannel()
     await channel.deleteQueue(deadLetterQueueName)
+    await channel.assertExchange(TestSettlingTask.NAME, 'fanout')
     await provision()
     await channel.purgeQueue(queueName)
     proxy = new TcpProxy(connectionString)
@@ -211,8 +225,8 @@ describe('RabbitMqTransport settling', () => {
     for (const { name } of await getQueues(queueName)) {
       await channel.deleteQueue(name)
     }
-    await channel.deleteExchange(TestJob.NAME)
-    await channel.deleteExchange(TestTask.NAME)
+    await channel.deleteExchange(TestSettlingJob.NAME)
+    await channel.deleteExchange(TestSettlingTask.NAME)
     await connection.close()
   })
 
@@ -373,13 +387,13 @@ describe('RabbitMqTransport settling', () => {
       const otherChannel = await other.createChannel()
       otherChannel.sendToQueue(
         queueName,
-        Buffer.from(JSON.stringify(new TestJob('bad'))),
+        Buffer.from(JSON.stringify(new TestSettlingJob('bad'))),
         { userId: username, expiration: '60000', messageId: 'bad-id' }
       )
       await otherChannel.close()
       await other.close()
       await Promise.all(
-        healthy.map(async value => started.send(new TestTask(value)))
+        healthy.map(async value => started.send(new TestSettlingTask(value)))
       )
       const { properties } = await nextMessage(deadLetterQueueName)
       expect(properties.messageId).toEqual('bad-id')

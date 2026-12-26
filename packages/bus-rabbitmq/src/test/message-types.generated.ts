@@ -5,6 +5,7 @@ import { TestFinishJob } from './test-finish-job.js'
 import { TestJobWorkflowState } from './test-job-workflow.js'
 import { TestJob } from './test-job.js'
 import { TestRetryCommand } from './test-retry-command.js'
+import { TestSettlingJob } from './test-settling-job.js'
 import { TestTask } from './test-task.js'
 
 // Pass to the bus with Bus.configure().withMessageTypes(messageTypes)
@@ -21,6 +22,8 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-rabbitmq/src/test/test-job-workflow#TestJobWorkflowState',
     '@node-ts/bus-rabbitmq/test-retry-command':
       '@node-ts/bus-rabbitmq/src/test/test-retry-command#TestRetryCommand',
+    '@node-ts/bus-rabbitmq/test-settling-job':
+      '@node-ts/bus-rabbitmq/src/test/test-settling-job#TestSettlingJob',
     '@node-ts/bus-rabbitmq/test-task':
       '@node-ts/bus-rabbitmq/src/test/test-task#TestTask'
   },
@@ -43,6 +46,10 @@ export const messageTypes: MessageTypes = {
     },
     '@node-ts/bus-rabbitmq/src/test/test-retry-command#TestRetryCommand': {
       class: TestRetryCommand,
+      fields: {}
+    },
+    '@node-ts/bus-rabbitmq/src/test/test-settling-job#TestSettlingJob': {
+      class: TestSettlingJob,
       fields: {}
     },
     '@node-ts/bus-rabbitmq/src/test/test-task#TestTask': {

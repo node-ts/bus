@@ -325,41 +325,51 @@ describe('RabbitMqTransport pruning', () => {
   })
 
   describe('when a bus is pruned while it sends and receives', () => {
-    const sendsEachTime = 50
+    // Other tests can send the same message at the same time, so only these are counted
+    const values: string[] = Array.from({ length: 100 }, () => randomUUID())
     let plans: PruningPlan[]
-    let handledCount = 0
+    const handled: string[] = []
     let boundExchanges: string[]
-    let messagesLeft: number
+    const left: string[] = []
 
     beforeAll(async () => {
       const channel = await connection.createChannel()
       await channel.bindQueue(serviceQueue, TestEvent.NAME, '')
       const bus = configure(serviceQueue)
         .withHandler(
-          handlerFor(TestCommand, () => {
-            handledCount++
+          handlerFor(TestCommand, ({ value }) => {
+            if (values.includes(value)) {
+              handled.push(value)
+            }
           })
         )
         .build()
-      const sendAll = async () =>
+      const sendAll = async (toSend: string[]) =>
         Promise.all(
-          Array.from({ length: sendsEachTime }, async () =>
-            bus.send(new TestCommand(randomUUID(), new Date()))
+          toSend.map(async value =>
+            bus.send(new TestCommand(value, new Date()))
           )
         )
       await bus.initialize()
       await bus.start()
-      const sent = sendAll()
+      const sent = sendAll(values.slice(0, 50))
       plans = await bus.prune({ apply: true, keep: [topicExchange] })
       await sent
       // Sends still work on the same channel, and stopping confirms and acks everything
-      await sendAll()
-      while (handledCount < sendsEachTime * 2) {
+      await sendAll(values.slice(50))
+      while (handled.length < values.length) {
         await sleep(20)
       }
       await bus.dispose()
       boundExchanges = await listBoundExchanges(serviceQueue)
-      ;({ messageCount: messagesLeft } = await channel.checkQueue(serviceQueue))
+      for (
+        let message = await channel.get(serviceQueue, { noAck: true });
+        message;
+        message = await channel.get(serviceQueue, { noAck: true })
+      ) {
+        const { value } = JSON.parse(message.content.toString()) as TestCommand
+        left.push(value)
+      }
       await channel.close()
     })
 
@@ -372,8 +382,8 @@ describe('RabbitMqTransport pruning', () => {
     })
 
     it('should handle every message once, and leave none behind', () => {
-      expect(handledCount).toEqual(sendsEachTime * 2)
-      expect(messagesLeft).toEqual(0)
+      expect([...handled].sort()).toEqual([...values].sort())
+      expect(left.filter(value => values.includes(value))).toEqual([])
     })
   })
 })
