@@ -40,7 +40,7 @@ import {
   Event,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
   fromMessageAttributeMap,
@@ -54,6 +54,7 @@ import {
   toMessageAttributeMap
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
+import { isolateAwsEnvironment } from './test'
 
 /**
  * The handler registry of a bus that handles `test-message`
@@ -751,6 +752,138 @@ describe('sqs-transport', () => {
 
     it('should send with its own client, which sends everything to the endpoint', () => {
       sqs.verify(s => s.send(It.isAny()), Times.once())
+    })
+  })
+
+  describe('when choosing the host of a request with a queue url', () => {
+    /**
+     * Records the host and signing region of each SQS request, and answers it without sending it
+     */
+    class HostRecordingSqsTransport extends SqsTransport {
+      readonly requests: { host: string; signingRegion?: string }[] = []
+
+      constructor(configuration: SqsTransportConfiguration, sqs?: SQSClient) {
+        super(configuration, sqs)
+        this.record(this['sqs'])
+      }
+
+      protected createRegionalClient(region: string): SQSClient {
+        return this.record(super.createRegionalClient(region))
+      }
+
+      private record(client: SQSClient): SQSClient {
+        client.middlewareStack.add(
+          () => async args => {
+            const { hostname, port, headers } = args.request as {
+              hostname: string
+              port?: number
+              headers: Record<string, string>
+            }
+            const [, signingRegion] =
+              /Credential=[^/]+\/\d+\/([^/]+)\//.exec(headers.authorization) ??
+              []
+            this.requests.push({
+              host: port ? `${hostname}:${port}` : hostname,
+              signingRegion
+            })
+            const { MessageBody } = args.input as { MessageBody: string }
+            const MD5OfMessageBody = createHash('md5')
+              .update(MessageBody)
+              .digest('hex')
+            return {
+              output: { $metadata: {}, MD5OfMessageBody },
+              response: {}
+            }
+          },
+          { step: 'finalizeRequest', priority: 'low' }
+        )
+        return client
+      }
+    }
+
+    const sendToBothRegions = async (
+      endpointUrl: string | undefined,
+      sqs?: SQSClient
+    ) => {
+      const restoreEnvironment = isolateAwsEnvironment(endpointUrl)
+      const sut = new HostRecordingSqsTransport(
+        { awsAccountId: '12345678', awsRegion: 'us-west-2' },
+        sqs
+      )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: new MessageSerializer(
+          new JsonSerializer(),
+          new DefaultHandlerRegistry(),
+          { messages: {}, types: {} }
+        )
+      } as any as CoreDependencies)
+      const reply = { $name: 'my-app/reply', $version: 0 } as BusMessage
+      try {
+        for (const region of ['us-west-2', 'eu-west-1']) {
+          await sut.sendToAddress(
+            `https://sqs.${region}.amazonaws.com/87654321/orders-service`,
+            reply
+          )
+        }
+      } finally {
+        restoreEnvironment()
+        await sut.dispose()
+      }
+      return sut.requests
+    }
+
+    describe('with the default client and AWS_ENDPOINT_URL', () => {
+      let requests: HostRecordingSqsTransport['requests']
+
+      beforeAll(async () => {
+        requests = await sendToBothRegions('http://localhost:4566')
+      })
+
+      it("should send every request to it, signed for the queue's region", () => {
+        expect(requests).toEqual([
+          { host: 'localhost:4566', signingRegion: 'us-west-2' },
+          { host: 'localhost:4566', signingRegion: 'eu-west-1' }
+        ])
+      })
+    })
+
+    describe('with the default client and no AWS_ENDPOINT_URL', () => {
+      let requests: HostRecordingSqsTransport['requests']
+
+      beforeAll(async () => {
+        requests = await sendToBothRegions(undefined)
+      })
+
+      it("should send each request to the AWS endpoint of the queue's region", () => {
+        expect(requests).toEqual([
+          { host: 'sqs.us-west-2.amazonaws.com', signingRegion: 'us-west-2' },
+          { host: 'sqs.eu-west-1.amazonaws.com', signingRegion: 'eu-west-1' }
+        ])
+      })
+    })
+
+    describe('with a client passed in that uses the queue url as its endpoint', () => {
+      let requests: HostRecordingSqsTransport['requests']
+
+      beforeAll(async () => {
+        requests = await sendToBothRegions(
+          'http://localhost:4566',
+          new SQSClient({
+            region: 'us-west-2',
+            useQueueUrlAsEndpoint: true,
+            // The SDK warns about each request it redirects
+            logger: Mock.ofType<Logger>().object
+          })
+        )
+      })
+
+      it("should keep the client's setting in every region", () => {
+        expect(requests.map(({ host }) => host)).toEqual([
+          'sqs.us-west-2.amazonaws.com',
+          'sqs.eu-west-1.amazonaws.com'
+        ])
+      })
     })
   })
 
