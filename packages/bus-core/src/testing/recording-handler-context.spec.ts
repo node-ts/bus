@@ -1,12 +1,14 @@
 import { messageAttributes } from '@node-ts/bus-messages'
 import { DelayedReplyNotSupported, ReturnAddressMissing } from '../error'
+import { MessageNameMismatch } from '../handler'
 import { InvalidDeliveryOptions, SendOptions } from '../outgoing-message'
 import {
   TestCommand,
   TestCommand2,
   TestCommandContextClassHandler,
   testCommandContextHandler,
-  TestEvent
+  TestEvent,
+  TestMismatchedCommand
 } from '../test'
 import {
   handlerContext,
@@ -242,5 +244,18 @@ describe('handlerContext', () => {
     it("should give handlers the transaction, as the persistence's accessor reads it", () => {
       expect(sut.transaction).toBe(transaction)
     })
+  })
+
+  describe('when given a message whose NAME is not its $name', () => {
+    const sut = handlerContext()
+
+    it.each(['send', 'publish', 'reply'] as const)(
+      'should reject %s() with MessageNameMismatch, as the bus does',
+      async method => {
+        await expect(
+          sut[method](new TestMismatchedCommand())
+        ).rejects.toBeInstanceOf(MessageNameMismatch)
+      }
+    )
   })
 })

@@ -51,6 +51,8 @@ The example uses top-level `await`, so it runs as an ES module. In CommonJS, wra
 
 The transport uses the AWS SDK's default credentials. To configure the clients, pass your own `SQSClient` and `SNSClient` as the second and third constructor arguments.
 
+The default clients use `AWS_ENDPOINT_URL` when it's set, such as to LocalStack. An `SQSClient` you pass in must also set `endpoint` or `useQueueUrlAsEndpoint: false`, or the AWS SDK sends its queue requests to AWS instead. See [Running SQS locally](https://node-ts.github.io/bus/transports/amazon-sqs#running-sqs-locally).
+
 ## Configuration
 
 Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAccountId` and `awsRegion` are also needed by a send-only bus.

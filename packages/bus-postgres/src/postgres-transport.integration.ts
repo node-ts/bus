@@ -26,7 +26,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { Pool } from 'pg'
-import { Mock } from 'typemoq'
+import { It, Mock } from 'typemoq'
 import { PostgresPersistence } from './postgres-persistence'
 import { PostgresTransport } from './postgres-transport'
 import { PostgresTransportConfiguration } from './postgres-transport-configuration'
@@ -879,6 +879,85 @@ describe('PostgresTransport', () => {
       it('should run the handler once', () => {
         expect(handlerCalls).toEqual(1)
       })
+    })
+  })
+
+  describe('when the idle connections of its pool are terminated', () => {
+    const applicationName = 'bus-postgres-transport-lost-connections'
+    const events = new EventEmitter()
+    const handled: (string | undefined)[] = []
+    let bus: BusInstance
+    const logged: string[] = []
+    let terminated: number | null
+
+    beforeAll(async () => {
+      events.on('warn', (message: string) => logged.push(message))
+      const logger = Mock.ofType<Logger>()
+      logger
+        .setup(l => l.warn(It.isAny(), It.isAny()))
+        .callback((message: string) => events.emit('warn', message))
+      const sut = new PostgresTransport({
+        queueName: 'lost-connections',
+        schemaName: RECEIVING_SCHEMA,
+        connection: { ...connection, application_name: applicationName },
+        // Long, so the pool's connections stay idle unless a message is sent
+        pollIntervalMs: 60_000
+      })
+      bus = Bus.configure()
+        .withLogger(() => logger.object)
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withHandler(
+          handlerFor(TestCommand, ({ value }) => {
+            handled.push(value)
+            events.emit('handled')
+          })
+        )
+        .withAutoProvision()
+        .build()
+      await bus.initialize()
+      await bus.start()
+
+      const send = async (value: string) => {
+        const received = once(events, 'handled')
+        await bus.send(new TestCommand(value, new Date()))
+        await received
+      }
+      await send('before')
+      // The worker only waits again once it has deleted the message and claimed again, so then none of its queries
+      // are in flight
+      const { waiters } = sut as unknown as { waiters: unknown[] }
+      while (!waiters.length) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      // Only this transport's idle pool connections, not the one it listens on
+      ;({ rowCount: terminated } = await postgres.query(
+        `select pg_terminate_backend(pid) from pg_stat_activity
+         where application_name = $1 and state = 'idle' and query not like 'LISTEN%';`,
+        [applicationName]
+      ))
+      // The pool may have several, and each is only dropped once its error is read
+      while (logged.length < terminated!) {
+        await once(events, 'warn')
+      }
+
+      await send('after')
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should have terminated a connection', () => {
+      expect(terminated).toBeGreaterThan(0)
+    })
+
+    it('should log a warning', () => {
+      expect(logged[0]).toEqual(
+        'Lost an idle connection to Postgres. The pool connects again when one is needed.'
+      )
+    })
+
+    it('should keep handling messages', () => {
+      expect(handled).toEqual(['before', 'after'])
     })
   })
 })

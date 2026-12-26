@@ -2,10 +2,14 @@ import {
   Bus,
   BusInstance,
   CoreDependencies,
+  defineWorkflow,
+  handlerFor,
+  InMemoryQueue,
   Logger,
   MessageWorkflowMapping,
   PersistedWorkflow,
   ResourcesNotProvisioned,
+  retry,
   WorkflowStatus
 } from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
@@ -16,8 +20,9 @@ import {
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
 import { Pool } from 'pg'
-import { Mock } from 'typemoq'
+import { It, Mock } from 'typemoq'
 import {
   messageTypes,
   TestCommand,
@@ -26,6 +31,7 @@ import {
 } from '../test'
 import { PostgresConfiguration } from './postgres-configuration'
 import { PostgresPersistence } from './postgres-persistence'
+import { postgresTransaction } from './postgres-transaction'
 
 const configuration: PostgresConfiguration = {
   connection: {
@@ -900,5 +906,170 @@ describe('PostgresPersistence', () => {
       ...configuration,
       schemaName: inboxSchemaName
     })
+  )
+})
+
+describe('PostgresPersistence', () => {
+  const schemaName = 'workflows_lost_connections'
+  const applicationName = 'bus-postgres-persistence-lost-connections'
+  const admin = new Pool(configuration.connection)
+
+  /**
+   * A logger that emits each warning's message, so a test can wait for one
+   */
+  const warningLogger = (warnings: EventEmitter) => {
+    const logger = Mock.ofType<Logger>()
+    logger
+      .setup(l => l.warn(It.isAny(), It.isAny()))
+      .callback((message: string, meta: object) =>
+        warnings.emit('warn', message, meta)
+      )
+    return () => logger.object
+  }
+
+  const createSut = () =>
+    new PostgresPersistence({
+      connection: {
+        ...configuration.connection,
+        application_name: applicationName
+      },
+      schemaName
+    })
+
+  beforeAll(async () => {
+    await admin.query(`drop schema if exists ${schemaName} cascade;`)
+  })
+
+  afterAll(async () => admin.end())
+
+  describe('when the idle connections of its pool are terminated', () => {
+    const queue = new InMemoryQueue()
+    let bus: BusInstance
+    const logged: unknown[][] = []
+    let terminated: number | null
+    let savedStates: string[]
+
+    beforeAll(async () => {
+      const warnings = new EventEmitter()
+      warnings.on('warn', (...warning) => logged.push(warning))
+      bus = Bus.configure()
+        .withLogger(warningLogger(warnings))
+        .withTransport(queue)
+        .withMessageTypes(messageTypes)
+        .withPersistence(createSut())
+        .withWorkflow(
+          defineWorkflow(TestWorkflowState).startedBy(
+            TestCommand,
+            ({ property1 }) => ({ property1 })
+          )
+        )
+        // So nothing else queries the pool while its connections are terminated
+        .withDelayedDelivery({ dispatch: false })
+        .withAutoProvision()
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand('before'))
+      await queue.idle()
+
+      // Only this persistence's connections, and only those with no query or transaction in progress
+      ;({ rowCount: terminated } = await admin.query(
+        `select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1 and state = 'idle';`,
+        [applicationName]
+      ))
+      // The pool may have several, and each is only dropped once its error is read
+      while (logged.length < terminated!) {
+        await once(warnings, 'warn')
+      }
+
+      await bus.send(new TestCommand('after'))
+      await queue.idle()
+      const { rows } = await admin.query(
+        `select data->>'property1' as property1 from ${schemaName}.testworkflowstate order by 1;`
+      )
+      savedStates = (rows as { property1: string }[]).map(
+        ({ property1 }) => property1
+      )
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should have terminated a connection', () => {
+      expect(terminated).toBeGreaterThan(0)
+    })
+
+    it('should log a warning without the pg client', () => {
+      expect(logged[0]).toEqual([
+        'Lost an idle connection to Postgres. The pool connects again when one is needed.',
+        { error: expect.objectContaining({ code: '57P01' }) }
+      ])
+      expect(logged[0]![1]).not.toHaveProperty('error.client')
+    })
+
+    it('should keep handling messages', () => {
+      expect(savedStates).toEqual(['after', 'before'])
+    })
+  })
+
+  describe.each([
+    ['a pool it made', false],
+    ['a pool it was given', true]
+  ])(
+    'when the connection of a transaction on %s is terminated',
+    (_, isPoolGiven) => {
+      const queue = new InMemoryQueue()
+      const events = new EventEmitter()
+      let bus: BusInstance
+      let pool: Pool | undefined
+      let attempts = 0
+
+      beforeAll(async () => {
+        pool = isPoolGiven ? new Pool(configuration.connection) : undefined
+        // A passed in pool's idle connections are the user's to handle
+        pool?.on('error', () => undefined)
+        const sut = pool
+          ? new PostgresPersistence({ connection: {}, schemaName }, pool)
+          : createSut()
+        bus = Bus.configure()
+          .withLogger(warningLogger(events))
+          .withTransport(queue)
+          .withMessageTypes(messageTypes)
+          .withPersistence(sut)
+          .withOutbox()
+          .withRecoverability(() => retry(0))
+          .withHandler(
+            handlerFor(TestCommand, async (_message, _attributes, ctx) => {
+              attempts++
+              if (attempts > 1) {
+                events.emit('handled')
+                return
+              }
+              const { rows } = await postgresTransaction(ctx).query(
+                'select pg_backend_pid() as pid;'
+              )
+              const warned = once(events, 'warn')
+              await admin.query('select pg_terminate_backend($1);', [
+                (rows[0] as { pid: number }).pid
+              ])
+              // Nothing is querying the connection when it's lost
+              await warned
+            })
+          )
+          .withAutoProvision()
+          .build()
+        await bus.initialize()
+        await bus.start()
+        const handled = once(events, 'handled')
+        await bus.send(new TestCommand('transaction'))
+        await handled
+        await queue.idle()
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should retry the message', () => {
+        expect(attempts).toEqual(2)
+      })
+    }
   )
 })
