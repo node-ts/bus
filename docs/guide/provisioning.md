@@ -196,6 +196,8 @@ Never prune with an outdated build, such as from a re-run of an old pipeline or 
 
 When a message's topic or exchange is renamed, every service that publishes it must have moved to the new name before the services that handle it are pruned. Until then the old one still carries messages, which pruning stops them from receiving.
 
+When a [custom handler](/guide/messages/system-messages)'s topic moves, such as to a partner's AWS account, run `bus provision` with the new `topicIdentifier` before `bus prune`. If the queue isn't subscribed to the new topic yet, and its account doesn't let you list the topic's subscriptions, `bus prune` can't tell that the subscription is missing. It only logs a warning, then removes the old subscription, so the handler receives nothing until `bus provision` runs.
+
 Two configurations that share one queue prune each other's subscriptions and bindings, since each only knows what it handles itself, so don't prune either unless `--keep` names what the other needs.
 
 To roll back after pruning, run `bus provision` with the old version before starting it, which subscribes its queue again. Messages published while the queue wasn't subscribed aren't delivered to it.
