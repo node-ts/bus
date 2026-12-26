@@ -734,40 +734,6 @@ describe('BusModule', () => {
       })
     })
 
-    describe('and classes added in configure() are not providers', () => {
-      const queue = new ProvisionedQueue([])
-      let error: unknown
-
-      beforeAll(async () => {
-        error = await startFails({
-          imports: [
-            BusModule.forRoot({
-              configure: configuration =>
-                configuration
-                  .withTransport(queue)
-                  .withMessageTypes(messageTypes)
-                  .withHandler(UnprovidedHandler)
-                  .withWorkflow(FulfilmentWorkflow)
-            })
-          ]
-        })
-      })
-
-      it('should throw ContainerRegistrationsMissing, naming them and saying to make them providers', () => {
-        expect(error).toBeInstanceOf(ContainerRegistrationsMissing)
-        const { classNames, help } = error as ContainerRegistrationsMissing
-        expect(classNames).toEqual([
-          UnprovidedHandler.name,
-          FulfilmentWorkflow.name
-        ])
-        expect(help).toContain('providers')
-      })
-
-      it('should dispose the bus without starting it', () => {
-        expect(queue.calls).toEqual(['dispose'])
-      })
-    })
-
     describe('and the transport fails to initialize', () => {
       const transportError = new Error('Connection refused')
       const queue = new ProvisionedQueue([], transportError)
@@ -816,6 +782,40 @@ describe('BusModule', () => {
         expect((error as BusClassNotProvided).className).toEqual(
           UnprovidedHandler.name
         )
+      })
+    })
+
+    describe('and classes added in configure() are not providers', () => {
+      const queue = new ProvisionedQueue([])
+      let error: unknown
+
+      beforeAll(async () => {
+        error = await startFails({
+          imports: [
+            BusModule.forRoot({
+              configure: configuration =>
+                configuration
+                  .withTransport(queue)
+                  .withMessageTypes(messageTypes)
+                  .withHandler(UnprovidedHandler)
+                  .withWorkflow(FulfilmentWorkflow)
+            })
+          ]
+        })
+      })
+
+      it('should throw ContainerRegistrationsMissing, naming them and saying to make them providers', () => {
+        expect(error).toBeInstanceOf(ContainerRegistrationsMissing)
+        const { classNames, help } = error as ContainerRegistrationsMissing
+        expect(classNames).toEqual([
+          UnprovidedHandler.name,
+          FulfilmentWorkflow.name
+        ])
+        expect(help).toContain('providers')
+      })
+
+      it('should dispose the bus without starting it', () => {
+        expect(queue.calls).toEqual(['dispose'])
       })
     })
   })
