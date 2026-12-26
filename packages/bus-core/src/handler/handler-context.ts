@@ -50,6 +50,7 @@ export interface HandlerContext extends BusSender {
    * @throws ReplyOutsideHandlingContext if it's called outside the handling of this message, such as after its
    * handler resolved
    * @throws TransportReplyNotSupported if the bus' transport doesn't implement `sendToAddress`
+   * @throws MessageNameMismatch if the static `NAME` of the reply's class isn't its `$name`
    * @example
    * const checkCreditHandler = handlerFor(CheckCredit, async (request, _attributes, ctx) => {
    *   await ctx.reply(new CreditChecked(request.orderId, true))

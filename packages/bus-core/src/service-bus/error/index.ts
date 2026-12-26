@@ -1,4 +1,5 @@
 export * from './bus-already-initialized'
+export * from './concurrency-invalid'
 export * from './invalid-bus-state'
 export * from './invalid-operation'
 export * from './transport-already-in-use'
