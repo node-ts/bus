@@ -97,6 +97,25 @@ class DeleteHandledReceiver
   }
 }
 
+/**
+ * Wrongly deletes the messages that failed, which are still to be retried
+ */
+class DeleteFailedReceiver
+  extends PassthroughReceiver
+  implements Receiver<Message, TransportMessage<unknown>>
+{
+  async toReceiveResult(
+    failures: ReceivedMessageFailure[],
+    batch: ReceivedBatch
+  ): Promise<void> {
+    const failed = failures.map(({ message }) => message)
+    // Adding to the list the bus passed doesn't make a message count as handled
+    batch.handled.push(...failed)
+    await batch.deleteMessages(batch.handled)
+    throw failures[0].error
+  }
+}
+
 const RETRY_DELAY = 1_000
 
 const buildBus = async (
@@ -523,6 +542,56 @@ describe('BusInstance Receiver', () => {
           ReceivedMessageReturnedToQueue
         )
       })
+    })
+  })
+
+  describe('when configuring Bus with a Receiver that deletes messages that failed', () => {
+    let bus: BusInstance
+    const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    const deletedIds: (string | undefined)[] = []
+    let result: Promise<unknown>
+
+    beforeAll(async () => {
+      bus = await buildBus(
+        new DeleteFailedReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        queue.object,
+        undefined,
+        logger.object
+      )
+      queue
+        .setup(q => q.deleteMessage(It.isAny()))
+        .returns(async message => {
+          deletedIds.push(message.id)
+        })
+      result = bus.receive([new TestCommand(), new TestCommand3()])
+      await result.catch(() => undefined)
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    it('should only delete the handled message, so the failed one is retried', () => {
+      expect(deletedIds).toEqual(['0'])
+    })
+
+    it('should log the message it did not delete', () => {
+      logger.verify(
+        l =>
+          l.error(
+            "Receiver asked to delete a message that wasn't handled, so it was kept. Only pass messages from batch.handled to deleteMessages().",
+            It.isObjectWith({ id: '1', messageName: TestCommand3.NAME })
+          ),
+        Times.once()
+      )
+    })
+
+    it('should reject with the error of the failed message', async () => {
+      await expect(result).rejects.toBeInstanceOf(
+        ReceivedMessageReturnedToQueue
+      )
     })
   })
 
