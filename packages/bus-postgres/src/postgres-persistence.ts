@@ -21,11 +21,16 @@ import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
 import { WorkflowStateNotFound } from './error'
 import { PostgresConfiguration } from './postgres-configuration'
-import { PostgresPersistenceTransaction } from './postgres-persistence-transaction'
+import {
+  PostgresPersistenceTransaction,
+  TransactionOperations
+} from './postgres-persistence-transaction'
 import {
   assertValidSchemaName,
   createIfMissing,
   isUndefinedTableError,
+  logIdleConnectionErrors,
+  logTransactionConnectionErrors,
   Queryable,
   RUNTIME_ROLE
 } from './postgres-sql'
@@ -264,6 +269,9 @@ interface WorkflowTable {
  * It supports `withOutbox()`: each message is handled in a transaction on a client checked out of the pool, which
  * handlers can write their own data in with `postgresTransaction(ctx)`. The client is held until the transaction is
  * committed or rolled back, so give the pool more connections than the bus' concurrency.
+ *
+ * When an idle connection of the pool it makes is lost, it logs a warning. A pool passed in needs an `error` listener
+ * of its own, or losing one ends the process.
  */
 export class PostgresPersistence implements Persistence {
   /**
@@ -271,11 +279,22 @@ export class PostgresPersistence implements Persistence {
    */
   readonly durable = true
   private logger: Logger
+  private readonly postgres: Pool
 
+  /**
+   * @param configuration the schema and connection
+   * @param postgres a pool to use instead of one made from `connection`. Give it an `error` listener.
+   */
   constructor(
     private readonly configuration: PostgresConfiguration,
-    private readonly postgres: Pool = new Pool(configuration.connection)
-  ) {}
+    postgres?: Pool
+  ) {
+    this.postgres = postgres ?? new Pool(configuration.connection)
+    if (!postgres) {
+      // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
+      logIdleConnectionErrors(this.postgres, () => this.logger)
+    }
+  }
 
   prepare(coreDependencies: CoreDependencies): void {
     this.logger = coreDependencies.loggerFactory(
@@ -553,17 +572,22 @@ export class PostgresPersistence implements Persistence {
    */
   async beginTransaction(): Promise<PersistenceTransaction> {
     const client = await this.postgres.connect()
+    const stopLoggingErrors = logTransactionConnectionErrors(
+      client,
+      this.logger
+    )
     try {
       // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
       // and then skips it, where a stricter level fails it with a serialization error
       await client.query('begin isolation level read committed')
     } catch (error) {
       // Destroys the client rather than returning a broken connection to the pool
+      stopLoggingErrors()
       client.release(error as Error)
       throw error
     }
     this.logger.debug('Began transaction')
-    return new PostgresPersistenceTransaction(client, this.logger, {
+    const operations: TransactionOperations = {
       getWorkflowState: async (
         workflowStateConstructor,
         messageMap,
@@ -589,7 +613,13 @@ export class PostgresPersistence implements Persistence {
         ),
       recordIncomingMessage: async (endpoint, messageId) =>
         insertIncomingMessage(client, this.inboxTable(), endpoint, messageId)
-    })
+    }
+    return new PostgresPersistenceTransaction(
+      client,
+      this.logger,
+      operations,
+      stopLoggingErrors
+    )
   }
 
   private async queryWorkflowState<

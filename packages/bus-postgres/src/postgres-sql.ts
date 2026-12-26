@@ -1,5 +1,6 @@
 import { Logger } from '@node-ts/bus-core'
 import { escapeIdentifier, Pool, PoolClient } from 'pg'
+import { serializeError } from 'serialize-error'
 import { InvalidSchemaName } from './error'
 
 /**
@@ -83,5 +84,55 @@ export const createIfMissing = async (
     logger.debug('Object was created at the same time by another process', {
       sql
     })
+  }
+}
+
+/**
+ * Serializes an error of a connection to log it, without the `client` a pool puts on it, which would log the whole
+ * client and its connection settings
+ */
+const serializeConnectionError = (error: Error) => {
+  const serialized = serializeError(error) as Record<string, unknown>
+  delete serialized.client
+  return serialized
+}
+
+/**
+ * Logs the errors of a pool's idle connections, such as those a database restart or failover drops. Without a
+ * listener, one ends the process. Only for a pool the adapter made: the errors of a pool passed in are its owner's.
+ * @param pool the pool the adapter made
+ * @param logger returns the adapter's logger, which it doesn't have until it's prepared
+ */
+export const logIdleConnectionErrors = (
+  pool: Pool,
+  logger: () => Logger | undefined
+): void => {
+  pool.on('error', error =>
+    logger()?.warn(
+      'Lost an idle connection to Postgres. The pool connects again when one is needed.',
+      { error: serializeConnectionError(error) }
+    )
+  )
+}
+
+/**
+ * Logs the errors of a client checked out for a transaction, which the pool doesn't listen for until it's released.
+ * Without a listener, one ends the process while no query is running.
+ * @param client the checked out client
+ * @param logger the adapter's logger
+ * @returns removes the listener, to call when the client is released
+ */
+export const logTransactionConnectionErrors = (
+  client: PoolClient,
+  logger: Logger
+): (() => void) => {
+  const listener = (error: Error) =>
+    logger.warn(
+      'Lost the connection of a transaction, which the database rolls back.',
+      { error: serializeConnectionError(error) }
+    )
+  client.on('error', listener)
+  return () => {
+    client.removeListener('error', listener)
   }
 }

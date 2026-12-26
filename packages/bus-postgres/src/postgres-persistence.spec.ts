@@ -5,6 +5,7 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned
 } from '@node-ts/bus-core'
+import { EventEmitter } from 'node:events'
 import { Pool, PoolClient } from 'pg'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { TestWorkflowState } from '../test'
@@ -361,6 +362,90 @@ describe('PostgresPersistence', () => {
 
     it('should destroy the client rather than return it to the pool', () => {
       client.verify(c => c.release(beginError), Times.once())
+    })
+  })
+
+  describe('when a pool it made emits an error', () => {
+    let logger: IMock<Logger>
+    let madePool: Pool
+
+    beforeAll(() => {
+      logger = Mock.ofType<Logger>()
+      sut = new PostgresPersistence({ connection: {}, schemaName: 'bus' })
+      madePool = (sut as any).postgres
+    })
+
+    it('should not throw before the persistence is prepared', () => {
+      expect(() =>
+        madePool.emit('error', new Error('lost'), {} as PoolClient)
+      ).not.toThrow()
+    })
+
+    describe('and the persistence has been disposed', () => {
+      beforeAll(async () => {
+        sut.prepare({
+          loggerFactory: () => logger.object
+        } as unknown as CoreDependencies)
+        await sut.dispose()
+        // As pg-pool does, it carries the client, which holds the connection settings
+        const error = Object.assign(new Error('lost'), {
+          client: { host: 'db' }
+        })
+        madePool.emit('error', error, {} as PoolClient)
+      })
+
+      it('should log a warning without the client', () => {
+        logger.verify(
+          l =>
+            l.warn(
+              It.isAnyString(),
+              It.is<{ error: object }>(
+                ({ error }) => !('client' in error) && 'message' in error
+              )
+            ),
+          Times.once()
+        )
+      })
+    })
+  })
+
+  describe('when a transaction ends', () => {
+    let client: EventEmitter
+    let listenersDuring: number
+
+    beforeAll(async () => {
+      client = Object.assign(new EventEmitter(), {
+        query: async () => ({ command: 'COMMIT' }),
+        release: () => undefined
+      })
+      sut = new PostgresPersistence({ connection: {}, schemaName: 'bus' }, {
+        connect: async () => client
+      } as unknown as Pool)
+      sut.prepare(coreDependencies)
+      const transaction = await sut.beginTransaction()
+      listenersDuring = client.listenerCount('error')
+      await transaction.commit()
+    })
+
+    it('should only listen for errors of its client while it holds it', () => {
+      expect(listenersDuring).toEqual(1)
+      expect(client.listenerCount('error')).toEqual(0)
+    })
+  })
+
+  describe('when it is given a pool', () => {
+    let givenPool: Pool
+
+    beforeAll(() => {
+      givenPool = new Pool()
+      sut = new PostgresPersistence(
+        { connection: {}, schemaName: 'bus' },
+        givenPool
+      )
+    })
+
+    it('should not listen for its errors', () => {
+      expect(givenPool.listenerCount('error')).toEqual(0)
     })
   })
 })
