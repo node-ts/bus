@@ -11,18 +11,14 @@ import { Test, TestingModule } from '@nestjs/testing'
 import {
   Bus,
   BusInstance,
-  BusMiddleware,
   BusState,
-  ClassHandlerNotResolved,
+  ContainerRegistrationsMissing,
   Handler,
-  HandlerDispatchRejected,
   InMemoryQueue,
   Logger,
-  deadLetter,
   handlerFor,
   retry
 } from '@node-ts/bus-core'
-import { EventEmitter } from 'node:events'
 import { Mock } from 'typemoq'
 import { BusModule } from './bus-module'
 import {
@@ -84,20 +80,6 @@ const startApp = async (
   await app.init()
   return app
 }
-
-/**
- * Captures the errors that fail the handling of a message
- */
-const captureErrors = (errors: EventEmitter): BusMiddleware => ({
-  incoming: async (_, next) => {
-    try {
-      await next()
-    } catch (error) {
-      errors.emit('error-captured', error)
-      throw error
-    }
-  }
-})
 
 describe('BusModule', () => {
   describe('when handlers and workflows are registered in every way', () => {
@@ -633,44 +615,6 @@ describe('BusModule', () => {
     })
   })
 
-  describe('when a class handler added in configure() is not a provider', () => {
-    const queue = new InMemoryQueue()
-    const errors = new EventEmitter()
-    let app: TestingModule
-    let error: Error
-
-    beforeAll(async () => {
-      app = await startApp({
-        imports: [
-          BusModule.forRoot({
-            configure: configuration =>
-              configuration
-                .withTransport(queue)
-                .withMessageTypes(messageTypes)
-                .withMiddleware(captureErrors(errors))
-                .withRecoverability(() => deadLetter())
-                .withHandler(UnprovidedHandler)
-          })
-        ]
-      })
-      const captured = new Promise<Error>(resolve =>
-        errors.once('error-captured', resolve)
-      )
-      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
-      error = await captured
-    })
-
-    afterAll(async () => app.close())
-
-    it('should fail the message, saying to make it a provider', () => {
-      const [rejection] = (error as HandlerDispatchRejected).rejections
-      expect(rejection).toBeInstanceOf(ClassHandlerNotResolved)
-      const cause = (rejection as ClassHandlerNotResolved).cause
-      expect(cause).toBeInstanceOf(BusClassNotProvided)
-      expect((cause as BusClassNotProvided).help).toContain('providers')
-    })
-  })
-
   describe('when the application fails to start', () => {
     const startFails = async (
       metadata: Parameters<typeof Test.createTestingModule>[0]
@@ -787,6 +731,40 @@ describe('BusModule', () => {
         const notProvided = error as BusClassNotProvided
         expect(notProvided.className).toEqual(OrderPlacedHandler.name)
         expect(notProvided.help).toContain('providers')
+      })
+    })
+
+    describe('and classes added in configure() are not providers', () => {
+      const queue = new ProvisionedQueue([])
+      let error: unknown
+
+      beforeAll(async () => {
+        error = await startFails({
+          imports: [
+            BusModule.forRoot({
+              configure: configuration =>
+                configuration
+                  .withTransport(queue)
+                  .withMessageTypes(messageTypes)
+                  .withHandler(UnprovidedHandler)
+                  .withWorkflow(FulfilmentWorkflow)
+            })
+          ]
+        })
+      })
+
+      it('should throw ContainerRegistrationsMissing, naming them and saying to make them providers', () => {
+        expect(error).toBeInstanceOf(ContainerRegistrationsMissing)
+        const { classNames, help } = error as ContainerRegistrationsMissing
+        expect(classNames).toEqual([
+          UnprovidedHandler.name,
+          FulfilmentWorkflow.name
+        ])
+        expect(help).toContain('providers')
+      })
+
+      it('should dispose the bus without starting it', () => {
+        expect(queue.calls).toEqual(['dispose'])
       })
     })
 

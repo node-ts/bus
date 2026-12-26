@@ -16,4 +16,19 @@ export interface ContainerAdapter {
    * @example get(MessageHandler)
    */
   get<T>(type: ClassConstructor<T>, context?: ContainerContext): T | Promise<T>
+
+  /**
+   * Whether `get` can return an instance of a class. When the adapter has it, the bus calls it for every class
+   * handler and class workflow in `initialize()`, which throws `ContainerRegistrationsMissing` listing those it
+   * returns `false` for. Without it, a class that isn't registered only fails once a message arrives for it.
+   *
+   * It must return `true` for a class the container constructs without a registration, as tsyringe does, and
+   * inversify with `autobind`. Leave it out if the container can't tell. It shouldn't construct the class, since
+   * there's no message to resolve it for.
+   * @param type Class of the handler or workflow to look for
+   * @returns whether the class can be resolved, or a promise of it. If it throws or rejects, the class is listed as
+   * one that can't be, with the error.
+   * @example isRegistered: type => container.isBound(type)
+   */
+  isRegistered?(type: ClassConstructor<unknown>): boolean | Promise<boolean>
 }

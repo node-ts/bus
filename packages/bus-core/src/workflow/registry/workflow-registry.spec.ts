@@ -827,6 +827,8 @@ describe('WorkflowRegistry', () => {
 
       container = Mock.ofType<ContainerAdapter>()
 
+      container.setup(c => c.isRegistered!(It.isAny())).returns(() => true)
+
       container
         .setup(c => c.get(TestFinalTaskHandler, It.isAny()))
         .returns(() => new TestFinalTaskHandler(callback.object))

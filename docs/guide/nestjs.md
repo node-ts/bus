@@ -53,7 +53,7 @@ Class handlers and workflows can also be registered by listing them in `BusModul
 
 <<< @/snippets/nestjs.ts#for-feature
 
-When the application starts, it fails with `BusClassNotProvided` if a class handler or workflow isn't a provider, and with `BusNotRegistered` if they're registered with a bus no `forRoot()` registers.
+When the application starts, it fails with `BusClassNotProvided` if a class handler or workflow isn't a provider, and with `BusNotRegistered` if they're registered with a bus no `forRoot()` registers. Classes added to the bus in `forRoot()`'s `configure` are checked when the bus initializes, which throws `ContainerRegistrationsMissing`, listing every one that isn't a provider.
 
 ## Sending from a service
 

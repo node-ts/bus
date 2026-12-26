@@ -7,6 +7,7 @@ import {
 } from '@node-ts/bus-core'
 import { BusRequest } from './bus-request'
 import { BusClassNotProvided } from './error'
+import { isProvided } from './is-provided'
 
 /**
  * Creates a `ContainerAdapter` that resolves class handlers and workflows from Nest's container. `BusModule`
@@ -17,6 +18,8 @@ import { BusClassNotProvided } from './error'
  * a message, shared by every handler and workflow that handles it, with the message and its attributes registered
  * as Nest's `REQUEST` (see `BusRequest`). A retry of the message is a new delivery, so it gets a new scope. Called
  * directly without a `transportMessage`, each `get` gets a fresh scope.
+ *
+ * `bus.initialize()` checks every class handler and workflow is a provider, of any scope, with `isRegistered`.
  * @param moduleRef a `ModuleRef` from the application, which finds providers in any of its modules
  * @returns the adapter, for `withContainer()`
  * @throws BusClassNotProvided from `get`, when the class isn't a provider in the application
@@ -65,6 +68,8 @@ export const nestContainer = (moduleRef: ModuleRef): ContainerAdapter => {
         return moduleRef.get(type, { strict: false })
       }
       return moduleRef.resolve(type, scopeFor(context), { strict: false })
-    }
+    },
+
+    isRegistered: type => isProvided(moduleRef, type)
   }
 }
