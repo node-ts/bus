@@ -3,7 +3,7 @@ import { ContainerAdapter } from '../container'
 import { ContainerRegistrationsMissing } from '../error'
 import { Handler, handlerFor } from '../handler'
 import { Logger } from '../logger'
-import { ProvisioningPlan } from '../provisioning'
+import { ProvisioningPlan, PruningPlan } from '../provisioning'
 import { Receiver } from '../receiver'
 import { TestCommand, TestEvent, TestEvent2, testMessageTypes } from '../test'
 import { InMemoryQueue } from '../transport'
@@ -54,6 +54,17 @@ class RecordingQueue extends InMemoryQueue {
   async provision(): Promise<ProvisioningPlan> {
     this.calls.push('transport.provision')
     return { adapter: 'RecordingQueue', resources: [] }
+  }
+
+  async prune(): Promise<PruningPlan> {
+    this.calls.push('transport.prune')
+    return {
+      adapter: 'RecordingQueue',
+      resources: [],
+      removed: [],
+      failed: [],
+      notFound: []
+    }
   }
 }
 
@@ -312,6 +323,22 @@ describe('BusInstance container registrations', () => {
 
     it('should not use the container', () => {
       expect(calls).toContain('transport.provision')
+      expect(container.checked).toEqual([])
+      expect(container.resolved).toEqual([])
+    })
+  })
+
+  describe('when the bus is only pruned', () => {
+    const container = new TestContainer()
+
+    beforeAll(async () => {
+      bus = configure(container).build()
+      // The custom handler has no topic, which pruning refuses by default
+      await bus.prune({ apply: true, allowCustomHandlersWithoutTopic: true })
+    })
+
+    it('should not use the container', () => {
+      expect(calls).toContain('transport.prune')
       expect(container.checked).toEqual([])
       expect(container.resolved).toEqual([])
     })
