@@ -28,6 +28,7 @@ export interface BusSender {
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the bus' persistence can't
    * store messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    * @example
    * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
    */
@@ -47,6 +48,7 @@ export interface BusSender {
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the bus' persistence can't
    * store messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    * @example
    * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
    */
