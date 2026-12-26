@@ -6,9 +6,13 @@ import {
   mergeMessageTypes
 } from '@node-ts/bus-messages'
 import { ContainerAdapter } from '../container'
-import { ContainerNotRegistered } from '../error'
+import { assertConstructibleWithoutContainer } from '../container/assert-classes-resolvable'
 import { CustomResolver, DefaultHandlerRegistry, Handler } from '../handler'
-import { HandlerDefinition, isClassHandler } from '../handler/handler'
+import {
+  assertHandlerRecognized,
+  assertRegistrationRecognized
+} from '../handler/assert-handler-recognized'
+import { HandlerDefinition } from '../handler/handler'
 import { LoggerFactory, createDefaultLoggerFactory } from '../logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
@@ -35,6 +39,7 @@ import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
 import { BusInstance } from './bus-instance'
 import {
   BusAlreadyInitialized,
+  ConcurrencyInvalid,
   InvalidOperation,
   TransportAlreadyInUse
 } from './error'
@@ -90,7 +95,8 @@ export class BusConfiguration {
   /**
    * Constructs an instance of a bus from the configuration
    * @throws BusAlreadyInitialized if the bus has already been built
-   * @throws ContainerNotRegistered if a class handler's constructor takes arguments and no container is registered
+   * @throws ContainerNotRegistered if the constructor of a class handler or class workflow takes arguments and no
+   * container is registered
    * @throws TransportAlreadyInUse if the transport is already used by another bus
    * @throws OutboxNotSupported if `withOutbox()` was called and the persistence doesn't support it
    * @throws MessageTypesConflict if the message types passed to `withMessageTypes()` define a `$name` or type
@@ -104,13 +110,11 @@ export class BusConfiguration {
     }
 
     if (!this.container) {
-      // Without a container class handlers are constructed with no arguments, so fail now rather than on each message
-      const classHandlerWithArguments = (
-        this.handlerRegistry.getClassHandlers() as unknown as ClassConstructor<Handler>[]
-      ).find(classHandler => classHandler.length > 0)
-      if (classHandlerWithArguments) {
-        throw new ContainerNotRegistered(classHandlerWithArguments.name)
-      }
+      // Fail now rather than on each message
+      assertConstructibleWithoutContainer(
+        this.handlerRegistry,
+        this.workflowRegistry
+      )
     }
 
     if (this.scheduler) {
@@ -344,6 +348,8 @@ export class BusConfiguration {
    * @param messageHandler A callback that will be invoked when the message is received
    * @param customResolver Subscribe to a topic that's created and maintained outside of the application
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws HandlerNotRecognized if a handler is neither declared with `handlerFor` nor a class with a `handle`
+   * method, such as a class that holds an arrow function in a `handle` property
    */
   withHandler(...classHandler: ClassConstructor<Handler>[]): this
   withHandler<
@@ -368,12 +374,13 @@ export class BusConfiguration {
     }
 
     for (const handlerToAdd of handler) {
+      assertRegistrationRecognized(handlerToAdd)
       if ('messageHandler' in handlerToAdd) {
         this.handlerRegistry.register(
           handlerToAdd.messageType,
           handlerToAdd.messageHandler
         )
-      } else if (isClassHandler(handlerToAdd)) {
+      } else {
         this.handlerRegistry.register(
           resolveClassHandlerMessageType(handlerToAdd),
           handlerToAdd
@@ -390,6 +397,7 @@ export class BusConfiguration {
    * @param messageHandler A handler that receives the custom message
    * @param customResolver A discriminator that determines if an incoming message should be mapped to this handler.
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws HandlerNotRecognized if the handler is neither a function nor a class with a `handle` method
    */
   withCustomHandler<MessageType>(
     messageHandler: HandlerDefinition<MessageType>,
@@ -399,6 +407,7 @@ export class BusConfiguration {
       throw new BusAlreadyInitialized()
     }
 
+    assertHandlerRecognized(messageHandler)
     this.handlerRegistry.registerCustom(messageHandler, customResolver)
     return this
   }
@@ -522,18 +531,19 @@ export class BusConfiguration {
   /**
    * Sets the message handling concurrency beyond the default value of 1, which will increase the number of messages
    * handled in parallel.
+   * @param concurrency how many messages to handle at once, an integer of 1 or more
    * @default 1
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws ConcurrencyInvalid if it isn't a positive integer, such as `NaN` from an environment variable that isn't
+   * set
    */
   withConcurrency(concurrency: number): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    if (concurrency < 1) {
-      throw new Error(
-        'Invalid concurrency setting. Must be set to 1 or greater'
-      )
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+      throw new ConcurrencyInvalid(concurrency)
     }
 
     this.concurrency = concurrency
@@ -542,7 +552,7 @@ export class BusConfiguration {
 
   /**
    * Use a local dependency injection/IoC container to resolve handlers
-   * and workflows.
+   * and workflows. If the adapter has `isRegistered`, `initialize()` checks every class handler and workflow with it.
    * @param container An adapter to an existing DI container to fetch class instances from
    * @throws BusAlreadyInitialized if called after the bus has been built
    */

@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
+import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import {
   ClassHandlerNotResolved,
   DelayedReplyNotSupported,
@@ -73,6 +74,7 @@ import {
   SendOptions
 } from '../outgoing-message'
 import { assertDeliveryOptions } from '../outgoing-message/assert-delivery-options'
+import { assertMessageName } from '../outgoing-message/assert-message-name'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   isOutgoingMessageStore,
@@ -591,6 +593,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidOperation if the bus has already been initialized
    * @throws MessageTypesMissing if the bus receives messages, but a handled message or a workflow state has no
    * entry in the message types passed to `withMessageTypes()`
+   * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
+   * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
    * `withAutoProvision()` or `withResourceVerification(false)`
    */
@@ -604,6 +608,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     await this.registerWorkflows()
     if (!this.sendOnly) {
       this.assertMessageTypesConfigured()
+      await assertContainerResolvesClasses(
+        this.container,
+        this.handlerRegistry,
+        this.workflowRegistry
+      )
     }
     if (this.scheduler && !this.outgoingMessageDispatcher) {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
@@ -800,6 +809,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
@@ -839,6 +849,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
@@ -1774,11 +1785,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * current handler's outbox, or when there's no handler running, sends it to the transport, or stores it in the
    * persistence if it's due later.
    * @param dueAt when the message is due, if it was sent with `deliverAfter` or `deliverAt`
+   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
    */
   private async dispatchOutgoing(
     draft: OutgoingDraft,
     dueAt: Date | undefined
   ): Promise<void> {
+    assertMessageName(draft.message)
     const settle = Promise.withResolvers<void>()
     // Middleware may never look at it, so a rejection mustn't be reported as unhandled
     void settle.promise.catch(() => undefined)

@@ -11,19 +11,17 @@ import { Test, TestingModule } from '@nestjs/testing'
 import {
   Bus,
   BusInstance,
-  BusMiddleware,
   BusState,
-  ClassHandlerNotResolved,
+  ContainerRegistrationsMissing,
   Handler,
-  HandlerDispatchRejected,
+  HandlerNotRecognized,
   InMemoryQueue,
   Logger,
-  deadLetter,
   handlerFor,
   retry
 } from '@node-ts/bus-core'
-import { EventEmitter } from 'node:events'
 import { Mock } from 'typemoq'
+import { BusHandler } from './bus-handler'
 import { BusModule } from './bus-module'
 import {
   BusAlreadyRegistered,
@@ -73,6 +71,16 @@ class UnprovidedHandler implements Handler<ChargeCreditCard> {
 }
 
 /**
+ * Class handlers whose `handle` only exists on their instances, so the bus can't find it
+ */
+class ArrowPropertyHandler implements Handler<ChargeCreditCard> {
+  messageType = ChargeCreditCard
+  handle = async (): Promise<void> => undefined
+}
+class DecoratedArrowPropertyHandler extends ArrowPropertyHandler {}
+BusHandler()(DecoratedArrowPropertyHandler)
+
+/**
  * Compiles a testing module with the tests' logger and runs its bootstrap hooks
  */
 const startApp = async (
@@ -84,20 +92,6 @@ const startApp = async (
   await app.init()
   return app
 }
-
-/**
- * Captures the errors that fail the handling of a message
- */
-const captureErrors = (errors: EventEmitter): BusMiddleware => ({
-  incoming: async (_, next) => {
-    try {
-      await next()
-    } catch (error) {
-      errors.emit('error-captured', error)
-      throw error
-    }
-  }
-})
 
 describe('BusModule', () => {
   describe('when handlers and workflows are registered in every way', () => {
@@ -633,44 +627,6 @@ describe('BusModule', () => {
     })
   })
 
-  describe('when a class handler added in configure() is not a provider', () => {
-    const queue = new InMemoryQueue()
-    const errors = new EventEmitter()
-    let app: TestingModule
-    let error: Error
-
-    beforeAll(async () => {
-      app = await startApp({
-        imports: [
-          BusModule.forRoot({
-            configure: configuration =>
-              configuration
-                .withTransport(queue)
-                .withMessageTypes(messageTypes)
-                .withMiddleware(captureErrors(errors))
-                .withRecoverability(() => deadLetter())
-                .withHandler(UnprovidedHandler)
-          })
-        ]
-      })
-      const captured = new Promise<Error>(resolve =>
-        errors.once('error-captured', resolve)
-      )
-      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
-      error = await captured
-    })
-
-    afterAll(async () => app.close())
-
-    it('should fail the message, saying to make it a provider', () => {
-      const [rejection] = (error as HandlerDispatchRejected).rejections
-      expect(rejection).toBeInstanceOf(ClassHandlerNotResolved)
-      const cause = (rejection as ClassHandlerNotResolved).cause
-      expect(cause).toBeInstanceOf(BusClassNotProvided)
-      expect((cause as BusClassNotProvided).help).toContain('providers')
-    })
-  })
-
   describe('when the application fails to start', () => {
     const startFails = async (
       metadata: Parameters<typeof Test.createTestingModule>[0]
@@ -788,7 +744,50 @@ describe('BusModule', () => {
         expect(notProvided.className).toEqual(OrderPlacedHandler.name)
         expect(notProvided.help).toContain('providers')
       })
+
+      it("should keep Nest's error as its cause", () => {
+        const { cause } = error as BusClassNotProvided
+        expect(cause).toBeInstanceOf(Error)
+        expect((cause as Error).message).toContain(OrderPlacedHandler.name)
+      })
     })
+
+    describe.each([
+      [
+        'registered with forFeature()',
+        [BusModule.forFeature({ handlers: [ArrowPropertyHandler] })],
+        ArrowPropertyHandler
+      ],
+      [
+        'declared with handlerFor()',
+        [
+          BusModule.forFeature({
+            handlers: [handlerFor(ChargeCreditCard, ArrowPropertyHandler)]
+          })
+        ],
+        ArrowPropertyHandler
+      ],
+      ['decorated with @BusHandler()', [], DecoratedArrowPropertyHandler]
+    ])(
+      'and the handle of a class handler %s is an arrow function property',
+      (_, features, handler) => {
+        let error: unknown
+
+        beforeAll(async () => {
+          error = await startFails({
+            imports: [forRoot(), ...features],
+            providers: [handler]
+          })
+        })
+
+        it('should throw HandlerNotRecognized, naming the class', () => {
+          expect(error).toBeInstanceOf(HandlerNotRecognized)
+          expect((error as HandlerNotRecognized).message).toContain(
+            handler.name
+          )
+        })
+      }
+    )
 
     describe('and the transport fails to initialize', () => {
       const transportError = new Error('Connection refused')
@@ -838,6 +837,40 @@ describe('BusModule', () => {
         expect((error as BusClassNotProvided).className).toEqual(
           UnprovidedHandler.name
         )
+      })
+    })
+
+    describe('and classes added in configure() are not providers', () => {
+      const queue = new ProvisionedQueue([])
+      let error: unknown
+
+      beforeAll(async () => {
+        error = await startFails({
+          imports: [
+            BusModule.forRoot({
+              configure: configuration =>
+                configuration
+                  .withTransport(queue)
+                  .withMessageTypes(messageTypes)
+                  .withHandler(UnprovidedHandler)
+                  .withWorkflow(FulfilmentWorkflow)
+            })
+          ]
+        })
+      })
+
+      it('should throw ContainerRegistrationsMissing, naming them and saying to make them providers', () => {
+        expect(error).toBeInstanceOf(ContainerRegistrationsMissing)
+        const { classNames, help } = error as ContainerRegistrationsMissing
+        expect(classNames).toEqual([
+          UnprovidedHandler.name,
+          FulfilmentWorkflow.name
+        ])
+        expect(help).toContain('providers')
+      })
+
+      it('should dispose the bus without starting it', () => {
+        expect(queue.calls).toEqual(['dispose'])
       })
     })
   })
