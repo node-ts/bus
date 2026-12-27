@@ -12,6 +12,7 @@ import {
   InMemoryPersistence,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   retry,
@@ -218,6 +219,84 @@ describe('AzureServiceBusTransport', () => {
       )
     })
   })
+
+  describe.each<[string, () => MessageAttributes['stickyAttributes'][]]>([
+    [
+      'text',
+      () =>
+        [28_600, 28_700, 29_000, 29_300].map(length => ({
+          a: 'x'.repeat(27_900),
+          b: 'x'.repeat(length)
+        }))
+    ],
+    [
+      'integers over 2^53, which are received as text',
+      () =>
+        [1_100, 1_200, 1_400, 1_531].map(count =>
+          Object.fromEntries(
+            Array.from({ length: count }, (_, i) => [`k${i}`, 2 ** 63])
+          )
+        )
+    ]
+  ])(
+    'when a handler fails with a long Chinese error, for messages that carry as much %s as can be sent',
+    (_, candidates) => {
+      const queueName = `${resourcePrefix}-failure-size`
+      const maxAttempts = 2
+      let bus: BusInstance
+      let numSent = 0
+      let dead: ServiceBusReceivedMessage[]
+
+      beforeAll(async () => {
+        bus = Bus.configure()
+          .withAutoProvision()
+          .withLogger(() => Mock.ofType<Logger>().object)
+          .withMessageTypes(messageTypes)
+          .withTransport(
+            new AzureServiceBusTransport(
+              { queueName, deadLetterQueueName: `${queueName}-dead-letter` },
+              client,
+              administrationClient
+            )
+          )
+          .withRecoverability(defaultRecoverability({ maxAttempts, delay: 1 }))
+          .withHandler(
+            handlerFor(TestCommand, () => {
+              throw new Error('漢'.repeat(1_100))
+            })
+          )
+          .build()
+        await bus.initialize()
+        await bus.start()
+        for (const stickyAttributes of candidates()) {
+          try {
+            await bus.send(new TestCommand('large'), { stickyAttributes })
+            numSent++
+          } catch (error) {
+            expect(error).toBeInstanceOf(MessageNotSendable)
+          }
+        }
+        dead = []
+        for (let i = 0; i < 4 && dead.length < numSent; i++) {
+          dead.push(...(await receiveAll(client, `${queueName}-dead-letter`)))
+        }
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should retry then dead-letter each one, with its failure', () => {
+        expect(numSent).toBeGreaterThan(0)
+        expect(dead).toHaveLength(numSent)
+        dead.forEach(({ applicationProperties }) => {
+          const failure = fromFailureHeader(
+            applicationProperties?.[FAILURE_HEADER]
+          )
+          expect(failure?.failedAttempts).toEqual(maxAttempts)
+          expect(failure?.error.message).toMatch(/^漢+…$/)
+        })
+      })
+    }
+  )
 
   describe('when a bus initializes before its resources are provisioned', () => {
     const queueName = `${resourcePrefix}-unprovisioned`

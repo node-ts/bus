@@ -3,7 +3,7 @@ import { MessageNotSendable } from '@node-ts/bus-core'
 import { ApplicationProperties } from './message-properties'
 
 /**
- * The most bytes a text property can have
+ * The most bytes a text property can have, and its name can have
  */
 const MAX_PROPERTY_BYTES = 32_767
 
@@ -56,17 +56,33 @@ const describeProperty = (name: string): string => {
     : `its header ${quote(name)}`
 }
 
-const sizeOfValue = (value: unknown): number =>
-  typeof value === 'string' ? Buffer.byteLength(value) : FIXED_BYTES
+/**
+ * The size of the value of a property once the message has been received. A whole number over 2^53 is then text, since a
+ * JavaScript number can't hold each one, and a retry sends it as that.
+ */
+const sizeOfValue = (value: unknown): number => {
+  if (typeof value === 'string') {
+    return Buffer.byteLength(value)
+  }
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    !Number.isSafeInteger(value)
+    ? String(BigInt(value)).length
+    : FIXED_BYTES
+}
 
 /**
- * Checks what Service Bus, or its client, refuses about the value of an application property
+ * Checks what Service Bus, or its client, refuses about the name and value of an application property
  * @returns what's wrong with it, or `undefined`
  */
 const findPropertyProblem = (
   name: string,
   value: ApplicationProperties[string]
 ): string | undefined => {
+  const nameSize = Buffer.byteLength(name)
+  if (nameSize > MAX_PROPERTY_BYTES) {
+    return `the name of ${describeProperty(name)} is ${nameSize} bytes, and the most Service Bus allows is ${MAX_PROPERTY_BYTES}`
+  }
   if (typeof value === 'string') {
     const size = Buffer.byteLength(value)
     return size > MAX_PROPERTY_BYTES

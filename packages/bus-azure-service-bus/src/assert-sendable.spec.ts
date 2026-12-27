@@ -72,10 +72,44 @@ describe('AzureServiceBusTransport sendable messages', () => {
     expect(() => checkValue(value)).not.toThrow()
   )
 
-  it('should accept any name', () =>
+  it('should accept any characters in a name', () =>
     expect(() =>
       check({ stickyAttributes: { '': 1, 'a b/é': 1, ['n'.repeat(300)]: 1 } })
     ).not.toThrow())
+
+  it('should accept a name of 32,767 bytes with its prefix, and refuse a longer one', () => {
+    const most = 32_767 - 'stickyAttributes.'.length
+    const checkName = (name: string) =>
+      check({ stickyAttributes: { [name]: 1 } })
+    expect(() => checkName('x'.repeat(most))).not.toThrow()
+    const { message } = errorOf(() => checkName(`${'x'.repeat(most - 1)}é`))
+    expect(message).toContain('the name of its sticky attribute "xxx')
+    expect(message).toContain('is 32768 bytes')
+    expect(message.length).toBeLessThan(400)
+  })
+
+  // Received as text, so a retry sends them as text
+  it.each<[string, number, number]>([
+    ['2^63', 2 ** 63, 19],
+    ['a number under -2^53', -(2 ** 62), 20],
+    ['2^53, which is the lowest', 2 ** 53, 16],
+    ['a safe integer', 2 ** 53 - 1, 8],
+    ['a fraction', 1.5, 8]
+  ])('should count %s as %d in %i bytes', (_, value, bytes) => {
+    const fixed =
+      TestCommand.NAME.length +
+      8 +
+      ('stickyAttributes.it'.length + bytes + 8) +
+      ('correlationId'.length + 8)
+    const checkWith = (length: number) =>
+      check({
+        stickyAttributes: { it: value },
+        correlationId: 'x'.repeat(length)
+      })
+    const most = MAX_SENT_PROPERTIES_BYTES - fixed
+    expect(() => checkWith(most)).not.toThrow()
+    errorOf(() => checkWith(most + 1))
+  })
 
   it('should accept text of 32,767 bytes, and refuse more', () => {
     expect(() => checkValue('x'.repeat(32_767))).not.toThrow()

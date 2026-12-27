@@ -50,6 +50,7 @@ import {
   AzureServiceBusOperationTimedOut,
   AzureServiceBusTierNotSupported
 } from './error'
+import { limitFailure, MAX_FAILURE_BYTES } from './limit-failure'
 import { mapWithConcurrency } from './map-with-concurrency'
 import {
   convertProperties,
@@ -612,7 +613,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
 
   /**
    * Dead-letters a message with Service Bus' own dead-lettering, with its failure metadata in a `bus-failure`
-   * application property and its `failedAttempts` reset, so a replayed message starts again. The service queue
+   * application property, shortened if it's over 7,000 bytes, and its `failedAttempts` reset, so a replayed message
+   * starts again. The service queue
    * forwards it to the shared dead letter queue.
    * @param transportMessage the message to dead-letter
    * @param failure why and where it failed
@@ -631,12 +633,13 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     message: ServiceBusReceivedMessage,
     failure: MessageFailure
   ): Promise<void> {
+    const limitedFailure = limitFailure(failure, MAX_FAILURE_BYTES)
     await this.settle(message, 'dead-lettered', async () =>
       this.disposeOf(message, 'dead-letter the message', async delivered =>
         this.receiver!.deadLetterMessage(delivered, {
-          deadLetterReason: failure.error.name,
-          deadLetterErrorDescription: failure.error.message,
-          [FAILURE_HEADER]: toFailureHeader(failure),
+          deadLetterReason: limitedFailure.error.name,
+          deadLetterErrorDescription: limitedFailure.error.message,
+          [FAILURE_HEADER]: toFailureHeader(limitedFailure),
           [FAILED_ATTEMPTS_PROPERTY]: 0
         })
       )
