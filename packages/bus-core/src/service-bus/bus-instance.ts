@@ -109,11 +109,13 @@ import {
   Transport,
   TransportHeaderReserved,
   TransportMessage,
-  TransportReplyNotSupported
+  TransportReplyNotSupported,
+  TransportSendOptions
 } from '../transport'
 import {
   ClassConstructor,
   CoreDependencies,
+  Milliseconds,
   serializeError,
   sleep
 } from '../util'
@@ -525,7 +527,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (isOutgoingMessageStore(persistence) && delayedDelivery.dispatch) {
       this.outgoingMessageDispatcher = new OutgoingMessageDispatcher(
         persistence,
-        async outgoingMessage => this.sendStoredMessage(outgoingMessage),
+        async (outgoingMessage, timeoutMs) =>
+          this.sendStoredMessage(outgoingMessage, timeoutMs),
         coreDependencies.loggerFactory(
           '@node-ts/bus-core:outgoing-message-dispatcher'
         ),
@@ -2028,21 +2031,31 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
   /**
    * Sends, publishes or replies with a message on the transport, with the headers set by outgoing middleware
+   * @param timeoutMs how long the bus waits for it, given only for a stored message, which is sent again if it fails
    */
   private async dispatchToTransport(
-    outgoingMessage: OutgoingDraft
+    outgoingMessage: OutgoingDraft,
+    timeoutMs?: Milliseconds
   ): Promise<void> {
     const { attributes, headers } = outgoingMessage
+    const sendOptions: TransportSendOptions = {
+      headers,
+      ...(timeoutMs === undefined ? {} : { timeoutMs })
+    }
     switch (outgoingMessage.kind) {
       case 'send':
-        await this.transport.send(outgoingMessage.message, attributes, {
-          headers
-        })
+        await this.transport.send(
+          outgoingMessage.message,
+          attributes,
+          sendOptions
+        )
         return
       case 'publish':
-        await this.transport.publish(outgoingMessage.message, attributes, {
-          headers
-        })
+        await this.transport.publish(
+          outgoingMessage.message,
+          attributes,
+          sendOptions
+        )
         return
       case 'reply':
         if (!this.transport.sendToAddress) {
@@ -2056,7 +2069,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
           outgoingMessage.destination,
           outgoingMessage.message,
           attributes,
-          { headers }
+          sendOptions
         )
     }
   }
@@ -2208,19 +2221,23 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   /**
    * Sends a message from the persistence that's due, as the outgoing middleware left it when it was stored. Its
    * classes are restored with this bus' message types where it has them, for transports that don't serialize.
+   * @param timeoutMs how long the dispatcher waits for it
    * @throws OutgoingMessageDestinationMissing if it's a reply the persistence returned without its destination
    */
   private async sendStoredMessage(
-    outgoingMessage: OutgoingMessage
+    outgoingMessage: OutgoingMessage,
+    timeoutMs: Milliseconds
   ): Promise<void> {
     const { messageSerializer } = this.coreDependencies
     const message = messageSerializer.deserialize(
       messageSerializer.serialize(outgoingMessage.message as Message)
     )
     const { attributes, headers } = outgoingMessage
+    const dispatch = async (draft: OutgoingDraft): Promise<void> =>
+      this.dispatchToTransport(draft, timeoutMs)
     switch (outgoingMessage.kind) {
       case 'send':
-        await this.dispatchToTransport({
+        await dispatch({
           kind: 'send',
           message: message as Command,
           attributes,
@@ -2228,7 +2245,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         })
         return
       case 'publish':
-        await this.dispatchToTransport({
+        await dispatch({
           kind: 'publish',
           message: message as Event,
           attributes,
@@ -2242,7 +2259,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
             message.$name
           )
         }
-        await this.dispatchToTransport({
+        await dispatch({
           kind: 'reply',
           message,
           destination: outgoingMessage.destination,
@@ -2723,15 +2740,15 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private async dispatchWithTimeout(
     outboxedMessage: OutboxedMessage
   ): Promise<boolean> {
+    const { sendTimeoutMs } = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
     let timeout: NodeJS.Timeout | undefined
     const timedOut = new Promise<false>(resolve => {
-      timeout = setTimeout(
-        () => resolve(false),
-        DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.sendTimeoutMs
-      )
+      timeout = setTimeout(() => resolve(false), sendTimeoutMs)
     })
     // race() handles a rejection that comes after the timeout, so it's never unhandled
-    const sent = this.dispatchToTransport(outboxedMessage).then(() => true)
+    const sent = this.dispatchToTransport(outboxedMessage, sendTimeoutMs).then(
+      () => true
+    )
     try {
       return await Promise.race([sent, timedOut])
     } finally {

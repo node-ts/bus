@@ -12,7 +12,6 @@ import {
   PruningPlan,
   ResourcesNotProvisioned,
   serializeError,
-  toFailureHeader,
   Transport,
   TransportConnectionOptions,
   TransportHeaderReserved,
@@ -33,6 +32,7 @@ import {
 import {
   Channel,
   ChannelModel,
+  ConfirmChannel,
   connect,
   ConsumeMessage,
   GetMessage,
@@ -43,6 +43,12 @@ import {
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
 import {
+  DEAD_LETTER_PENDING_HEADER,
+  DROPPED_HEADERS_HEADER,
+  FAILED_ATTEMPTS_HEADER,
+  isBrokerHeader
+} from './copy-headers'
+import {
   RabbitMqConnectionRecoveryFailed,
   RabbitMqManagementUrlMissing,
   RabbitMqResourceCheckRefused
@@ -52,21 +58,20 @@ import {
   RabbitMqManagementBinding,
   RabbitMqManagementClient
 } from './rabbitmq-management-client'
+import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
+import {
+  DEFAULT_EXCHANGE,
+  MAX_UNCONFIRMED,
+  RabbitMqPublisher
+} from './rabbitmq-publisher'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
-import { MAX_RETRY_DELAY, toRetryDelay, toRetryQueueDelay } from './retry-delay'
+import { MAX_RETRY_DELAY, toRetryQueueDelay } from './retry-delay'
+import { settleBy } from './settle-by'
 
-/**
- * The message header that counts how many times handling the message has failed
- */
-const FAILED_ATTEMPTS_HEADER = 'failedAttempts'
 /**
  * Carries `sentAt`, because the AMQP `timestamp` property only has second precision
  */
 const SENT_AT_HEADER = 'sentAt'
-/**
- * The broker's default exchange, which routes a message to the queue named by its routing key
- */
-const DEFAULT_EXCHANGE = ''
 
 /**
  * The AMQP headers the transport or the broker writes, which outgoing middleware can't set. The transport reads
@@ -78,13 +83,9 @@ const RESERVED_HEADERS = new Set([
   SENT_AT_HEADER,
   FAILED_ATTEMPTS_HEADER,
   FAILURE_HEADER,
-  'x-death'
+  DROPPED_HEADERS_HEADER,
+  DEAD_LETTER_PENDING_HEADER
 ])
-
-/**
- * Prefixes of the dead-lettering headers the broker writes, such as `x-first-death-reason`
- */
-const RESERVED_HEADER_PREFIXES = ['x-first-death-', 'x-last-death-']
 
 /**
  * Checks that no header set by outgoing middleware is one the transport writes itself
@@ -92,9 +93,7 @@ const RESERVED_HEADER_PREFIXES = ['x-first-death-', 'x-last-death-']
  */
 const assertHeadersNotReserved = (headers: TransportHeaders): void => {
   const reservedHeader = Object.keys(headers).find(
-    name =>
-      RESERVED_HEADERS.has(name) ||
-      RESERVED_HEADER_PREFIXES.some(prefix => name.startsWith(prefix))
+    name => RESERVED_HEADERS.has(name) || isBrokerHeader(name)
   )
   if (reservedHeader) {
     throw new TransportHeaderReserved(reservedHeader, 'RabbitMqTransport')
@@ -131,6 +130,35 @@ const isNotFound = (error: unknown): boolean =>
  */
 const isAccessRefused = (error: unknown): boolean =>
   (error as { code?: unknown } | undefined)?.code === ACCESS_REFUSED
+
+/**
+ * Whether a request failed because its channel or connection was lost, rather than because the broker refused it
+ */
+const isChannelLost = (error: unknown): boolean =>
+  error instanceof IllegalOperationError ||
+  (error instanceof Error && error.message.startsWith('Channel ended'))
+
+/**
+ * Checks that a new connection stays open for a round trip. amqplib only listens for it to close a moment after it opens,
+ * so if the broker closes it in the same read, amqplib keeps it and never reconnects.
+ * @throws if it closed, so that amqplib connects again
+ */
+const assertConnectionOpen = async (
+  connection: ChannelModel
+): Promise<void> => {
+  let isClosed = false
+  connection.once('close', () => (isClosed = true))
+  // Nothing else listens yet, and an error without a listener crashes the process
+  connection.on('error', () => undefined)
+  // Fails if it had already closed
+  const channel = await connection.createChannel()
+  channel.on('error', () => undefined)
+  // Not awaited, since it never settles if the connection is lost meanwhile
+  channel.close().catch(() => undefined)
+  if (isClosed) {
+    throw new Error('RabbitMQ closed the connection as it was opened')
+  }
+}
 
 /**
  * Escapes a name for a RabbitMQ permission regular expression
@@ -195,8 +223,9 @@ export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryCon
   }
 
 /**
- * The longest `stop()` waits for the broker to confirm it cancelled the consumer. A broker that's low on memory or disk
- * stops reading from connections that publish, so it may not answer until that's cleared.
+ * The longest `stop()` waits for the broker to confirm it cancelled the consumer, a stored message waits for its confirm
+ * after that, and `disconnect()` waits for a broker that's reading. A broker that's low on memory or disk stops reading from connections
+ * that publish, so it may not answer until that's cleared.
  */
 const STOP_TIMEOUT_MS: Milliseconds = 5_000
 
@@ -225,8 +254,10 @@ enum ChannelEvent {
  *
  * If the connection or channel to the broker is lost, the transport reconnects with backoff (see
  * `connectionRecovery` in `RabbitMqTransportConfiguration`), re-declares its topology and resumes
- * consuming. Publishing and sending wait for the reconnect. Messages that were received on the lost
- * channel can no longer be acked, so the broker redelivers them.
+ * consuming. Messages that were received on the lost channel can no longer be acked, so the broker redelivers them.
+ *
+ * Messages are sent on a channel of their own, and each send resolves once the broker confirms it has the message. Sends
+ * wait for a reconnect, and those that weren't confirmed before it are sent again (see `RabbitMqPublisher`).
  *
  * If the broker cancels the consumer, such as when the service queue is deleted, the transport consumes again once
  * the queue exists, with the same backoff. Sending, and settling messages already received, carry on meanwhile.
@@ -243,6 +274,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * The exchanges and queues found to exist when the bus didn't provision at startup, so each is only checked once
    */
   private readonly checkedResources = new Set<string>()
+  /**
+   * The check or declare in progress for each exchange, which every send that needs it shares
+   */
+  private readonly exchangeChecks = new Map<string, Promise<void>>()
   /**
    * What the bus provisioned at startup with `withAutoProvision()`, declared again when the channel is reopened.
    * Without it the transport declares nothing at runtime.
@@ -267,9 +302,25 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private persistentMessages: boolean
 
   private connectionRecovery: Required<RabbitMqConnectionRecoveryConfiguration>
+  /**
+   * Sends messages on a channel of its own. Each connection has a new one.
+   */
+  private publisher: RabbitMqPublisher
+  /**
+   * Copies the messages that are retried or dead-lettered
+   */
+  private copier: RabbitMqMessageCopier
+  // Tests shorten these
+  private stopTimeoutMs = STOP_TIMEOUT_MS
+  private maxUnconfirmed = MAX_UNCONFIRMED
   private concurrency = 1
   private isStarted = false
   private isDisconnecting = false
+  /**
+   * Aborted when the transport stops, and replaced when it starts again
+   */
+  private stopping = new AbortController()
+  private stoppedAt = 0
   private isRecoveringChannel = false
   private recoveryFailure: RabbitMqConnectionRecoveryFailed | undefined
   /**
@@ -303,7 +354,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.retryQueue = `${configuration.queueName}-retry`
     this.retryQueueExchange = `${configuration.queueName}-retry`
     this.serviceQueueExchange = configuration.queueName
-    this.persistentMessages = configuration.persistentMessages ?? false
+    this.persistentMessages = configuration.persistentMessages ?? true
     this.connectionRecovery = {
       ...DEFAULT_CONNECTION_RECOVERY,
       ...configuration.connectionRecovery
@@ -315,6 +366,36 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.logger = coreDependencies.loggerFactory(
       '@node-ts/bus-rabbitmq:rabbitmq-transport'
     )
+    this.copier = new RabbitMqMessageCopier(
+      {
+        publishCopy: async (copy, isNeeded) =>
+          this.publisher.publishCopy(copy, isNeeded),
+        canSettle: message => {
+          const channel = this.messageChannels.get(message) ?? this.channel
+          return !!channel && this.isChannelOpen(channel)
+        },
+        settle: (message, action, settle) =>
+          this.settleMessage(message, action, settle),
+        prepareRetryQueue: async (message, queue) =>
+          this.prepareRetryQueue(message, queue),
+        forgetQueue: queue => {
+          this.assertedRetryQueues.delete(queue)
+          this.checkedResources.delete(`queue:${queue}`)
+        },
+        declaresQueues: () => !!this.provisionedTopology,
+        restoreQueues: async () => this.restoreServiceQueue(),
+        pauseUnlessStopped: async delay =>
+          this.waitFor(delay, this.stopping.signal),
+        stopSignal: () => this.stopping.signal,
+        stopDeadline: () => this.stoppedAt + this.stopTimeoutMs
+      },
+      {
+        serviceQueue: this.configuration.queueName,
+        deadLetterQueue: this.deadLetterQueue,
+        retryQueue: this.retryQueue
+      },
+      this.logger
+    )
   }
 
   async connect(options: TransportConnectionOptions): Promise<void> {
@@ -322,6 +403,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.concurrency = options.concurrency
     this.isDisconnecting = false
     this.recoveryFailure = undefined
+    this.publisher = new RabbitMqPublisher(
+      async () => this.openPublishChannel(),
+      this.logger,
+      { maxUnconfirmed: this.maxUnconfirmed }
+    )
     this.connection = await this.openConnection()
     const channel = await this.openChannel()
     if (channel) {
@@ -598,31 +684,55 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     )
   }
 
+  /**
+   * Waits for the broker to confirm what it was sent, then closes the connection. Sends that can't be written any more
+   * reject, as does every send after this.
+   *
+   * It waits a few seconds at most, unless the broker has stopped reading from the connection because it's low on memory
+   * or disk. Closing the connection would then lose what was sent, so it waits until the broker reads again.
+   */
   async disconnect(): Promise<void> {
     this.isDisconnecting = true
     this.recoveryDelays.forEach(endDelay => endDelay())
-    if (this.channel && !this.closedChannels.has(this.channel)) {
-      await this.channel.close().catch(ignoreIllegalOperation)
+    const deadline =
+      (await this.publisher?.close(this.stopTimeoutMs)) ?? Date.now()
+    if (
+      this.channel &&
+      !this.closedChannels.has(this.channel) &&
+      !this.publisher?.isBlocked
+    ) {
+      // Flushes its acks
+      await settleBy(
+        this.channel.close().catch(ignoreIllegalOperation),
+        deadline
+      )
     }
-    await this.connection?.close().catch(ignoreIllegalOperation)
+    if (this.connection) {
+      await settleBy(
+        this.connection.close().catch(ignoreIllegalOperation),
+        deadline
+      )
+    }
   }
 
   /**
    * Checks the headers set by outgoing middleware before the bus buffers or sends the message
    * @param sendOptions the options the message will be sent with
    * @throws TransportHeaderReserved if a header is named `attributes`, `stickyAttributes`, `sentAt`,
-   * `failedAttempts`, `bus-failure` or `x-death`, or starts with `x-first-death-` or `x-last-death-`
+   * `failedAttempts`, `bus-failure`, `droppedHeaders`, `deadLetterPending` or `x-death`, or starts with `x-first-death-` or `x-last-death-`
    */
   assertSendOptions(sendOptions: TransportSendOptions): void {
     assertHeadersNotReserved(sendOptions.headers ?? {})
   }
 
   /**
-   * Publishes an event to its fanout exchange
+   * Publishes an event to its fanout exchange, and resolves once the broker confirms it has it
    * @param event the event to publish
    * @param messageAttributes the attributes to publish it with, written as JSON headers
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
    * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
+   * is up or the bus is disposed
    */
   async publish<TEvent extends Event>(
     event: TEvent,
@@ -638,11 +748,13 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Sends a command to its fanout exchange
+   * Sends a command to its fanout exchange, and resolves once the broker confirms it has it
    * @param command the command to send
    * @param messageAttributes the attributes to send it with, written as JSON headers
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
    * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
+   * is up or the bus is disposed
    */
   async send<TCommand extends Command>(
     command: TCommand,
@@ -660,12 +772,15 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   /**
    * Sends a message straight to the queue at a return address through the default exchange, with the queue name as
    * the routing key, so it isn't delivered through any exchange binding and only that queue receives it. The bus
-   * calls it for `ctx.reply()`. The broker drops a message sent to a queue that doesn't exist.
+   * calls it for `ctx.reply()`.
    * @param address the name of the queue to send to, which is the `queueName` of the transport that reads it
    * @param message the command or event to send
    * @param messageAttributes the attributes to send it with, written as for `send`
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
    * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws EndpointNotFound if the queue doesn't exist
+   * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
+   * is up or the bus is disposed
    */
   async sendToAddress(
     address: string,
@@ -683,7 +798,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
 
   /**
    * Copies a message to the dead letter queue with its properties and headers, plus its failure metadata in a
-   * `bus-failure` header, then acks it
+   * `bus-failure` header, then acks it. Headers that don't fit are left out, and named in a `droppedHeaders` header.
    * @param transportMessage the message to dead-letter
    * @param failure why and where it failed
    */
@@ -692,34 +807,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     failure: MessageFailure
   ): Promise<void> {
     const rawMessage = transportMessage.raw as GetMessage
-    this.deadLetterRabbitMessage(rawMessage, failure)
-  }
-
-  /**
-   * Copies a message to the dead letter queue with its failure metadata, then acks it. It's sent before it's acked so
-   * that it isn't lost if the process is killed in between. The `failedAttempts` header is left off the copy.
-   */
-  private deadLetterRabbitMessage(
-    rawMessage: RabbitMqMessage,
-    failure: MessageFailure
-  ): void {
-    // The attempt count is in the failure metadata, and leaving it off lets a replayed message start again
-    const { [FAILED_ATTEMPTS_HEADER]: _failedAttempts, ...headers } =
-      rawMessage.properties.headers ?? {}
-    this.settleMessage(rawMessage, 'dead-lettered', channel => {
-      channel.sendToQueue(this.deadLetterQueue, rawMessage.content, {
-        ...rawMessage.properties,
-        headers: {
-          ...headers,
-          [FAILURE_HEADER]: toFailureHeader(failure)
-        }
-      })
-      channel.ack(rawMessage)
-      this.logger.debug('Message sent to the dead letter queue', {
-        messageId: rawMessage.properties.messageId,
-        deadLetterQueue: this.deadLetterQueue
-      })
-    })
+    await this.copier.deadLetter(rawMessage, failure)
   }
 
   /**
@@ -730,6 +818,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   async start(): Promise<void> {
     this.isStarted = true
+    this.stopping = new AbortController()
+    this.publisher.limitSends(undefined)
     const channel = await this.getChannel()
     try {
       if (!(await this.serviceQueueExists())) {
@@ -756,9 +846,17 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    *
    * It waits at most a few seconds for the broker to confirm the cancel. The unread messages are returned once it does,
    * or by the broker when the transport disconnects.
+   *
+   * Handlers can still send, and their sends still wait until RabbitMQ confirms them, however long that takes, since
+   * nothing else would send them. A warning is logged after a few seconds. A message the bus has stored rejects by then,
+   * and is sent later. So does returning or dead-lettering a message, but that can still complete until the transport
+   * disconnects.
    */
   async stop(): Promise<void> {
     this.isStarted = false
+    this.stoppedAt = Date.now()
+    this.stopping.abort()
+    this.publisher.limitSends(this.stopTimeoutMs)
     const consumer = this.consumer
     // Cleared before waiting, so a start() in the meantime makes a consumer of its own
     this.consumer = undefined
@@ -773,7 +871,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           { queueName: this.configuration.queueName }
         )
         resolve()
-      }, STOP_TIMEOUT_MS)
+      }, this.stopTimeoutMs)
     })
     try {
       await Promise.race([stopped, timedOut])
@@ -824,56 +922,70 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Waits for the next consumed message. A message that can't be parsed is sent to the dead letter
-   * queue and acked, and undefined is returned.
+   * Waits for the next consumed message
+   * @returns undefined if the transport stops first
    */
-  async readNextMessage(): Promise<
-    TransportMessage<RabbitMqMessage> | undefined
-  > {
-    const rabbitMessage = await new Promise<ConsumeMessage | undefined>(
-      resolve => {
-        const message = this.consumptionQueue.shift()
-        if (message) {
-          resolve(message)
-          return
-        }
+  private async receiveMessage(): Promise<ConsumeMessage | undefined> {
+    return new Promise<ConsumeMessage | undefined>(resolve => {
+      const message = this.consumptionQueue.shift()
+      if (message) {
+        resolve(message)
+        return
+      }
 
-        // No messages immediately available, so wait for one to be received
-        const messageConsumedCallback = () => {
-          const maybeMessage = this.consumptionQueue.shift()
-          if (maybeMessage) {
-            unsubscribe()
-            resolve(maybeMessage)
-          }
-        }
-
-        const messageStoppedCallback = () => {
+      // No messages immediately available, so wait for one to be received
+      const messageConsumedCallback = () => {
+        const maybeMessage = this.consumptionQueue.shift()
+        if (maybeMessage) {
           unsubscribe()
-          resolve(undefined)
+          resolve(maybeMessage)
         }
+      }
 
-        const unsubscribe = () => {
-          this.consumptionQueueEvents.off(
-            ConsumptionQueueEvent.Pushed,
-            messageConsumedCallback
-          )
-          this.consumptionQueueEvents.off(
-            ConsumptionQueueEvent.Stopped,
-            messageStoppedCallback
-          )
-        }
+      const messageStoppedCallback = () => {
+        unsubscribe()
+        resolve(undefined)
+      }
 
-        this.consumptionQueueEvents.on(
+      const unsubscribe = () => {
+        this.consumptionQueueEvents.off(
           ConsumptionQueueEvent.Pushed,
           messageConsumedCallback
         )
-        this.consumptionQueueEvents.on(
+        this.consumptionQueueEvents.off(
           ConsumptionQueueEvent.Stopped,
           messageStoppedCallback
         )
       }
-    )
 
+      this.consumptionQueueEvents.on(
+        ConsumptionQueueEvent.Pushed,
+        messageConsumedCallback
+      )
+      this.consumptionQueueEvents.on(
+        ConsumptionQueueEvent.Stopped,
+        messageStoppedCallback
+      )
+    })
+  }
+
+  /**
+   * Waits for the next consumed message. A message that can't be parsed is sent to the dead letter
+   * queue and acked, and undefined is returned. A dead letter that waits for its queue is sent there again, and the next
+   * message is read.
+   */
+  async readNextMessage(): Promise<
+    TransportMessage<RabbitMqMessage> | undefined
+  > {
+    let rabbitMessage = await this.receiveMessage()
+    while (
+      rabbitMessage &&
+      (await this.copier.deadLetterIfPending(rabbitMessage))
+    ) {
+      // Returning undefined while started would make the worker sleep before it reads the next. Once stopped, waiting
+      // for another would never end.
+      rabbitMessage = this.isStarted ? await this.receiveMessage() : undefined
+    }
     if (!rabbitMessage) {
       return undefined
     }
@@ -891,7 +1003,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           error: serializeError(error)
         }
       )
-      this.deadLetterRabbitMessage(
+      await this.copier.deadLetter(
         rabbitMessage,
         createMessageFailure(error, {
           failedAttempts: this.getFailedAttempts(rabbitMessage) + 1,
@@ -961,8 +1073,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Returns a message to the service queue after `retryDelay`, counting one more failed attempt in its
    * `failedAttempts` header.
    *
-   * The message is copied into a retry queue with a per-message TTL, and acked. When the TTL
-   * expires, the retry queue dead-letters it back to the service queue.
+   * The message is copied into a retry queue with a per-message TTL, and acked once the broker confirms the copy. When
+   * the TTL expires, the retry queue dead-letters it back to the service queue. If the retry queue is missing, it goes
+   * to the back of the service queue after a few seconds instead.
    * @param message the message to return
    * @param retryDelay how long until it's redelivered, in milliseconds
    */
@@ -970,45 +1083,36 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     message: TransportMessage<RabbitMqMessage>,
     retryDelay: Milliseconds
   ): Promise<void> {
-    const attempt = this.getFailedAttempts(message.raw) + 1
-    const meta = {
-      attempt,
-      messageId: message.raw.properties.messageId
-    }
+    await this.copier.retry(
+      message.raw,
+      retryDelay,
+      this.getFailedAttempts(message.raw) + 1
+    )
+  }
 
-    const delay = toRetryDelay(retryDelay)
-    const retryQueue = `${this.retryQueue}-${toRetryQueueDelay(delay)}ms`
-    const channel = this.messageChannels.get(message.raw) ?? this.channel
-    if (channel && this.isChannelOpen(channel)) {
-      try {
-        await this.ensureRetryQueue(channel, retryQueue)
-      } catch (error) {
-        // A closed channel is logged as stale when settling below
-        if (
-          !(error instanceof IllegalOperationError) &&
-          this.isChannelOpen(channel)
-        ) {
-          throw error
-        }
+  /**
+   * Checks or declares the retry queue a message is about to be copied to, on the channel it was received on
+   * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
+   */
+  private async prepareRetryQueue(
+    message: RabbitMqMessage,
+    retryQueue: string
+  ): Promise<void> {
+    const channel = this.messageChannels.get(message) ?? this.channel
+    if (!channel || !this.isChannelOpen(channel)) {
+      return
+    }
+    try {
+      await this.ensureRetryQueue(channel, retryQueue)
+    } catch (error) {
+      // A closed channel is logged as stale when settling the message
+      if (
+        !(error instanceof IllegalOperationError) &&
+        this.isChannelOpen(channel)
+      ) {
+        throw error
       }
     }
-
-    // A replayed dead letter carries the failure metadata of its last failure, which is stale once it's retried
-    const { [FAILURE_HEADER]: _staleFailure, ...headers } =
-      message.raw.properties.headers ?? {}
-    this.settleMessage(message.raw, 'returned', channel => {
-      this.logger.debug('Returning message', { ...meta, delay, retryQueue })
-      // Copy to the retry queue before ack'ing to avoid dropping messages in case of SIGKILL happening in between
-      channel.sendToQueue(retryQueue, message.raw.content, {
-        ...message.raw.properties,
-        expiration: String(delay),
-        headers: {
-          ...headers,
-          [FAILED_ATTEMPTS_HEADER]: attempt
-        }
-      })
-      channel.ack(message.raw, false)
-    })
   }
 
   /**
@@ -1115,7 +1219,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         }
       }
     } finally {
-      await channel.close().catch(() => undefined)
+      this.abandonChannel(channel)
     }
     return missing
   }
@@ -1128,6 +1232,13 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     // The request that made the broker close the channel rejects with the same error
     channel.on('error', () => undefined)
     return channel
+  }
+
+  /**
+   * Closes a channel without waiting, since amqplib never settles that if the connection is lost or blocked meanwhile
+   */
+  private abandonChannel(channel: Channel): void {
+    channel.close().catch(() => undefined)
   }
 
   private async openConnection(): Promise<
@@ -1152,6 +1263,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           this.failRecovery(error)
         }
       })
+      this.watchConnection(connection)
       return connection
     }
 
@@ -1166,7 +1278,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         jitter,
         maxRetries,
         // Keep failing fast if the broker can't be reached on startup
-        initialMaxRetries: 0
+        initialMaxRetries: 0,
+        setup: assertConnectionOpen
       }
     })
     connection.on('error', error =>
@@ -1188,7 +1301,84 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     )
     connection.on('connect', () => this.logger.info('Reconnected to RabbitMQ'))
     connection.on('reconnect-failed', error => this.failRecovery(error))
+    this.watchConnection(connection)
     return connection
+  }
+
+  /**
+   * Tells the publisher what happens to the connection it sends on
+   */
+  private watchConnection(
+    connection: ChannelModel | RecoveringChannelModel
+  ): void {
+    const { publisher } = this
+    connection.on('error', (error: Error & { code?: unknown }) => {
+      // Only the broker's errors have a number. A reset socket's code is 'ECONNRESET'. amqplib emits no error for 320, an
+      // operator or a stopping broker, which no message causes.
+      if (typeof error.code === 'number') {
+        publisher.connectionClosedByBroker(error as Error & { code: number })
+      }
+    })
+    connection.on('blocked', (reason: string) => {
+      this.logger.warn(
+        'RabbitMQ stopped reading from the connection, so sends wait until it reads again',
+        { reason }
+      )
+      publisher.setBlocked(true)
+    })
+    connection.on('unblocked', () => {
+      this.logger.info('RabbitMQ is reading from the connection again')
+      publisher.setBlocked(false)
+    })
+    // A connection that recovers emits 'disconnect' when it's lost, and one that doesn't emits 'close'
+    connection.on('disconnect', () => publisher.connectionLost())
+    connection.on('close', () => publisher.connectionLost())
+  }
+
+  /**
+   * Opens a channel for the publisher, waiting for the connection to be back if it was lost, and declares the topology
+   * on it when the bus provisioned at startup. Otherwise the broker could confirm a message, and then drop it because its
+   * queue isn't bound again yet.
+   * @throws RabbitMqConnectionRecoveryFailed once it can't be opened
+   */
+  private async openPublishChannel(): Promise<ConfirmChannel> {
+    const { enabled, maxRetries } = this.connectionRecovery
+    for (let attempt = 1; ; attempt++) {
+      if (this.recoveryFailure) {
+        throw this.recoveryFailure
+      }
+      try {
+        const channel = await this.connection!.createConfirmChannel()
+        // The publisher logs what it closes with. Without a listener, an error would crash the process.
+        channel.on('error', () => undefined)
+        channel.on('close', () => this.closedChannels.add(channel))
+        try {
+          // Fails if the channel closed before it could be listened for
+          await channel.prefetch(0)
+          await this.restoreTopology(channel)
+          if (this.closedChannels.has(channel)) {
+            // Its last reply and its close can arrive together
+            throw new Error('The channel closed as it was opened')
+          }
+        } catch (error) {
+          this.abandonChannel(channel)
+          throw error
+        }
+        return channel
+      } catch (error) {
+        if (this.recoveryFailure) {
+          throw this.recoveryFailure
+        }
+        if (this.isDisconnecting || attempt > (enabled ? maxRetries : 0)) {
+          throw new RabbitMqConnectionRecoveryFailed(error)
+        }
+        this.logger.warn(
+          'Could not open a RabbitMQ channel to send messages on. Trying again',
+          { attempt, error: serializeError(error) }
+        )
+        await this.waitBeforeRecovering(attempt)
+      }
+    }
   }
 
   /**
@@ -1378,7 +1568,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       try {
         await this.restoreTopology(channel)
       } finally {
-        await channel.close().catch(() => undefined)
+        this.abandonChannel(channel)
       }
       return
     }
@@ -1417,15 +1607,32 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   private async waitBeforeRecovering(attempt: number): Promise<void> {
     const { initialDelay, factor, maxDelay } = this.connectionRecovery
-    const delay = Math.min(maxDelay, initialDelay * factor ** (attempt - 1))
+    await this.waitFor(
+      Math.min(maxDelay, initialDelay * factor ** (attempt - 1))
+    )
+  }
+
+  /**
+   * Waits, unless the transport disconnects or gives up on the connection first
+   * @param signal ends the wait too
+   */
+  private async waitFor(
+    delay: Milliseconds,
+    signal?: AbortSignal
+  ): Promise<void> {
+    if (signal?.aborted) {
+      return
+    }
     await new Promise<void>(resolve => {
       const done = () => {
         clearTimeout(timeout)
         this.recoveryDelays.delete(done)
+        signal?.removeEventListener('abort', done)
         resolve()
       }
       const timeout = setTimeout(done, delay)
       this.recoveryDelays.add(done)
+      signal?.addEventListener('abort', done)
     })
   }
 
@@ -1439,6 +1646,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       { error: serializeError(error) }
     )
     this.channelEvents.emit(ChannelEvent.RecoveryFailed)
+    this.recoveryDelays.forEach(endDelay => endDelay())
   }
 
   /**
@@ -1555,18 +1763,68 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   /**
    * Declares the exchange of a message the first time it's published to, when the bus provisioned at startup, or
    * otherwise checks once that it exists, since the broker closes the channel of a publish to an exchange that
-   * doesn't
+   * doesn't. Sends to the same exchange share one check, since a connection has a limited number of channels.
+   * @param again whether to do it even if it was done before
+   * @returns undefined when there's nothing to wait for
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the exchange doesn't exist
    */
-  private async ensureExchange(
-    channel: Channel,
-    exchange: string
-  ): Promise<void> {
-    if (this.provisionedTopology) {
-      await this.assertExchange(channel, exchange)
-      return
+  private ensureExchange(
+    exchange: string,
+    again: boolean
+  ): Promise<void> | undefined {
+    if (again) {
+      delete this.assertedExchanges[exchange]
+      this.checkedResources.delete(`exchange:${exchange}`)
     }
-    await this.ensureExists({ kind: 'exchange', name: exchange })
+    const isKnown = this.provisionedTopology
+      ? this.assertedExchanges[exchange]
+      : !this.verifyResources ||
+        this.checkedResources.has(`exchange:${exchange}`)
+    if (isKnown) {
+      return undefined
+    }
+    let check = this.exchangeChecks.get(exchange)
+    if (!check) {
+      check = this.checkExchange(exchange).finally(() =>
+        this.exchangeChecks.delete(exchange)
+      )
+      this.exchangeChecks.set(exchange, check)
+    }
+    return check
+  }
+
+  /**
+   * Declares or checks an exchange on a channel of its own, and tries again if the channel is lost before the broker
+   * answers
+   */
+  private async checkExchange(exchange: string): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (this.provisionedTopology) {
+          const channel = await this.openCheckChannel()
+          try {
+            await this.assertExchange(channel, exchange)
+          } finally {
+            this.abandonChannel(channel)
+          }
+        } else {
+          await this.ensureExists({ kind: 'exchange', name: exchange })
+        }
+        return
+      } catch (error) {
+        if (this.recoveryFailure) {
+          throw this.recoveryFailure
+        }
+        if (this.isDisconnecting || !isChannelLost(error)) {
+          throw error
+        }
+        this.logger.debug('Channel was lost while checking an exchange', {
+          exchange,
+          attempt
+        })
+      }
+      await this.waitBeforeRecovering(attempt)
+    }
   }
 
   /**
@@ -1844,12 +2102,12 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Publishes a message, waiting for the channel to be reopened and trying again if it's lost.
-   * @param destination the exchange to publish to and the routing key. A message's own fanout exchange is declared
-   * first, and the default exchange routes to the queue named by the routing key.
+   * Sends a message, and waits for the broker to confirm it
+   * @param destination the exchange to publish to and the routing key. A message's own fanout exchange is declared or
+   * checked first, and the default exchange routes to the queue named by the routing key.
    */
   private async publishMessage(
-    destination: { exchange: string; routingKey: string },
+    { exchange, routingKey }: { exchange: string; routingKey: string },
     message: Message,
     messageOptions: MessageAttributes = {
       attributes: {},
@@ -1860,51 +2118,38 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     const nativeHeaders = sendOptions.headers ?? {}
     assertHeadersNotReserved(nativeHeaders)
     const payload = this.coreDependencies.messageSerializer.serialize(message)
+    const isToQueue = exchange === DEFAULT_EXCHANGE
 
-    while (true) {
-      const channel = await this.getChannel()
-      try {
-        if (destination.exchange !== DEFAULT_EXCHANGE) {
-          await this.ensureExchange(channel, destination.exchange)
-        }
-        channel.publish(
-          destination.exchange,
-          destination.routingKey,
-          Buffer.from(payload),
-          {
-            correlationId: messageOptions.correlationId,
-            replyTo: messageOptions.replyTo,
-            // The bus always sets a messageId. This only covers the transport being called directly
-            messageId: messageOptions.messageId ?? randomUUID(),
-            persistent: this.persistentMessages,
-            headers: {
-              ...nativeHeaders,
-              [SENT_AT_HEADER]: messageOptions.sentAt,
-              attributes: messageOptions.attributes
-                ? JSON.stringify(messageOptions.attributes)
-                : undefined,
-              stickyAttributes: messageOptions.stickyAttributes
-                ? JSON.stringify(messageOptions.stickyAttributes)
-                : undefined
-            }
+    await this.publisher.publish(
+      {
+        messageName: message.$name,
+        exchange,
+        routingKey,
+        content: Buffer.from(payload),
+        options: {
+          correlationId: messageOptions.correlationId,
+          replyTo: messageOptions.replyTo,
+          // The bus always sets a messageId. This only covers the transport being called directly
+          messageId: messageOptions.messageId ?? randomUUID(),
+          persistent: this.persistentMessages,
+          // An event with no subscribers is fine, but a reply always has a queue
+          mandatory: isToQueue,
+          headers: {
+            ...nativeHeaders,
+            [SENT_AT_HEADER]: messageOptions.sentAt,
+            attributes: messageOptions.attributes
+              ? JSON.stringify(messageOptions.attributes)
+              : undefined,
+            stickyAttributes: messageOptions.stickyAttributes
+              ? JSON.stringify(messageOptions.stickyAttributes)
+              : undefined
           }
-        )
-        return
-      } catch (error) {
-        if (this.isDisconnecting) {
-          throw error
-        }
-        if (this.isChannelOpen(channel)) {
-          if (!(error instanceof IllegalOperationError)) {
-            throw error
-          }
-          // The channel is closing, so wait until it's closed and being reopened
-          await new Promise(resolve => channel.once('close', resolve))
-        }
-        this.logger.debug('Channel was lost while publishing, retrying', {
-          messageName: message.$name
-        })
-      }
-    }
+        },
+        ensureExchange: isToQueue
+          ? undefined
+          : again => this.ensureExchange(exchange, again)
+      },
+      sendOptions.timeoutMs
+    )
   }
 }

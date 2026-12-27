@@ -427,7 +427,12 @@ export class InMemoryPersistence implements Persistence {
       if (isDuplicate) {
         duplicateIds.push(outgoingMessage.id)
       } else {
-        pending.outgoingMessages.push(copyOutgoingMessage(outgoingMessage))
+        const { leaseMs } = outgoingMessage
+        pending.outgoingMessages.push({
+          ...copyOutgoingMessage(outgoingMessage),
+          // Copies leave the lease out, but it's needed at the commit, which is when it starts
+          ...(leaseMs === undefined ? {} : { leaseMs })
+        })
       }
     }
     return duplicateIds
