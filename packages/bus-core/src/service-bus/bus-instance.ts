@@ -129,6 +129,7 @@ import { WorkflowRegistry } from '../workflow/registry'
 import { WorkflowState } from '../workflow/workflow-state'
 import { BusState } from './bus-state'
 import { InvalidBusState, InvalidOperation } from './error'
+import { UnawaitedSends } from './unawaited-sends'
 
 /**
  * The least time between two reads of an application loop that both come back empty, so a transport that returns
@@ -264,6 +265,10 @@ interface Outbox {
    * rolled back
    */
   joinedWorkError: { error: unknown } | undefined
+  /**
+   * The sends whose promises nothing has used, whose errors fail the message or the `transaction()`
+   */
+  unawaitedSends: UnawaitedSends
 }
 
 /**
@@ -489,6 +494,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * The messages this bus is handling right now, so a reply is only sent while its request is being handled
    */
   private readonly messagesBeingHandled = new Set<TransportMessage<unknown>>()
+  /**
+   * Sends made while a message is handled but outside an outbox, such as by incoming middleware
+   */
+  private readonly unawaitedSendsOutsideOutbox = UnawaitedSends.closed(error =>
+    this.logUnawaitedFailure(error)
+  )
   /**
    * The persistence, when the bus is configured with `withOutbox()`
    */
@@ -974,25 +985,29 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws MessageNotSendable if the transport's broker would refuse the event, such as for an attribute inherited from
+   * the message being handled, in which case nothing is buffered or stored
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
    */
-  async publish<TEvent extends Event>(
+  publish<TEvent extends Event>(
     event: TEvent,
     options: SendOptions = {}
   ): Promise<void> {
-    this.logger.debug('Publishing event', { event, options })
-    const dueAt = this.resolveDueAt(event, options)
-    await this.dispatchOutgoing(
-      {
-        kind: 'publish',
-        message: event,
-        attributes: this.prepareTransportOptions(options),
-        headers: {}
-      },
-      dueAt
-    )
+    return this.trackSend(async () => {
+      this.logger.debug('Publishing event', { event, options })
+      const dueAt = this.resolveDueAt(event, options)
+      await this.dispatchOutgoing(
+        {
+          kind: 'publish',
+          message: event,
+          attributes: this.prepareTransportOptions(options),
+          headers: {}
+        },
+        dueAt
+      )
+    })
   }
 
   /**
@@ -1014,25 +1029,29 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws MessageNotSendable if the transport's broker would refuse the command, such as for an attribute inherited
+   * from the message being handled, in which case nothing is buffered or stored
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
    */
-  async send<TCommand extends Command>(
+  send<TCommand extends Command>(
     command: TCommand,
     options: SendOptions = {}
   ): Promise<void> {
-    this.logger.debug('Sending command', { command, options })
-    const dueAt = this.resolveDueAt(command, options)
-    await this.dispatchOutgoing(
-      {
-        kind: 'send',
-        message: command,
-        attributes: this.prepareTransportOptions(options),
-        headers: {}
-      },
-      dueAt
-    )
+    return this.trackSend(async () => {
+      this.logger.debug('Sending command', { command, options })
+      const dueAt = this.resolveDueAt(command, options)
+      await this.dispatchOutgoing(
+        {
+          kind: 'send',
+          message: command,
+          attributes: this.prepareTransportOptions(options),
+          headers: {}
+        },
+        dueAt
+      )
+    })
   }
 
   /**
@@ -1140,8 +1159,25 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         throw error
       }
     }
-    return this.runInOutbox(undefined, async ({ transaction }) =>
-      work(this.createTransactionContext(transaction))
+    return this.runInOutbox(
+      undefined,
+      async ({ transaction, unawaitedSends }) => {
+        let result: TResult
+        try {
+          result = await work(this.createTransactionContext(transaction))
+        } catch (error) {
+          ;(await unawaitedSends.close()).forEach(sendError =>
+            this.logUnawaitedFailure(sendError)
+          )
+          throw error
+        }
+        const sendErrors = await unawaitedSends.close()
+        if (sendErrors.length > 0) {
+          sendErrors.slice(1).forEach(error => this.logUnawaitedFailure(error))
+          throw sendErrors[0]
+        }
+        return result
+      }
     )
   }
 
@@ -1717,11 +1753,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
           this.dispatchMessageToHandler(transportMessage, handler)
         )
       )
-      const failedHandlers = handlerResults.filter(r => r.status === 'rejected')
-      if (failedHandlers.length) {
-        const reasons = (failedHandlers as PromiseRejectedResult[]).map(
-          h => h.reason
-        )
+      const reasons = [
+        ...handlerResults
+          .filter(result => result.status === 'rejected')
+          .map(({ reason }) => reason as Error),
+        // A handler that forgets to await a send must fail with it too, or the message it was sending would be lost
+        ...((await outbox.unawaitedSends.close()) as Error[])
+      ]
+      if (reasons.length) {
         throw new HandlerDispatchRejected(reasons)
       }
       return true
@@ -1853,18 +1892,20 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       correlationId: transportMessage.attributes.correlationId,
       // Only set inside the outbox of a message, so incoming middleware, which runs outside it, has none
       transaction: this.outbox.getStore()?.transaction,
-      send: async <TCommand extends Command>(
+      // send, publish and reply aren't async, since that would use the promise of a send the handler doesn't await
+      send: <TCommand extends Command>(
         command: TCommand,
         options?: SendOptions
       ) => this.send(command, options),
-      publish: async <TEvent extends Event>(
-        event: TEvent,
-        options?: SendOptions
-      ) => this.publish(event, options),
-      reply: async <TMessage extends Message>(
+      publish: <TEvent extends Event>(event: TEvent, options?: SendOptions) =>
+        this.publish(event, options),
+      reply: <TMessage extends Message>(
         message: TMessage,
         messageAttributes?: Partial<MessageAttributes>
-      ) => this.reply(transportMessage, message, messageAttributes),
+      ) =>
+        this.trackSend(async () =>
+          this.reply(transportMessage, message, messageAttributes)
+        ),
       failMessage: async () => this.failMessage(),
       returnMessage: async () => this.returnMessage()
     })
@@ -1965,6 +2006,29 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         this.messageLifecycleContext.bindToCurrent()
       )
     })
+  }
+
+  /**
+   * Runs a send, and while a message is handled or the work of a `transaction()` runs, notices if nothing uses its
+   * promise. Its error then fails the message, or the `transaction()`, or is logged when that has already finished.
+   * Anywhere else, it's an ordinary promise.
+   */
+  private trackSend(send: () => Promise<void>): Promise<void> {
+    const outbox = this.outbox.getStore()
+    const sending = send()
+    if (outbox) {
+      return outbox.unawaitedSends.track(sending)
+    }
+    return this.messageHandlingContext.get()
+      ? this.unawaitedSendsOutsideOutbox.track(sending)
+      : sending
+  }
+
+  private logUnawaitedFailure(error: unknown): void {
+    this.logger.error(
+      "A send that wasn't awaited failed, so its message isn't sent. Await every send in the handler, so that its failure fails the message being handled.",
+      { error: serializeError(error) }
+    )
   }
 
   /**
@@ -2552,7 +2616,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       transaction,
       transactionEnded: false,
       workflowStateSaves,
-      joinedWorkError: undefined
+      joinedWorkError: undefined,
+      unawaitedSends: new UnawaitedSends(error =>
+        this.logUnawaitedFailure(error)
+      )
     }
     return this.outbox.run(outbox, async () =>
       this.unitOfWorkContext.run(
@@ -2862,14 +2929,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   ): TransactionContext {
     return Object.freeze({
       transaction,
-      send: async <TCommand extends Command>(
+      // These aren't async, since that would use the promise of a send the work doesn't await
+      send: <TCommand extends Command>(
         command: TCommand,
         options?: SendOptions
       ) => this.send(command, options),
-      publish: async <TEvent extends Event>(
-        event: TEvent,
-        options?: SendOptions
-      ) => this.publish(event, options)
+      publish: <TEvent extends Event>(event: TEvent, options?: SendOptions) =>
+        this.publish(event, options)
     })
   }
 
