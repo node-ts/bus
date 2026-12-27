@@ -154,11 +154,6 @@ const NOT_FOUND = 404
 const ACCESS_REFUSED = 403
 
 /**
- * The AMQP reply code of a connection that an operator or a stopping broker closed, which no message caused
- */
-const CONNECTION_FORCED = 320
-
-/**
  * Whether the broker closed a channel because the exchange or queue it was checked for doesn't exist
  */
 const isNotFound = (error: unknown): boolean =>
@@ -176,6 +171,40 @@ const isAccessRefused = (error: unknown): boolean =>
 const isChannelLost = (error: unknown): boolean =>
   error instanceof IllegalOperationError ||
   (error instanceof Error && error.message.startsWith('Channel ended'))
+
+/**
+ * Reads the `$name` of a received message, for errors
+ */
+const messageNameOf = ({ content }: RabbitMqMessage): string | undefined => {
+  try {
+    const message = JSON.parse(content.toString()) as Message | null
+    return typeof message?.$name === 'string' ? message.$name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Checks that a new connection stays open for a round trip. amqplib only listens for it to close a moment after it opens,
+ * so if the broker closes it in the same read, amqplib keeps it and never reconnects.
+ * @throws if it closed, so that amqplib connects again
+ */
+const assertConnectionOpen = async (
+  connection: ChannelModel
+): Promise<void> => {
+  let isClosed = false
+  connection.once('close', () => (isClosed = true))
+  // Nothing else listens yet, and an error without a listener crashes the process
+  connection.on('error', () => undefined)
+  // Fails if it had already closed
+  const channel = await connection.createChannel()
+  channel.on('error', () => undefined)
+  // Not awaited, since it never settles if the connection is lost meanwhile
+  channel.close().catch(() => undefined)
+  if (isClosed) {
+    throw new Error('RabbitMQ closed the connection as it was opened')
+  }
+}
 
 /**
  * Escapes a name for a RabbitMQ permission regular expression
@@ -240,8 +269,8 @@ export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryCon
   }
 
 /**
- * The longest `stop()` waits for the broker to confirm it cancelled the consumer, each send waits for its confirm after
- * that, and `disconnect()` waits for everything. A broker that's low on memory or disk stops reading from connections
+ * The longest `stop()` waits for the broker to confirm it cancelled the consumer, a stored message waits for its confirm
+ * after that, and `disconnect()` waits for a broker that's reading. A broker that's low on memory or disk stops reading from connections
  * that publish, so it may not answer until that's cleared.
  */
 const STOP_TIMEOUT_MS: Milliseconds = 5_000
@@ -265,6 +294,12 @@ const MIN_COPY_MS: Milliseconds = 1_000
  * How often to log that waiting dead letters are still refused, at most
  */
 const STILL_REFUSED_LOG_INTERVAL_MS: Milliseconds = 60_000
+
+/**
+ * What to check when a dead letter has to wait. RabbitMQ doesn't tell anyone when it drops a message that way.
+ */
+const CHECK_QUEUES =
+  'Check that the dead letter queue exists and is not full, and that the service queue does not have x-overflow set to reject-publish: if it is full when the wait ends, RabbitMQ drops the message'
 
 /**
  * Swallows the error amqplib throws when closing a channel or connection that's already closing or
@@ -697,13 +732,14 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Waits for the broker to confirm what it was sent, then closes the connection. Sends that can't be written any more
    * reject, as does every send after this.
    *
-   * It waits a few seconds at most. The broker doesn't answer while it's low on memory or disk.
+   * It waits a few seconds at most, unless the broker has stopped reading from the connection because it's low on memory
+   * or disk. Closing the connection would then lose what was sent, so it waits until the broker reads again.
    */
   async disconnect(): Promise<void> {
     this.isDisconnecting = true
     this.recoveryDelays.forEach(endDelay => endDelay())
-    const deadline = Date.now() + this.stopTimeoutMs
-    await this.publisher?.close(deadline)
+    const deadline =
+      (await this.publisher?.close(this.stopTimeoutMs)) ?? Date.now()
     if (
       this.channel &&
       !this.closedChannels.has(this.channel) &&
@@ -727,7 +763,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Checks the headers set by outgoing middleware before the bus buffers or sends the message
    * @param sendOptions the options the message will be sent with
    * @throws TransportHeaderReserved if a header is named `attributes`, `stickyAttributes`, `sentAt`,
-   * `failedAttempts`, `bus-failure`, `droppedHeaders` or `x-death`, or starts with `x-first-death-` or `x-last-death-`
+   * `failedAttempts`, `bus-failure`, `droppedHeaders`, `deadLetterPending` or `x-death`, or starts with `x-first-death-` or `x-last-death-`
    */
   assertSendOptions(sendOptions: TransportSendOptions): void {
     assertHeadersNotReserved(sendOptions.headers ?? {})
@@ -887,11 +923,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           this.logStillRefused(error)
         } else {
           this.logger.error(
-            'The dead letter queue refused a message, so the message is kept and tried again until the queue takes it. Its handler will not run again. Check that the queue exists and is not full',
+            `The dead letter queue refused a message, so the message waits and is tried again until the queue takes it. Its handler will not run again. ${CHECK_QUEUES}`,
             {
               messageId,
               deadLetterQueue,
-              keptIn: queue,
+              waitsIn: queue,
               retryDelay: this.deadLetterRetryDelayMs,
               failure,
               error: serializeError(error)
@@ -914,7 +950,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     const { messageId } = rawMessage.properties
     const headers = withoutBrokerHeaders(rawMessage.properties.headers ?? {})
     this.logger.error(
-      'The headers of a message leave no room to dead-letter it, so it is kept, and its handler will run again',
+      'The headers of a message leave no room to dead-letter it, so it waits in a retry queue, and its handler will run again',
       { messageId, retryDelay: this.deadLetterRetryDelayMs, failure }
     )
     if (!headersFit(headers)) {
@@ -1015,10 +1051,12 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           () =>
             reject(
               new RabbitMqMessageNotConfirmed(
-                undefined,
+                messageNameOf(message),
                 message.properties.messageId as string | undefined,
                 copies[0].queue,
                 RabbitMqNotConfirmedReason.Stopped,
+                true,
+                undefined,
                 true
               )
             ),
@@ -1069,6 +1107,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           await prepare?.()
           await this.publisher.publishCopy(
             {
+              // Only read for an error
+              get messageName() {
+                return messageNameOf(message)
+              },
+              isCopy: true,
               exchange: DEFAULT_EXCHANGE,
               routingKey: queue,
               content: message.content,
@@ -1128,7 +1171,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       return
     }
     this.logger.error(
-      'The dead letter queue still refuses messages, so they are kept and tried again. Check that the queue exists and is not full',
+      `The dead letter queue still refuses messages, so they wait and are tried again. ${CHECK_QUEUES}`,
       {
         deadLetterQueue: this.deadLetterQueue,
         refusedSinceLastLogged: this.stillRefused.count,
@@ -1175,9 +1218,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * It waits at most a few seconds for the broker to confirm the cancel. The unread messages are returned once it does,
    * or by the broker when the transport disconnects.
    *
-   * Handlers can still send. From now on, a send that isn't confirmed within a few seconds resolves once it's written, so
-   * that it doesn't hold up the bus. One that can't be written still waits until RabbitMQ is back. Returning or
-   * dead-lettering a message rejects by then, but can still complete until the transport disconnects.
+   * Handlers can still send, and their sends still wait until RabbitMQ confirms them, however long that takes, since
+   * nothing else would send them. A warning is logged after a few seconds. A message the bus has stored rejects by then,
+   * and is sent later. So does returning or dead-lettering a message, but that can still complete until the transport
+   * disconnects.
    */
   async stop(): Promise<void> {
     this.isStarted = false
@@ -1455,12 +1499,13 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         message.raw,
         createMessageFailure(
           new RabbitMqMessageNotConfirmed(
-            (message.domainMessage as Message | undefined)?.$name,
+            messageNameOf(message.raw),
             message.raw.properties.messageId as string | undefined,
             retryQueue,
             RabbitMqNotConfirmedReason.Refused,
             false,
-            new RangeError('Its headers leave no room to retry it')
+            new RangeError('Its headers leave no room to retry it'),
+            true
           ),
           {
             failedAttempts: attempt,
@@ -1679,7 +1724,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         jitter,
         maxRetries,
         // Keep failing fast if the broker can't be reached on startup
-        initialMaxRetries: 0
+        initialMaxRetries: 0,
+        setup: assertConnectionOpen
       }
     })
     connection.on('error', error =>
@@ -1713,8 +1759,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   ): void {
     const { publisher } = this
     connection.on('error', (error: Error & { code?: unknown }) => {
-      // Only the broker's errors have a number. A reset socket's code is 'ECONNRESET'.
-      if (typeof error.code === 'number' && error.code !== CONNECTION_FORCED) {
+      // Only the broker's errors have a number. A reset socket's code is 'ECONNRESET'. amqplib emits no error for 320, an
+      // operator or a stopping broker, which no message causes.
+      if (typeof error.code === 'number') {
         publisher.connectionClosedByBroker(error as Error & { code: number })
       }
     })
@@ -1750,10 +1797,15 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         const channel = await this.connection!.createConfirmChannel()
         // The publisher logs what it closes with. Without a listener, an error would crash the process.
         channel.on('error', () => undefined)
+        channel.on('close', () => this.closedChannels.add(channel))
         try {
-          // Fails if the channel closed before the publisher could listen for it
+          // Fails if the channel closed before it could be listened for
           await channel.prefetch(0)
           await this.restoreTopology(channel)
+          if (this.closedChannels.has(channel)) {
+            // Its last reply and its close can arrive together
+            throw new Error('The channel closed as it was opened')
+          }
         } catch (error) {
           this.abandonChannel(channel)
           throw error

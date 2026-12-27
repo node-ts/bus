@@ -12,6 +12,7 @@ import { ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
+  RabbitMqConnectionRecoveryFailed,
   RabbitMqManagementUrlMissing,
   RabbitMqResourceCheckRefused
 } from './error'
@@ -425,6 +426,7 @@ describe('RabbitMqTransport', () => {
           this.nacked.push(message.content.toString())
         }
       }
+      ack: (message: unknown) => void = () => undefined
       close = async () => {
         this.emit('close')
       }
@@ -473,7 +475,8 @@ describe('RabbitMqTransport', () => {
         connectionRecovery
       })
       sut.prepare({
-        loggerFactory: () => logger.object
+        loggerFactory: () => logger.object,
+        messageSerializer: { serialize: () => '{}' }
       } as any as CoreDependencies)
       // The second is the one start() checks the queue on
       const channels = [channel, new FakeChannel(), ...nextChannels]
@@ -486,6 +489,80 @@ describe('RabbitMqTransport', () => {
       await sut.start()
       return { sut, channel, logger }
     }
+
+    describe('and the channel for sends cannot be opened', () => {
+      let attempts: number
+      let error: unknown
+
+      beforeAll(async () => {
+        const { sut } = await startedTransport([], {
+          initialDelay: 1,
+          maxRetries: 2
+        })
+        attempts = 0
+        sut['connection'] = {
+          createConfirmChannel: async () => {
+            attempts++
+            throw new Error('No channels left to allocate')
+          }
+        } as any
+        error = await sut
+          .sendToAddress('billing', new TestCommand('unsent'))
+          .catch((e: unknown) => e)
+      })
+
+      it('should reject the send once it has tried again as often as it may', () => {
+        expect(attempts).toEqual(3)
+        expect(error).toBeInstanceOf(RabbitMqConnectionRecoveryFailed)
+      })
+    })
+
+    describe('and it is stopped while it waits to copy a refused message again', () => {
+      const queues: string[] = []
+      let sut: RabbitMqTransport
+      let settled: Promise<unknown>
+
+      beforeAll(async () => {
+        const started = await startedTransport()
+        sut = started.sut
+        const refused = deferred()
+        sut['publisher'] = {
+          limitSends: () => undefined,
+          publishCopy: async ({ routingKey }: { routingKey: string }) => {
+            queues.push(routingKey)
+            if (queues.length === 1) {
+              refused.resolve()
+              throw new Error('Refused')
+            }
+          }
+        } as any
+        started.channel.ack = message => acked.push(message)
+        const raw = {
+          content: Buffer.from('{}'),
+          fields: {},
+          properties: { headers: {} }
+        } as any as ConsumeMessage
+        sut['messageChannels'].set(raw, started.channel as any)
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+        settled = sut.returnMessage({ raw } as any, 1)
+        await refused.promise
+        await settle()
+      })
+
+      afterAll(() => {
+        jest.useRealTimers()
+      })
+
+      const acked: unknown[] = []
+
+      it('should copy it straight away, then ack it', async () => {
+        expect(queues).toEqual(['orders-retry-1ms'])
+        await sut.stop()
+        await settled
+        expect(queues).toEqual(['orders-retry-1ms', 'orders'])
+        expect(acked).toHaveLength(1)
+      })
+    })
 
     describe('and the channel is lost while the consumer is being restored', () => {
       const checkChannel = new FakeChannel()

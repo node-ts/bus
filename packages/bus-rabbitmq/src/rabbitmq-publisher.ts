@@ -28,11 +28,16 @@ const LOSSES_ALONE_BEFORE_REFUSED = 5
  */
 const ERRORS_ALONE_BEFORE_REFUSED = 2
 /**
+ * How long a message that's sent alone holds up the others. The broker closes the connection straight away for one it
+ * objects to, so one it still hasn't answered went to a queue that isn't confirming anything.
+ */
+const ISOLATION_TIMEOUT_MS: Milliseconds = 3_000
+/**
  * How many stored messages' blame is kept between attempts to send them
  */
 const MAX_REMEMBERED = 1_000
 
-const OVERDUE_WARNING_INTERVAL_MS: Milliseconds = 60_000
+const WAITING_WARNING_INTERVAL_MS: Milliseconds = 60_000
 
 /**
  * The AMQP reply code of a channel the broker closed because an exchange doesn't exist
@@ -53,6 +58,10 @@ export interface OutgoingRabbitMqMessage {
    * The `$name` of the message, for errors and logs. A copy of a message that couldn't be parsed has none.
    */
   messageName?: string
+  /**
+   * Whether it's a copy of a received message, for errors
+   */
+  isCopy?: boolean
   exchange: string
   routingKey: string
   content: Buffer
@@ -87,7 +96,24 @@ interface Blame {
    * Those of `lossesAlone` where the broker closed the connection with an error
    */
   errorsAlone: number
+  /**
+   * Whether it's sent on its own, since it may be why the channel or connection was closed
+   */
+  isSuspect: boolean
+  /**
+   * Whether it was cleared because another message to the same destination went unanswered. It's only done once, or a bad
+   * message to such a destination would never be found.
+   */
+  wasCleared: boolean
 }
+
+const noBlame = (): Blame => ({
+  losses: 0,
+  lossesAlone: 0,
+  errorsAlone: 0,
+  isSuspect: false,
+  wasCleared: false
+})
 
 interface Send {
   readonly kind: SendKind
@@ -98,13 +124,18 @@ interface Send {
   readonly reject: (error: unknown) => void
   isSettled: boolean
   /**
-   * Whether it was ever written, so a queue may have it
+   * Whether it was unconfirmed on a channel that closed, so a queue may have it already
    */
-  wasWritten: boolean
+  wasLost: boolean
   /**
-   * Whether it's sent on its own, since it may be why the channel or connection was closed
+   * The same, for a lost connection. A message that the broker closes the channel for hasn't arrived, unless it was part
+   * of one of these before.
    */
-  isSuspect: boolean
+  wasLostWithConnection: boolean
+  /**
+   * Whether the broker left it unanswered for so long that it doesn't hold up the others, or take the blame with them
+   */
+  isUnanswered: boolean
   /**
    * Whether its exchange was checked again after the broker said it doesn't exist
    */
@@ -173,12 +204,18 @@ const toReturnKey = (routingKey: string, messageId: unknown): string =>
 const returnKeyOf = ({ message }: Send): string =>
   toReturnKey(message.routingKey, message.options.messageId)
 
+const hasSameDestination = (a: Send, b: Send): boolean =>
+  a.message.exchange === b.message.exchange &&
+  a.message.routingKey === b.message.routingKey
+
 /**
  * Sends messages on a confirm channel of its own, and settles each send once the broker confirms it has the message.
  *
  * If the channel or connection is lost first, what wasn't confirmed is sent again with the same `messageId`. If the
  * broker closed it with an error, any of those messages may be why, so they're sent one at a time to find the one it
  * objects to, and only that one is rejected.
+ *
+ * A send never resolves unless the broker confirmed it.
  */
 export class RabbitMqPublisher {
   private readonly maxUnconfirmed: number
@@ -213,7 +250,7 @@ export class RabbitMqPublisher {
    */
   private readonly unconfirmed = new Set<Send>()
   /**
-   * The same, for sends that have resolved or rejected without waiting for it
+   * The same, for sends that were rejected without waiting for it
    */
   private readonly abandoned = new Set<Send>()
   /**
@@ -225,21 +262,17 @@ export class RabbitMqPublisher {
    */
   private readonly remembered = new Map<string, Blame>()
   private hasPassedSuspect = false
+  private isolationTimeout: NodeJS.Timeout | undefined
 
   /**
    * How long each send gets, once the bus is stopping
    */
   private stopLimit: Milliseconds | undefined
+  private waitingWarning: NodeJS.Timeout | undefined
   /**
-   * Whether the broker left a send unconfirmed for all of that, so sends don't wait for confirms until it sends one
+   * Resolved when what `close()` waits for may have happened
    */
-  private isUnresponsive = false
-  /**
-   * The sends that had all of that and couldn't be written
-   */
-  private readonly overdue = new Set<Send>()
-  private overdueWarning: NodeJS.Timeout | undefined
-  private allAnswered: (() => void) | undefined
+  private changed = Promise.withResolvers<void>()
 
   /**
    * @param openChannel opens a channel, waiting for the connection to be back. It rejects once it can't be recovered.
@@ -307,27 +340,19 @@ export class RabbitMqPublisher {
   }
 
   /**
-   * Limits how long each send that's waiting takes, and each one made later, or lifts that limit. When the time is up:
-   * - a stored message is rejected, since the bus sends it again later
-   * - any other resolves once it's written, confirmed or not, since rejecting it could lose it
-   * - one that can't be written goes on waiting, with a warning
+   * Limits how long each send that's waiting takes, and each one made later, or lifts that limit. When the time is up,
+   * a stored message is rejected, since the bus sends it again later. Any other goes on waiting, with a warning, since
+   * nothing else would send it.
    * @param timeoutMs the limit, when the bus stops, or undefined when it starts
    */
   limitSends(timeoutMs: Milliseconds | undefined): void {
     this.stopLimit = timeoutMs
     if (timeoutMs === undefined) {
-      this.isUnresponsive = false
-      for (const send of this.unsettled) {
-        clearTimeout(send.stopTimeout)
-      }
-      this.overdue.clear()
+      this.unsettled.forEach(send => clearTimeout(send.stopTimeout))
       this.stopWarning()
-      this.pump()
       return
     }
-    for (const send of this.unsettled) {
-      this.limitSend(send)
-    }
+    this.unsettled.forEach(send => this.limitSend(send))
   }
 
   /**
@@ -336,7 +361,7 @@ export class RabbitMqPublisher {
    */
   setBlocked(isBlocked: boolean): void {
     this.isConnectionBlocked = isBlocked
-    this.checkAnswered()
+    this.signalChange()
     this.pump()
   }
 
@@ -357,10 +382,14 @@ export class RabbitMqPublisher {
 
   /**
    * Writes what can still be written, rejects the rest, waits for the broker to confirm what it was sent, and closes
-   * the channel
-   * @param deadline when to stop waiting, as a timestamp in milliseconds
+   * the channel.
+   *
+   * While the broker isn't reading from the connection, it waits for as long as that takes, with a warning, if there are
+   * messages nothing else would send. Closing the connection would lose what the broker hasn't read yet.
+   * @param timeoutMs how long to wait for the broker while it's reading
+   * @returns when that time is up, as a timestamp in milliseconds
    */
-  async close(deadline: number): Promise<void> {
+  async close(timeoutMs: Milliseconds): Promise<number> {
     if (!this.isClosing) {
       // Nothing else will send these, and the broker may be about to take them
       for (const send of [...this.queue.ofKind('ordinary')]) {
@@ -370,18 +399,27 @@ export class RabbitMqPublisher {
       }
       this.isClosing = true
     }
+    this.endIsolationTimeout()
     for (const send of [...this.unsettled]) {
       if (!this.unconfirmed.has(send)) {
         this.rejectStopped(send)
       }
     }
-    await settleBy(
-      new Promise<void>(resolve => {
-        this.allAnswered = resolve
-        this.checkAnswered()
-      }),
-      deadline
-    )
+
+    let deadline = Date.now() + timeoutMs
+    while (
+      this.isAnswerNeeded() &&
+      (this.isConnectionBlocked || Date.now() < deadline)
+    ) {
+      if (this.isConnectionBlocked) {
+        this.warnWaiting()
+        await this.changed.promise
+        deadline = Date.now() + timeoutMs
+      } else {
+        await settleBy(this.changed.promise, deadline)
+      }
+    }
+
     for (const send of [...this.unsettled]) {
       this.rejectStopped(send)
     }
@@ -393,6 +431,7 @@ export class RabbitMqPublisher {
         deadline
       )
     }
+    return deadline
   }
 
   private async start(
@@ -417,17 +456,18 @@ export class RabbitMqPublisher {
         kind,
         message,
         isNeeded,
-        blame: blame ?? { losses: 0, lossesAlone: 0, errorsAlone: 0 },
+        blame: blame ?? noBlame(),
         resolve,
         reject,
         isSettled: false,
-        wasWritten: false,
-        isSuspect: !!blame,
+        wasLost: false,
+        wasLostWithConnection: false,
+        isUnanswered: false,
         wasRechecked: false,
         isReturned: false
       }
       this.unsettled.add(send)
-      if (send.isSuspect) {
+      if (send.blame.isSuspect) {
         this.suspects.add(send)
       }
       if (timeoutMs !== undefined) {
@@ -437,7 +477,7 @@ export class RabbitMqPublisher {
             this.notConfirmed(
               message,
               RabbitMqNotConfirmedReason.TimedOut,
-              send.wasWritten
+              this.mayArrive(send)
             )
           )
           this.pump()
@@ -469,11 +509,7 @@ export class RabbitMqPublisher {
   ): void {
     check
       .then(
-        () => {
-          const waiting = sends.filter(send => !send.isSettled)
-          queue(waiting)
-          this.limitOverdue(waiting)
-        },
+        () => queue(sends.filter(send => !send.isSettled)),
         (error: unknown) => sends.forEach(send => this.settle(send, error))
       )
       .then(() => this.pump())
@@ -485,7 +521,7 @@ export class RabbitMqPublisher {
   }
 
   private queueFor(send: Send): SendQueue {
-    return send.isSuspect ? this.suspectQueue : this.queue
+    return this.suspects.has(send) ? this.suspectQueue : this.queue
   }
 
   /**
@@ -505,9 +541,7 @@ export class RabbitMqPublisher {
     while (send && this.write(send)) {
       send = this.next()
     }
-    if (this.isUnresponsive) {
-      this.sendUnconfirmed()
-    }
+    this.limitIsolation()
   }
 
   /**
@@ -516,22 +550,78 @@ export class RabbitMqPublisher {
   private next(): Send | undefined {
     if (this.suspects.size) {
       // Only a message that's alone can be blamed
-      return this.unconfirmed.size || this.abandoned.size
-        ? undefined
-        : this.nextAlone()
+      return this.awaitedWrites().length ? undefined : this.nextAlone()
     }
     const copy = this.firstWritable(this.queue, 'copy')
-    if (
-      copy ||
-      this.isUnresponsive ||
-      this.unconfirmed.size >= this.maxUnconfirmed
-    ) {
+    if (copy || this.unconfirmed.size >= this.maxUnconfirmed) {
       return copy
     }
     return (
       this.firstWritable(this.queue, 'stored') ??
       this.firstWritable(this.queue, 'ordinary')
     )
+  }
+
+  /**
+   * What was written and isn't answered, other than what has been for too long to be why a connection is closed
+   */
+  private awaitedWrites(): Send[] {
+    return [...this.unconfirmed, ...this.abandoned].filter(
+      send => !send.isUnanswered
+    )
+  }
+
+  /**
+   * Limits how long an unanswered message holds up the others while there are suspects. A queue that never confirms,
+   * such as a quorum queue without a majority, would hold them up for good.
+   */
+  private limitIsolation(): void {
+    if (this.isolationTimeout || !this.suspects.size) {
+      return
+    }
+    const awaited = this.awaitedWrites()
+    if (!awaited.length) {
+      return
+    }
+    this.isolationTimeout = setTimeout(() => {
+      this.isolationTimeout = undefined
+      awaited.forEach(send => this.clearUnanswered(send))
+      this.pump()
+    }, ISOLATION_TIMEOUT_MS)
+  }
+
+  private endIsolationTimeout(): void {
+    clearTimeout(this.isolationTimeout)
+    this.isolationTimeout = undefined
+  }
+
+  private isDestinationUnanswered(send: Send): boolean {
+    return [...this.unconfirmed, ...this.abandoned].some(
+      other => other.isUnanswered && hasSameDestination(other, send)
+    )
+  }
+
+  /**
+   * Stops waiting for a message to be answered before sending others. Suspects with the same destination would go
+   * unanswered too, so they're no longer sent alone.
+   */
+  private clearUnanswered(send: Send): void {
+    send.isUnanswered = true
+    Object.assign(send.blame, noBlame())
+    this.suspects.delete(send)
+    const waiting = [...this.suspects].filter(
+      suspect =>
+        this.suspectQueue.has(suspect) &&
+        !suspect.blame.wasCleared &&
+        hasSameDestination(suspect, send)
+    )
+    for (const suspect of waiting) {
+      suspect.blame.isSuspect = false
+      suspect.blame.wasCleared = true
+      this.suspectQueue.delete(suspect)
+      this.suspects.delete(suspect)
+    }
+    this.queue.addFirst(waiting)
   }
 
   /**
@@ -546,9 +636,7 @@ export class RabbitMqPublisher {
       return urgent
     }
     const suspect = this.firstWritable(this.suspectQueue, 'ordinary')
-    const stored = this.isUnresponsive
-      ? undefined
-      : this.firstWritable(this.queue, 'stored')
+    const stored = this.firstWritable(this.queue, 'stored')
     if (suspect && (!stored || this.hasPassedSuspect)) {
       this.hasPassedSuspect = false
       return suspect
@@ -594,7 +682,7 @@ export class RabbitMqPublisher {
         this.notConfirmed(
           message,
           RabbitMqNotConfirmedReason.Refused,
-          false,
+          send.wasLostWithConnection,
           this.contentLimit?.error
         )
       )
@@ -620,8 +708,12 @@ export class RabbitMqPublisher {
     this.queue.delete(send)
     this.suspectQueue.delete(send)
     this.unconfirmed.add(send)
-    send.wasWritten = true
+    send.isUnanswered =
+      this.suspects.size > 0 &&
+      !this.suspects.has(send) &&
+      this.isDestinationUnanswered(send)
     send.isReturned = false
+    this.endIsolationTimeout()
     if (message.options.mandatory && !this.returnable.has(returnKeyOf(send))) {
       this.returnable.set(returnKeyOf(send), send)
     }
@@ -646,7 +738,7 @@ export class RabbitMqPublisher {
     const { message } = send
     this.unconfirmed.delete(send)
     this.abandoned.delete(send)
-    this.isUnresponsive = false
+    this.endIsolationTimeout()
     if (message.options.messageId) {
       this.remembered.delete(message.options.messageId)
     }
@@ -660,7 +752,7 @@ export class RabbitMqPublisher {
           message,
           RabbitMqNotConfirmedReason.Nacked,
           // The other queues bound to an exchange may have taken it
-          !!message.exchange,
+          !!message.exchange || send.wasLost,
           error
         )
       )
@@ -672,7 +764,7 @@ export class RabbitMqPublisher {
     } else {
       this.settle(send)
     }
-    this.checkAnswered()
+    this.signalChange()
     this.pump()
   }
 
@@ -724,8 +816,6 @@ export class RabbitMqPublisher {
     // Before amqplib's own listener, which fails everything that's unconfirmed
     channel.prependListener('close', () => this.closed(channelError))
     this.channel = channel
-    this.isUnresponsive = false
-    this.limitOverdue([...this.overdue])
   }
 
   /**
@@ -734,15 +824,23 @@ export class RabbitMqPublisher {
    */
   private closed(channelError: (Error & { code: number }) | undefined): void {
     const lost = [...this.unconfirmed]
-    const outstanding = [...lost, ...this.abandoned]
+    const awaited = this.awaitedWrites()
+    // One that was unanswered for long is only to blame when nothing else was sent since
+    const blamed = awaited.length ? awaited : [...lost, ...this.abandoned]
+    const isAlone = blamed.length === 1
     const error = channelError ?? this.connectionError
     this.channel = undefined
     this.unconfirmed.clear()
     this.abandoned.clear()
     this.returnable.clear()
+    this.endIsolationTimeout()
+    for (const send of lost) {
+      send.wasLost = true
+      send.wasLostWithConnection ||= !channelError
+    }
     if (this.isClosing) {
       lost.forEach(send => this.rejectStopped(send))
-      this.checkAnswered()
+      this.signalChange()
       return
     }
 
@@ -761,8 +859,7 @@ export class RabbitMqPublisher {
               message.ensureExchange && !wasRechecked
           )
         : []
-    const isAlone = outstanding.length === 1
-    for (const send of outstanding.filter(s => !recheck.includes(s))) {
+    for (const send of blamed.filter(s => !recheck.includes(s))) {
       this.blameSend(send, isAlone, channelError)
       if (send.isSettled) {
         continue
@@ -781,13 +878,12 @@ export class RabbitMqPublisher {
           this.notConfirmed(
             send.message,
             RabbitMqNotConfirmedReason.Refused,
-            // A connection can be closed for another reason after the broker took the message
-            !channelError,
+            send.wasLostWithConnection,
             error
           )
         )
       } else if (error || losses >= LOSSES_BEFORE_SUSPECT) {
-        send.isSuspect = true
+        send.blame.isSuspect = true
         this.suspects.add(send)
       }
     }
@@ -845,8 +941,8 @@ export class RabbitMqPublisher {
 
   private requeue(sends: Send[]): void {
     const waiting = sends.filter(send => !send.isSettled)
-    this.suspectQueue.addFirst(waiting.filter(send => send.isSuspect))
-    this.queue.addFirst(waiting.filter(send => !send.isSuspect))
+    this.suspectQueue.addFirst(waiting.filter(send => this.suspects.has(send)))
+    this.queue.addFirst(waiting.filter(send => !this.suspects.has(send)))
   }
 
   private settle(send: Send, error?: unknown): void {
@@ -860,10 +956,6 @@ export class RabbitMqPublisher {
     this.queue.delete(send)
     this.suspectQueue.delete(send)
     this.suspects.delete(send)
-    this.overdue.delete(send)
-    if (!this.overdue.size) {
-      this.stopWarning()
-    }
     if (this.unconfirmed.delete(send)) {
       this.abandoned.add(send)
     }
@@ -874,144 +966,105 @@ export class RabbitMqPublisher {
     }
   }
 
+  /**
+   * Whether a queue may have a message, or get it later
+   */
+  private mayArrive(send: Send): boolean {
+    return send.wasLost || this.unconfirmed.has(send)
+  }
+
   private rejectStopped(send: Send): void {
     this.settle(
       send,
       this.notConfirmed(
         send.message,
         RabbitMqNotConfirmedReason.Stopped,
-        send.wasWritten
+        this.mayArrive(send)
       )
     )
   }
 
   /**
-   * Gives a send the time it gets while the bus is stopping. The transport limits its copies itself.
+   * Limits how long a send takes while the bus is stopping. The transport limits its copies itself.
    */
   private limitSend(send: Send): void {
     if (send.kind === 'copy') {
       return
     }
     clearTimeout(send.stopTimeout)
-    this.overdue.delete(send)
-    send.stopTimeout = setTimeout(
-      () => this.stopLimitReached(send),
-      this.stopLimit
-    )
+    send.stopTimeout = setTimeout(() => {
+      if (send.kind === 'stored') {
+        this.rejectStopped(send)
+        this.pump()
+      } else {
+        this.warnWaiting()
+      }
+    }, this.stopLimit)
   }
 
   /**
-   * Gives sends that had all their time without a channel, or before their exchange was checked, some to be confirmed
+   * Warns that the bus can't stop until messages are confirmed, now and every minute until they are
    */
-  private limitOverdue(sends: Send[]): void {
-    if (this.stopLimit === undefined || !this.channel) {
+  private warnWaiting(): void {
+    if (this.waitingWarning) {
       return
     }
-    for (const send of sends) {
-      if (this.overdue.has(send) && this.queueFor(send).has(send)) {
-        this.limitSend(send)
-      }
-    }
-    if (!this.overdue.size) {
-      this.stopWarning()
-    }
-  }
-
-  private stopLimitReached(send: Send): void {
-    if (send.kind === 'stored') {
-      this.rejectStopped(send)
-      this.pump()
-      return
-    }
-    if (this.channel) {
-      this.isUnresponsive = true
-      this.sendUnconfirmed()
-    }
-    if (!send.isSettled && send.wasWritten) {
-      this.resolveUnconfirmed([send])
-    }
-    if (!send.isSettled) {
-      this.overdue.add(send)
-      if (!this.overdueWarning) {
-        this.warnOverdue()
-        this.overdueWarning = setInterval(
-          () => this.warnOverdue(),
-          OVERDUE_WARNING_INTERVAL_MS
-        )
-      }
-    }
-  }
-
-  /**
-   * Sends every message that nothing else will send without waiting for confirms, as the bus is stopping and the broker
-   * isn't sending any. It doesn't wait for a slot, for suspects or for a return either.
-   */
-  private sendUnconfirmed(): void {
-    const sends = [...this.unconfirmed].filter(
-      ({ kind }) => kind === 'ordinary'
-    )
-    for (const send of [
-      ...this.suspectQueue.ofKind('ordinary'),
-      ...this.queue.ofKind('ordinary')
-    ]) {
-      if (!this.write(send)) {
-        break
-      }
-      sends.push(send)
-    }
-    this.resolveUnconfirmed(sends.filter(send => !send.isSettled))
-  }
-
-  private resolveUnconfirmed(sends: Send[]): void {
-    if (!sends.length) {
-      return
-    }
-    this.logger.warn(
-      'RabbitMQ did not confirm messages before the bus stopped, so they may be lost',
-      this.describe(sends)
-    )
-    sends.forEach(send => this.settle(send))
-  }
-
-  private warnOverdue(): void {
-    this.logger.warn(
-      'The bus is stopping, but messages are waiting for RabbitMQ to be back before they can be sent. To stop without them, kill the process. To limit the wait, set connectionRecovery.maxRetries. To keep the messages and stop without waiting, use withOutbox()',
-      this.describe(
-        [...this.unsettled].filter(
-          ({ kind, wasWritten }) => kind === 'ordinary' && !wasWritten
-        )
+    const warn = () => {
+      const waiting = [...this.unsettled].filter(
+        ({ kind }) => kind === 'ordinary'
       )
-    )
+      if (!waiting.length) {
+        this.stopWarning()
+        return
+      }
+      this.logger.warn(
+        'The bus is stopping, but RabbitMQ has not confirmed messages that nothing else would send, so it waits for them. RabbitMQ may be unreachable, or low on memory or disk. To stop without them, kill the process. To limit the wait for a reconnect, set connectionRecovery.maxRetries. To keep the messages and stop without waiting, use withOutbox()',
+        {
+          count: waiting.length,
+          messageNames: [
+            ...new Set(waiting.map(({ message }) => message.messageName))
+          ],
+          isConnected: !!this.channel,
+          isBlocked: this.isConnectionBlocked
+        }
+      )
+    }
+    this.waitingWarning = setInterval(warn, WAITING_WARNING_INTERVAL_MS)
+    warn()
+  }
+
+  /**
+   * Has `close()` check again whether it's done waiting
+   */
+  private signalChange(): void {
+    if (this.isClosing) {
+      this.changed.resolve()
+      this.changed = Promise.withResolvers()
+    }
   }
 
   private stopWarning(): void {
-    clearInterval(this.overdueWarning)
-    this.overdueWarning = undefined
-  }
-
-  private describe(sends: Send[]): { count: number; messageNames: string[] } {
-    return {
-      count: sends.length,
-      messageNames: [
-        ...new Set(sends.map(({ message }) => message.messageName ?? 'unknown'))
-      ]
-    }
+    clearInterval(this.waitingWarning)
+    this.waitingWarning = undefined
   }
 
   /**
-   * Ends the wait of `close()` once nothing is unconfirmed, or won't be because the connection is blocked
+   * Whether `close()` should wait for the broker. While the connection is blocked, only for messages nothing else sends.
    */
-  private checkAnswered(): void {
-    if (
-      this.isConnectionBlocked ||
-      (!this.unconfirmed.size && !this.abandoned.size)
-    ) {
-      this.allAnswered?.()
-    }
+  private isAnswerNeeded(): boolean {
+    return this.isConnectionBlocked
+      ? [...this.unconfirmed].some(({ kind }) => kind === 'ordinary')
+      : this.unconfirmed.size + this.abandoned.size > 0
   }
 
   private notConfirmed(
-    { messageName, exchange, routingKey, options }: OutgoingRabbitMqMessage,
+    {
+      messageName,
+      isCopy,
+      exchange,
+      routingKey,
+      options
+    }: OutgoingRabbitMqMessage,
     reason: RabbitMqNotConfirmedReason,
     mayArrive: boolean,
     error?: unknown
@@ -1022,7 +1075,8 @@ export class RabbitMqPublisher {
       exchange || routingKey,
       reason,
       mayArrive,
-      error
+      error,
+      isCopy
     )
   }
 }

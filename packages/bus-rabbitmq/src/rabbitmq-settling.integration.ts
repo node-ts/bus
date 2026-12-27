@@ -80,17 +80,18 @@ describe('RabbitMqTransport settling', () => {
     policy = () => deadLetter(),
     configure = c => c,
     onHandled = () => undefined,
-    url = proxy.connectionString
+    persistentMessages
   }: {
     policy?: Parameters<BusConfiguration['withRecoverability']>[0]
     configure?: (c: BusConfiguration) => BusConfiguration
     onHandled?: (value: string) => unknown
-    url?: string
+    persistentMessages?: boolean
   } = {}) => {
     sut = new RabbitMqTransport({
       queueName,
       deadLetterQueueName,
-      connectionString: url,
+      connectionString: proxy.connectionString,
+      persistentMessages,
       connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 }
     })
     // In the 256 ms retry queue
@@ -273,9 +274,11 @@ describe('RabbitMqTransport settling', () => {
       expect(message.properties.messageId).toEqual('bad-id')
       expect(message.properties.headers).not.toHaveProperty('deadLetterPending')
       expect(await messageCount(queueName)).toEqual(0)
-      expect(
-        logger.errors.filter(e => e.message.includes('refused a message'))
-      ).toHaveLength(1)
+      const refusals = logger.errors.filter(e =>
+        e.message.includes('refused a message')
+      )
+      expect(refusals).toHaveLength(1)
+      expect(refusals[0].message).toContain('RabbitMQ drops the message')
     })
 
     it('should do the same for a message that cannot be parsed', async () => {
@@ -332,6 +335,19 @@ describe('RabbitMqTransport settling', () => {
       expect(timesHandled('bad')).toEqual(3)
     })
 
+    it('should declare it again for the next retry when the bus provisions at startup', async () => {
+      await startBus({ policy, configure: c => c.withAutoProvision() })
+      await channel.deleteQueue(`${queueName}-retry-1ms`)
+      enqueue('bad')
+      await nextMessage(deadLetterQueueName)
+      expect(timesHandled('bad')).toEqual(3)
+      expect(
+        logger.errors.filter(e =>
+          e.message.includes('The retry queue refused a message')
+        )
+      ).toHaveLength(1)
+    })
+
     it('should keep a dead letter on the service queue if its queue is missing too', async () => {
       await startBus()
       await channel.deleteQueue(`${queueName}-retry-256ms`)
@@ -351,7 +367,9 @@ describe('RabbitMqTransport settling', () => {
   })
 
   describe('when a message has a userId and an expiration, and is transient', () => {
-    beforeEach(async () => startBus({ policy: () => retry(1) }))
+    beforeEach(async () =>
+      startBus({ policy: () => retry(1), persistentMessages: false })
+    )
 
     it('should leave them out of its copies, and make those persistent', async () => {
       // Without a consumer, the copy stays on the service queue once its delay ends

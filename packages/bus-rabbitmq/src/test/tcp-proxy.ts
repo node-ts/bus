@@ -30,15 +30,24 @@ const shortString = (value: string): Buffer =>
 const blockedFrame = connectionFrame(60, shortString('low on memory'))
 const unblockedFrame = connectionFrame(61, Buffer.alloc(0))
 
-const closeFrame = (code: number): Buffer =>
+const closeFrame = (code: number, reason: string): Buffer =>
   connectionFrame(
     50,
     Buffer.concat([
       Buffer.from([code >> 8, code & 0xff]),
-      shortString('INTERNAL_ERROR'),
+      shortString(reason),
       Buffer.alloc(4)
     ])
   )
+
+/**
+ * The replies of the broker that `closeWithReply` can wait for, as the bytes of their AMQP class and method
+ */
+export const REPLIES = {
+  connectionOpened: Buffer.from([0, 10, 0, 41]),
+  prefetchSet: Buffer.from([0, 60, 0, 11]),
+  queueBound: Buffer.from([0, 50, 0, 21])
+}
 
 interface ProxiedConnection {
   client: Socket
@@ -96,6 +105,12 @@ export class TcpProxy {
    * What to do when the transport sends something that contains `marker`, which never reaches the broker
    */
   poison: { marker: string; action: 'close' | 'drop' } | undefined
+
+  /**
+   * Closes the connection once the broker has sent this reply `after` times, in the same bytes as the last, as an
+   * operator would with `rabbitmqctl close_connection`. It's reset once it has.
+   */
+  closeWithReply: { reply: Buffer; after: number } | undefined
 
   private readonly events = new EventEmitter()
   private readonly connections = new Set<ProxiedConnection>()
@@ -219,7 +234,7 @@ export class TcpProxy {
       } else {
         // The transport answers and then closes the socket itself
         connection.isEnding = true
-        connection.client.write(closeFrame(541))
+        connection.client.write(closeFrame(541, 'INTERNAL_ERROR'))
       }
       return
     }
@@ -254,6 +269,16 @@ export class TcpProxy {
       if (next > received.length) {
         break
       }
+      if (this.isLastReply(received.subarray(end, next))) {
+        connection.isEnding = true
+        connection.client.write(
+          Buffer.concat([
+            received.subarray(0, next),
+            closeFrame(320, 'CONNECTION_FORCED')
+          ])
+        )
+        return
+      }
       end = next
     }
     connection.partialReply = received.subarray(end)
@@ -266,6 +291,20 @@ export class TcpProxy {
     } else {
       this.forward(connection.client, frames)
     }
+  }
+
+  private isLastReply(frame: Buffer): boolean {
+    const { closeWithReply } = this
+    const method = frame.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + 4)
+    if (frame[0] !== 1 || !closeWithReply?.reply.equals(method)) {
+      return false
+    }
+    closeWithReply.after--
+    if (closeWithReply.after) {
+      return false
+    }
+    this.closeWithReply = undefined
+    return true
   }
 
   private forward(socket: Socket, data: Buffer): void {

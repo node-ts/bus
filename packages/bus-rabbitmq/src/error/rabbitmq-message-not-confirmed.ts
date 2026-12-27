@@ -43,6 +43,9 @@ const HELP: Record<RabbitMqNotConfirmedReason, string> = {
     'A message the bus has stored is sent by another instance, or once the bus restarts. Any other has to be sent again. To avoid that, await each send before disposing the bus, or use withOutbox().'
 }
 
+const STOPPED_COPY_HELP =
+  'The message is still on the service queue, so RabbitMQ delivers it again. Nothing needs to be done.'
+
 /**
  * Thrown by a send, publish or reply when RabbitMQ didn't confirm that it has the message
  */
@@ -56,6 +59,8 @@ export class RabbitMqMessageNotConfirmed extends Error {
    * @param reason why it wasn't confirmed
    * @param mayArrive whether a queue may have it, or get it later, so sending it again could repeat it
    * @param error the error of the broker, the connection or amqplib, if there was one
+   * @param isCopy whether it's the retry or dead letter copy of a received message, which stays on the service queue until
+   * a copy is confirmed
    */
   constructor(
     readonly messageName: string | undefined,
@@ -63,13 +68,17 @@ export class RabbitMqMessageNotConfirmed extends Error {
     readonly destination: string,
     readonly reason: RabbitMqNotConfirmedReason,
     readonly mayArrive: boolean,
-    readonly error?: unknown
+    readonly error?: unknown,
+    readonly isCopy = false
   ) {
     const cause = error instanceof Error ? `: ${error.message}` : ''
     super(
-      `RabbitMQ ${DESCRIPTIONS[reason]}: message ${messageName ?? 'of an unknown type'} (${messageId ?? 'no id'}) to ${destination}${cause}`
+      `RabbitMQ ${DESCRIPTIONS[reason]}: ${isCopy ? 'the copy of ' : ''}message ${messageName ?? 'of an unknown type'} (${messageId ?? 'no id'}) to ${destination}${cause}`
     )
-    this.help = HELP[reason]
+    this.help =
+      isCopy && reason === RabbitMqNotConfirmedReason.Stopped
+        ? STOPPED_COPY_HELP
+        : HELP[reason]
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

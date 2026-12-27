@@ -27,6 +27,7 @@ import {
   EventLogger,
   getQueues,
   messageTypes,
+  REPLIES,
   TcpProxy,
   TestFinishJob,
   TestJob,
@@ -67,6 +68,8 @@ const attributesOf = (size: number): MessageAttributes => ({
   attributes: { large: 'x'.repeat(size) },
   stickyAttributes: {}
 })
+
+const WAITING = 'The bus is stopping, but RabbitMQ has not confirmed'
 
 const isPending = async (promise: Promise<unknown>): Promise<boolean> => {
   const pending = Symbol('pending')
@@ -653,7 +656,7 @@ describe('RabbitMqPublisher', () => {
       proxy.drop()
       await lost
       release()
-      const warned = logger.logged('waiting for RabbitMQ to be back')
+      const warned = logger.logged(WAITING)
       const disposed = bus.dispose()
       await warned
       expect(await isPending(disposed)).toEqual(true)
@@ -663,7 +666,7 @@ describe('RabbitMqPublisher', () => {
       await tasksReceived('job')
     })
 
-    it('should let dispose() return while the connection is down if it was written', async () => {
+    it('should keep dispose() waiting if it was written before the connection was lost, then send it again', async () => {
       await startWorkflow()
       sut['stopTimeoutMs'] = 100
       proxy.holdRequests = true
@@ -672,13 +675,58 @@ describe('RabbitMqPublisher', () => {
       await requested
       proxy.refuseConnections = true
       proxy.drop()
-      await expect(bus.dispose()).resolves.toBeUndefined()
-      expect(proxy.refuseConnections).toEqual(true)
+      const warned = logger.logged(WAITING)
+      const disposed = bus.dispose()
+      await warned
+      expect(await isPending(disposed)).toEqual(true)
+
+      proxy.holdRequests = false
+      proxy.refuseConnections = false
+      await disposed
+      await tasksReceived('job')
+    })
+
+    it('should keep dispose() waiting while the broker has blocked the connection', async () => {
+      await startWorkflow()
+      sut['stopTimeoutMs'] = 100
+      const blocked = logger.logged('stopped reading from the connection')
+      proxy.block()
+      await blocked
+      proxy.holdRequests = true
+      release()
+      const warned = logger.logged(WAITING)
+      const disposed = bus.dispose()
+      await warned
+      expect(await isPending(disposed)).toEqual(true)
+      expect(valuesOf(tasks)).not.toContain('job')
+
+      proxy.unblock()
+      proxy.release()
+      await disposed
+      await tasksReceived('job')
     })
   })
 
-  describe('when a workflow sends a message with the outbox', () => {
-    it('should let dispose() return while the connection is down, and another instance send it', async () => {
+  describe.each<[string, () => Promise<void>]>([
+    [
+      'is down',
+      async () => {
+        proxy.refuseConnections = true
+        const lost = logger.logged('Lost connection')
+        proxy.drop()
+        await lost
+      }
+    ],
+    [
+      'is blocked',
+      async () => {
+        const blocked = logger.logged('stopped reading from the connection')
+        proxy.block()
+        await blocked
+      }
+    ]
+  ])('when a workflow sends a message with the outbox', (state, breakIt) => {
+    it(`should let dispose() return while the connection ${state}, and another instance send it`, async () => {
       const persistence = new InMemoryPersistence()
       const gate = deferred()
       const events = new EventEmitter()
@@ -704,10 +752,7 @@ describe('RabbitMqPublisher', () => {
       const finishing = once(events, 'finishing')
       await bus.send(new TestFinishJob('job'))
       await finishing
-      proxy.refuseConnections = true
-      const lost = logger.logged('Lost connection')
-      proxy.drop()
-      await lost
+      await breakIt()
 
       const disposed = bus.dispose()
       gate.resolve()
@@ -721,7 +766,7 @@ describe('RabbitMqPublisher', () => {
   })
 
   describe('when the broker stops answering while a handler sends many messages', () => {
-    it('should let dispose() return, and all of them arrive', async () => {
+    it('should keep dispose() waiting until all of them are confirmed', async () => {
       const values = range('many', 400)
       const events = new EventEmitter()
       await startBus(c =>
@@ -739,10 +784,13 @@ describe('RabbitMqPublisher', () => {
       const handling = once(events, 'handling')
       await bus.send(new TestJob('job'))
       await handling
-      await bus.dispose()
-      expect(tasks.length).toBeLessThan(400)
+      const warned = logger.logged(WAITING)
+      const disposed = bus.dispose()
+      await warned
+      expect(await isPending(disposed)).toEqual(true)
 
       proxy.release()
+      await disposed
       await tasksReceived(...values)
     })
   })
@@ -764,9 +812,7 @@ describe('RabbitMqPublisher', () => {
         .send(new TestTask('stored'), undefined, { timeoutMs: 300 })
         .catch(() => undefined)
       expect(await isPending(sent)).toEqual(true)
-      expect(
-        logger.warnings.filter(m => m.includes('waiting for RabbitMQ'))
-      ).toHaveLength(0)
+      expect(logger.warnings.filter(m => m.includes(WAITING))).toHaveLength(0)
       proxy.refuseConnections = false
       await Promise.all([sent, started])
       await tasksReceived('waiting')
@@ -795,28 +841,52 @@ describe('RabbitMqPublisher', () => {
       }
     )
 
-    it.each([
-      ['has blocked the connection', true],
-      ['does not answer', false]
-    ])(
-      'should return within its limits while the broker %s',
-      async (_name, isBlocked) => {
+    it('should return within its limits while the broker does not answer, and reject what was sent', async () => {
+      await startBus(c => c.withHandler(handleNothing))
+      sut['stopTimeoutMs'] = 200
+      proxy.holdRequests = true
+      const sent = bus.send(new TestTask('unanswered')).catch((e: unknown) => e)
+      const startedAt = Date.now()
+      await bus.dispose()
+      expect(Date.now() - startedAt).toBeLessThan(2_000)
+      expect(await sent).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Stopped,
+        mayArrive: true
+      })
+    })
+
+    describe('and the broker has blocked the connection', () => {
+      beforeEach(async () => {
         await startBus(c => c.withHandler(handleNothing))
         sut['stopTimeoutMs'] = 200
-        if (isBlocked) {
-          const blocked = logger.logged('stopped reading from the connection')
-          proxy.block()
-          await blocked
-        }
+        const blocked = logger.logged('stopped reading from the connection')
+        proxy.block()
+        await blocked
         proxy.holdRequests = true
         proxy.holdReplies = true
-        const sent = bus.send(new TestTask('unanswered')).catch(() => undefined)
+      })
+
+      it('should return within its limits when nothing is being sent', async () => {
         const startedAt = Date.now()
         await bus.dispose()
         expect(Date.now() - startedAt).toBeLessThan(2_000)
-        await sent
-      }
-    )
+      })
+
+      it('should wait until what is being sent is confirmed', async () => {
+        const values = range('blocked', 300)
+        const sends = values.map(async value => bus.send(new TestTask(value)))
+        const warned = logger.logged(WAITING)
+        const disposed = bus.dispose()
+        await warned
+        expect(await isPending(disposed)).toEqual(true)
+
+        proxy.unblock()
+        proxy.release()
+        await disposed
+        await Promise.all(sends)
+        await tasksReceived(...values)
+      })
+    })
   })
 
   describe('when a message is sent', () => {
@@ -833,6 +903,79 @@ describe('RabbitMqPublisher', () => {
         expect(tasks[0].properties.deliveryMode).toEqual(deliveryMode)
       }
     )
+  })
+
+  describe('when the broker closes the connection in the same bytes as a reply', () => {
+    /**
+     * Starts a bus that hasn't sent anything, so its first send opens the channel for sends
+     */
+    const startUnsent = async (
+      configure: (c: BusConfiguration) => BusConfiguration = c => c
+    ) => {
+      ;({ transport: sut, instance: bus } = buildBus({}, c =>
+        configure(c.withHandler(handleNothing))
+      ))
+      await bus.initialize()
+      await bus.start()
+    }
+
+    it.each<
+      [
+        string,
+        TcpProxy['closeWithReply'],
+        (c: BusConfiguration) => BusConfiguration
+      ]
+    >([
+      ['is opened', { reply: REPLIES.prefetchSet, after: 1 }, c => c],
+      [
+        'declares the topology',
+        // It binds three queues of its own and the exchange of `TestJob`
+        { reply: REPLIES.queueBound, after: 4 },
+        c => c.withAutoProvision()
+      ]
+    ])(
+      'should send what waited for a channel that closed as it %s',
+      async (_name, closeWithReply, configure) => {
+        await startUnsent(configure)
+        proxy.closeWithReply = closeWithReply
+        await bus.send(new TestTask('waited'))
+        expect(proxy.closeWithReply).toBeUndefined()
+        await tasksReceived('waited')
+      }
+    )
+
+    it('should connect again when that is the reply that opens it', async () => {
+      const handling = new EventEmitter()
+      await startBus(c =>
+        c.withHandler(
+          handlerFor(TestJob, ({ value }) => void handling.emit(value))
+        )
+      )
+      proxy.closeWithReply = { reply: REPLIES.connectionOpened, after: 1 }
+      proxy.drop()
+      const handled = once(handling, 'job')
+      await bus.send(new TestJob('job'))
+      await handled
+      expect(proxy.closeWithReply).toBeUndefined()
+    })
+  })
+
+  describe('when a binding is gone once the channel for sends is opened again', () => {
+    it('should declare it before sending', async () => {
+      const handling = new EventEmitter()
+      await startBus(c =>
+        c
+          .withAutoProvision()
+          .withHandler(
+            handlerFor(TestJob, ({ value }) => void handling.emit(value))
+          )
+      )
+      await channel.unbindQueue(queueName, TestJob.NAME, '')
+      await sut['publisher']['channel']!.close()
+      const handled = once(handling, 'job')
+      await bus.send(new TestJob('job'))
+      await handled
+    })
   })
 
   describe('when the connection is lost while the service queue is missing', () => {
