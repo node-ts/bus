@@ -310,6 +310,372 @@ describe('AzureServiceBusTransport', () => {
     }
   )
 
+  describe('when a handler fails for messages another client sent with almost all the properties Service Bus allows', () => {
+    const queueName = `${resourcePrefix}-large-properties`
+    const error = new Error('m'.repeat(1_000))
+    error.stack = 's'.repeat(4_000)
+    const shortenedError = {
+      name: 'Error',
+      message: expect.stringMatching(/^m{500,}…$/)
+    }
+    // Named like the parts of a described value, which they aren't
+    const text = (length: number) => ({
+      value: 'x'.repeat(25_000),
+      descriptor: 'x'.repeat(25_000),
+      other: 'x'.repeat(length - 50_000)
+    })
+    const many = (count: number, value: string) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [i, value]))
+    const messages = {
+      'with room for the failure': text(50_000),
+      'with room for some of the failure': text(63_000),
+      'with no room for the failure': text(65_250),
+      'with an earlier failure and no room for another': {
+        ...text(65_000),
+        [FAILURE_HEADER]: 'the earlier failure'
+      },
+      // Each is far larger than the text it's read as
+      'of a described type': many(1_330, amqpValue.dateTimeOffset(2n ** 60n)),
+      // Read as text, so a copy is larger than the original
+      'too large to retry at once': many(3_500, amqpValue.long(-(2n ** 60n))),
+      'too large to retry later': many(3_500, amqpValue.long(-(2n ** 60n))),
+      // Service Bus accepts some of these copies, then never delivers them
+      ...Object.fromEntries(
+        [65_250, 65_260, 65_270, 65_280, 65_290, 65_300].map(length => [
+          `too large to retry later, with ${length} bytes`,
+          text(length)
+        ])
+      )
+    }
+    const names = Object.keys(messages)
+    const logger = Mock.ofType<Logger>()
+    const numHandled: Record<string, number> = {}
+    const dead: Record<string, ServiceBusReceivedMessage | undefined> = {}
+    let replayed: ServiceBusReceivedMessage | undefined
+    let bus: BusInstance
+
+    const failureOf = (message: ServiceBusReceivedMessage | undefined) =>
+      fromFailureHeader(message?.applicationProperties?.[FAILURE_HEADER])
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withAutoProvision()
+        .withLogger(() => logger.object)
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new AzureServiceBusTransport(
+            { queueName, deadLetterQueueName: `${queueName}-dead-letter` },
+            client,
+            administrationClient
+          )
+        )
+        .withRecoverability(({ message }) => {
+          const { value } = message as TestCommand
+          return value.startsWith('too large to retry')
+            ? retry(value.includes('later') ? 100 : 0)
+            : deadLetter()
+        })
+        .withHandler(
+          handlerFor(TestCommand, ({ value }) => {
+            numHandled[value] = (numHandled[value] ?? 0) + 1
+            throw error
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+
+      const sender = client.createSender(queueName)
+      for (const name of names) {
+        await sender.sendMessages({
+          body: Buffer.from(JSON.stringify(new TestCommand(name))),
+          messageId: name,
+          applicationProperties: messages[name as keyof typeof messages]
+        })
+      }
+      for (let i = 0; i < 5 && Object.keys(dead).length < names.length; i++) {
+        for (const message of await receiveAll(
+          client,
+          `${queueName}-dead-letter`
+        )) {
+          dead[(readBody(message) as TestCommand).value] = message
+        }
+      }
+      const original = dead['with room for some of the failure']
+      if (original) {
+        await sender.sendMessages({
+          body: original.body as Buffer,
+          applicationProperties: original.applicationProperties
+        })
+        replayed = (await receiveAll(client, `${queueName}-dead-letter`))[0]
+      }
+      await sender.close()
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      // Other tests need it to be missing
+      await administrationClient.deleteTopic(
+        'node-ts-bus-azure-service-bus-test-command'
+      )
+      await administrationClient.deleteQueue(queueName)
+      await administrationClient.deleteQueue(`${queueName}-dead-letter`)
+    })
+
+    it.each(names)('should handle once and dead-letter one %s', name => {
+      expect(dead[name]?.messageId).toEqual(name)
+      const isReplayed = name === 'with room for some of the failure'
+      expect(numHandled[name]).toEqual(isReplayed ? 2 : 1)
+    })
+
+    it('should measure a message the client gives as Service Bus has it', () => {
+      // The client's own field, which nothing else has the original types in
+      const raw = dead['of a described type']?._rawAmqpMessage
+      expect(raw?.applicationProperties?.[0]).toHaveProperty('descriptor')
+      expect(raw?.messageAnnotations).toHaveProperty('x-opt-deadletter-source')
+    })
+
+    it('should keep the whole failure when there is room for it', () => {
+      const message = dead['with room for the failure']
+      expect(failureOf(message)?.error).toEqual({
+        name: 'Error',
+        message: error.message,
+        stack: error.stack
+      })
+      expect(message?.deadLetterErrorDescription).toEqual(error.message)
+    })
+
+    it('should leave out the stack, then shorten the message, to fit', () => {
+      const message = dead['with room for some of the failure']
+      expect(failureOf(message)?.error).toEqual(shortenedError)
+      expect(message?.deadLetterReason).toEqual('Error')
+    })
+
+    it('should only give the reason when there is no room for a failure', () => {
+      const message = dead['with no room for the failure']
+      expect(message?.deadLetterReason).toEqual('Error')
+      expect(message?.applicationProperties).not.toHaveProperty(FAILURE_HEADER)
+    })
+
+    it('should not keep an earlier failure as if it were this one', () => {
+      const message = dead['with an earlier failure and no room for another']
+      expect(message?.deadLetterReason).toEqual('Error')
+      expect(message?.applicationProperties?.[FAILURE_HEADER]).toEqual('')
+    })
+
+    it('should log the failure it left out, naming the message', () => {
+      logger.verify(
+        l =>
+          l.warn(
+            It.is<string>(warning => warning.includes(FAILURE_HEADER)),
+            It.is<{ messageId: string; failure: MessageFailure }>(
+              ({ messageId, failure }) =>
+                messageId === 'with no room for the failure' &&
+                failure.error.stack === error.stack
+            )
+          ),
+        Times.once()
+      )
+    })
+
+    it.each(['too large to retry at once', 'too large to retry later'])(
+      'should say why the handler failed for one %s',
+      name => {
+        const failure = failureOf(dead[name])
+        expect(failure?.error.message).toEqual(error.message)
+        expect(failure?.failedAttempts).toEqual(1)
+      }
+    )
+
+    it('should dead-letter one again when it is replayed as it is', () => {
+      expect(failureOf(replayed)?.error).toEqual(shortenedError)
+    })
+  })
+
+  describe('when small messages are retried at the same time as several that are too large to retry', () => {
+    const queueName = `${resourcePrefix}-large-neighbours`
+    // The size of each body. Service Bus allows 262,144 bytes with the properties, and a copy has more of those.
+    const large = {
+      'nearly too large': 261_950,
+      'too large 1': 262_090,
+      'too large 2': 262_090,
+      'too large 3': 262_090
+    }
+    const small = Array.from({ length: 40 }, (_, i) => `small ${i}`)
+    const handledAgain = [...small, 'nearly too large']
+    const error = new Error('The first attempt fails')
+    // Dead-lettering adds to a message that's as large as Service Bus allows
+    error.stack = 's'.repeat(4_000)
+    const numHandled: Record<string, number> = {}
+    const dead: Record<string, MessageFailure | undefined> = {}
+    let bus: BusInstance
+
+    const isTooLarge = (name: string) => name.startsWith('too large')
+    const nameOf = ({ value }: TestCommand) => value.trimEnd()
+    const toBody = (name: string, size = 0) => {
+      const { length } = JSON.stringify(new TestCommand(name))
+      const value = name + ' '.repeat(Math.max(0, size - length))
+      return Buffer.from(JSON.stringify(new TestCommand(value)))
+    }
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withAutoProvision()
+        .withConcurrency(10)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new AzureServiceBusTransport(
+            {
+              queueName,
+              deadLetterQueueName: `${queueName}-dead-letter`,
+              // The emulator may throttle a copy. Its original is then delivered again once its lock expires.
+              lockDuration: 'PT10S',
+              maxAutoLockRenewalDurationInMs: 1_000
+            },
+            client,
+            administrationClient
+          )
+        )
+        .withRecoverability(() => retry(200))
+        .withHandler(
+          handlerFor(TestCommand, command => {
+            const name = nameOf(command)
+            numHandled[name] = (numHandled[name] ?? 0) + 1
+            if (numHandled[name] === 1 || isTooLarge(name)) {
+              throw error
+            }
+          })
+        )
+        .build()
+      await bus.initialize()
+
+      const sender = client.createSender(queueName)
+      const largeNames = Object.keys(large) as (keyof typeof large)[]
+      for (const [i, name] of small.entries()) {
+        await sender.sendMessages({ body: toBody(name) })
+        if (i % 10 === 5) {
+          const largeName = largeNames[(i - 5) / 10]
+          await sender.sendMessages({
+            body: toBody(largeName, large[largeName])
+          })
+        }
+      }
+      await sender.close()
+      await bus.start()
+
+      const isFinished = () =>
+        [...small, ...largeNames].every(
+          name => name in dead || (numHandled[name] >= 2 && !isTooLarge(name))
+        )
+      for (let i = 0; i < 9 && !isFinished(); i++) {
+        for (const message of await receiveAll(
+          client,
+          `${queueName}-dead-letter`
+        )) {
+          dead[nameOf(readBody(message) as TestCommand)] = fromFailureHeader(
+            message.applicationProperties?.[FAILURE_HEADER]
+          )
+        }
+      }
+    }, 120_000)
+
+    afterAll(async () => {
+      await bus.dispose()
+      // Other tests need it to be missing
+      await administrationClient.deleteTopic(
+        'node-ts-bus-azure-service-bus-test-command'
+      )
+      await administrationClient.deleteQueue(queueName)
+      await administrationClient.deleteQueue(`${queueName}-dead-letter`)
+    })
+
+    it('should only dead-letter the ones that are too large, with why the handler failed', () => {
+      expect(Object.keys(dead).sort()).toEqual([
+        'too large 1',
+        'too large 2',
+        'too large 3'
+      ])
+      Object.values(dead).forEach(failure =>
+        expect(failure?.error).toEqual({
+          name: 'Error',
+          message: error.message,
+          stack: error.stack
+        })
+      )
+    })
+
+    it('should handle every other message again', () => {
+      expect(handledAgain.filter(name => !(numHandled[name] >= 2))).toEqual([])
+    })
+  })
+
+  describe('when messages delivered one after the other are settled differently at the same moment', () => {
+    const queueName = `${resourcePrefix}-same-moment`
+    const deadLetters = `${queueName}-dead-letter`
+    const values = ['delete 1', 'fail 2', 'fail 3', 'delete 4', 'fail 5']
+    let dead: string[]
+    let left: ServiceBusReceivedMessage[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(deadLetters)
+      await administrationClient.createQueue(queueName, {
+        forwardDeadLetteredMessagesTo: deadLetters
+      })
+      const sut = new AzureServiceBusTransport({ queueName }, client)
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          serialize: (message: Message) => JSON.stringify(message),
+          deserialize: (body: string) => JSON.parse(body) as Message
+        }
+      })
+      await sut.connect({ concurrency: values.length })
+      await sut.start()
+      const received = []
+      for (const value of values) {
+        await sut.sendToAddress(queueName, new TestCommand(value))
+        received.push((await sut.readNextMessage())!)
+      }
+      await Promise.all(
+        received.map(async message => {
+          const { value } = message.domainMessage as TestCommand
+          await (value.startsWith('delete')
+            ? sut.deleteMessage(message)
+            : sut.fail(message, {
+                error: { name: 'Error', message: value },
+                failedAttempts: 1,
+                endpoint: queueName,
+                messageId: undefined,
+                failedAt: new Date().toISOString()
+              }))
+        })
+      )
+      await sut.stop()
+      await sut.dispose()
+      const messages = await receiveAll(client, deadLetters)
+      dead = messages.map(
+        message =>
+          `${(readBody(message) as TestCommand).value}: ${message.deadLetterErrorDescription}`
+      )
+      left = await receiveAll(client, queueName)
+    })
+
+    afterAll(async () => {
+      await administrationClient.deleteQueue(queueName)
+      await administrationClient.deleteQueue(deadLetters)
+    })
+
+    it('should dead-letter each one that failed, with its own failure, and no other', () => {
+      expect(dead.sort()).toEqual([
+        'fail 2: fail 2',
+        'fail 3: fail 3',
+        'fail 5: fail 5'
+      ])
+      expect(left).toHaveLength(0)
+    })
+  })
+
   describe('when a bus initializes before its resources are provisioned', () => {
     const queueName = `${resourcePrefix}-unprovisioned`
     let bus: BusInstance

@@ -60,7 +60,8 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
    * How many times Service Bus delivers a message from the service queue before it dead-letters it itself. The bus'
    * recoverability policy decides when a failed message is dead-lettered, and each retry is a new copy of the
    * message, so this is only a backstop for a message that crashes the process before the bus can settle it, or keeps
-   * losing its lock because its handler outruns `maxAutoLockRenewalDurationInMs`. Such a message reaches the dead
+   * losing its lock because its handler outruns `maxAutoLockRenewalDurationInMs`, or can't be retried while Service Bus
+   * throttles the namespace. Such a message reaches the dead
    * letter queue without failure metadata. `provision()` sets it on the service queue.
    * @default 10
    */
