@@ -1113,7 +1113,7 @@ describe('RabbitMqPublisher', () => {
     })
   })
 
-  describe('when the service queue is deleted as the bus stops, and the topology is refused', () => {
+  describe('when the service queue is deleted while the topology is refused', () => {
     const retryQueueName = `${queueName}-retry-8ms`
 
     afterEach(async () => {
@@ -1122,9 +1122,9 @@ describe('RabbitMqPublisher', () => {
     })
 
     /**
-     * Stops and disposes the bus while its service queue is gone and a message it received wasn't read
+     * Starts a bus that goes on consuming while RabbitMQ refuses its topology
      */
-    const stopWithUnread = async (headers: Record<string, unknown>) => {
+    const startRefused = async () => {
       ;({ transport: sut, instance: bus } = buildBus({}, c =>
         c.withAutoProvision().withHandler(handleNothing)
       ))
@@ -1132,10 +1132,28 @@ describe('RabbitMqPublisher', () => {
       await bus.start()
       await channel.deleteQueue(retryQueueName)
       await channel.assertQueue(retryQueueName)
-      // Declares the topology again, which RabbitMQ refuses while the bus goes on consuming
+      // Declares the topology again
       const refused = logger.logged('refused to declare')
       await bus.send(new TestTask('first'))
       await refused
+    }
+
+    it('should still reject a message it handles, before it has tried to declare the queue', async () => {
+      await startRefused()
+      proxy.holdRequests = true
+      const cancelled = logger.logged('cancelled the consumer')
+      await channel.deleteQueue(queueName)
+      await cancelled
+      const sent = bus.send(new TestJob('refused')).catch((e: unknown) => e)
+      expect(await isPending(sent)).toEqual(false)
+      expect(await sent).toBeInstanceOf(RabbitMqTopologyRefused)
+    })
+
+    /**
+     * Stops and disposes the bus while its service queue is gone and a message it received wasn't read
+     */
+    const stopWithUnread = async (headers: Record<string, unknown>) => {
+      await startRefused()
 
       // The bus hears of the message and that its consumer was cancelled once it's stopping
       proxy.holdReplies = true
@@ -1150,14 +1168,14 @@ describe('RabbitMqPublisher', () => {
       await bus.dispose()
     }
 
-    it('should dead-letter a message that was not read, as its queue cannot take it back', async () => {
+    it('should dead-letter a message that was not read when it stops, as its queue cannot take it back', async () => {
       await stopWithUnread({})
       const message = await nextMessage(deadLetterQueueName)
       expect(valuesOf([message])).toEqual(['unread'])
       expect(failureOf(message)!.error.name).toEqual('RabbitMqTopologyRefused')
     })
 
-    it('should dead-letter a message that was not read and whose headers leave no room for a retry', async () => {
+    it('should dead-letter one whose headers leave no room for a retry', async () => {
       const room = MAX_HEADERS - sizeOfHeaders({ 'x-large': '' })
       await stopWithUnread({ 'x-large': 'x'.repeat(room) })
       const message = await nextMessage(deadLetterQueueName)
