@@ -73,16 +73,19 @@ A send rejects with `RabbitMqMessageNotConfirmed` when RabbitMQ doesn't accept t
 | `reason`    | Why                                                                                                                                                                                    |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `nacked`    | The broker refused to keep it, such as when a queue is full and has `x-overflow` set to `reject-publish`                                                                               |
-| `refused`   | It can't be sent: it or its headers are too large, the user may not write to its exchange, or the channel or connection was closed each time it was sent                               |
+| `refused`   | It can't be sent: it's too large, the user may not write to its exchange, or the channel or connection was closed each time it was sent                                                |
 | `timed-out` | A message the bus has stored, with `withOutbox()`, `deliverAfter` or `deliverAt`, wasn't confirmed within 10 seconds. The bus sends it again later, so you only see this error in logs |
 | `stopped`   | The bus was disposed before the message was confirmed                                                                                                                                  |
 
 `mayArrive` says whether a queue may have the message anyway, or get it later. If it's `true`, sending the message again could deliver it twice, unless you give both the same `messageId` and the receiver uses the [inbox](/guide/outbox#the-inbox).
 
-A message can have:
+A message whose attributes or headers can't be sent is refused before that. `send()`, `publish()` and `ctx.reply()` reject with `MessageNotSendable`, and nothing is stored, for one with:
 
-- **56 KB of headers**, which include its attributes and sticky attributes. Put large data in the message itself.
-- **Content up to the broker's `max_message_size`**, 16 MiB by default on RabbitMQ 4 and 128 MiB on 3.13. After refusing one, the transport rejects larger messages without sending them, so restart the service after raising the limit.
+- **Over 56 KB of headers**, which include its attributes, and the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) of the message being handled. Put large data in the message itself.
+- **A `correlationId`, `messageId`, `replyTo` or header name over 255 bytes.**
+- **A [native header](/guide/middleware#transport-headers) that's `NaN`, infinite or under -2^63.**
+
+Its content can be up to the broker's `max_message_size`, 16 MiB by default on RabbitMQ 4 and 128 MiB on 3.13. After refusing one, the transport rejects larger messages without sending them, so restart the service after raising the limit.
 
 ### Duplicates and losses
 

@@ -8,6 +8,7 @@ import {
   fromFailureHeader,
   handlerFor,
   HandlerNotRegistered,
+  MessageNotSendable,
   RecoverabilityPolicy,
   retry
 } from '@node-ts/bus-core'
@@ -59,6 +60,12 @@ Bus.configure()
   .withMessageTypes(messageTypes)
   .withRecoverability(reservationsPolicy)
 // #endregion custom
+
+// #region not-sendable
+Bus.configure().withRecoverability(
+  defaultRecoverability({ unrecoverable: [MessageNotSendable] })
+)
+// #endregion not-sendable
 
 // #region testing
 // A policy is a plain function, so test it by calling it

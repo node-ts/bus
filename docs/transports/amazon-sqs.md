@@ -47,6 +47,7 @@ Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAcco
 | `deadLetterQueueArn`     |                                            | The ARN of an existing dead letter queue. Takes precedence over `deadLetterQueueName`.                                                                                                                       |
 | `maxReceiveCount`        | `15`                                       | How many receives before SQS's redrive policy moves a message to the dead letter queue. A backstop: keep it above the [recoverability policy's](/guide/recoverability#the-sqs-redrive-policy) `maxAttempts`. |
 | `visibilityTimeout`      | `30`                                       | The service queue's visibility timeout in seconds, which is how long a handler has before the message is redelivered.                                                                                        |
+| `maxMessageSize`         | `262144` (256 KiB)                         | The most bytes a message can have, with its attributes. See [Limits](#limits).                                                                                                                               |
 | `waitTimeSeconds`        | `10`                                       | The long polling wait when receiving. `0` turns on short polling. Longer waits make shutdown slower.                                                                                                         |
 | `messageRetentionPeriod` | `1209600` (14 days)                        | How long the dead letter queue keeps messages, in seconds. At least 60.                                                                                                                                      |
 | `queuePolicy`            | allows SNS topics in the same account      | The access policy `bus provision` sets on the service queue. It's never set at runtime.                                                                                                                      |
@@ -159,6 +160,16 @@ On top of provisioning's permissions, the deploy credentials need:
 ## Message attributes
 
 Attributes are sent as SNS message attributes named `attributes.<key>`, `stickyAttributes.<key>`, `correlationId`, `messageId`, `sentAt` and `replyTo`. Strings use the `String` type and numbers `Number`. SNS has no boolean type, so booleans are sent as `String.boolean`, with the value `true` or `false`, and read back as booleans. Keep this in mind when writing SNS subscription filter policies. Empty strings are left out, because SNS rejects them.
+
+### Limits
+
+`send()` and `publish()` reject with `MessageNotSendable`, before anything is sent or stored, for a message that SNS would refuse:
+
+- One over **256 KiB**, which is its body and the name, type and value of each attribute. SNS topics accept up to 1 MiB if you raise their `MaximumMessageSize`. Once you've raised it for every topic the service sends to, set `maxMessageSize` to the same number of bytes. Give services that share a persistence the same value, since each sends the messages the others store.
+- One with an attribute or [header](/guide/middleware#transport-headers) whose **name**, with its prefix, is over 256 characters, or has anything but letters, digits, `_`, `-` and single periods between them.
+- One with an attribute whose **value** is a number that's `NaN` or infinite, or text with a character over `#xFFFF`, such as an emoji. The message itself can have them.
+
+The attributes include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. A [reply](#replies) goes straight to an SQS queue with its attributes in its body, so only two limits apply: 1 MiB in all, and no `#xFFFE` or `#xFFFF` characters.
 
 ## Replies
 

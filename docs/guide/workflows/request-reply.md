@@ -84,7 +84,7 @@ A send-only bus and a [scheduler](/guide/delayed-delivery#running-a-dedicated-sc
 
 `DelayedReplyNotSupported`, `ReturnAddressMissing`, `TransportReplyNotSupported` and `ReturnAddressInvalid` can never succeed, so the default [recoverability policy](/guide/recoverability) moves the message to the dead letter queue on its first failure instead of retrying it.
 
-Always `await` or return `ctx.reply()`. Otherwise these errors don't reach the bus: they become unhandled rejections, which end the process by default, and whoever sends a request can cause one with a bad return address.
+Always `await` or return `ctx.reply()`, and every `send()` and `publish()`, so the handler stops at the one that failed. If you forget to, the rest of the handler runs, and then the message being handled fails with the error. An error that comes after that, such as from slow outgoing middleware, is only logged.
 
 ### When the requester has no handler for the reply
 

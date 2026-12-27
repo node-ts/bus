@@ -17,6 +17,16 @@ Handlers receive them in the `stickyAttributes` of their second argument. Type t
 
 [Workflows](/guide/workflows) use a sticky attribute to route replies back to the workflow that sent a command.
 
+## Attributes the broker refuses
+
+A message's sticky attributes are set by whoever sent it, or sent a message before it, so a service passes on attributes it didn't choose. They count towards the broker's limits on every message, along with the attributes of that message, and a request can arrive with some that the service can't send on. Another platform can put a request straight on an SQS queue with a name SNS doesn't allow, for example.
+
+The [Amazon SQS](/transports/amazon-sqs#limits), [RabbitMQ](/transports/rabbitmq#when-a-message-is-refused) and [Azure Service Bus](/transports/azure-service-bus#size) transports check each message before it's sent or stored. If the broker would refuse it, `send()`, `publish()` or `ctx.reply()` rejects with `MessageNotSendable`, which names the message and the attribute. In a handler, that fails the message being handled, and the [recoverability policy](/guide/recoverability) retries it and then moves it to the dead letter queue. Nothing the handler sent goes out.
+
+To fix it, change the attribute where it's set, which is often in the service that sent the first message. A handler can also override one for a single send, by passing its own value, or `undefined` to leave it out, in `stickyAttributes`.
+
+Keep sticky attributes few and small, with names of letters, digits, `-` and `_`, which every broker accepts.
+
 ## See also
 
 - [Correlation id](/guide/message-attributes/correlation-id), which propagates the same way
