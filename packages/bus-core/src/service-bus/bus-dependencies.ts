@@ -1,9 +1,9 @@
 import { MessageTypes } from '@node-ts/bus-messages'
 import { ContainerAdapter } from '../container'
 import { HandlerRegistry } from '../handler'
-import { RunningHandlers } from '../handler/running-handlers'
 import { Serializer } from '../serialization'
 import { CoreDependencies } from '../util'
+import { RunningUserCode } from './running-user-code'
 
 /**
  * What the parts of one bus share. Its transport only gets the `CoreDependencies`, and its persistence the
@@ -18,5 +18,5 @@ export interface BusDependencies extends CoreDependencies {
   messageTypes: MessageTypes
   container: ContainerAdapter | undefined
   interruptSignals: NodeJS.Signals[]
-  runningHandlers: RunningHandlers
+  runningUserCode: RunningUserCode
 }

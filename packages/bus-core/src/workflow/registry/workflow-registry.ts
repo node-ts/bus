@@ -652,10 +652,12 @@ export class WorkflowRegistry {
     messageType: MessageDeclaration<Message>,
     handler: FunctionHandler<Message>
   ): void {
-    this.dependencies.runningHandlers.leaveOut(handler)
+    // It also waits for the persistence. Only the user's function that it calls is the user's code.
+    const leftOut: FunctionHandler<Message> = async (...args) =>
+      this.dependencies.runningUserCode.leaveOut(async () => handler(...args))
     handlerRegistry.register(
       messageType,
-      Object.defineProperty(handler, 'name', { value: workflowName })
+      Object.defineProperty(leftOut, 'name', { value: workflowName })
     )
   }
 
@@ -762,8 +764,7 @@ export class WorkflowRegistry {
       workflowName
     })
 
-    const workflowStateOutput = await this.dependencies.runningHandlers.run(
-      invoke,
+    const workflowStateOutput = await this.dependencies.runningUserCode.run(
       async () => invoke(message, immutableWorkflowState, attributes, context)
     )
 

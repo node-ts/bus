@@ -1,5 +1,5 @@
-import { RunningHandlers } from '../handler/running-handlers'
 import { Milliseconds } from '../util'
+import { RunningUserCode } from './running-user-code'
 
 /**
  * How long a bus that's being disposed waits for its broker and database. It's over 20 s, the longest an SQS long poll
@@ -9,16 +9,16 @@ import { Milliseconds } from '../util'
 const CLOSE_TIMEOUT_MS: Milliseconds = 25_000
 
 /**
- * The time a bus gives its broker and database to answer, once it's being disposed. It doesn't pass while a handler runs,
- * and starts again when the last one ends.
+ * The time a bus gives its broker and database to answer, once it's being disposed. It starts when none of the user's code
+ * is running any more.
  */
 export class ClosePeriod {
   private readonly controller = new AbortController()
   private readonly passed = Promise.withResolvers<false>()
   private timeout: NodeJS.Timeout | undefined
 
-  constructor(private readonly runningHandlers: RunningHandlers) {
-    runningHandlers.listen(() => this.restart())
+  constructor(private readonly runningUserCode: RunningUserCode) {
+    runningUserCode.listen(() => this.restart())
     this.restart()
   }
 
@@ -43,12 +43,12 @@ export class ClosePeriod {
    */
   end(): void {
     clearTimeout(this.timeout)
-    this.runningHandlers.listen(undefined)
+    this.runningUserCode.listen(undefined)
   }
 
   private restart(): void {
     clearTimeout(this.timeout)
-    if (this.signal.aborted || this.runningHandlers.isAnyRunning) {
+    if (this.signal.aborted || this.runningUserCode.isAnyRunning) {
       return
     }
     this.timeout = setTimeout(() => {

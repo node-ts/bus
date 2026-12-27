@@ -2,9 +2,9 @@
  * Closes a connection cleanly, or destroys it if that isn't done by the time a signal is aborted. For the `dispose()` of a
  * transport or persistence.
  * @param close closes it cleanly. Once it's destroyed, this isn't waited for, and may reject.
- * @param destroy ends it at once, with anything that's waiting on it. It must not throw.
+ * @param destroy ends it at once, with anything that's waiting on it.
  * @param signal the signal that `dispose()` was given. Without one, it waits for `close` for as long as that takes.
- * @throws the error of `close`, if it rejects before the signal is aborted
+ * @throws the error of `close`, if it rejects before the signal is aborted, or of `destroy`
  * @example
  * async dispose({ signal }: DisposeOptions): Promise<void> {
  *   await closeOrDestroy(
@@ -24,10 +24,14 @@ export const closeOrDestroy = async (
     return
   }
   let onAbort: (() => void) | undefined
-  const destroyed = new Promise<void>(resolve => {
+  const destroyed = new Promise<void>((resolve, reject) => {
     onAbort = () => {
-      destroy()
-      resolve()
+      try {
+        destroy()
+        resolve()
+      } catch (error) {
+        reject(error)
+      }
     }
   })
   signal.addEventListener('abort', onAbort!, { once: true })

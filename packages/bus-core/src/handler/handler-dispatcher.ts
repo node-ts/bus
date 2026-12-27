@@ -50,7 +50,7 @@ export class HandlerDispatcher {
   constructor(
     private readonly dependencies: Pick<
       BusDependencies,
-      'handlerRegistry' | 'loggerFactory' | 'container' | 'runningHandlers'
+      'handlerRegistry' | 'loggerFactory' | 'container' | 'runningUserCode'
     >,
     private readonly transport: Pick<Transport, 'endpointName'>,
     private readonly middlewarePipeline: Pick<MiddlewarePipeline, 'runHandler'>,
@@ -247,8 +247,10 @@ export class HandlerDispatcher {
     await this.unitOfWorkContext.runInScope(
       { name: handlerNameOf(handler) },
       async () =>
-        this.middlewarePipeline.runHandler(invocationContext, async () =>
-          this.invokeHandler(transportMessage, handler, context)
+        this.dependencies.runningUserCode.run(async () =>
+          this.middlewarePipeline.runHandler(invocationContext, async () =>
+            this.invokeHandler(transportMessage, handler, context)
+          )
         )
     )
   }
@@ -266,12 +268,10 @@ export class HandlerDispatcher {
     context: HandlerContext
   ): Promise<void> {
     const { domainMessage: message, attributes } = transportMessage
-    const { container, runningHandlers } = this.dependencies
+    const { container } = this.dependencies
     if (!isClassHandler(handler)) {
       const fnHandler = handler as FunctionHandler<Message>
-      await runningHandlers.run(handler, async () =>
-        fnHandler(message, attributes, context)
-      )
+      await fnHandler(message, attributes, context)
       return
     }
 
@@ -310,8 +310,6 @@ export class HandlerDispatcher {
       }
     }
 
-    await runningHandlers.run(handler, async () =>
-      handlerInstance.handle(message, attributes, context)
-    )
+    await handlerInstance.handle(message, attributes, context)
   }
 }

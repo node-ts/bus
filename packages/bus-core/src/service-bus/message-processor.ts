@@ -6,6 +6,7 @@ import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { TransportMessage } from '../transport'
 import { serializeError } from '../util'
+import { RunningUserCode } from './running-user-code'
 
 /**
  * Takes one received message, from the transport or a receiver, through its contexts, the incoming middleware and its
@@ -38,6 +39,7 @@ export class MessageProcessor<TTransportMessage> {
       'settleMessage'
     >,
     private readonly messagesBeingHandled: Set<TransportMessage<unknown>>,
+    private readonly runningUserCode: RunningUserCode,
     private readonly hasReceiver: boolean,
     private readonly logger: Logger
   ) {}
@@ -71,10 +73,16 @@ export class MessageProcessor<TTransportMessage> {
             async () => {
               let handlingFailure: { error: unknown } | undefined
               try {
-                await this.middlewarePipeline.runIncoming(
-                  this.handlerDispatcher.createIncomingContext(message),
-                  async () =>
-                    this.handlerDispatcher.dispatchMessageToHandlers(message)
+                await this.runningUserCode.run(async () =>
+                  this.middlewarePipeline.runIncoming(
+                    this.handlerDispatcher.createIncomingContext(message),
+                    async () =>
+                      this.runningUserCode.leaveOut(async () =>
+                        this.handlerDispatcher.dispatchMessageToHandlers(
+                          message
+                        )
+                      )
+                  )
                 )
               } catch (error) {
                 handlingFailure = { error }

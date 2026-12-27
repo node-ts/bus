@@ -2,6 +2,7 @@ import { EventEmitter, once } from 'node:events'
 import { It, Mock, Times } from 'typemoq'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
+import { BusMiddleware } from '../middleware'
 import {
   LifecycleQueue,
   LifecycleStep,
@@ -9,6 +10,7 @@ import {
   TestEvent,
   testMessageTypes
 } from '../test'
+import { DisposeOptions } from '../util'
 import { InMemoryPersistence, defineWorkflow } from '../workflow'
 import { RunTask } from '../workflow/test/run-task'
 import { TestWorkflowState } from '../workflow/test/test-workflow-state'
@@ -466,6 +468,27 @@ describe('BusInstance', () => {
         expect(disposePersistence).toHaveBeenCalledTimes(1)
       })
     })
+
+    describe('and the persistence fails to close', () => {
+      const disposePersistence = jest.fn(async () => undefined)
+      const { bus } = createSut(configuration =>
+        configuration.withPersistence(
+          Object.assign(new InMemoryPersistence(), {
+            dispose: disposePersistence.mockImplementationOnce(fail)
+          })
+        )
+      )
+
+      beforeAll(async () => {
+        await expect(bus.dispose()).rejects.toBe(connectionError)
+      })
+
+      it('should close it when it is tried again', async () => {
+        await bus.dispose()
+        await bus.dispose()
+        expect(disposePersistence).toHaveBeenCalledTimes(2)
+      })
+    })
   })
 
   describe('when the bus is disposed while something does not answer', () => {
@@ -658,6 +681,102 @@ describe('BusInstance', () => {
       await disposing
       expect(queue.wasOutOfTime).toEqual(false)
       expect(queue.depth).toEqual(0)
+    })
+
+    it.each<[string, (work: () => Promise<void>) => BusMiddleware]>([
+      [
+        'incoming middleware before next()',
+        work => ({
+          incoming: async (_context, next) => {
+            await work()
+            await next()
+          }
+        })
+      ],
+      [
+        'incoming middleware after next()',
+        work => ({
+          incoming: async (_context, next) => {
+            await next()
+            await work()
+          }
+        })
+      ],
+      [
+        'handler middleware',
+        work => ({
+          handler: async (_context, next) => {
+            await work()
+            await next()
+          }
+        })
+      ]
+    ])(
+      'should wait for %s for as long as it takes, and then settle the message',
+      async (_name, createMiddleware) => {
+        const work = createGate()
+        const { bus, queue } = createSut(configuration =>
+          configuration.withMiddleware(createMiddleware(work.wait))
+        )
+        await bus.initialize()
+        await bus.start()
+        await bus.publish(new TestEvent())
+        await jest.advanceTimersByTimeAsync(100)
+        const disposing = bus.dispose()
+        await jest.advanceTimersByTimeAsync(4 * limitMs)
+        expect(queue.depth).toEqual(1)
+        work.open()
+        await jest.advanceTimersByTimeAsync(1_000)
+        await disposing
+        expect(queue.wasOutOfTime).toEqual(false)
+        expect(queue.depth).toEqual(0)
+      }
+    )
+
+    it('should give up on a store that never begins a transaction, while middleware waits for next()', async () => {
+      const { bus, queue } = createSut(configuration =>
+        configuration
+          .withPersistence(
+            Object.assign(new InMemoryPersistence(), {
+              beginTransaction: never
+            })
+          )
+          .withOutbox()
+          .withMiddleware({ incoming: async (_context, next) => next() })
+      )
+      await bus.initialize()
+      await bus.start()
+      await bus.publish(new TestEvent())
+      await jest.advanceTimersByTimeAsync(100)
+      await expectDisposedAfter(bus, limitMs)
+      expect(queue.wasOutOfTime).toEqual(true)
+    })
+
+    it('should wait for the work of a transaction() for as long as it takes', async () => {
+      const work = createGate()
+      const committed = createGate()
+      let wasOutOfTime: boolean | undefined
+      const { bus } = createSut(configuration =>
+        configuration
+          .withPersistence(
+            Object.assign(new InMemoryPersistence(), {
+              // As a connection pool does, which waits for the connections in use
+              dispose: async ({ signal }: DisposeOptions) => {
+                await committed.wait()
+                wasOutOfTime = signal.aborted
+              }
+            })
+          )
+          .withOutbox()
+      )
+      await bus.initialize()
+      const transaction = bus.transaction(work.wait).then(committed.open)
+      await jest.advanceTimersByTimeAsync(1)
+      const disposing = bus.dispose()
+      await jest.advanceTimersByTimeAsync(4 * limitMs)
+      work.open()
+      await Promise.all([transaction, disposing])
+      expect(wasOutOfTime).toEqual(false)
     })
 
     it('should start the time again once a handler ends', async () => {

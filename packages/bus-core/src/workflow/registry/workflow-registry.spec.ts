@@ -11,7 +11,6 @@ import {
   HandlerDispatchRejected,
   HandlerRegistry
 } from '../../handler'
-import { RunningHandlers } from '../../handler/running-handlers'
 import { DebugLogger, Logger } from '../../logger'
 import { MessageHandlingContext } from '../../message-handling-context'
 import { MessageLifecycleContext } from '../../message-lifecycle-context'
@@ -19,6 +18,7 @@ import { UnitOfWorkContext } from '../../outbox/unit-of-work-context'
 import { deadLetter } from '../../recoverability'
 import { Bus, BusInstance } from '../../service-bus'
 import { BusDependencies } from '../../service-bus/bus-dependencies'
+import { RunningUserCode } from '../../service-bus/running-user-code'
 import { testMessageTypes } from '../../test'
 import { InMemoryQueue } from '../../transport'
 import { sleep } from '../../util'
@@ -99,7 +99,7 @@ describe('WorkflowRegistry', () => {
   const persistence = Mock.ofType(InMemoryPersistence)
   const dependencies = {
     loggerFactory: (name: string) => new DebugLogger(name),
-    runningHandlers: new RunningHandlers()
+    runningUserCode: new RunningUserCode()
   } as unknown as BusDependencies
 
   describe('when registering a workflow after initializing', () => {
@@ -502,7 +502,7 @@ describe('WorkflowRegistry', () => {
       sut.prepare(
         {
           loggerFactory: (name: string) => new DebugLogger(name),
-          runningHandlers: new RunningHandlers()
+          runningUserCode: new RunningUserCode()
         } as unknown as BusDependencies,
         functionPersistence.object,
         new MessageHandlingContext(),
@@ -639,7 +639,7 @@ describe('WorkflowRegistry', () => {
       sut.prepare(
         {
           loggerFactory: () => logger.object,
-          runningHandlers: new RunningHandlers()
+          runningUserCode: new RunningUserCode()
         } as unknown as BusDependencies,
         timeoutPersistence.object,
         new MessageHandlingContext(),

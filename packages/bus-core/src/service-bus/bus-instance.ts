@@ -121,6 +121,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly batchReceiver: BatchReceiver<TTransportMessage> | undefined
   private hasReleasedPersistence = false
   /**
+   * Whether the persistence is left to this bus to close, and it hasn't yet
+   */
+  private mustClosePersistence = false
+  /**
    * The persistence, when the bus is configured with `withOutbox()`
    */
   private readonly outboxPersistence: OutboxPersistence | undefined
@@ -233,6 +237,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       handlerDispatcher,
       this.messageSettler,
       this.messagesBeingHandled,
+      dependencies.runningUserCode,
       !!receiver,
       this.logger
     )
@@ -550,7 +555,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
     }
     return this.outboxRunner.runInTransaction(async transaction =>
-      work(this.createTransactionContext(transaction))
+      this.dependencies.runningUserCode.run(async () =>
+        work(this.createTransactionContext(transaction))
+      )
     )
   }
 
@@ -631,9 +638,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * The bus instance can not be used after this has been called. It first waits for whatever is in progress, such as an
    * `initialize()`, which then rejects, and stops the bus if it's started.
    *
-   * It waits for handlers for as long as they take, but gives the broker and database 25 seconds to answer, from when
-   * it's called or the last handler ends. After that it closes their connections anyway. The messages it was settling are
-   * logged, and delivered again.
+   * It waits for your code (handlers, middleware and the work of a `transaction()`) for as long as it takes, but gives the
+   * broker and database 25 seconds to answer, from when none of that is running any more. After that it closes their
+   * connections anyway. The messages it was settling are logged, and delivered again.
+   *
+   * Don't await it inside a handler or middleware, which it waits for.
    *
    * Calling it again returns the same promise, or tries again if it rejected.
    * @throws the error of the transport or persistence if closing it fails, once it has tried to close both
@@ -658,7 +667,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         })
       )
     }
-    const closePeriod = new ClosePeriod(this.dependencies.runningHandlers)
+    const closePeriod = new ClosePeriod(this.dependencies.runningUserCode)
     try {
       if (!(await closePeriod.allows(this.lastStep))) {
         this.logger.error(
@@ -690,26 +699,28 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    */
   private async disposePersistence(signal: AbortSignal): Promise<void> {
     // Disposing a bus twice mustn't count it twice, or a persistence another bus uses would be disposed
-    if (this.hasReleasedPersistence) {
-      return
+    if (!this.hasReleasedPersistence) {
+      this.hasReleasedPersistence = true
+      const remainingUsers = removePersistenceUser(this.persistence)
+      this.mustClosePersistence = remainingUsers === 0
+      if (remainingUsers > 0) {
+        this.logger.debug(
+          'Persistence is still used by another bus, so it will not be disposed',
+          { remainingUsers }
+        )
+      }
     }
-    this.hasReleasedPersistence = true
-    const remainingUsers = removePersistenceUser(this.persistence)
-    if (remainingUsers > 0) {
-      this.logger.debug(
-        'Persistence is still used by another bus, so it will not be disposed',
-        { remainingUsers }
-      )
+    if (!this.mustClosePersistence) {
       return
     }
     try {
       await this.persistence.dispose?.({ signal })
     } catch (error) {
-      if (error instanceof PersistenceNotConfigured) {
-        return
+      if (!(error instanceof PersistenceNotConfigured)) {
+        throw error
       }
-      throw error
     }
+    this.mustClosePersistence = false
   }
 
   /**
