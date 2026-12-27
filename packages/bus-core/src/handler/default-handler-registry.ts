@@ -1,8 +1,10 @@
 import { Message, MessageDeclaration } from '@node-ts/bus-messages'
 import { LoggerFactory } from '../logger'
 import { ClassConstructor } from '../util'
+import { createFirstSeenTracker } from '../util/create-first-seen-tracker'
 import {
   HandlerAlreadyRegistered,
+  HandlerNotRegistered,
   MessageNameInherited,
   MessageNameMissing
 } from './error'
@@ -16,13 +18,16 @@ import {
   CustomResolver,
   HandlerRegistrations,
   HandlerRegistry,
-  HandlerResolver,
-  MessageName
+  HandlerResolver
 } from './handler-registry'
 
+// Has no prototype, so a message named "constructor" or "toString" isn't mistaken for one with handlers
+const createRegistrations = (): HandlerRegistrations =>
+  Object.create(null) as HandlerRegistrations
+
 export class DefaultHandlerRegistry implements HandlerRegistry {
-  private registry: HandlerRegistrations = {}
-  private unhandledMessages: MessageName[] = []
+  private registry = createRegistrations()
+  private readonly isFirstUnhandled = createFirstSeenTracker()
   private handlerResolvers: HandlerResolver[] = []
 
   registerCustom<TMessage>(
@@ -89,17 +94,10 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
       !customHandlers.length &&
       (!messageName || !(messageName in this.registry))
     if (noHandlersForMessage) {
-      const warnNoHandlersForMessageType =
-        messageName && !this.unhandledMessages.some(m => m === messageName)
-      if (warnNoHandlersForMessageType) {
-        this.unhandledMessages.push(messageName!)
-        logger.error(`No handlers were registered for message`, {
-          messageName,
-          help:
-            `This could mean that either the handlers haven't been registered with bootstrap.registerHandler(),` +
-            ` or that the underlying transport is subscribed to messages that aren't handled and should be removed.`
-        })
-      }
+      logger[this.isFirstUnhandled(messageName) ? 'warn' : 'debug'](
+        `No handlers were registered for message`,
+        { messageName, help: new HandlerNotRegistered(messageName).help }
+      )
 
       logger.debug('No handlers found for message', { msg: message })
       return []
@@ -147,7 +145,7 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
   }
 
   reset(): void {
-    this.registry = {}
+    this.registry = createRegistrations()
     this.handlerResolvers = []
   }
 
