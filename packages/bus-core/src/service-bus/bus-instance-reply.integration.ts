@@ -280,6 +280,42 @@ describe('BusInstance reply', () => {
     })
   })
 
+  describe('when only a custom handler handles the reply', () => {
+    let bus: BusInstance
+    let received: string[]
+
+    beforeAll(async () => {
+      received = []
+      const queue = new InMemoryQueue(QUEUE_CONFIGURATION)
+      bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(testMessageTypes)
+        .withTransport(queue)
+        .withHandler(
+          handlerFor(TestCommand, async (_message, _attributes, ctx) =>
+            ctx.reply(new TestEvent())
+          )
+        )
+        .withCustomHandler(
+          async (message: TestEvent) => {
+            received.push(message.$name)
+          },
+          { resolveWith: message => message.$name === TestEvent.NAME }
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await queue.idle()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should deliver it, since an in-memory queue asks the bus what it handles', () => {
+      expect(received).toEqual([TestEvent.NAME])
+    })
+  })
+
   describe('when a handler replies with attributes of its own', () => {
     let bus: BusInstance
     let replyAttributes: MessageAttributes

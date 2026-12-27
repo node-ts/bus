@@ -1239,11 +1239,11 @@ describe('RabbitMqPublisher', () => {
     })
 
     it.each([
-      ['dead-letters', deadLetter(), 'Error'],
-      ['retries', retry(1), RabbitMqMessageNotConfirmed.name]
+      ['dead-letters', deadLetter()],
+      ['retries', retry(1)]
     ])(
-      'should dead-letter it without its largest header when the policy %s it',
-      async (_name, action, errorName) => {
+      "should dead-letter it with its handler's error, without its largest header, when the policy %s it",
+      async (_name, action) => {
         const headers = fill(
           {
             ...base,
@@ -1262,7 +1262,10 @@ describe('RabbitMqPublisher', () => {
           droppedHeaders: ['x-large']
         })
         expect(message.properties.headers).not.toHaveProperty('x-large')
-        expect(failureOf(message)?.error.name).toEqual(errorName)
+        expect(failureOf(message)).toMatchObject({
+          error: { message: 'Failed' },
+          failedAttempts: 1
+        })
       }
     )
 

@@ -324,8 +324,15 @@ export interface Transport<TransportMessageType = {}> {
    *
    * The next time the message is read, its `failedAttempts` must be one more than it was. A delay the transport can't
    * honour exactly, such as below SQS's one second resolution, is rounded to the nearest it supports.
+   *
+   * A transport that retries by sending a copy may find that the broker would refuse it however often it's sent, such
+   * as when the copy's headers would be too large. Leave the message as it is and throw `MessageNotSendable`: the bus
+   * then calls `fail()` with the error the message was to be retried for. Any other error leaves the message to be
+   * delivered again by the broker.
    * @param message The message to be returned to the queue for reprocessing
    * @param delay how long to wait before the message can be read again, in milliseconds
+   * @throws MessageNotSendable if the broker would refuse the retry however often it's tried. The message must still be
+   * there for `fail()`.
    */
   returnMessage(
     message: TransportMessage<TransportMessageType>,

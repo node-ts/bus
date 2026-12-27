@@ -574,6 +574,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * to the back of the service queue after a few seconds instead.
    * @param message the message to return
    * @param retryDelay how long until it's redelivered, in milliseconds
+   * @throws MessageNotSendable if its headers leave no room to count another attempt. The message isn't settled, so the
+   * bus dead-letters it.
    */
   async returnMessage(
     message: TransportMessage<RabbitMqMessage>,
