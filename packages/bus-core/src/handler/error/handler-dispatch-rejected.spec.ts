@@ -13,7 +13,7 @@ describe('HandlerDispatchRejected', () => {
 
     it('should put the handler error in the message', () => {
       expect(sut.message).toEqual(
-        'Message handling failed in 1 handler, so the recoverability policy will retry or dead-letter the message: TypeError: orderId is undefined'
+        'Message handling failed with 1 error, so the recoverability policy will retry or dead-letter the message: TypeError: orderId is undefined'
       )
     })
 
@@ -46,7 +46,7 @@ describe('HandlerDispatchRejected', () => {
 
     it('should list every handler error in the message', () => {
       expect(sut.message).toEqual(
-        'Message handling failed in 2 handlers, so the recoverability policy will retry or dead-letter the message: Error: first; second'
+        'Message handling failed with 2 errors, so the recoverability policy will retry or dead-letter the message: Error: first; second'
       )
     })
 

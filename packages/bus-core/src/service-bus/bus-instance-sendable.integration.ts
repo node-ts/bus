@@ -1,8 +1,13 @@
-import { MessageAttributes } from '@node-ts/bus-messages'
+import { Command, MessageAttributes } from '@node-ts/bus-messages'
 import { It, Mock, Times } from 'typemoq'
+import { ReturnAddressMissing } from '../error'
 import { HandlerContext, handlerFor } from '../handler'
 import { Logger } from '../logger'
-import { BusMiddleware } from '../middleware'
+import {
+  BusMiddleware,
+  OutgoingMessageDropped,
+  OutgoingMessageDropReason
+} from '../middleware'
 import { OutgoingMessage } from '../outgoing-message'
 import { defaultRecoverability, fromFailureHeader } from '../recoverability'
 import {
@@ -13,13 +18,21 @@ import {
   TestEvent2,
   testMessageTypes
 } from '../test'
+import { TestCommand3 } from '../test/test-command-3'
 import {
   InMemoryQueue,
   MessageNotSendable,
+  ReturnAddressInvalid,
+  TransportHeaderReserved,
   TransportOutgoingMessage
 } from '../transport'
 import { sleep } from '../util'
 import { InMemoryPersistence, PersistenceTransaction } from '../workflow'
+import {
+  TestRefusedClassWorkflow,
+  testRefusedWorkflow
+} from '../workflow/test/test-refused-workflow'
+import { TestWorkflowState } from '../workflow/test/test-workflow-state'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import { BusInstance } from './bus-instance'
@@ -29,6 +42,7 @@ jest.setTimeout(20_000)
 const ENDPOINT_NAME = 'sendable-test-endpoint'
 const BAD_ATTRIBUTE = 'a b'
 const MAX_ATTEMPTS = 3
+const INVALID_RETURN_ADDRESS = 'https://example.com'
 
 /**
  * An in-memory queue whose broker refuses a sticky attribute named `a b`, though it can receive one. It finds that out
@@ -53,6 +67,9 @@ class RefusingQueue extends RecordingInMemoryQueue {
 
   assertSendable(outgoing: TransportOutgoingMessage): void {
     this.checked.push(outgoing)
+    if (outgoing.headers['x-reserved']) {
+      throw new TransportHeaderReserved('x-reserved', 'RefusingQueue')
+    }
     if (!this.isCheckBlind) {
       this.assertAccepted(outgoing.message.$name, outgoing.attributes)
     }
@@ -64,15 +81,23 @@ class RefusingQueue extends RecordingInMemoryQueue {
   async receive(
     attributes: Partial<MessageAttributes> = {
       stickyAttributes: { [BAD_ATTRIBUTE]: 'x' }
-    }
+    },
+    request: Command = new TestCommand()
   ): Promise<void> {
-    await InMemoryQueue.prototype.send.call(this, new TestCommand(), {
+    await InMemoryQueue.prototype.send.call(this, request, {
       messageId: crypto.randomUUID(),
       replyTo: ENDPOINT_NAME,
       attributes: {},
       stickyAttributes: {},
       ...attributes
     })
+  }
+
+  resolveReturnAddress(address: string): string {
+    if (address === INVALID_RETURN_ADDRESS) {
+      throw new ReturnAddressInvalid('RefusingQueue', 'Use the name of a queue')
+    }
+    return address
   }
 
   private assertAccepted(
@@ -111,6 +136,14 @@ class StoreRecordingPersistence extends InMemoryPersistence {
     }
   }
 }
+
+/**
+ * Sends a command without the attribute the transport refuses
+ */
+const sendAccepted = async (ctx: HandlerContext): Promise<void> =>
+  ctx.send(new TestCommand2(), {
+    stickyAttributes: { [BAD_ATTRIBUTE]: undefined }
+  })
 
 type Handling = (ctx: HandlerContext, bus: BusInstance) => unknown
 
@@ -183,6 +216,10 @@ describe('BusInstance sendable messages', () => {
     await bus.start()
   }
 
+  const failureOf = () =>
+    fromFailureHeader(queue.deadLetterQueue[0].raw.headers['bus-failure'])!
+      .error
+
   const verifyDeadLettered = () => {
     expect(attempts).toEqual(MAX_ATTEMPTS)
     expect(queue.deadLetterQueue).toHaveLength(1)
@@ -194,6 +231,18 @@ describe('BusInstance sendable messages', () => {
       `RefusingQueue can't send ${queue.checked[0].message.$name}: its sticky attribute "a b" has a space`
     )
   }
+
+  const verifyLoggedLate = (times: Times) =>
+    logger.verify(
+      l =>
+        l.error(
+          It.is<string>(message => message.includes('had already finished')),
+          It.is<{ error: { messageName: string } }>(
+            ({ error }) => error.messageName === TestCommand2.NAME
+          )
+        ),
+      times
+    )
 
   const verifyNothingSent = () => {
     expect(queue.sent).toEqual([])
@@ -208,46 +257,102 @@ describe('BusInstance sendable messages', () => {
     describe.each(sends)(
       'when a handler sends a message with %s that inherits an attribute the transport refuses',
       (_method, send) => {
-        const errors: unknown[] = []
+        let finished: number
 
         beforeEach(async () => {
-          errors.length = 0
+          finished = 0
           handling = async ctx => {
-            await send(ctx).catch((error: unknown) => {
-              errors.push(error)
-              throw error
-            })
+            await send(ctx)
+            finished++
           }
           await startBus(configure)
           await queue.receive()
           await queue.idle()
         })
 
-        it('should reject the send, store nothing, and dead-letter the request as the policy decides', () => {
-          expect(errors).toHaveLength(MAX_ATTEMPTS)
-          errors.forEach(error =>
-            expect(error).toBeInstanceOf(MessageNotSendable)
-          )
+        it('should let the handler finish, store nothing, and dead-letter the request as the policy decides', () => {
+          expect(finished).toEqual(MAX_ATTEMPTS)
           verifyNothingSent()
           verifyDeadLettered()
         })
       }
     )
 
-    describe('when a handler catches the error', () => {
+    describe('when a handler tries to catch the error and send something else', () => {
       beforeEach(async () => {
         handling = async ctx => {
           await ctx.send(new TestCommand2()).catch(() => undefined)
-          await ctx.send(new TestCommand2(), {
-            stickyAttributes: { [BAD_ATTRIBUTE]: undefined }
-          })
+          await sendAccepted(ctx)
         }
         await startBus(configure)
-      })
-
-      it('should carry on without the message', async () => {
         await queue.receive()
         await queue.idle()
+      })
+
+      it('should still fail the message, and send nothing', () => {
+        verifyDeadLettered()
+        verifyNothingSent()
+      })
+    })
+
+    describe('when several sends are refused', () => {
+      beforeEach(async () => {
+        handling = async ctx => {
+          await ctx.publish(new TestEvent())
+          await ctx.send(new TestCommand2())
+        }
+        await startBus(configure)
+        await queue.receive()
+        await queue.idle()
+      })
+
+      it('should fail the message with the first', () => {
+        verifyDeadLettered()
+        expect(failureOf().name).toEqual(MessageNotSendable.name)
+        expect(queue.checked[0].message.$name).toEqual(TestEvent.NAME)
+      })
+    })
+
+    describe.each<[string, (ctx: HandlerContext) => unknown]>([
+      [
+        'a reserved header',
+        async ctx =>
+          ctx.send(new TestCommand2(), { attributes: { reserve: 1 } })
+      ],
+      [
+        'an invalid delay',
+        async ctx => ctx.send(new TestCommand2(), { deliverAfter: -1 })
+      ],
+      [
+        'a delayed reply',
+        async ctx => ctx.reply(new TestEvent2(), { deliverAfter: 1 } as {})
+      ]
+    ])('when a handler makes a mistake, such as %s', (_mistake, send) => {
+      const errors: unknown[] = []
+
+      beforeEach(async () => {
+        errors.length = 0
+        handling = async ctx => {
+          try {
+            await send(ctx)
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+        await startBus(configure, {
+          outgoing: async (context, next) => {
+            if (context.attributes.attributes.reserve) {
+              context.headers['x-reserved'] = 'mine'
+            }
+            await next()
+          }
+        })
+        await queue.receive({ stickyAttributes: {} })
+        await queue.idle()
+      })
+
+      it('should reject the send at once, so the handler can carry on', () => {
+        expect(errors).toHaveLength(1)
         expect(attempts).toEqual(1)
         expect(queue.deadLetterQueue).toEqual([])
       })
@@ -412,6 +517,29 @@ describe('BusInstance sendable messages', () => {
       ctx => void ctx.send(new TestCommand2(), { deliverAfter: 60_000 })
     ],
     [
+      'ctx.send() in Promise.all()',
+      ctx => void Promise.all([ctx.send(new TestCommand2())])
+    ],
+    [
+      'ctx.send() in an async helper',
+      ctx => {
+        const notify = async () => {
+          await ctx.send(new TestCommand2())
+        }
+        void notify()
+      }
+    ],
+    [
+      'ctx.send() in forEach(async)',
+      ctx =>
+        [new TestCommand2(), new TestCommand2()].forEach(
+          // eslint-disable-next-line @typescript-eslint/no-misused-promises
+          async command => {
+            await ctx.send(command)
+          }
+        )
+    ],
+    [
       'ctx.send() followed by then()',
       ctx => void ctx.send(new TestCommand2()).then(() => undefined)
     ],
@@ -452,52 +580,6 @@ describe('BusInstance sendable messages', () => {
       }
     )
 
-    describe.each<[string, (ctx: HandlerContext) => unknown]>([
-      [
-        'is caught',
-        ctx => void ctx.send(new TestCommand2()).catch(() => undefined)
-      ],
-      [
-        'is passed to Promise.allSettled()',
-        async ctx => Promise.allSettled([ctx.send(new TestCommand2())])
-      ],
-      [
-        'is awaited and caught later',
-        async ctx => {
-          const sending = ctx.send(new TestCommand2())
-          await sleep(5)
-          await sending.catch(() => undefined)
-        }
-      ]
-    ])('when a refused send %s', (_use, use) => {
-      beforeEach(async () => {
-        handling = use
-        await startBus(configure)
-        await queue.receive()
-        await queue.idle()
-      })
-
-      it('should let the handler carry on', () => {
-        expect(attempts).toEqual(1)
-        expect(queue.deadLetterQueue).toEqual([])
-        expect(unhandledRejections).toEqual([])
-      })
-    })
-
-    describe('when a refused send is returned from the handler', () => {
-      beforeEach(async () => {
-        handling = async ctx => ctx.send(new TestCommand2())
-        await startBus(configure)
-        await queue.receive()
-        await queue.idle()
-      })
-
-      it('should fail the message once per attempt', () => {
-        verifyDeadLettered()
-        expect(unhandledRejections).toEqual([])
-      })
-    })
-
     describe('when a send that is accepted is not awaited', () => {
       beforeEach(async () => {
         handling = ctx => void ctx.send(new TestCommand2())
@@ -528,26 +610,63 @@ describe('BusInstance sendable messages', () => {
 
       it('should log it, since nothing is left to fail', () => {
         expect(attempts).toEqual(1)
+        expect(queue.sent).toEqual([])
         expect(unhandledRejections).toEqual([])
-        logger.verify(
-          l =>
-            l.error(
-              It.is<string>(message =>
-                message.startsWith("A send that wasn't awaited failed")
-              ),
-              It.is<{ error: { messageName: string } }>(
-                ({ error }) => error.messageName === TestCommand2.NAME
-              )
-            ),
-          Times.once()
-        )
+        verifyLoggedLate(Times.once())
       })
     })
 
-    describe('when the handler throws after a refused send it did not await', () => {
+    describe('when a handler fails, then sends a refused message', () => {
       beforeEach(async () => {
         handling = ctx => {
-          void ctx.send(new TestCommand2())
+          const sendLater = async () => {
+            await sleep(20)
+            await ctx.send(new TestCommand2())
+          }
+          void sendLater()
+          throw new Error('Handler failed')
+        }
+        await startBus(configure)
+        await queue.receive()
+        await queue.idle()
+        await sleep(50)
+      })
+
+      it('should drop the message like any other', () => {
+        expect(unhandledRejections).toEqual([])
+        expect(queue.checked).toEqual([])
+        verifyNothingSent()
+      })
+    })
+
+    describe('when a handler that has already finished sends a refused message', () => {
+      let sending: Promise<void>
+
+      beforeEach(async () => {
+        const sent = new Promise<void>(resolve => {
+          handling = ctx => {
+            setTimeout(() => {
+              sending = ctx.send(new TestCommand2())
+              sending.catch(() => undefined)
+              resolve()
+            }, 20)
+          }
+        })
+        await startBus(configure)
+        await queue.receive()
+        await sent
+      })
+
+      it('should reject to its caller', async () => {
+        await expect(sending).rejects.toBeInstanceOf(MessageNotSendable)
+        expect(attempts).toEqual(1)
+      })
+    })
+
+    describe('when the handler throws after a refused send', () => {
+      beforeEach(async () => {
+        handling = async ctx => {
+          await ctx.send(new TestCommand2())
           throw new Error('Handler failed')
         }
         await startBus(configure)
@@ -555,73 +674,195 @@ describe('BusInstance sendable messages', () => {
         await queue.idle()
       })
 
-      it('should report both errors', () => {
-        expect(unhandledRejections).toEqual([])
-        const { message } = fromFailureHeader(
-          queue.deadLetterQueue[0].raw.headers['bus-failure']
-        )!.error
-        expect(message).toContain('Handler failed')
-        expect(message).toContain('MessageNotSendable')
+      it('should report both errors, with that of the handler first', () => {
+        expect(failureOf().message).toMatch(
+          /Handler failed.*MessageNotSendable/s
+        )
       })
     })
 
-    describe('when incoming middleware does not await a refused send', () => {
+    describe.each<[string, (ctx: HandlerContext) => Promise<void>, number]>([
+      ['failMessage()', async ctx => ctx.failMessage(), 1],
+      ['returnMessage()', async ctx => ctx.returnMessage(), MAX_ATTEMPTS]
+    ])(
+      'when a handler calls %s after a refused send',
+      (_method, settle, expectedAttempts) => {
+        beforeEach(async () => {
+          handling = async ctx => {
+            await ctx.send(new TestCommand2())
+            await settle(ctx)
+          }
+          await startBus(configure)
+          await queue.receive()
+          await queue.idle()
+        })
+
+        it('should settle the message as asked, with the refusal as its failure, as when a handler throws', () => {
+          expect(attempts).toEqual(expectedAttempts)
+          expect(queue.deadLetterQueue).toHaveLength(1)
+          expect(failureOf().name).toEqual(MessageNotSendable.name)
+          verifyNothingSent()
+        })
+      }
+    )
+
+    describe.each<[string, (error: unknown) => void]>([
+      [
+        'rethrows',
+        error => {
+          throw error
+        }
+      ],
+      [
+        'wraps',
+        error => {
+          throw new Error('Wrapped', { cause: error })
+        }
+      ],
+      ['swallows', () => undefined]
+    ])(
+      'when a send is refused and its outgoing middleware %s the error',
+      (_does, handleError) => {
+        const seen: unknown[] = []
+        const dispatched: unknown[] = []
+
+        beforeEach(async () => {
+          seen.length = 0
+          dispatched.length = 0
+          handling = ctx => void ctx.send(new TestCommand2())
+          await startBus(configure, {
+            outgoing: async (context, next) => {
+              context.dispatched.catch(error => dispatched.push(error))
+              try {
+                await next()
+              } catch (error) {
+                seen.push(error)
+                handleError(error)
+              }
+            }
+          })
+          await queue.receive()
+          await queue.idle()
+        })
+
+        it('should give it the refusal from next(), and fail the message with that', () => {
+          expect(seen).toHaveLength(MAX_ATTEMPTS)
+          expect(seen[0]).toBeInstanceOf(MessageNotSendable)
+          verifyDeadLettered()
+          expect(unhandledRejections).toEqual([])
+        })
+
+        it('should reject dispatched as a rejected send, with the refusal as its cause', () => {
+          expect(dispatched).toHaveLength(MAX_ATTEMPTS)
+          expect(dispatched[0]).toBeInstanceOf(OutgoingMessageDropped)
+          expect(dispatched[0]).toMatchObject({
+            reason: OutgoingMessageDropReason.Rejected,
+            cause: seen[0]
+          })
+        })
+      }
+    )
+
+    describe('when incoming middleware sends a refused message', () => {
+      const errors: unknown[] = []
+
       beforeEach(async () => {
+        errors.length = 0
         handling = () => undefined
         await startBus(configure, {
           incoming: async (context, next) => {
-            if (context.message.$name === TestCommand.NAME) {
-              void context.send(new TestCommand2())
-            }
+            await context
+              .send(new TestCommand2())
+              .catch((error: unknown) => errors.push(error))
             await next()
           }
         })
         await queue.receive()
         await queue.idle()
-        await sleep(5)
       })
 
-      it('should log it rather than leave an unhandled rejection', () => {
+      it('should reject the send, since it has no outbox', () => {
+        expect(errors).toHaveLength(1)
+        expect(errors[0]).toBeInstanceOf(MessageNotSendable)
         expect(attempts).toEqual(1)
-        expect(unhandledRejections).toEqual([])
-        logger.verify(
-          l =>
-            l.error(
-              It.is<string>(message =>
-                message.startsWith("A send that wasn't awaited failed")
-              ),
-              It.isAny()
-            ),
-          Times.once()
-        )
       })
     })
 
-    describe('when a handler does not await a reply to a message with no return address', () => {
+    describe.each<[string, string | undefined, string]>([
+      ['no return address', undefined, ReturnAddressMissing.name],
+      [
+        'a return address the transport refuses',
+        INVALID_RETURN_ADDRESS,
+        ReturnAddressInvalid.name
+      ]
+    ])(
+      'when a handler replies to a message with %s',
+      (_address, replyTo, errorName) => {
+        beforeEach(async () => {
+          handling = async ctx => {
+            await sendAccepted(ctx)
+            ;[1].forEach(
+              // eslint-disable-next-line @typescript-eslint/no-misused-promises
+              async () => {
+                await ctx.reply(new TestEvent2())
+              }
+            )
+          }
+          await startBus(configure)
+          await queue.receive({ replyTo })
+          await queue.idle()
+        })
+
+        it('should dead-letter the message on its first failure, and send nothing', () => {
+          expect(unhandledRejections).toEqual([])
+          expect(attempts).toEqual(1)
+          expect(queue.deadLetterQueue).toHaveLength(1)
+          expect(failureOf().name).toEqual(errorName)
+          verifyNothingSent()
+        })
+      }
+    )
+
+    describe.each<[string, (c: BusConfiguration) => BusConfiguration]>([
+      ['function', c => c.withWorkflow(testRefusedWorkflow)],
+      ['class', c => c.withWorkflow(TestRefusedClassWorkflow)]
+    ])('when a %s workflow sends a refused message', (_style, withWorkflow) => {
       beforeEach(async () => {
-        handling = ctx => void ctx.reply(new TestEvent2())
-        await startBus(configure)
-        await queue.receive({ replyTo: undefined })
+        await startBus(c => withWorkflow(configure(c)))
+        await queue.receive(undefined, new TestCommand3())
         await queue.idle()
       })
 
-      it('should dead-letter the message on its first failure', () => {
-        expect(unhandledRejections).toEqual([])
-        expect(attempts).toEqual(1)
+      it('should not save its state', () => {
         expect(queue.deadLetterQueue).toHaveLength(1)
+        expect(failureOf().name).toEqual(MessageNotSendable.name)
+        expect(persistence.length(TestWorkflowState)).toEqual(0)
+        verifyNothingSent()
       })
     })
   })
 
-  describe('when a send outside a handler is refused and not awaited', () => {
-    beforeEach(async () => startBus(c => c))
-
-    it('should be an ordinary promise, so it is an unhandled rejection', async () => {
-      const sending = bus.send(new TestCommand2(), {
-        stickyAttributes: { [BAD_ATTRIBUTE]: 'x' }
+  describe('when a send is refused while the workflow state of its message is being saved', () => {
+    beforeEach(async () => {
+      await startBus(c => c.withWorkflow(testRefusedWorkflow), {
+        outgoing: async (_context, next) => {
+          await sleep(20)
+          await next()
+        }
       })
-      expect(Object.getPrototypeOf(sending)).toBe(Promise.prototype)
-      await expect(sending).rejects.toBeInstanceOf(MessageNotSendable)
+      const save = persistence.saveWorkflowState.bind(persistence)
+      persistence.saveWorkflowState = async state => {
+        await sleep(50)
+        return save(state)
+      }
+      await queue.receive(undefined, new TestCommand3())
+      await queue.idle()
+    })
+
+    it('should log it rather than fail a message whose state is saved', () => {
+      expect(queue.deadLetterQueue).toEqual([])
+      expect(unhandledRejections).toEqual([])
+      verifyLoggedLate(Times.once())
     })
   })
 
@@ -655,9 +896,7 @@ describe('BusInstance sendable messages', () => {
       logger.verify(
         l =>
           l.error(
-            It.is<string>(message =>
-              message.startsWith("A send that wasn't awaited failed")
-            ),
+            It.is<string>(message => message.includes('also refused')),
             It.isAny()
           ),
         Times.once()
@@ -669,8 +908,19 @@ describe('BusInstance sendable messages', () => {
       await queue.receive({ stickyAttributes: {} })
       await queue.idle()
       expect(queue.deadLetterQueue).toHaveLength(1)
+      expect(failureOf().name).toEqual(MessageNotSendable.name)
       verifyNothingSent()
       expect(unhandledRejections).toEqual([])
+    })
+
+    it('should reject the transaction it joined', async () => {
+      await expect(
+        bus.transaction(async ctx => {
+          await ctx.publish(new TestEvent())
+          await bus.transaction(async joined => sendUnawaited(joined))
+        })
+      ).rejects.toBeInstanceOf(MessageNotSendable)
+      verifyNothingSent()
     })
   })
 })

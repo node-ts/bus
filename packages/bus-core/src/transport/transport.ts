@@ -227,8 +227,8 @@ export interface Transport<TransportMessageType = {}> {
 
   /**
    * Checks the return address of a message being replied to, and returns the address to send the reply to.
-   * `ctx.reply()` calls it before the outgoing middleware runs and the reply is buffered or stored, so the caller's
-   * `reply()` rejects. The bus uses the returned address from then on: it's the `destination` middleware sees, what
+   * `ctx.reply()` calls it before the outgoing middleware runs and the reply is buffered or stored. In a handler, its
+   * error fails the message being handled once the handlers finish, and `reply()` doesn't reject. The bus uses the returned address from then on: it's the `destination` middleware sees, what
    * the outbox stores, and what `sendToAddress()` is called with, maybe by another bus that shares the persistence.
    *
    * Whoever sent the message chose the address, so implement it when an address could reach something other than a
@@ -250,8 +250,9 @@ export interface Transport<TransportMessageType = {}> {
   /**
    * An optional check that the broker would take a message. The bus calls it for every `send()`, `publish()` and
    * `reply()`, delayed or not, after the outgoing middleware and before the message is buffered in a handler's outbox,
-   * stored or sent. That way the caller's `send()` rejects. Without it, a message the broker always refuses can be
-   * stored, and is then retried for ever, while the message being handled counts as handled.
+   * stored or sent. The caller's `send()` rejects with its error, or in a handler, the message being handled fails with
+   * it once the handlers finish. Without it, a message the broker always refuses can be stored, and is then retried for
+   * ever, while the message being handled counts as handled.
    *
    * Refuse only what the broker refuses however often it's sent, such as an attribute whose name or size it doesn't
    * allow. A message inherits the correlation id and sticky attributes of the message being handled, whose sender chose

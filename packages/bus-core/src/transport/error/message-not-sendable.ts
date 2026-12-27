@@ -3,10 +3,11 @@ const DEFAULT_HELP =
 
 /**
  * Thrown by a transport for a message its broker would refuse however often it's sent, such as one with an attribute
- * whose name or size the broker doesn't allow. `send()`, `publish()` and `reply()` reject with it before anything is
- * stored or sent, when the transport checks the message in `Transport.assertSendable()`.
+ * whose name or size the broker doesn't allow. When the transport checks the message in `Transport.assertSendable()`,
+ * nothing is stored or sent. Outside a handler, `send()` and `publish()` reject with it.
  *
- * In a handler, the message being handled then fails, and the recoverability policy decides whether it's retried. The
+ * In a handler, they don't reject. The message being handled fails with it once every handler has finished, and the
+ * recoverability policy decides whether it's retried. `bus.transaction()` rejects with it once its work has finished. The
  * default one retries it, since another instance may allow what this one refuses, such as while a higher limit is
  * rolled out. A stored message that fails with it when it's sent is kept and tried again later, and never pauses
  * sending.
