@@ -1296,6 +1296,14 @@ describe('OutgoingMessageDispatcher', () => {
           throw new Error('AccessDenied')
         }
       ],
+      [
+        "fail with an error that can't be read",
+        async () => {
+          const { proxy, revoke } = Proxy.revocable({}, {})
+          revoke()
+          throw proxy
+        }
+      ],
       ['hang', async () => never]
     ]
     describe.each(failures)('and many of them %s', (_name, fail) => {

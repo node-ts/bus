@@ -3,6 +3,7 @@ import throat from 'throat'
 import { Logger } from '../logger'
 import { ReturnAddressInvalid } from '../transport/error'
 import { serializeError } from '../util'
+import { isInstanceOf } from '../util/error-text'
 import type { Persistence } from '../workflow/persistence'
 import { OutgoingMessage } from './outgoing-message'
 import { OutgoingMessageClaim } from './outgoing-message-claim'
@@ -500,7 +501,7 @@ export class OutgoingMessageDispatcher {
    * their replies fail, so failures are logged at most once per `errorLogIntervalMs`, with how many there were.
    */
   private replyFailed(error: unknown, outgoingMessage: OutgoingMessage): void {
-    if (error instanceof ReturnAddressInvalid) {
+    if (isInstanceOf(error, ReturnAddressInvalid)) {
       this.logInvalidAddress(error, outgoingMessage)
       return
     }
