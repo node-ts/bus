@@ -1,4 +1,5 @@
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
   DisposeOptions,
@@ -759,27 +760,29 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   async dispose(options?: DisposeOptions): Promise<void> {
     this.connecting.forEach(destroyClient)
     this.stopWatchdog()
-    if (options?.signal.aborted) {
-      this.isStarted = false
-      for (const client of [this.reader, this.client]) {
-        if (client) {
-          destroyClient(client)
+    const { reader, client } = this
+    await closeOrDestroy(
+      async () => {
+        await this.stop()
+        if (this.hasStarted) {
+          // The bus disposes it once its workers have settled the messages they were handling
+          await settleWithin(this.leaveConsumerGroup(), DISCONNECT_TIMEOUT_MS)
         }
-      }
-      this.reader = undefined
-      this.client = undefined
-      return
-    }
-    await this.stop()
-    if (this.hasStarted) {
-      // The bus disposes it once its workers have settled the messages they were handling
-      await settleWithin(this.leaveConsumerGroup(), DISCONNECT_TIMEOUT_MS)
-    }
-    const client = this.client
-    this.client = undefined
-    if (client) {
-      await closeClient(client)
-    }
+        this.client = undefined
+        if (client) {
+          await closeClient(client)
+        }
+      },
+      () => {
+        this.client = undefined
+        for (const open of [reader, client]) {
+          if (open) {
+            destroyClient(open)
+          }
+        }
+      },
+      options?.signal
+    )
   }
 
   private async sendToSubscribers(

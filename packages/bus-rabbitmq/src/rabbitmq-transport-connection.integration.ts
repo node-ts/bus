@@ -1,5 +1,7 @@
-import { transportConnectionTests } from '@node-ts/bus-test'
+import { Logger, MessageSerializer } from '@node-ts/bus-core'
+import { transportConnectionTests, UnreliableServer } from '@node-ts/bus-test'
 import { connect } from 'amqplib'
+import { Mock } from 'typemoq'
 import { RabbitMqTransport } from './rabbitmq-transport'
 
 const connectionString =
@@ -18,17 +20,43 @@ describe('RabbitMqTransport', () => {
     await connection.close()
   })
 
-  transportConnectionTests(
-    { host: hostname, port: Number(port || 5672) },
-    server => {
+  const broker = { host: hostname, port: Number(port || 5672) }
+
+  describe('when it connects, but its channel cannot be opened', () => {
+    const server = new UnreliableServer(broker)
+
+    afterAll(async () => server.close())
+
+    it('should reject, and leave no connection open', async () => {
+      const address = await server.listen()
       const url = new URL(connectionString)
-      url.hostname = server.host
-      url.port = String(server.port)
-      return new RabbitMqTransport({
+      url.hostname = address.host
+      url.port = String(address.port)
+      // The channel that checks the connection uses the only one
+      url.searchParams.set('channelMax', '1')
+      const sut = new RabbitMqTransport({
         queueName,
-        deadLetterQueueName,
         connectionString: url.toString()
       })
-    }
-  )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: Mock.ofType<MessageSerializer>().object
+      })
+      await expect(sut.connect({ concurrency: 1 })).rejects.toThrow(
+        'No channels left to allocate'
+      )
+      await server.allClosed()
+    })
+  })
+
+  transportConnectionTests(broker, server => {
+    const url = new URL(connectionString)
+    url.hostname = server.host
+    url.port = String(server.port)
+    return new RabbitMqTransport({
+      queueName,
+      deadLetterQueueName,
+      connectionString: url.toString()
+    })
+  })
 })

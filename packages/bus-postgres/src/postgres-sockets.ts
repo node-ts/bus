@@ -28,7 +28,8 @@ export class PostgresSockets {
         this.sockets.add(socket)
         socket.once('close', () => this.sockets.delete(socket))
         if (this.isDestroyed) {
-          socket.destroy()
+          // After pg calls connect() on it, which would make a destroyed socket usable again
+          process.nextTick(() => socket.destroy())
         }
         return socket
       }

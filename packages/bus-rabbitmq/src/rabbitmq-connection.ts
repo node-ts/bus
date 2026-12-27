@@ -145,6 +145,14 @@ export class RabbitMqConnection {
         deadline
       )
     }
+    this.destroy()
+  }
+
+  /**
+   * Destroys the connection at once, or its socket if it's still being connected
+   */
+  destroy(): void {
+    this.startClosing()
     this.sockets.abort()
   }
 

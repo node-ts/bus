@@ -8,6 +8,7 @@ import {
   isAccessRefused,
   isChannelLost,
   isNotFound,
+  isQueueUnavailable,
   isRefused,
   isTemporaryRefusal
 } from './broker-error'
@@ -184,6 +185,7 @@ export class RabbitMqTopologyKeeper {
    * Checks the service queue exists, or declares it with the rest of the topology when the bus provisioned at startup,
    * on a channel of its own
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
+   * @throws the broker's error if the queue can't be used, such as while its node is down
    */
   async restoreServiceQueue(): Promise<void> {
     if (this.provisioned) {
@@ -195,10 +197,16 @@ export class RabbitMqTopologyKeeper {
       }
       return
     }
-    if (!(await this.serviceQueueExists())) {
-      throw new ResourcesNotProvisioned('RabbitMqTransport', [
-        `RabbitMQ queue ${this.definition.queueName}`
-      ])
+    const { queueName } = this.definition
+    const [missing] = await this.findMissingResources([
+      { kind: 'queue', name: queueName }
+    ])
+    if (missing) {
+      throw isQueueUnavailable(missing.error, queueName)
+        ? missing.error
+        : new ResourcesNotProvisioned('RabbitMqTransport', [
+            `RabbitMQ queue ${queueName}`
+          ])
     }
     this.accepted()
   }
@@ -218,14 +226,14 @@ export class RabbitMqTopologyKeeper {
   /**
    * Checks exchanges and queues exist with passive declares, on channels of their own: the broker closes a channel
    * when what it checks for doesn't exist, so another is opened after each one that's missing
-   * @returns those that don't exist
+   * @returns those that don't exist, with what the broker said
    * @throws RabbitMqResourceCheckRefused if the user has no permission to check one, which RabbitMQ 4.3.1 and later
    * require
    */
   async findMissingResources(
     resources: RabbitMqResource[]
-  ): Promise<RabbitMqResource[]> {
-    const missing: RabbitMqResource[] = []
+  ): Promise<(RabbitMqResource & { error: unknown })[]> {
+    const missing: (RabbitMqResource & { error: unknown })[] = []
     let channel = await this.connection.openCheckChannel()
     try {
       for (const resource of resources) {
@@ -246,7 +254,7 @@ export class RabbitMqTopologyKeeper {
           if (!isNotFound(error)) {
             throw error
           }
-          missing.push(resource)
+          missing.push({ ...resource, error })
           channel = await this.connection.openCheckChannel()
         }
       }

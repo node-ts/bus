@@ -2,7 +2,11 @@ import { Logger, Milliseconds, serializeError } from '@node-ts/bus-core'
 import { Channel, ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
-import { ignoreIllegalOperation, isChannelLost } from './broker-error'
+import {
+  ignoreIllegalOperation,
+  isChannelLost,
+  isQueueUnavailable
+} from './broker-error'
 import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqDeliveries } from './rabbitmq-deliveries'
 import { RepeatedErrorLog } from './repeated-error-log'
@@ -39,10 +43,6 @@ export interface RabbitMqConsumerTransport {
    * Called when a channel closes, so the messages received on it can't be settled any more
    */
   channelLost(): void
-  /**
-   * Whether returning a message to the service queue could lose it
-   */
-  isQueueInDoubt(): boolean
   /**
    * Copies a message that wasn't read to another queue. It never throws.
    */
@@ -88,8 +88,9 @@ export class RabbitMqConsumer {
   private unread: ConsumeMessage[] = []
   private readonly unreadEvents = new EventEmitter()
   /**
-   * The tags of the consumers that the broker cancelled. The queue that it delivered their messages from was probably
-   * deleted, so it wouldn't take one back, even if there's a new queue with that name.
+   * The tags of the consumers that the broker cancelled, unless it says that their queue is only unavailable. The queue
+   * that it delivered their messages from was probably deleted, so it wouldn't take one back, even if there's a new queue
+   * with that name.
    */
   private readonly cancelledTags = new Set<string>()
   /**
@@ -326,13 +327,12 @@ export class RabbitMqConsumer {
    * are copied elsewhere instead, since RabbitMQ would drop them without an error.
    */
   private returnUnreadMessages(): void {
-    const isInDoubt = this.transport.isQueueInDoubt()
     const isCurrent = (message: ConsumeMessage) =>
       message.fields.consumerTag === this.current?.tag
     const unreadMessages = this.unread.filter(message => !isCurrent(message))
     this.unread = this.unread.filter(isCurrent)
     for (const message of unreadMessages) {
-      if (isInDoubt || this.cancelledTags.has(message.fields.consumerTag!)) {
+      if (this.cancelledTags.has(message.fields.consumerTag!)) {
         this.unreadCopies.push(this.transport.keepUnread(message))
       } else {
         this.deliveries.returnUnread(message)
@@ -501,6 +501,10 @@ export class RabbitMqConsumer {
           this.logger.info('RabbitMQ consumer restored', { queueName })
         }
       } catch (error) {
+        if (isQueueUnavailable(error, queueName)) {
+          // It has the messages that weren't settled, so a copy of one would be another message
+          this.cancelledTags.clear()
+        }
         if (isNeeded()) {
           this.logNotReceiving(attempt, error)
         }

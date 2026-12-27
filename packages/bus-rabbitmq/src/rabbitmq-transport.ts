@@ -1,4 +1,5 @@
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
@@ -144,7 +145,6 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         queueMayBeMissing: () => this.topology.queueMayBeMissing(),
         // So a copy that's held for one of its messages is given up
         channelLost: () => this.publisher.topologyChanged(),
-        isQueueInDoubt: () => this.isQueueInDoubt(),
         keepUnread: async message => this.keepUnread(message)
       },
       this.logger
@@ -332,13 +332,28 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @param options once its signal is aborted, it only waits in that last case
    */
   async dispose(options?: DisposeOptions): Promise<void> {
+    const closing = this.close(
+      options?.signal.aborted ? 0 : this.limits.stopTimeoutMs
+    )
+    await closeOrDestroy(
+      async () => closing,
+      () => {
+        if (!this.publisher?.isBlocked) {
+          this.connection.destroy()
+        }
+      },
+      options?.signal
+    )
+    if (this.publisher?.isBlocked) {
+      await closing
+    }
+  }
+
+  private async close(timeoutMs: Milliseconds): Promise<void> {
     await this.consumer.unreadKept()
     this.stopPeriod.freeze()
     this.connection.startClosing()
-    const deadline =
-      (await this.publisher?.close(
-        options?.signal.aborted ? 0 : this.limits.stopTimeoutMs
-      )) ?? Date.now()
+    const deadline = (await this.publisher?.close(timeoutMs)) ?? Date.now()
     if (!this.publisher?.isBlocked) {
       await this.consumer.close(deadline)
     }

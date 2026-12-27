@@ -160,6 +160,22 @@ export const transportConnectionTests = (
       await server.allClosed()
     })
 
+    it('should close as soon as the time is up while it waits to close cleanly', async () => {
+      await bus.initialize()
+      await bus.start()
+      await isReceiving()
+      server.mode = 'frozen'
+      const stopping = bus.stop()
+      const outOfTime = new AbortController()
+      const closing = transport.dispose!({ signal: outOfTime.signal })
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const startedAt = Date.now()
+      outOfTime.abort()
+      await Promise.all([closing, stopping])
+      await server.allClosed()
+      expect(Date.now() - startedAt).toBeLessThan(1_000)
+    })
+
     it('should close when the broker stops answering while a message is handled, which is delivered again', async () => {
       await bus.initialize()
       await bus.start()
