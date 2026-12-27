@@ -10,8 +10,10 @@ import {
 } from '@aws-sdk/client-sqs'
 import { parse } from '@aws-sdk/util-arn-parser'
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
+  DisposeOptions,
   EndpointNotFound,
   FAILURE_HEADER,
   Logger,
@@ -35,6 +37,7 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
+import { AbortableRequests } from './abortable-requests'
 import {
   assertPublishable,
   assertReplySendable,
@@ -110,6 +113,7 @@ export class SqsTransport implements Transport<SQSMessage> {
   private readonly names: SqsResourceNames
   private provisioner: SqsProvisioner
   private pruner: SqsSubscriptionPruner
+  private readonly pendingRequests = new AbortableRequests()
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
   /**
@@ -140,15 +144,18 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqs?: SQSClient,
     sns?: SNSClient
   ) {
-    this.sqs =
+    this.sqs = this.pendingRequests.through(
       sqs ||
-      new SQSClient({
-        region: sqsConfiguration.awsRegion,
-        // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
-        // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
-        useQueueUrlAsEndpoint: false
-      })
-    this.sns = sns || new SNSClient({ region: sqsConfiguration.awsRegion })
+        new SQSClient({
+          region: sqsConfiguration.awsRegion,
+          // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
+          // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
+          useQueueUrlAsEndpoint: false
+        })
+    )
+    this.sns = this.pendingRequests.through(
+      sns || new SNSClient({ region: sqsConfiguration.awsRegion })
+    )
     this.names = new SqsResourceNames(sqsConfiguration)
   }
 
@@ -184,9 +191,16 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Destroys the clients the transport created to send replies to queues in other regions
+   * Waits for the requests in progress, then destroys the clients the transport created to send replies to queues in other
+   * regions
+   * @param options once its signal is aborted, the requests in progress are too, on any client
    */
-  async dispose(): Promise<void> {
+  async dispose(options?: DisposeOptions): Promise<void> {
+    await closeOrDestroy(
+      async () => this.pendingRequests.settled(),
+      () => this.pendingRequests.abort(),
+      options?.signal
+    )
     this.regionalClients.forEach(({ client }) => client.destroy())
     this.regionalClients.clear()
   }
@@ -467,7 +481,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     this.regionalClients.set(queueRegion, regionalClient)
     regionalClient.requestsInFlight++
     try {
-      await regionalClient.client.send(command)
+      await this.pendingRequests.through(regionalClient.client).send(command)
     } finally {
       regionalClient.requestsInFlight--
       this.destroyExcessRegionalClients()

@@ -98,6 +98,7 @@ export class BusProvisioner {
     private readonly container: ContainerAdapter | undefined,
     private readonly messageTypes: MessageTypes,
     private readonly options: BusProvisionerOptions,
+    private readonly assertNotDisposed: () => void,
     private readonly logger: Logger
   ) {}
 
@@ -279,18 +280,17 @@ export class BusProvisioner {
   }
 
   /**
-   * Connects the transport, once, whether the bus is provisioning or initializing first
+   * Connects the transport, once, whether the bus is provisioning or initializing first. If it fails, the next call
+   * tries again. The bus runs one of those at a time, so calls don't overlap.
+   * @throws InvalidOperation if the bus was disposed meanwhile, since nothing would close the connection
    */
   private async connectTransport(): Promise<void> {
     if (this.isTransportConnected) {
       return
     }
+    this.assertNotDisposed()
+    await this.transport.connect?.({ concurrency: this.options.concurrency })
     this.isTransportConnected = true
-    if (this.transport.connect) {
-      await this.transport.connect({
-        concurrency: this.options.concurrency
-      })
-    }
   }
 
   /**

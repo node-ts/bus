@@ -52,6 +52,7 @@ import {
 import { WorkflowRegistry } from '../workflow/registry'
 import { BusDependencies } from './bus-dependencies'
 import { BusState } from './bus-state'
+import { ClosePeriod } from './close-period'
 import { InvalidBusState, InvalidOperation } from './error'
 import { MessageProcessor } from './message-processor'
 
@@ -99,12 +100,26 @@ type BusInstanceArguments<TTransportMessage> = [
  */
 export class BusInstance<TTransportMessage = {}> implements BusSender {
   private internalState: BusState = BusState.Stopped
-  private runningWorkerCount = 0
+  /**
+   * The application loops of the last `start()`
+   */
+  private workers: Promise<void>[] = []
   private logger: Logger
   private isInitialized = false
   private readonly provisioner: BusProvisioner
   private readonly delayedDelivery: DelayedDelivery
-  private stopInProgress: Promise<void> | undefined
+  /**
+   * Settles once every lifecycle step that was called has finished. It never rejects.
+   */
+  private lastStep: Promise<unknown> = Promise.resolve()
+  /**
+   * Counts the calls to `start()` and `stop()`, so that a step can tell if a later call replaces it
+   */
+  private startStopCalls = 0
+  private isTransportStarted = false
+  private isDisposed = false
+  private disposal: Promise<void> | undefined
+  private readonly messagesBeingHandled = new Set<TransportMessage<unknown>>()
   private interruptSignalListeners: InterruptSignalListener[] = []
   private readonly outboxRunner: OutboxRunner
   private readonly messageSender: MessageSender
@@ -112,6 +127,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly messageProcessor: MessageProcessor<TTransportMessage>
   private readonly batchReceiver: BatchReceiver<TTransportMessage> | undefined
   private hasReleasedPersistence = false
+  /**
+   * Whether the persistence is left to this bus to close, and it hasn't yet
+   */
+  private mustClosePersistence = false
   /**
    * The persistence, when the bus is configured with `withOutbox()`
    */
@@ -160,6 +179,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         concurrency,
         ...provisioning
       },
+      () => this.assertNotDisposed(),
       this.logger
     )
     const transportSender = new TransportSender(
@@ -188,12 +208,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       unitOfWorkContext,
       this.logger
     )
-    const messagesBeingHandled = new Set<TransportMessage<unknown>>()
     this.messageSender = new MessageSender(
       transport,
       middlewarePipeline,
       messageHandlingContext,
-      messagesBeingHandled,
+      this.messagesBeingHandled,
       this.delayedDelivery,
       this.outboxRunner,
       transportSender,
@@ -225,7 +244,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       middlewarePipeline,
       handlerDispatcher,
       this.messageSettler,
-      messagesBeingHandled,
+      this.messagesBeingHandled,
       !!receiver,
       this.logger
     )
@@ -278,7 +297,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         'Cannot use handler when a Receiver is not set. Use Bus.configure().withReceiver() to set a Receiver.'
       )
     }
-    return this.batchReceiver.receive<TReceiveResult>(message)
+    const { batchReceiver } = this
+    return this.dependencies.workInProgress.runBusWork(async () =>
+      batchReceiver.receive<TReceiveResult>(message)
+    )
   }
 
   /**
@@ -287,7 +309,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * It connects the transport and persistence, and checks that the queues, topics, subscriptions, tables and
    * indexes the bus needs exist, without creating anything. Provision them first with `bus provision` from
    * @node-ts/bus-cli or `bus.provision()`, or configure the bus with `withAutoProvision()` to provision them here.
-   * @throws InvalidOperation if the bus has already been initialized
+   *
+   * If it rejects, such as when the broker can't be reached, it can be called again.
+   * @throws InvalidOperation if the bus has already been initialized, or has been disposed
    * @throws MessageTypesMissing if `withMessageTypes()` was called and the bus receives messages, but a handled message
    * or a workflow state has no entry in the message types passed to it
    * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
@@ -296,8 +320,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * `withAutoProvision()` or `withResourceVerification(false)`
    */
   async initialize(): Promise<void> {
+    await this.inTurn(async () => this.initializeOnce())
+  }
+
+  private async initializeOnce(): Promise<void> {
     this.logger.debug('Initializing bus')
 
+    this.assertNotDisposed()
     if (this.isInitialized) {
       throw new InvalidOperation('Bus has already been initialized')
     }
@@ -322,6 +351,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
 
     await this.provisioner.initializeResources()
+    this.assertNotDisposed()
 
     this.delayedDelivery.warnIfOutboxIsNeverDispatched()
     this.subscribeToInterruptSignals(this.dependencies.interruptSignals)
@@ -344,6 +374,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @param options with `dryRun`, only works out the plan, without connecting to anything or changing anything
    * @returns what each transport or persistence that provisions anything provisions, and the permissions it needs
    * at runtime
+   * @throws InvalidOperation if the bus has been disposed
    * @throws the transport's or persistence's own error if it can't create something, such as when a permission
    * is missing
    * @example
@@ -355,7 +386,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * }
    */
   async provision(options: ProvisionOptions = {}): Promise<ProvisioningPlan[]> {
-    return this.provisioner.provision(options)
+    return this.inTurn(async () => {
+      this.assertNotDisposed()
+      return this.provisioner.provision(options)
+    })
   }
 
   /**
@@ -377,6 +411,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * bindings aren't all there
    * @returns what each transport that prunes found and removed. It's empty when the transport doesn't implement
    * `prune()`.
+   * @throws InvalidOperation if the bus has been disposed
    * @throws PruneRefused if the bus is send-only or a scheduler, handles no message through a topic or exchange and
    * `allowEmpty` isn't set, or has a custom handler without a `topicIdentifier` and
    * `allowCustomHandlersWithoutTopic` isn't set
@@ -394,7 +429,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * }
    */
   async prune(options: PruneOptions = {}): Promise<PruningPlan[]> {
-    return this.provisioner.prune(options)
+    return this.inTurn(async () => {
+      this.assertNotDisposed()
+      return this.provisioner.prune(options)
+    })
   }
 
   /**
@@ -529,8 +567,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         'Bus must be initialized before running a transaction'
       )
     }
-    return this.outboxRunner.runInTransaction(async transaction =>
-      work(this.createTransactionContext(transaction))
+    const { workInProgress } = this.dependencies
+    return workInProgress.runBusWork(async () =>
+      this.outboxRunner.runInTransaction(async transaction =>
+        workInProgress.runUserCode(async () =>
+          work(this.createTransactionContext(transaction))
+        )
+      )
     )
   }
 
@@ -549,12 +592,15 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * and dispatching to message handlers. It also starts sending the messages in its persistence that were sent with
    * `deliverAfter` or `deliverAt`, by this bus or any other that uses the same persistence, once they're due.
    *
+   * While the bus is stopping, it waits for that before it starts again. If it rejects, it can be called again.
    * @throws InvalidOperation if the bus is configured to be send-only
    * @throws InvalidOperation if the bus has not been initialized
    * @throws InvalidOperation if the bus has a receiver set
+   * @throws InvalidOperation if the bus has been disposed
    * @throws InvalidBusState if the bus is already started or in a starting state
    */
   async start(): Promise<void> {
+    this.assertNotDisposed()
     if (this.sendOnly) {
       throw new InvalidOperation('Cannot start a send-only bus')
     }
@@ -575,48 +621,17 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
     }
     this.internalState = BusState.Starting
-    this.logger.info('Bus starting...')
-
-    if (this.scheduler) {
-      // A scheduler doesn't read from a queue, and only sends scheduled messages
-      this.internalState = BusState.Started
-      this.delayedDelivery.start()
-      this.logger.info('Scheduler started, sending scheduled messages')
-      return
-    }
-
-    if (this.transport.start) {
-      await this.transport.start()
-    }
-
-    if (this.internalState !== BusState.Starting) {
-      // stop() was called while the transport was starting, so don't spin up workers
-      this.logger.info('Bus was stopped before it finished starting')
-      return
-    }
-
-    this.internalState = BusState.Started
-    for (let i = 0; i < this.concurrency; i++) {
-      // Count the worker before it's scheduled so a stop() straight after start() waits for it
-      this.runningWorkerCount++
-      setTimeout(() => {
-        // The loop handles its own errors, so this only catches a bug in the loop itself
-        this.applicationLoop().catch(error =>
-          this.logger.error('Application loop exited unexpectedly', {
-            error: serializeError(error)
-          })
-        )
-      }, 0)
-    }
-
-    this.delayedDelivery.start()
-
-    this.logger.info(`Bus started with concurrency ${this.concurrency}`)
+    const call = ++this.startStopCalls
+    await this.inTurn(async () => this.startTransportAndWorkers(call))
   }
 
   /**
    * Stops a bus that has been started by `.start()`. This will wait for all running workers to complete
-   * their current message handling contexts before returning.
+   * their current message handling contexts before returning. A `start()` that hasn't finished yet is stopped once it has,
+   * and one that waits for an earlier `stop()` is cancelled.
+   *
+   * Like `dispose()`, it waits for your code for as long as it takes, and then gives the broker and database 25 seconds
+   * to answer. After that it logs an error and resolves, with the bus still `stopping`.
    *
    * @throws InvalidBusState if the bus is already stopped or stopping
    */
@@ -629,14 +644,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         [BusState.Started, BusState.Starting]
       )
     }
-    this.internalState = BusState.Stopping
-    this.logger.info('Bus stopping...')
-
-    this.stopInProgress = this.stopTransportAndWorkers()
+    const closePeriod = new ClosePeriod(this.dependencies.workInProgress)
     try {
-      await this.stopInProgress
+      await this.waitFor(this.stopInTurn(), closePeriod)
     } finally {
-      this.stopInProgress = undefined
+      closePeriod.end()
     }
   }
 
@@ -644,52 +656,107 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Stops and disposes all resources allocated to the bus, as well as removing
    * all handler registrations.
    *
-   * The bus instance can not be used after this has been called. If the bus is
-   * already stopping, this waits for that stop to complete rather than stopping again.
+   * The bus instance can not be used after this has been called. It first waits for whatever is in progress, such as an
+   * `initialize()`, which then rejects, and stops the bus if it's started.
+   *
+   * Then it waits for your code that had begun when it was called (handlers, middleware and the work of a
+   * `transaction()`), however long that takes. Once none of it is running, the broker and database have 25 seconds to
+   * answer, or the bus closes their connections anyway. The messages it was settling are logged, and delivered again. It
+   * doesn't wait for a `transaction()` or `receive()` that's called later.
+   *
+   * Don't await it inside a handler or middleware, which it waits for.
+   *
+   * Calling it again returns the same promise, or tries again if it rejected.
+   * @throws the error of the transport or persistence if closing it fails, once it has tried to close both
    */
   async dispose(): Promise<void> {
+    this.disposal ??= this.disposeOnce().catch((error: unknown) => {
+      this.disposal = undefined
+      throw error
+    })
+    return this.disposal
+  }
+
+  private async disposeOnce(): Promise<void> {
     this.logger.info('Disposing bus instance...')
+    this.isDisposed = true
     this.unsubscribeFromInterruptSignals()
-    if (this.stopInProgress) {
-      await this.stopInProgress
-    } else if ([BusState.Started, BusState.Starting].includes(this.state)) {
-      await this.stop()
+    const closePeriod = new ClosePeriod(this.dependencies.workInProgress)
+    if ([BusState.Started, BusState.Starting].includes(this.state)) {
+      // Waited for as the last step. What's open is closed even if it can't be stopped.
+      this.stopInTurn().catch(error =>
+        this.logger.error('Failed to stop the bus before disposing it', {
+          error: serializeError(error)
+        })
+      )
     }
-    if (this.transport.dispose) {
-      await this.transport.dispose()
+    try {
+      await this.waitFor(
+        Promise.all([this.lastStep, closePeriod.workEnded]),
+        closePeriod
+      )
+      try {
+        await this.transport.dispose?.({ signal: closePeriod.signal })
+      } finally {
+        await this.disposePersistence(closePeriod.signal)
+      }
+    } finally {
+      closePeriod.end()
     }
-    await this.disposePersistence()
     this.dependencies.handlerRegistry.reset()
     this.logger.info('Bus instance disposed')
   }
 
   /**
-   * Disposes the persistence, unless another bus still uses it
+   * Waits for work, unless the broker and database don't answer in time
    */
-  private async disposePersistence(): Promise<void> {
-    // Disposing a bus twice mustn't count it twice, or a persistence another bus uses would be disposed
-    if (this.hasReleasedPersistence) {
+  private async waitFor(
+    work: Promise<unknown>,
+    closePeriod: ClosePeriod
+  ): Promise<void> {
+    if (await closePeriod.allows(work)) {
       return
     }
-    this.hasReleasedPersistence = true
-    const remainingUsers = removePersistenceUser(this.persistence)
-    if (remainingUsers > 0) {
-      this.logger.debug(
-        'Persistence is still used by another bus, so it will not be disposed',
-        { remainingUsers }
-      )
+    this.logger.error(
+      'The broker or database did not answer in time, so the bus stops waiting for it. The messages it was still settling are delivered again if it never does',
+      {
+        unsettledMessages: [...this.messagesBeingHandled].map(
+          ({ domainMessage, attributes }) => ({
+            messageName: domainMessage.$name,
+            messageId: attributes.messageId
+          })
+        )
+      }
+    )
+  }
+
+  /**
+   * Disposes the persistence, unless another bus still uses it
+   */
+  private async disposePersistence(signal: AbortSignal): Promise<void> {
+    // Disposing a bus twice mustn't count it twice, or a persistence another bus uses would be disposed
+    if (!this.hasReleasedPersistence) {
+      this.hasReleasedPersistence = true
+      const remainingUsers = removePersistenceUser(this.persistence)
+      this.mustClosePersistence = remainingUsers === 0
+      if (remainingUsers > 0) {
+        this.logger.debug(
+          'Persistence is still used by another bus, so it will not be disposed',
+          { remainingUsers }
+        )
+      }
+    }
+    if (!this.mustClosePersistence) {
       return
     }
     try {
-      if (this.persistence.dispose) {
-        await this.persistence.dispose()
-      }
+      await this.persistence.dispose?.({ signal })
     } catch (error) {
-      if (error instanceof PersistenceNotConfigured) {
-        return
+      if (!(error instanceof PersistenceNotConfigured)) {
+        throw error
       }
-      throw error
     }
+    this.mustClosePersistence = false
   }
 
   /**
@@ -713,42 +780,117 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     return !this.sendOnly && !this.receiver
   }
 
-  private async stopTransportAndWorkers(): Promise<void> {
-    await this.delayedDelivery.stop()
-    if (!this.scheduler && this.transport.stop) {
-      await this.transport.stop()
+  /**
+   * Runs a step of the bus' lifecycle once those called before it have finished, so the transport never has to deal with
+   * two at once
+   */
+  private async inTurn<T>(step: () => Promise<T>): Promise<T> {
+    const result = this.lastStep.then(step)
+    this.lastStep = result.catch(() => undefined)
+    return result
+  }
+
+  private assertNotDisposed(): void {
+    if (this.isDisposed) {
+      throw new InvalidOperation(
+        'The bus has been disposed, so it can not be used again. Build another bus, with a new transport.'
+      )
+    }
+  }
+
+  private async startTransportAndWorkers(call: number): Promise<void> {
+    if (this.wasStoppedSince(call)) {
+      return
+    }
+    this.logger.info('Bus starting...')
+
+    if (this.scheduler) {
+      // A scheduler doesn't read from a queue, and only sends scheduled messages
+      this.internalState = BusState.Started
+      this.delayedDelivery.start()
+      this.logger.info('Scheduler started, sending scheduled messages')
+      return
     }
 
-    while (this.runningWorkerCount > 0) {
-      await sleep(10)
+    try {
+      await this.transport.start?.()
+      this.isTransportStarted = true
+    } catch (error) {
+      if (call === this.startStopCalls) {
+        this.internalState = BusState.Stopped
+      }
+      throw error
     }
 
-    this.internalState = BusState.Stopped
+    if (this.wasStoppedSince(call)) {
+      return
+    }
+
+    this.internalState = BusState.Started
+    this.workers = Array.from({ length: this.concurrency }, async () =>
+      this.dependencies.workInProgress.runBusWork(async () =>
+        this.applicationLoop()
+      )
+    )
+    this.delayedDelivery.start()
+
+    this.logger.info(`Bus started with concurrency ${this.concurrency}`)
+  }
+
+  /**
+   * Whether `stop()` was called before a call to `start()` finished, so it doesn't start. The stop comes next.
+   */
+  private wasStoppedSince(call: number): boolean {
+    if (call === this.startStopCalls) {
+      return false
+    }
+    this.logger.info('Bus was stopped before it finished starting')
+    return true
+  }
+
+  private async stopInTurn(): Promise<void> {
+    this.internalState = BusState.Stopping
+    this.logger.info('Bus stopping...')
+    const call = ++this.startStopCalls
+    await this.inTurn(async () => this.stopTransportAndWorkers(call))
+  }
+
+  private async stopTransportAndWorkers(call: number): Promise<void> {
+    try {
+      await this.delayedDelivery.stop()
+      if (this.isTransportStarted) {
+        this.isTransportStarted = false
+        await this.transport.stop?.()
+      }
+    } finally {
+      await Promise.all(this.workers)
+      // Unless start() was called meanwhile, and waits for this
+      if (call === this.startStopCalls) {
+        this.internalState = BusState.Stopped
+      }
+    }
     this.logger.info('Bus stopped')
   }
 
   /**
-   * Runs a single worker. `runningWorkerCount` is incremented by `start()` when the worker is
-   * scheduled, and decremented here once the worker exits.
+   * Runs a single worker. It handles its own errors, so it never rejects.
    */
   private async applicationLoop(): Promise<void> {
-    try {
-      while (this.internalState === BusState.Started) {
-        const readStartedAt = Date.now()
-        const messageRead = await this.handleNextMessage()
+    // After start() has finished
+    await sleep(0)
+    while (this.internalState === BusState.Started) {
+      const readStartedAt = Date.now()
+      const messageRead = await this.handleNextMessage()
 
-        // Avoids locking up CPU when there are no messages to be processed. A transport that waited for a message
-        // before coming back empty, as the in-memory queue and long polling brokers do, has already waited, and
-        // sleeping on top of that would delay a message that arrives straight after.
-        if (!messageRead) {
-          const readDuration = Date.now() - readStartedAt
-          if (readDuration < EMPTY_QUEUE_SLEEP_MS) {
-            await sleep(EMPTY_QUEUE_SLEEP_MS - readDuration)
-          }
+      // Avoids locking up CPU when there are no messages to be processed. A transport that waited for a message
+      // before coming back empty, as the in-memory queue and long polling brokers do, has already waited, and
+      // sleeping on top of that would delay a message that arrives straight after.
+      if (!messageRead) {
+        const readDuration = Date.now() - readStartedAt
+        if (readDuration < EMPTY_QUEUE_SLEEP_MS) {
+          await sleep(EMPTY_QUEUE_SLEEP_MS - readDuration)
         }
       }
-    } finally {
-      this.runningWorkerCount--
     }
   }
 

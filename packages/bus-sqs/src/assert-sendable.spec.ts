@@ -57,7 +57,7 @@ describe('SqsTransport sendable messages', () => {
     sqsError = undefined
     const sns = Mock.ofType<SNSClient>()
     sns
-      .setup(async s => s.send(It.isAny() as PublishCommand))
+      .setup(async s => s.send(It.isAny() as PublishCommand, It.isAny()))
       .returns(async command => {
         published.push(command as PublishCommand)
         if (snsError) {
@@ -68,7 +68,7 @@ describe('SqsTransport sendable messages', () => {
     const sqs = Mock.ofType<SQSClient>()
     sqs.setup(s => s.config).returns(() => undefined as never)
     sqs
-      .setup(async s => s.send(It.isAny() as SendMessageCommand))
+      .setup(async s => s.send(It.isAny() as SendMessageCommand, It.isAny()))
       .returns(async command => {
         replied.push(command as SendMessageCommand)
         if (sqsError) {

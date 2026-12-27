@@ -19,8 +19,8 @@ jest.mock('amqplib', () => ({
   connect: jest.fn()
 }))
 
-const refusal = (code: number) =>
-  Object.assign(new Error(`Refused with ${code}`), { code })
+const refusal = (code: number, reason = `Refused with ${code}`) =>
+  Object.assign(new Error(reason), { code })
 
 /**
  * A broker that accepts everything, other than what a test has it refuse
@@ -30,6 +30,14 @@ class FakeBroker {
    * Refuses to check and declare the service queue, as when the node that has it is down
    */
   isQueueMissing = false
+  /**
+   * Has no service queue until that's declared again, as when the node that had it was removed from the cluster
+   */
+  isQueueGone = false
+  /**
+   * What it says when it refuses the service queue
+   */
+  missingReason: string | undefined
   /**
    * The name of an exchange the user may no longer declare
    */
@@ -72,6 +80,10 @@ class FakeBroker {
    * The exchange or queue of each message that was sent
    */
   readonly sent: string[] = []
+  /**
+   * How many messages were returned to the service queue
+   */
+  returned = 0
   readonly connection = Object.assign(new EventEmitter(), {
     close: async () => {
       this.leftOpen ??= this.channels.filter(
@@ -114,6 +126,7 @@ class FakeBroker {
 
 class FakeChannel extends EventEmitter {
   deliver: ((message: ConsumeMessage | null) => void) | undefined
+  consumerTag: string | undefined
   isClosed = false
 
   constructor(private readonly broker: FakeBroker) {
@@ -123,7 +136,9 @@ class FakeChannel extends EventEmitter {
   prefetch = async () => undefined
   cancel = async () => undefined
   ack = () => undefined
-  nack = () => undefined
+  nack = () => {
+    this.broker.returned++
+  }
   checkExchange = async () => undefined
 
   assertExchange = async (name: string) => {
@@ -136,8 +151,9 @@ class FakeChannel extends EventEmitter {
     if (name === 'orders') {
       this.broker.queueDeclares++
       if (this.broker.isQueueMissing) {
-        throw refusal(404)
+        throw refusal(404, this.broker.missingReason)
       }
+      this.broker.isQueueGone = false
     }
   }
 
@@ -151,16 +167,21 @@ class FakeChannel extends EventEmitter {
     if (name === 'orders') {
       this.broker.queueChecks++
       if (this.broker.isQueueMissing) {
-        throw refusal(404)
+        throw refusal(404, this.broker.missingReason)
+      }
+      if (this.broker.isQueueGone) {
+        throw refusal(404, "NOT_FOUND - no queue 'orders' in vhost '/'")
       }
     }
   }
 
   consume = async (
     _queue: string,
-    deliver: (message: ConsumeMessage | null) => void
+    deliver: (message: ConsumeMessage | null) => void,
+    { consumerTag }: { consumerTag: string }
   ) => {
     this.deliver = deliver
+    this.consumerTag = consumerTag
   }
 
   publish = (
@@ -220,6 +241,7 @@ describe('RabbitMqTransport', () => {
     jest.mocked(connect).mockResolvedValue(broker.connection as any)
     sut = new RabbitMqTransport({
       queueName: 'orders',
+      deadLetterQueueName: 'dead-letter',
       connectionString: 'amqp://guest:guest@0.0.0.0',
       connectionRecovery
     })
@@ -241,12 +263,15 @@ describe('RabbitMqTransport', () => {
     await sut.start()
   }
 
-  const receive = async (): Promise<TransportMessage<RabbitMqMessage>> => {
+  const deliver = () =>
     broker.consuming.deliver!({
       content: Buffer.from('{}'),
-      fields: {},
+      fields: { consumerTag: broker.consuming.consumerTag },
       properties: { headers: {}, messageId: 'received' }
     } as any as ConsumeMessage)
+
+  const receive = async (): Promise<TransportMessage<RabbitMqMessage>> => {
+    deliver()
     return (await sut.readNextMessage())!
   }
 
@@ -322,6 +347,95 @@ describe('RabbitMqTransport', () => {
       expect(await isPending(returned)).toEqual(true)
     })
   })
+
+  describe.each([
+    ['without provisioning at startup', false],
+    ['when it provisions at startup', true]
+  ])(
+    'when it stops with a message that was not read, %s',
+    (_name, autoProvision) => {
+      const loseQueueUnread = async (missingReason: string) => {
+        await start({ autoProvision })
+        broker.missingReason = missingReason
+        deliver()
+        await loseQueue()
+      }
+
+      const stopUnread = async () => {
+        const stopping = sut.stop()
+        await jest.advanceTimersByTimeAsync(10_000)
+        await stopping
+        await settle()
+      }
+
+      // The answers of RabbitMQ 3.13 and 4.3. A test can't stop a node of the broker that CI runs.
+      it.each([
+        "NOT_FOUND - queue 'orders' in vhost '/' process is stopped by supervisor",
+        "NOT_FOUND - failed to perform operation on queue 'orders' in vhost '/' due to timeout",
+        "NOT_FOUND - home node 'rabbit@b' of durable queue 'orders' in vhost '/' is down or inaccessible"
+      ])(
+        'should leave it to its queue, which has it once its node is back: %s',
+        async reason => {
+          await loseQueueUnread(reason)
+          await stopUnread()
+          expect(broker.sent).toEqual([])
+          expect(broker.returned).toEqual(1)
+        }
+      )
+
+      it.each([
+        "NOT_FOUND - no queue 'orders' in vhost '/'",
+        "NOT_FOUND - queue 'dead-letter' in vhost '/' process is stopped by supervisor"
+      ])(
+        'should dead-letter it, as its queue may have been deleted: %s',
+        async reason => {
+          await loseQueueUnread(reason)
+          await stopUnread()
+          expect(broker.sent).toEqual(['dead-letter'])
+          expect(broker.returned).toEqual(0)
+        }
+      )
+
+      const isDown =
+        "NOT_FOUND - queue 'orders' in vhost '/' process is stopped by supervisor"
+
+      it('should copy it when the node of its queue is down, and then removed from the cluster', async () => {
+        await loseQueueUnread(isDown)
+        broker.isQueueMissing = false
+        broker.isQueueGone = true
+        await jest.advanceTimersByTimeAsync(60_000)
+        await stopUnread()
+        expect(broker.sent).toEqual([
+          autoProvision ? 'orders-retry-1ms' : 'dead-letter'
+        ])
+        expect(broker.returned).toEqual(0)
+      })
+
+      it('should copy it when its queue goes missing after the node of an earlier one was down', async () => {
+        await loseQueueUnread(isDown)
+        await stopUnread()
+        broker.returned = 0
+        broker.isQueueMissing = false
+        await sut.start()
+        deliver()
+        broker.isQueueMissing = true
+        broker.consuming.deliver!(null)
+        // Before the broker says why
+        await stopUnread()
+        expect(broker.sent).toEqual(['dead-letter'])
+        expect(broker.returned).toEqual(0)
+      })
+
+      it('should leave it to its queue once the node of that is back', async () => {
+        await loseQueueUnread(isDown)
+        broker.isQueueMissing = false
+        await jest.advanceTimersByTimeAsync(60_000)
+        await stopUnread()
+        expect(broker.sent).toEqual([])
+        expect(broker.returned).toEqual(1)
+      })
+    }
+  )
 
   describe('when it disconnects while it waits to try a missing queue again', () => {
     beforeEach(async () => {

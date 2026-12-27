@@ -4,7 +4,7 @@ import {
   OutgoingMessageClaim
 } from '../../outgoing-message'
 import { ProvisioningPlan } from '../../provisioning'
-import { ClassConstructor } from '../../util'
+import { ClassConstructor, DisposeOptions } from '../../util'
 import { WorkflowState } from '../workflow-state'
 import { PersistenceDependencies } from './persistence-dependencies'
 import { PersistenceTransaction } from './persistence-transaction'
@@ -141,8 +141,13 @@ export interface Persistence {
   /**
    * If provided, will dispose any resources related to the persistence. This is where things like
    * closing database connections should occur.
+   *
+   * The bus only waits so long for a database to answer. After that it aborts `options.signal`, and calls this even while
+   * another method is in progress. Destroy the connections then, so that everything waiting on them rejects and the
+   * process can end.
+   * @param options the signal that ends the time to close cleanly
    */
-  dispose?(): Promise<void>
+  dispose?(options: DisposeOptions): Promise<void>
 
   /**
    * Reads every workflow state of a type whose field has a value
