@@ -368,7 +368,8 @@ describe('AzureServiceBusTransport', () => {
             ({
               name: 'orders',
               lockDuration: 'PT1M',
-              maxDeliveryCount: 10
+              maxDeliveryCount: 10,
+              defaultMessageTimeToLive: 'PT30M'
             }) as any
         )
       // Service Bus reports where a subscription forwards to as a URL
@@ -399,6 +400,17 @@ describe('AzureServiceBusTransport', () => {
               name: 'orders',
               forwardDeadLetteredMessagesTo: 'orders-dead-letter'
             }) as any
+          ),
+        Times.once()
+      )
+    })
+
+    // The emulator's answer to an update can't be parsed, so this isn't an integration test
+    it("should keep the queue's other settings", () => {
+      administrationClient.verify(
+        a =>
+          a.updateQueue(
+            It.isObjectWith({ defaultMessageTimeToLive: 'PT30M' }) as any
           ),
         Times.once()
       )
@@ -837,6 +849,19 @@ describe('AzureServiceBusTransport', () => {
       receiver.verify(r => r.completeMessage(It.isAny()), Times.never())
     })
 
+    it('should throw that the retry copy was not accepted even if the message can not be abandoned', async () => {
+      const { sut, receiver, sender } = await startedTransport()
+      sender
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+        .returns(async () => unanswered())
+      receiver
+        .setup(r => r.abandonMessage(It.isAny()))
+        .returns(async () => Promise.reject(serviceBusError('MessageLockLost')))
+      const error = sut.returnMessage(toTransportMessage(raw), 0).catch(e => e)
+      await jest.advanceTimersByTimeAsync(10_001)
+      expect(await error).toMatchObject({ operation: 'schedule the retry' })
+    })
+
     it('should make no retry copy if the lock is not renewed in 10 seconds', async () => {
       const { sut, receiver, sender } = await startedTransport()
       receiver
@@ -1012,6 +1037,35 @@ describe('AzureServiceBusTransport', () => {
       it('should read it', () => {
         expect(result?.id).toEqual('expired')
       })
+    })
+  })
+
+  describe('when the service queue can not be checked', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      const { sut, client, receiver } = await startedTransport()
+      client
+        .setup(c => c.createReceiver(It.isAny()))
+        .returns(() => receiver.object)
+      receiver
+        .setup(r => r.peekMessages(It.isAny()))
+        .returns(async () =>
+          Promise.reject(serviceBusError('UnauthorizedAccess'))
+        )
+      error = await sut
+        .initialize({
+          ...handledMessages,
+          sendOnly: false,
+          isHandled: () => false,
+          verifyResources: true,
+          autoProvision: false
+        })
+        .catch(e => e)
+    })
+
+    it('should throw the error from Service Bus, not that the queue is missing', () => {
+      expect(error).toMatchObject({ code: 'UnauthorizedAccess' })
     })
   })
 

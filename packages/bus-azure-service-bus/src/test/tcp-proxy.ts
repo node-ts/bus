@@ -1,3 +1,4 @@
+import { EventEmitter, once } from 'node:events'
 import { AddressInfo, connect, createServer, Socket } from 'node:net'
 
 /**
@@ -14,6 +15,10 @@ export interface TcpProxy {
    */
   takeDown(): void
   restore(): void
+  /**
+   * Resolves once no connection is open
+   */
+  allClosed(): Promise<void>
   close(): Promise<void>
 }
 
@@ -27,6 +32,7 @@ export const startTcpProxy = async (
   port: number
 ): Promise<TcpProxy> => {
   const clients = new Set<Socket>()
+  const events = new EventEmitter()
   const cut = () => clients.forEach(client => client.destroy())
   let isDown = false
   const server = createServer(client => {
@@ -41,6 +47,7 @@ export const startTcpProxy = async (
       client.destroy()
       upstream.destroy()
       clients.delete(client)
+      events.emit('closed')
     }
     ;[client, upstream].forEach(socket =>
       socket.on('error', drop).on('close', drop)
@@ -58,6 +65,11 @@ export const startTcpProxy = async (
     },
     restore: () => {
       isDown = false
+    },
+    allClosed: async () => {
+      while (clients.size) {
+        await once(events, 'closed')
+      }
     },
     close: async () => {
       cut()

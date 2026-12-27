@@ -31,6 +31,21 @@ export const createEmulatorClient = () =>
   new ServiceBusClient(EMULATOR_CONNECTION_STRING)
 
 /**
+ * Starts a proxy to the emulator, so a test can cut its connections
+ * @returns the proxy, and the connection string to reach the emulator through it
+ */
+export const startEmulatorProxy = async (): Promise<{
+  proxy: TcpProxy
+  connectionString: string
+}> => {
+  const proxy = await startTcpProxy(EMULATOR_HOST, Number(EMULATOR_AMQP_PORT))
+  return {
+    proxy,
+    connectionString: emulatorConnectionString(String(proxy.port), 'localhost')
+  }
+}
+
+/**
  * Creates a client that reaches the emulator through a proxy, so a test can cut its connection
  * @param options the client's options, such as to have it retry sooner than after 30 seconds
  */
@@ -40,11 +55,8 @@ export const createProxiedEmulatorClient = async (
   client: ServiceBusClient
   proxy: TcpProxy
 }> => {
-  const proxy = await startTcpProxy(EMULATOR_HOST, Number(EMULATOR_AMQP_PORT))
-  const client = new ServiceBusClient(
-    emulatorConnectionString(String(proxy.port), 'localhost'),
-    options
-  )
+  const { proxy, connectionString } = await startEmulatorProxy()
+  const client = new ServiceBusClient(connectionString, options)
   return { client, proxy }
 }
 
