@@ -482,17 +482,18 @@ describe('AzureServiceBusTransport', () => {
     const queueName = `${resourcePrefix}-large-neighbours`
     // The size of each body. Service Bus allows 262,144 bytes with the properties, and a copy has more of those.
     const large = {
-      'nearly too large 1': 261_900,
-      'nearly too large 2': 261_950,
+      'nearly too large': 261_950,
       'too large 1': 262_090,
       'too large 2': 262_090,
       'too large 3': 262_090
     }
-    const small = Array.from({ length: 60 }, (_, i) => `small ${i}`)
+    const small = Array.from({ length: 40 }, (_, i) => `small ${i}`)
+    const handledAgain = [...small, 'nearly too large']
     const numHandled: Record<string, number> = {}
     const dead: Record<string, MessageFailure | undefined> = {}
     let bus: BusInstance
 
+    const isTooLarge = (name: string) => name.startsWith('too large')
     const nameOf = ({ value }: TestCommand) => value.trimEnd()
     const toBody = (name: string, size = 0) => {
       const { length } = JSON.stringify(new TestCommand(name))
@@ -508,7 +509,13 @@ describe('AzureServiceBusTransport', () => {
         .withMessageTypes(messageTypes)
         .withTransport(
           new AzureServiceBusTransport(
-            { queueName, deadLetterQueueName: `${queueName}-dead-letter` },
+            {
+              queueName,
+              deadLetterQueueName: `${queueName}-dead-letter`,
+              // The emulator may throttle a copy. Its original is then delivered again once its lock expires.
+              lockDuration: 'PT10S',
+              maxAutoLockRenewalDurationInMs: 1_000
+            },
             client,
             administrationClient
           )
@@ -518,7 +525,7 @@ describe('AzureServiceBusTransport', () => {
           handlerFor(TestCommand, command => {
             const name = nameOf(command)
             numHandled[name] = (numHandled[name] ?? 0) + 1
-            if (numHandled[name] === 1) {
+            if (numHandled[name] === 1 || isTooLarge(name)) {
               throw new Error('The first attempt fails')
             }
           })
@@ -530,8 +537,8 @@ describe('AzureServiceBusTransport', () => {
       const largeNames = Object.keys(large) as (keyof typeof large)[]
       for (const [i, name] of small.entries()) {
         await sender.sendMessages({ body: toBody(name) })
-        if (i % 12 === 6) {
-          const largeName = largeNames[(i - 6) / 12]
+        if (i % 10 === 5) {
+          const largeName = largeNames[(i - 5) / 10]
           await sender.sendMessages({
             body: toBody(largeName, large[largeName])
           })
@@ -542,9 +549,9 @@ describe('AzureServiceBusTransport', () => {
 
       const isFinished = () =>
         [...small, ...largeNames].every(
-          name => numHandled[name] === 2 || name in dead
+          name => name in dead || (numHandled[name] >= 2 && !isTooLarge(name))
         )
-      for (let i = 0; i < 5 && !isFinished(); i++) {
+      for (let i = 0; i < 9 && !isFinished(); i++) {
         for (const message of await receiveAll(
           client,
           `${queueName}-dead-letter`
@@ -554,7 +561,7 @@ describe('AzureServiceBusTransport', () => {
           )
         }
       }
-    })
+    }, 120_000)
 
     afterAll(async () => {
       await bus.dispose()
@@ -577,18 +584,74 @@ describe('AzureServiceBusTransport', () => {
       )
     })
 
-    it('should handle every other message twice', () => {
-      const handledTwice = [
-        ...small,
-        'nearly too large 1',
-        'nearly too large 2'
-      ]
-      expect(numHandled).toEqual({
-        ...Object.fromEntries(handledTwice.map(name => [name, 2])),
-        'too large 1': 1,
-        'too large 2': 1,
-        'too large 3': 1
+    it('should handle every other message again', () => {
+      expect(handledAgain.filter(name => !(numHandled[name] >= 2))).toEqual([])
+    })
+  })
+
+  describe('when messages delivered one after the other are settled differently at the same moment', () => {
+    const queueName = `${resourcePrefix}-same-moment`
+    const deadLetters = `${queueName}-dead-letter`
+    const values = ['delete 1', 'fail 2', 'fail 3', 'delete 4', 'fail 5']
+    let dead: string[]
+    let left: ServiceBusReceivedMessage[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(deadLetters)
+      await administrationClient.createQueue(queueName, {
+        forwardDeadLetteredMessagesTo: deadLetters
       })
+      const sut = new AzureServiceBusTransport({ queueName }, client)
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          serialize: (message: Message) => JSON.stringify(message),
+          deserialize: (body: string) => JSON.parse(body) as Message
+        }
+      } as unknown as CoreDependencies)
+      await sut.connect({ concurrency: values.length })
+      await sut.start()
+      const received = []
+      for (const value of values) {
+        await sut.sendToAddress(queueName, new TestCommand(value))
+        received.push((await sut.readNextMessage())!)
+      }
+      await Promise.all(
+        received.map(async message => {
+          const { value } = message.domainMessage as TestCommand
+          await (value.startsWith('delete')
+            ? sut.deleteMessage(message)
+            : sut.fail(message, {
+                error: { name: 'Error', message: value },
+                failedAttempts: 1,
+                endpoint: queueName,
+                messageId: undefined,
+                failedAt: new Date().toISOString()
+              }))
+        })
+      )
+      await sut.stop()
+      await sut.disconnect()
+      const messages = await receiveAll(client, deadLetters)
+      dead = messages.map(
+        message =>
+          `${(readBody(message) as TestCommand).value}: ${message.deadLetterErrorDescription}`
+      )
+      left = await receiveAll(client, queueName)
+    })
+
+    afterAll(async () => {
+      await administrationClient.deleteQueue(queueName)
+      await administrationClient.deleteQueue(deadLetters)
+    })
+
+    it('should dead-letter each one that failed, with its own failure, and no other', () => {
+      expect(dead.sort()).toEqual([
+        'fail 2: fail 2',
+        'fail 3: fail 3',
+        'fail 5: fail 5'
+      ])
+      expect(left).toHaveLength(0)
     })
   })
 

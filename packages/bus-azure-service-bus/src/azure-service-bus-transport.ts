@@ -233,6 +233,10 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    */
   private readonly heldCallbacks: (() => void)[] = []
   /**
+   * Resolves once the last settlement given to the client has been sent (see `settlementTurn`)
+   */
+  private lastSettlementTurn: Promise<void> = Promise.resolve()
+  /**
    * Whether the bus provisioned at startup, so the topic of a message that wasn't provisioned is created as it's sent
    */
   private autoProvision = false
@@ -724,6 +728,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     message: ServiceBusReceivedMessage
   ): Promise<void> {
     if (!this.isStarted) {
+      await this.settlementTurn()
       await this.receiver?.abandonMessage(message).catch(() => undefined)
       return
     }
@@ -870,6 +875,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     operation: string,
     dispose: (message: ServiceBusReceivedMessage) => Promise<void>
   ): Promise<void> {
+    await this.settlementTurn()
     if (isLinkOpen(message)) {
       try {
         await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
@@ -885,6 +891,18 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
       dispose(withoutLink(message))
     )
+  }
+
+  /**
+   * Waits for a turn of the event loop that no other message is settled in. The client sends the settlements of a turn
+   * together, and gives two messages that were delivered one after the other the outcome of the first. So a message
+   * that failed was completed, and lost, with the one before it, or one that was handled was dead-lettered with it.
+   */
+  private async settlementTurn(): Promise<void> {
+    this.lastSettlementTurn = this.lastSettlementTurn.then(
+      async () => new Promise<void>(resolve => setImmediate(resolve))
+    )
+    return this.lastSettlementTurn
   }
 
   /**
@@ -1407,8 +1425,7 @@ const retryTooLarge = (
 
 /**
  * Measures the properties of a retry copy. If they're only just too large, Service Bus accepts the scheduled copy, then
- * never delivers it, and keeps closing the queue's links. It's done before the original's lock is renewed, since the
- * emulator loses about 1 in 200 messages that are dead-lettered straight after that.
+ * never delivers it, and keeps closing the queue's links.
  * @throws AzureServiceBusMessageTooLarge if Service Bus can't deliver a copy this large
  */
 const assertRetryPropertiesFit = (
