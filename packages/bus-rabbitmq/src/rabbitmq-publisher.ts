@@ -25,8 +25,8 @@ export const DEFAULT_EXCHANGE = ''
 export const MAX_UNCONFIRMED = 256
 
 /**
- * How many suspects are sent together at first, which is few enough to find a bad one among `MAX_UNCONFIRMED` in at most
- * 32 round trips
+ * How many suspects are sent together at first. With 16, it takes at most 32 round trips to find a bad one among
+ * `MAX_UNCONFIRMED`.
  */
 const SUSPECT_GROUP_SIZE = 16
 /**
@@ -817,7 +817,7 @@ export class RabbitMqPublisher {
       }
     }
 
-    // Only these can be why, as the broker had accepted the rest
+    // If a group was being tried, the broker had accepted everything else
     const doubted = probed ?? lost
     const recheck =
       channelError?.code === NOT_FOUND
