@@ -1,5 +1,3 @@
-import { AssertionError } from 'assert'
-
 import {
   CreateTopicCommand,
   GetSubscriptionAttributesCommand,
@@ -33,7 +31,6 @@ import {
   createMessageFailure,
   EndpointNotFound,
   FAILURE_HEADER,
-  JsonValue,
   Logger,
   MessageFailure,
   ProvisionedResource,
@@ -71,16 +68,8 @@ import {
   isQueueMissing,
   isTopicMissing
 } from './aws-error'
-import { generatePolicy } from './generate-policy'
 import { parseQueueAddress, QueueAddress } from './queue-address'
-import {
-  resolveTopicArn as defaultResolveTopicArn,
-  resolveTopicName as defaultResolveTopicName,
-  normalizeMessageName,
-  resolveDeadLetterQueueName,
-  resolveQueueArn,
-  resolveQueueUrl
-} from './queue-resolvers'
+import { resolveQueueUrl } from './queue-resolvers'
 import {
   fromMessageAttributeMap,
   parseSnsEnvelope,
@@ -89,6 +78,8 @@ import {
   toAttributeMap,
   toEnvelopeAttributes
 } from './sqs-message-attributes'
+import { SqsResourceNames } from './sqs-resource-names'
+import { describeProvisioning, planResources, SqsTopic } from './sqs-topology'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
 import {
   mapWithConcurrency,
@@ -103,14 +94,6 @@ export * from './sqs-message-attributes'
  * The largest visibility timeout SQS accepts. Retry delays above this are capped to it.
  */
 export const MAX_SQS_VISIBILITY_TIMEOUT_SECONDS: Seconds = 43200
-const DEFAULT_MESSAGE_RETENTION: Seconds = 1209600
-
-const DEFAULT_VISIBILITY_TIMEOUT = 30
-/**
- * Higher than the default recoverability policy's 10 attempts, so the redrive policy only moves messages that crash
- * the process before the bus can settle them
- */
-const DEFAULT_MAX_RECEIVE_COUNT = 15
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
@@ -127,47 +110,6 @@ type Milliseconds = number
 
 interface MessageRegistry {
   [key: string]: string
-}
-
-interface SqsTopic {
-  topicName: string
-  topicArn: string
-}
-
-interface SqsQueue {
-  queueName: string
-  queueArn: string
-  /**
-   * The attributes the queue is created with and kept in step with
-   */
-  attributes: Record<string, string>
-}
-
-/**
- * Everything the transport provisions
- */
-interface SqsResources {
-  /**
-   * The bus' own topics: one for each message it handles or has message types for
-   */
-  topics: SqsTopic[]
-  /**
-   * The dead letter queue then the service queue, unless the transport only sends
-   */
-  queues: SqsQueue[]
-  /**
-   * A subscription of the service queue to each topic it handles. `external` ones are to the topics of custom
-   * handlers, which are managed outside the bus, so the bus only subscribes to them.
-   */
-  subscriptions: { topicArn: string; queueArn: string; external: boolean }[]
-  /**
-   * The access policy of the service queue, unless the transport only sends
-   */
-  queuePolicy?: string
-  /**
-   * Whether the bus may publish any message, such as a scheduler
-   */
-  sendsAnyMessage: boolean
 }
 
 /**
@@ -235,10 +177,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   private coreDependencies: CoreDependencies
   private logger: Logger
   queueUrl: string
-  private queueArn: string
-  private deadLetterQueueName: string
   deadLetterQueueUrl: string
-  private deadLetterQueueArn: string
+  private readonly names: SqsResourceNames
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
   /**
@@ -256,9 +196,6 @@ export class SqsTransport implements Transport<SQSMessage> {
    * none, and all of it until `loadClientEndpoint` has run.
    */
   private clientEndpoint: { url: URL | undefined } | undefined
-
-  private resolveTopicName: typeof defaultResolveTopicName
-  private resolveTopicArn: typeof defaultResolveTopicArn
 
   /**
    * An AWS SQS Transport adapter for @node-ts/bus
@@ -281,6 +218,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         useQueueUrlAsEndpoint: false
       })
     this.sns = sns || new SNSClient({ region: sqsConfiguration.awsRegion })
+    this.names = new SqsResourceNames(sqsConfiguration)
   }
 
   /**
@@ -837,7 +775,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws ResourcesNotProvisioned if a queue, topic, subscription or the policy doesn't exist
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
-    this.resolveResourceNames(options.sendOnly)
+    this.resolveNames(options.sendOnly)
     this.autoProvision = options.autoProvision
     if (!options.sendOnly) {
       // Before the first message is received, since checking its return address can't wait
@@ -847,7 +785,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       return
     }
 
-    const resources = this.planResources(options)
+    const resources = planResources(this.names, this.sqsConfiguration, options)
     this.logger.info('Checking SQS and SNS resources exist', {
       queues: resources.queues.length,
       subscriptions: resources.subscriptions.length
@@ -881,7 +819,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     const policyCheck =
       this.sqsConfiguration.verifyQueuePolicy &&
       !(await this.queueHasPolicy(this.queueUrl))
-        ? [`SQS queue policy of ${this.queueArn}`]
+        ? [`SQS queue policy of ${this.names.queueArn}`]
         : []
     const missingResources = [
       ...queueChecks.flat(),
@@ -908,48 +846,14 @@ export class SqsTransport implements Transport<SQSMessage> {
   async provision(
     options: TransportProvisionOptions
   ): Promise<ProvisioningPlan> {
-    this.resolveResourceNames(options.sendOnly)
-    const resources = this.planResources(options)
-    const plan: ProvisioningPlan = {
-      adapter: 'SqsTransport',
-      resources: [
-        ...resources.topics.map(({ topicName, topicArn }) => ({
-          type: 'sns-topic',
-          name: topicArn,
-          properties: { topicName }
-        })),
-        ...resources.queues.map(({ queueName, queueArn, attributes }) => ({
-          type: 'sqs-queue',
-          name: queueArn,
-          properties: { queueName, ...attributes }
-        })),
-        ...resources.subscriptions.map(({ topicArn, queueArn, external }) => ({
-          type: 'sns-subscription',
-          name: `${topicArn} -> ${queueArn}`,
-          properties: {
-            topicArn,
-            protocol: 'sqs',
-            endpoint: queueArn,
-            ...(external ? { externalTopic: true } : {})
-          }
-        })),
-        ...(resources.queuePolicy
-          ? [
-              {
-                type: 'sqs-queue-policy',
-                name: this.queueArn,
-                properties: {
-                  policy: JSON.parse(resources.queuePolicy) as JsonValue
-                }
-              }
-            ]
-          : [])
-      ],
-      runtimePermissions: {
-        format: 'iam-policy',
-        document: this.runtimePolicy(resources)
-      }
-    }
+    this.resolveNames(options.sendOnly)
+    const resources = planResources(this.names, this.sqsConfiguration, options)
+    const plan = describeProvisioning(
+      resources,
+      this.names,
+      this.sqsConfiguration,
+      this.logger
+    )
     if (options.dryRun) {
       return plan
     }
@@ -967,10 +871,8 @@ export class SqsTransport implements Transport<SQSMessage> {
       ...options.messageNames,
       ...options.handlerRegistry.getMessageNames()
     ]) {
-      this.registeredMessages[messageName] = this.resolveTopicArn(
-        this.sqsConfiguration.awsAccountId!,
-        this.sqsConfiguration.awsRegion!,
-        this.resolveTopicName(messageName)
+      this.registeredMessages[messageName] = this.names.topicArn(
+        this.names.topicName(messageName)
       )
     }
     if (options.sendOnly) {
@@ -985,7 +887,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       )
     )
     const serviceQueue = resources.queues.find(
-      queue => queue.queueArn === this.queueArn
+      queue => queue.queueArn === this.names.queueArn
     )!
     this.logger.info('Setting the access policy of the queue', {
       policy: resources.queuePolicy,
@@ -1038,12 +940,16 @@ export class SqsTransport implements Transport<SQSMessage> {
     if (options.sendOnly) {
       return plan
     }
-    this.resolveResourceNames(options.sendOnly)
-    const { subscriptions, topics } = this.planResources(options)
+    this.resolveNames(options.sendOnly)
+    const { subscriptions, topics } = planResources(
+      this.names,
+      this.sqsConfiguration,
+      options
+    )
     const neededTopicArns = new Set(
       subscriptions.map(({ topicArn }) => topicArn)
     )
-    const listed = await this.listQueueSubscriptions(this.queueArn)
+    const listed = await this.listQueueSubscriptions(this.names.queueArn)
     const ownLocations = this.ownTopicLocations(topics)
     await this.assertSubscribed(neededTopicArns, options, listed, ownLocations)
     const orphaned = this.withoutForeignTopics(
@@ -1075,11 +981,11 @@ export class SqsTransport implements Transport<SQSMessage> {
     plan.resources = removable.map(
       ({ TopicArn, SubscriptionArn }): ProvisionedResource => ({
         type: 'sns-subscription',
-        name: `${TopicArn} -> ${this.queueArn}`,
+        name: `${TopicArn} -> ${this.names.queueArn}`,
         properties: {
           topicArn: TopicArn!,
           protocol: 'sqs',
-          endpoint: this.queueArn,
+          endpoint: this.names.queueArn,
           subscriptionArn: SubscriptionArn!
         }
       })
@@ -1097,7 +1003,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       if (unapproved) {
         this.logger.warn(
           "Leaving subscriptions the bus no longer needs that weren't approved, since they were found after the approved list was made. Prune again to remove them.",
-          { queueArn: this.queueArn, subscriptions: unapproved }
+          { queueArn: this.names.queueArn, subscriptions: unapproved }
         )
       }
     }
@@ -1106,7 +1012,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
 
     this.logger.info('Removing subscriptions the bus no longer needs', {
-      queueArn: this.queueArn,
+      queueArn: this.names.queueArn,
       subscriptions: removable.length
     })
     const results = await settleWithConcurrency(
@@ -1148,7 +1054,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     ownLocations: Set<string>
   ): Promise<void> {
     const describe = (topic: string, note = '') =>
-      `SNS subscription ${topic} -> ${this.queueArn}${note}`
+      `SNS subscription ${topic} -> ${this.names.queueArn}${note}`
     const missing = keep
       .filter(
         name => !listed.some(({ TopicArn }) => isTopicNamed(TopicArn!, name))
@@ -1211,7 +1117,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       if (!isOwnLocation) {
         this.logger.warn(
           "Couldn't check the subscription to a topic in another region than the queue",
-          { topicArn, queueArn: this.queueArn }
+          { topicArn, queueArn: this.names.queueArn }
         )
       }
       return SubscriptionCheck.Unknown
@@ -1222,7 +1128,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     try {
       return await this.checkSubscription(
         topicArn,
-        this.queueArn,
+        this.names.queueArn,
         !isOwnLocation
       )
     } catch (error) {
@@ -1237,10 +1143,9 @@ export class SqsTransport implements Transport<SQSMessage> {
    * The accounts and regions of the bus' own topics. When it has none, it's where they would be.
    */
   private ownTopicLocations(topics: SqsTopic[]): Set<string> {
-    const { awsAccountId, awsRegion } = this.sqsConfiguration
     const topicArns = topics.length
       ? topics.map(({ topicArn }) => topicArn)
-      : [this.resolveTopicArn(awsAccountId!, awsRegion!, '*')]
+      : [this.names.topicArn('*')]
     return new Set(topicArns.map(toTopicLocation))
   }
 
@@ -1259,7 +1164,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       this.logger.warn(
         "Skipping subscriptions of the queue to topics outside the accounts and regions of the bus' own topics, since they may have been made by hand. Remove any that aren't needed by hand.",
         {
-          queueArn: this.queueArn,
+          queueArn: this.names.queueArn,
           topicArns: foreign.map(({ TopicArn }) => TopicArn)
         }
       )
@@ -1305,7 +1210,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     if (handMade.length) {
       this.logger.warn(
         "Skipping subscriptions of the queue that the bus doesn't make, since they were set up by something else",
-        { queueArn: this.queueArn, subscriptions: handMade }
+        { queueArn: this.names.queueArn, subscriptions: handMade }
       )
     }
     return subscriptions.filter(
@@ -1345,7 +1250,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     subscriptionArn: string
   ): Promise<void> {
     this.logger.info('Unsubscribing sqs queue from sns topic', {
-      serviceQueueArn: this.queueArn,
+      serviceQueueArn: this.names.queueArn,
       topicArn
     })
     try {
@@ -1360,270 +1265,13 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Resolves the names, ARNs and URLs of the queues and topics from the configuration
-   * @throws AssertionError if a transport that receives has neither `queueArn`, nor `awsAccountId`, `awsRegion` and
-   * `queueName`
+   * Resolves the names of the queues and topics, and keeps the queue URLs that it receives from and dead-letters to
    */
-  private resolveResourceNames(sendOnly: boolean): void {
-    this.resolveTopicName =
-      this.sqsConfiguration.resolveTopicName ?? defaultResolveTopicName
-    this.resolveTopicArn =
-      this.sqsConfiguration.resolveTopicArn ?? defaultResolveTopicArn
-
+  private resolveNames(sendOnly: boolean): void {
+    this.names.resolve(sendOnly)
     if (!sendOnly) {
-      if (
-        !this.sqsConfiguration.queueArn &&
-        !(
-          this.sqsConfiguration.awsAccountId &&
-          this.sqsConfiguration.awsRegion &&
-          this.sqsConfiguration.queueName
-        )
-      ) {
-        throw new AssertionError({
-          message:
-            'SqsTransportConfiguration requires one of: awsAccountId and awsRegion and queueName, or queueArn'
-        })
-      }
-
-      if (this.sqsConfiguration.queueArn) {
-        const { accountId, region, resource } = parse(
-          this.sqsConfiguration.queueArn
-        )
-        this.sqsConfiguration.awsAccountId = accountId
-        this.sqsConfiguration.awsRegion = region
-        this.sqsConfiguration.queueName = resource
-        this.queueArn = this.sqsConfiguration.queueArn
-      } else {
-        this.queueArn = resolveQueueArn(
-          this.sqsConfiguration.awsAccountId!,
-          this.sqsConfiguration.awsRegion!,
-          this.sqsConfiguration.queueName!
-        )
-      }
-
-      this.queueUrl = resolveQueueUrl(
-        this.sqsConfiguration,
-        this.sqsConfiguration.queueName!
-      )
-
-      if (this.sqsConfiguration.deadLetterQueueArn) {
-        const { resource } = parse(this.sqsConfiguration.deadLetterQueueArn)
-        this.deadLetterQueueArn = this.sqsConfiguration.deadLetterQueueArn
-        this.deadLetterQueueName = resource
-      } else {
-        this.deadLetterQueueName = this.sqsConfiguration.deadLetterQueueName
-          ? normalizeMessageName(this.sqsConfiguration.deadLetterQueueName)
-          : resolveDeadLetterQueueName()
-
-        this.deadLetterQueueArn = resolveQueueArn(
-          this.sqsConfiguration.awsAccountId!,
-          this.sqsConfiguration.awsRegion!,
-          this.deadLetterQueueName
-        )
-      }
-
-      this.deadLetterQueueUrl = resolveQueueUrl(
-        this.sqsConfiguration,
-        this.deadLetterQueueName
-      )
-    }
-
-    if (!(
-      this.sqsConfiguration.awsAccountId && this.sqsConfiguration.awsRegion
-    )) {
-      throw new Error(
-        `SqsTransportConfiguration must provide awsAccountId and awsRegion`
-      )
-    }
-  }
-
-  /**
-   * Works out every queue, topic, subscription and policy the bus needs, from the names resolved by
-   * `resolveResourceNames()`
-   */
-  private planResources({
-    handlerRegistry,
-    sendOnly,
-    messageNames,
-    sendsAnyMessage = false
-  }: Pick<
-    TransportProvisionOptions,
-    'handlerRegistry' | 'sendOnly' | 'messageNames'
-  > &
-    Partial<Pick<TransportProvisionOptions, 'sendsAnyMessage'>>): SqsResources {
-    const { awsAccountId, awsRegion } = this.sqsConfiguration
-    const busManagedTopics = new Map<string, SqsTopic>()
-    const addTopic = (messageName: string): string => {
-      const topicName = this.resolveTopicName(messageName)
-      const topicArn = this.resolveTopicArn(
-        awsAccountId!,
-        awsRegion!,
-        topicName
-      )
-      busManagedTopics.set(topicName, { topicName, topicArn })
-      return topicArn
-    }
-    messageNames.forEach(addTopic)
-    if (sendOnly) {
-      return {
-        topics: [...busManagedTopics.values()],
-        queues: [],
-        subscriptions: [],
-        sendsAnyMessage
-      }
-    }
-
-    const handledTopicArns = new Set(
-      handlerRegistry.getMessageNames().map(addTopic)
-    )
-    // The topics of custom handlers are managed outside the bus, so they're only subscribed to, by their ARN
-    const externalTopicArns = handlerRegistry
-      .getExternallyManagedTopicIdentifiers()
-      .filter(topicArn => !handledTopicArns.has(topicArn))
-
-    return {
-      topics: [...busManagedTopics.values()],
-      queues: [
-        {
-          queueName: this.deadLetterQueueName,
-          queueArn: this.deadLetterQueueArn,
-          attributes: {
-            MessageRetentionPeriod: (
-              this.sqsConfiguration.messageRetentionPeriod ??
-              DEFAULT_MESSAGE_RETENTION
-            ).toString()
-          }
-        },
-        {
-          queueName: this.sqsConfiguration.queueName!,
-          queueArn: this.queueArn,
-          attributes: {
-            VisibilityTimeout: `${
-              this.sqsConfiguration.visibilityTimeout ??
-              DEFAULT_VISIBILITY_TIMEOUT
-            }`,
-            RedrivePolicy: JSON.stringify({
-              maxReceiveCount:
-                this.sqsConfiguration.maxReceiveCount ??
-                DEFAULT_MAX_RECEIVE_COUNT,
-              deadLetterTargetArn: this.deadLetterQueueArn
-            })
-          }
-        }
-      ],
-      subscriptions: [
-        ...[...handledTopicArns].map(topicArn => ({
-          topicArn,
-          queueArn: this.queueArn,
-          external: false
-        })),
-        ...[...new Set(externalTopicArns)].map(topicArn => ({
-          topicArn,
-          queueArn: this.queueArn,
-          external: true
-        }))
-      ],
-      queuePolicy: (
-        this.sqsConfiguration.queuePolicy ||
-        generatePolicy(awsAccountId!, awsRegion!)
-      ).trim(),
-      sendsAnyMessage
-    }
-  }
-
-  /**
-   * The IAM policy of the least the transport needs at runtime, once its resources are provisioned. Each topic is
-   * listed once, for publishing, or every topic in the account and region when the bus may publish any message.
-   */
-  private runtimePolicy(resources: SqsResources): JsonValue {
-    const { awsAccountId, awsRegion } = this.sqsConfiguration
-    const publishTargets = resources.sendsAnyMessage
-      ? [
-          this.resolveTopicArn(
-            awsAccountId!,
-            awsRegion!,
-            `${this.topicNamePrefix()}*`
-          )
-        ]
-      : resources.topics.map(({ topicArn }) => topicArn)
-    const statements: JsonValue[] = []
-    if (publishTargets.length) {
-      statements.push({
-        Sid: 'PublishMessages',
-        Effect: 'Allow',
-        Action: ['sns:Publish'],
-        Resource: publishTargets
-      })
-    }
-    if (resources.queues.length) {
-      statements.push({
-        Sid: 'ReceiveMessages',
-        Effect: 'Allow',
-        Action: [
-          'sqs:ReceiveMessage',
-          'sqs:DeleteMessage',
-          'sqs:ChangeMessageVisibility'
-        ],
-        Resource: [this.queueArn]
-      })
-      statements.push({
-        Sid: 'DeadLetterMessages',
-        Effect: 'Allow',
-        Action: ['sqs:SendMessage'],
-        Resource: [this.deadLetterQueueArn]
-      })
-      statements.push({
-        Sid: 'VerifyQueues',
-        Effect: 'Allow',
-        Action: this.sqsConfiguration.verifyQueuePolicy
-          ? ['sqs:GetQueueUrl', 'sqs:GetQueueAttributes']
-          : ['sqs:GetQueueUrl'],
-        Resource: resources.queues.map(({ queueArn }) => queueArn)
-      })
-    }
-    if (resources.subscriptions.length) {
-      statements.push({
-        Sid: 'VerifySubscriptions',
-        Effect: 'Allow',
-        Action: ['sns:ListSubscriptionsByTopic'],
-        Resource: resources.subscriptions.map(({ topicArn }) => topicArn)
-      })
-    }
-    return { Version: '2012-10-17', Statement: statements }
-  }
-
-  /**
-   * Finds the fixed prefix `resolveTopicName` adds to the default topic name, such as an environment, so a scheduler
-   * can be allowed to publish to just the topics that start with it. A resolver that does anything else, such as
-   * adding a suffix, can't be summed up by a prefix, so it gets none. Neither does a resolver that throws for the
-   * made-up names it's probed with, such as one that only knows the bus' own messages.
-   * @returns the prefix, or `''` when there's none or it can't be told
-   */
-  private topicNamePrefix(): string {
-    const probes = ['node-ts-bus-probe-a', 'node-ts-bus-probe-b']
-    const [firstProbe] = probes
-    try {
-      const firstTopicName = this.resolveTopicName(firstProbe)
-      const firstDefault = defaultResolveTopicName(firstProbe)
-      if (!firstTopicName.endsWith(firstDefault)) {
-        return ''
-      }
-      const prefix = firstTopicName.slice(
-        0,
-        firstTopicName.length - firstDefault.length
-      )
-      const isFixedPrefix = probes.every(
-        probe =>
-          this.resolveTopicName(probe) ===
-          prefix + defaultResolveTopicName(probe)
-      )
-      return isFixedPrefix ? prefix : ''
-    } catch (error) {
-      this.logger.warn(
-        "Couldn't find a topic name prefix for the scheduler's publish permission, since resolveTopicName threw for a made-up message name. The runtime policy allows publishing to every topic in the account and region; narrow it by hand if that's too broad.",
-        { probes, error: serializeError(error) }
-      )
-      return ''
+      this.queueUrl = this.names.queueUrl
+      this.deadLetterQueueUrl = this.names.deadLetterQueueUrl
     }
   }
 
@@ -1635,12 +1283,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   private async assertSnsTopic(message: Message): Promise<void> {
     const messageName = message.$name
     if (!this.registeredMessages[messageName]) {
-      const snsTopicName = this.resolveTopicName(messageName)
-      const snsTopicArn = this.resolveTopicArn(
-        this.sqsConfiguration.awsAccountId!,
-        this.sqsConfiguration.awsRegion!,
-        snsTopicName
-      )
+      const snsTopicName = this.names.topicName(messageName)
+      const snsTopicArn = this.names.topicArn(snsTopicName)
       await this.createSnsTopic(snsTopicName)
       this.registeredMessages[messageName] = snsTopicArn
     }
@@ -1693,12 +1337,8 @@ export class SqsTransport implements Transport<SQSMessage> {
       await this.assertSnsTopic(message)
     }
 
-    const topicName = this.resolveTopicName(message.$name)
-    const topicArn = this.resolveTopicArn(
-      this.sqsConfiguration.awsAccountId!,
-      this.sqsConfiguration.awsRegion!,
-      topicName
-    )
+    const topicName = this.names.topicName(message.$name)
+    const topicArn = this.names.topicArn(topicName)
     this.logger.trace('Publishing message to sns', { message, topicArn })
 
     this.logger.debug('Resolved message attributes', { attributeMap })
