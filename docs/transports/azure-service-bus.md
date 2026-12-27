@@ -44,7 +44,7 @@ The namespace must be on the Standard or Premium tier. The Basic tier has no top
 | `deadLetterQueueName`            | `dead-letter` | Where messages go once they're out of attempts. Every service shares the default, so give each its own.                                                                                                                            |
 | `lockDuration`                   | `PT1M`        | How long a received message is locked to the service, as an ISO 8601 duration of at most 5 minutes. Set on the service queue.                                                                                                      |
 | `maxAutoLockRenewalDurationInMs` | `300000`      | How long the transport keeps renewing the lock of a message that's being handled. A handler that runs longer loses the lock, and the message is delivered again. `0` turns renewal off.                                            |
-| `maxDeliveryCount`               | `10`          | How many deliveries Service Bus allows before it dead-letters a message itself. Each retry is a new copy of the message, so this only catches messages that crash the process or keep losing their lock. Set on the service queue. |
+| `maxDeliveryCount`               | `10`          | How many deliveries Service Bus allows before it dead-letters a message itself. Each retry is a new copy, so this only catches messages that crash the process, lose their locks or are being throttled. Set on the service queue. |
 | `resolveTopicName`               |               | Maps a message name to its topic. By default a leading `@` is dropped, and characters Service Bus doesn't allow become `-`, so `@acme/orders/order-placed` is sent to `acme-orders-order-placed`.                                  |
 | `verifySubscriptions`            | `false`       | Whether `initialize()` also checks the dead letter queue, and that the service's subscriptions exist and forward to its queues, which needs the Manage right. See [checks at startup](#checks-at-startup).                         |
 
@@ -65,11 +65,13 @@ For a service queue called `<queue>`, the transport uses:
 
 ## Retries and dead-lettering
 
-When the recoverability policy retries a message, the transport schedules a copy of it on the service queue for the delay the policy chose, then completes the original. The copy has one more failed attempt in its `failedAttempts` application property, and a native message id of the bus' message id, the original's sequence number and the attempt, such as `9c1f…:1042:3`, so [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) doesn't drop it. The copy is scheduled before the original is completed, so if completing fails the message is handled twice rather than lost. The same can happen if the call that schedules a delayed retry times out: Service Bus may still have accepted the copy, and the original isn't completed, so both can be delivered. If the original's lock can't be renewed first, no copy is made, and Service Bus delivers the original again once its lock expires. Service Bus' own delivery count isn't used.
+When the recoverability policy retries a message, the transport schedules a copy of it on the service queue for the delay the policy chose, then completes the original. The copy has one more failed attempt in its `failedAttempts` application property, and a native message id of the bus' message id, the original's sequence number and the attempt, such as `9c1f…:1042:3`, so [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) doesn't drop it. The copy is scheduled before the original is completed, so if completing fails the message is handled twice rather than lost. The same can happen if the call that schedules a delayed retry times out: Service Bus may still have accepted the copy, and the original isn't completed, so both can be delivered. If the original's lock can't be renewed first, no copy is made, and Service Bus delivers the original again once its lock expires. If Service Bus doesn't accept the copy within 10 seconds, such as when it throttles the namespace, the transport abandons the original. It's delivered again at once, without the failed attempt counted, and only Service Bus' own `maxDeliveryCount` limits how often that happens.
 
 A `timeToLive` set by another sender isn't copied. It limits how long a message waits to be received, and Service Bus could otherwise drop a message between retries. A default time to live on the service queue still applies to each copy.
 
 When the policy dead-letters a message, the transport uses Service Bus' dead-lettering, with the error's name as the dead letter reason, its message as the description, and the [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` application property. The service queue forwards it to the dead letter queue, with its attributes and headers. Its `failedAttempts` is reset to 0, so a message moved back to the service queue gets all its attempts again. A message that Service Bus dead-letters itself after `maxDeliveryCount` deliveries reaches the same queue without failure metadata.
+
+`bus-failure` is shortened or left out when a message's own properties [leave too little room for it](#size).
 
 A message that can't be forwarded doesn't reach the dead letter queue. When the queue it's forwarded to is full, disabled or deleted, Service Bus moves it to the [transfer dead letter queue](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-dead-letter-queues#path-to-the-transfer-dead-letter-queue) of the subscription or queue it was forwarded from:
 
@@ -146,6 +148,13 @@ Its attributes and headers have limits of their own. The transport [refuses](/gu
 - A `messageId` over **128 characters**.
 
 They include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. `AzureServiceBusMessageTooLarge` is a `MessageNotSendable` too.
+
+Other senders can fill all 64 KB, which leaves little or no room for what the transport adds to a message that fails. The transport estimates what its properties take, rounding up, and:
+
+- **When it's dead-lettered**, shortens the failure to the room that's left: first the error's stack, then its message. With a long error message, there's no stack from about 61 KB of properties. From about 63 KB there's no `bus-failure` or description, only the dead letter reason. The transport then logs a warning with the message's id and the whole failure.
+- **When it's retried**, dead-letters the message instead if its copy would be too large, with the error its handler threw. The bus logs a warning that says why it wasn't retried. A copy can be larger than the original, since it has `failedAttempts` too, and some [types from other platforms](#types-from-other-platforms) take more room as strings. For example, a uuid takes 17 bytes, but 38 as a string.
+
+If Service Bus refuses such a dead letter as too large when you move it back to the service queue, remove its `bus-failure`, `DeadLetterReason` and `DeadLetterErrorDescription` properties first. Its attributes and headers are unchanged.
 
 ## Replies
 

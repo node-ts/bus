@@ -149,7 +149,7 @@ A message that was failed with `failMessage()` without anything throwing has a `
 | [Redis](/transports/redis)                         | a `bus-failure` field of the entry in the queue's dead letter stream                                                                      |
 | In-memory queue                                    | the dead-lettered message's `raw.headers`                                                                                                 |
 
-Transports also add it to messages they dead-letter themselves because they can't be read. The exception is an unreadable record in a [Lambda batch](/transports/sqs-lambda#records-that-can-t-be-read), which SQS moves itself. `bus-failure` is reserved, so outgoing middleware can't set it.
+Transports also add it to messages they dead-letter themselves because they can't be read. The exception is an unreadable record in a [Lambda batch](/transports/sqs-lambda#records-that-can-t-be-read), which SQS moves itself. Azure Service Bus [shortens it or leaves it out](/transports/azure-service-bus#size) for a message with almost 64 KB of properties. `bus-failure` is reserved, so outgoing middleware can't set it.
 
 ## Replaying dead-lettered messages
 
