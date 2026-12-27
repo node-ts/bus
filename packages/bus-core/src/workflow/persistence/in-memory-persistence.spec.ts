@@ -297,6 +297,7 @@ describe('InMemoryPersistence', () => {
 
     const claimAll = async () =>
       sut.claimDueOutgoingMessages({
+        replies: false,
         limit: 100,
         leaseMs: 1_000,
         maxLeaseMs: 1_000,
@@ -481,11 +482,13 @@ describe('InMemoryPersistence', () => {
         ])
         await transaction.commit()
         claimedDuringLease = await sut.claimDueOutgoingMessages({
+          replies: false,
           limit: 100,
           leaseMs: 1_000,
           maxLeaseMs: 1_000
         })
         claimedAfterLease = await sut.claimDueOutgoingMessages({
+          replies: false,
           limit: 100,
           leaseMs: 1_000,
           maxLeaseMs: 1_000,

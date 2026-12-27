@@ -101,7 +101,7 @@ interface OutgoingMessageDocument {
   dueAt: Date
   /**
    * When the message can next be claimed: its due time, or the end of its lease once it's been claimed. Claims
-   * only read this field, so leased messages don't slow them down as they pile up.
+   * only read the `kind` and this field, which are indexed, so leased messages don't slow them down as they pile up.
    */
   availableAt: Date
   attempts: number
@@ -161,7 +161,8 @@ export class MongodbPersistence implements Persistence {
   }
 
   /**
-   * Creates the outgoing messages collection with an index on when each message is next available, the inbox
+   * Creates the outgoing messages collection with an index on the kind of each message and when it's next available,
+   * the inbox
    * collection that records the messages each endpoint has handled with `withOutbox()`, with a unique index on the
    * endpoint and message id and a TTL index that removes records after the inbox's retention, and for each workflow
    * state a collection with an `{ id, version }` index and an index on each field its messages look it up by. What
@@ -271,6 +272,7 @@ export class MongodbPersistence implements Persistence {
     limit,
     leaseMs,
     maxLeaseMs,
+    replies,
     now
   }: ClaimOutgoingMessagesOptions): Promise<OutgoingMessage[]> {
     const claimAt = now ?? (await this.databaseTime())
@@ -278,7 +280,11 @@ export class MongodbPersistence implements Persistence {
     // Each findOneAndUpdate claims one message atomically, so concurrent claims never return the same one
     while (claimed.length < limit) {
       const result = await this.outgoingMessages().findOneAndUpdate(
-        { availableAt: { $lte: claimAt } },
+        {
+          // Each kind is a range of the { kind, availableAt } index, so messages of the other kind are never read
+          kind: replies ? 'reply' : { $in: ['send', 'publish'] },
+          availableAt: { $lte: claimAt }
+        },
         // A pipeline update, so the lease can grow with the attempts it has just counted
         [
           { $set: { attempts: { $add: ['$attempts', 1] } } },
@@ -806,9 +812,10 @@ function resolveCollections(
       {
         name: resolveIndexName(
           OUTGOING_MESSAGES_COLLECTION_NAME,
+          'kind',
           'availableAt'
         ),
-        keys: { availableAt: 1 }
+        keys: { kind: 1, availableAt: 1 }
       }
     ]
   })

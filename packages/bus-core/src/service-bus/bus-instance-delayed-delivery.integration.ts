@@ -278,6 +278,7 @@ describe('BusInstance delayed delivery', () => {
       await bus.send(new TestCommand())
       await deadLettered
       stored = await persistence.claimDueOutgoingMessages({
+        replies: false,
         limit: 10,
         leaseMs: 1,
         maxLeaseMs: 1,
@@ -584,6 +585,7 @@ describe('BusInstance delayed delivery', () => {
         messageId: 'same-id'
       })
       stored = await persistence.claimDueOutgoingMessages({
+        replies: false,
         limit: 10,
         leaseMs: 1,
         maxLeaseMs: 1,
@@ -681,6 +683,7 @@ describe('BusInstance delayed delivery', () => {
       await bus.send(new TestCommand(), { deliverAfter: 50 })
       await sleep(1_200)
       stored = await persistence.claimDueOutgoingMessages({
+        replies: false,
         limit: 10,
         leaseMs: 1,
         maxLeaseMs: 1,

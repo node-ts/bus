@@ -57,9 +57,30 @@ const INDEX_NAME_HASH_LENGTH = 12
 const OUTGOING_MESSAGES_TABLE_NAME = 'outgoing_messages'
 
 /**
- * The index on `available_at` of the outgoing messages table
+ * The rows of the outgoing messages table that are replies. It's written into claims as a literal, since Postgres only
+ * uses a partial index for a query whose predicate it can match.
  */
-const OUTGOING_MESSAGES_INDEX_NAME = `${OUTGOING_MESSAGES_TABLE_NAME}_available_at_idx`
+const REPLIES_PREDICATE = `kind = 'reply'`
+
+/**
+ * The rows of the outgoing messages table that are sends and publishes
+ */
+const SENDS_PREDICATE = `kind <> 'reply'`
+
+/**
+ * The partial indexes on `available_at` of the outgoing messages table. Replies have their own, so a claim of sends
+ * and publishes never reads through replies that can't be delivered, or the other way round.
+ */
+const OUTGOING_MESSAGES_INDEXES = [
+  {
+    name: `${OUTGOING_MESSAGES_TABLE_NAME}_available_at_idx`,
+    predicate: SENDS_PREDICATE
+  },
+  {
+    name: `${OUTGOING_MESSAGES_TABLE_NAME}_replies_available_at_idx`,
+    predicate: REPLIES_PREDICATE
+  }
+]
 
 /**
  * The table, in the configured schema, that records the messages each endpoint has handled with `withOutbox()`
@@ -152,14 +173,14 @@ const insertOutgoingMessages = async (
 }
 
 /**
- * Claims the messages that are claimable at `now`, or at the database's clock when it isn't given, in one
+ * Claims the replies, or the sends and publishes, that are claimable at `now`, or at the database's clock when it isn't given, in one
  * statement. Each claim adds one to a message's attempts and leases it for `leaseMs` times its attempts, up to
  * `maxLeaseMs`.
  */
 const claimOutgoingMessages = async (
   postgres: Queryable,
   table: string,
-  { limit, leaseMs, maxLeaseMs, now }: ClaimOutgoingMessagesOptions
+  { limit, leaseMs, maxLeaseMs, replies, now }: ClaimOutgoingMessagesOptions
 ): Promise<OutgoingMessage[]> => {
   // skip locked lets several processes claim at once without waiting on, or returning, each other's rows. Leased
   // rows have a later available_at, so they don't slow the index scan down as they pile up.
@@ -169,6 +190,7 @@ const claimOutgoingMessages = async (
       select id
       from ${table}
       where available_at <= coalesce($1::timestamptz, now())
+        and ${replies ? REPLIES_PREDICATE : SENDS_PREDICATE}
       order by available_at
       limit $2
       for update skip locked
@@ -325,7 +347,8 @@ export class PostgresPersistence implements Persistence {
   }
 
   /**
-   * Creates the schema, the outgoing messages table with an index on when each message is next available, the inbox
+   * Creates the schema, the outgoing messages table with an index on when each message is next available for replies and
+   * another for the rest, the inbox
    * table that records the messages each endpoint has handled with `withOutbox()`, with an index on when each was
    * recorded, and for
    * each workflow state a table with an `(id, version)` index and a partial index on each field its messages look it
@@ -357,14 +380,15 @@ export class PostgresPersistence implements Persistence {
           name: this.outgoingMessagesTable(),
           properties: { stores: 'outgoing messages' }
         },
-        {
+        ...OUTGOING_MESSAGES_INDEXES.map(({ name, predicate }) => ({
           type: 'postgres-index',
-          name: OUTGOING_MESSAGES_INDEX_NAME,
+          name,
           properties: {
             table: this.outgoingMessagesTable(),
-            keys: 'available_at'
+            keys: 'available_at',
+            predicate
           }
-        },
+        })),
         {
           type: 'postgres-table',
           name: this.inboxTable(),
@@ -713,7 +737,6 @@ export class PostgresPersistence implements Persistence {
 
   private async ensureOutgoingMessagesTableExists(): Promise<void> {
     const table = this.outgoingMessagesTable()
-    const indexName = OUTGOING_MESSAGES_INDEX_NAME
     const tableSql = `
       create table if not exists ${table} (
         id text not null primary key,
@@ -731,20 +754,22 @@ export class PostgresPersistence implements Persistence {
       sql: tableSql
     })
     await this.createIfMissing(tableSql)
-    const indexSql = `
+    for (const { name, predicate } of OUTGOING_MESSAGES_INDEXES) {
+      const indexSql = `
       DO
       $$
       BEGIN
-        IF to_regclass(${escapeLiteral(`${escapeIdentifier(this.configuration.schemaName)}.${escapeIdentifier(indexName)}`)}) IS NULL THEN
-          CREATE INDEX ${escapeIdentifier(indexName)} ON ${table} (available_at);
+        IF to_regclass(${escapeLiteral(`${escapeIdentifier(this.configuration.schemaName)}.${escapeIdentifier(name)}`)}) IS NULL THEN
+          CREATE INDEX ${escapeIdentifier(name)} ON ${table} (available_at) WHERE ${predicate};
         END IF;
       END
       $$;
     `
-    this.logger.debug('Ensuring outgoing messages index exists', {
-      sql: indexSql
-    })
-    await this.createIfMissing(indexSql)
+      this.logger.debug('Ensuring outgoing messages index exists', {
+        sql: indexSql
+      })
+      await this.createIfMissing(indexSql)
+    }
   }
 
   private inboxTable(): string {
@@ -829,10 +854,10 @@ export class PostgresPersistence implements Persistence {
         description: `Postgres table ${this.outgoingMessagesTable()}`,
         name: this.outgoingMessagesTable()
       },
-      {
-        description: `Postgres index ${qualify(OUTGOING_MESSAGES_INDEX_NAME)}`,
-        name: qualify(OUTGOING_MESSAGES_INDEX_NAME)
-      },
+      ...OUTGOING_MESSAGES_INDEXES.map(({ name }) => ({
+        description: `Postgres index ${qualify(name)}`,
+        name: qualify(name)
+      })),
       {
         description: `Postgres table ${this.inboxTable()}`,
         name: this.inboxTable()

@@ -364,6 +364,7 @@ export const outboxTests = (persistence: Persistence): void => {
         now: Date
       ): Promise<OutgoingMessage | undefined> => {
         const claimed = await persistence.claimDueOutgoingMessages!({
+          replies: false,
           limit: 100,
           leaseMs: STORED_LEASE_MS,
           maxLeaseMs: STORED_LEASE_MS,

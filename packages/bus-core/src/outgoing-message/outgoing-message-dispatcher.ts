@@ -68,7 +68,8 @@ export const DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS: OutgoingMessageDispatc
 const PROBE_SENDS = 3
 
 /**
- * How many claimed messages are sent at once
+ * How many claimed messages are sent at once. Replies are only claimed when they can be sent, so it's also the most
+ * replies claimed at a time.
  */
 const SEND_CONCURRENCY = 10
 
@@ -112,6 +113,14 @@ export const isOutgoingMessageStore = (
 const hasFailedBefore = (outgoingMessage: OutgoingMessage): boolean =>
   (outgoingMessage.attempts ?? 1) > 1
 
+/**
+ * What identifies the claim that returned a message, to release it
+ */
+const toClaim = ({ id, attempts }: OutgoingMessage): OutgoingMessageClaim => ({
+  id,
+  attempts: attempts ?? 1
+})
+
 type SendResult = { sent: true } | { sent: false; error: unknown }
 
 /**
@@ -141,13 +150,15 @@ export interface PeriodicTask {
 }
 
 /**
- * Sends the messages in a store once they're due. Each started bus runs one. It checks the store every
+ * Sends the messages in a store once they're due. Each started bus runs two on the same store: one for sends and
+ * publishes, and one for replies (`replies`). Each only claims its own kind, so replies to addresses that don't work
+ * never hold up, or pause, anything else. It checks the store every
  * `pollIntervalMs`, and sooner when this process stores a message that's due before then.
  *
  * Messages are claimed with a lease, so several processes that share a store send each message once. A message is
  * only ever deleted once it's sent, so delivery is at least once and nothing is dropped.
  *
- * When one message fails to send, or times out, the next message sent tells a message the broker rejects, such as
+ * **Sends and publishes** are claimed in batches. When one message fails to send, or times out, the next message sent tells a message the broker rejects, such as
  * one that's too large, from a broker that's down. If the next one is sent, only the failed message is held back: it
  * keeps its lease and is retried when the lease ends, and the rest carry on. If two messages fail in a row, or the
  * store can't be read, it's a circuit breaker and sending pauses: no more sends start, the claimed messages that
@@ -155,9 +166,12 @@ export interface PeriodicTask {
  * broker keeps failing, it claims and sends one due message as a probe, and resumes once one is sent. A broker that's
  * down or refusing credentials pauses scheduled sends until it's fixed.
  *
- * A stored reply whose address the transport doesn't send to (`ReturnAddressInvalid`) never reached the broker, so it
- * says nothing about it: it's logged as an error, keeps its lease and is retried when the lease ends, and never
- * counts towards pausing.
+ * **Replies** go to an address chosen by whoever sent the request, so a failure can't be told from an outage and never
+ * pauses them. One is only claimed when it can be sent at once: each send that finishes has the store checked for
+ * more, so replies that hang don't hold leases on others that wait behind them. A reply that fails keeps its lease and
+ * is retried when the lease ends. Failures are logged together, at most once per `errorLogIntervalMs`, except for an
+ * address the transport doesn't send to (`ReturnAddressInvalid`), which is logged as an error each time. Only a failed
+ * claim pauses replies, and the first claim that works resumes them.
  *
  * It can also run a periodic task on a timer of its own while it runs, such as removing the inbox records a bus
  * configured with `withOutbox()` no longer needs.
@@ -183,6 +197,16 @@ export class OutgoingMessageDispatcher {
    */
   private lastFailedMessageId: string | undefined
   /**
+   * The replies being sent, up to `SEND_CONCURRENCY`, which `stop()` waits for
+   */
+  private readonly repliesBeingSent = new Set<Promise<void>>()
+  private lastReplyFailureLoggedAt = -Infinity
+  private replyFailuresSinceLastLog = 0
+  /**
+   * What it sends, as its logs name them
+   */
+  private readonly sendsKind: 'stored replies' | 'scheduled messages'
+  /**
    * Sends that timed out but haven't finished, which `stop()` waits a while for
    */
   private readonly abandonedSends = new Set<Promise<unknown>>()
@@ -200,6 +224,7 @@ export class OutgoingMessageDispatcher {
    * @param store where the messages are stored
    * @param sendMessage sends one stored message on the transport
    * @param logger the logger of the bus that runs the dispatcher
+   * @param replies whether it sends the stored replies, rather than the sends and publishes. A bus runs one of each.
    * @param options how the dispatcher paces itself
    * @param periodicTask upkeep of the store to run on a timer while the dispatcher runs, if any
    */
@@ -207,10 +232,12 @@ export class OutgoingMessageDispatcher {
     private readonly store: OutgoingMessageStore,
     private readonly sendMessage: OutgoingMessageSender,
     private readonly logger: Logger,
+    private readonly replies: boolean,
     private readonly options: OutgoingMessageDispatcherOptions = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
     private readonly periodicTask?: PeriodicTask
   ) {
     this.pauseMs = options.pauseMs
+    this.sendsKind = replies ? 'stored replies' : 'scheduled messages'
   }
 
   /**
@@ -251,6 +278,7 @@ export class OutgoingMessageDispatcher {
     await this.periodicTaskRun
     await this.loop
     this.loop = undefined
+    await Promise.all(this.repliesBeingSent)
     await this.waitForAbandonedSends()
   }
 
@@ -277,9 +305,14 @@ export class OutgoingMessageDispatcher {
   /**
    * Sends the messages that are due, a batch at a time, until none are left, sending pauses or the dispatcher is
    * stopped. While sending is paused, it sends one due message as a probe instead, and carries on if that's sent.
-   * It never throws, and returns once every send it started has finished.
+   * It never throws, and returns once every send it started has finished, except for replies, which it leaves being
+   * sent.
    */
   async dispatchDueMessages(): Promise<void> {
+    if (this.replies) {
+      await this.dispatchDueReplies()
+      return
+    }
     if (this.isPaused) {
       await this.probe()
     }
@@ -298,10 +331,62 @@ export class OutgoingMessageDispatcher {
   }
 
   /**
+   * Claims as many due replies as there are sends free, and starts sending them, until none are due or no send is
+   * free. It doesn't wait for them to be sent, so one that hangs only takes up its own send. While replies are paused,
+   * the claim is the probe: they resume if it works, even if it returns nothing.
+   */
+  private async dispatchDueReplies(): Promise<void> {
+    while (!this.isStopping && this.repliesBeingSent.size < SEND_CONCURRENCY) {
+      const limit = SEND_CONCURRENCY - this.repliesBeingSent.size
+      const wasPaused = this.isPaused
+      const claimedAt = Date.now()
+      const claimed = await this.claim(limit)
+      if (!claimed) {
+        if (wasPaused) {
+          this.pauseLonger()
+        }
+        return
+      }
+      if (wasPaused) {
+        this.resume()
+      }
+      if (this.isStopping || Date.now() > this.sendBefore(claimedAt)) {
+        await this.release(claimed.map(toClaim))
+        return
+      }
+      claimed.forEach(reply => this.startSendingReply(reply))
+      if (claimed.length < limit) {
+        return
+      }
+    }
+  }
+
+  /**
+   * Sends a claimed reply without waiting for it, and has the store checked for more once it's done
+   */
+  private startSendingReply(reply: OutgoingMessage): void {
+    const sending = this.send(reply).then(result => {
+      this.repliesBeingSent.delete(sending)
+      if (!result.sent) {
+        this.replyFailed(result.error, reply)
+      }
+      this.scheduled(new Date())
+    })
+    this.repliesBeingSent.add(sending)
+  }
+
+  /**
+   * When, by this process' clock, messages claimed at a time can no longer start to be sent, since a send could then
+   * outlive their lease
+   */
+  private sendBefore(claimedAt: number): number {
+    return claimedAt + this.options.leaseMs - this.options.sendTimeoutMs
+  }
+
+  /**
    * Claims and sends one due message at a time to see whether sending works again, and resumes once one is sent.
    * It tries up to `PROBE_SENDS` messages, since one may be a message the broker always rejects, and stops at two
-   * that hadn't failed before. If they all fail, the pause gets longer. A reply whose address the transport doesn't
-   * send to uses up one of those tries, but isn't a failure.
+   * that hadn't failed before. If they all fail, the pause gets longer.
    */
   private async probe(): Promise<void> {
     let sawFailure = false
@@ -329,11 +414,6 @@ export class OutgoingMessageDispatcher {
         this.resume()
         return
       }
-      if (result.error instanceof ReturnAddressInvalid) {
-        // Says nothing about the broker, so try the next message
-        this.logInvalidAddress(result.error, outgoingMessage)
-        continue
-      }
       sawFailure = true
       this.logWhilePaused('Sending a scheduled message failed again', {
         messageId: outgoingMessage.id,
@@ -356,8 +436,7 @@ export class OutgoingMessageDispatcher {
     claimed: OutgoingMessage[],
     claimedAt: number
   ): Promise<void> {
-    const { leaseMs, sendTimeoutMs } = this.options
-    const sendBefore = claimedAt + leaseMs - sendTimeoutMs
+    const sendBefore = this.sendBefore(claimedAt)
     const throttle = throat(SEND_CONCURRENCY)
     const notTried: OutgoingMessageClaim[] = []
     // Every send handles its own failure, so this waits for all of them, even when sending pauses part way
@@ -365,17 +444,12 @@ export class OutgoingMessageDispatcher {
       claimed.map(async outgoingMessage =>
         throttle(async () => {
           if (this.isPaused || this.isStopping || Date.now() > sendBefore) {
-            notTried.push({
-              id: outgoingMessage.id,
-              attempts: outgoingMessage.attempts ?? 1
-            })
+            notTried.push(toClaim(outgoingMessage))
             return
           }
           const result = await this.send(outgoingMessage)
           if (result.sent) {
             this.lastFailedMessageId = undefined
-          } else if (result.error instanceof ReturnAddressInvalid) {
-            this.logInvalidAddress(result.error, outgoingMessage)
           } else {
             this.failed(result.error, outgoingMessage)
           }
@@ -422,6 +496,34 @@ export class OutgoingMessageDispatcher {
   }
 
   /**
+   * Handles a reply that failed to send, which is retried when its lease ends. Anyone who sends requests can make
+   * their replies fail, so failures are logged at most once per `errorLogIntervalMs`, with how many there were.
+   */
+  private replyFailed(error: unknown, outgoingMessage: OutgoingMessage): void {
+    if (error instanceof ReturnAddressInvalid) {
+      this.logInvalidAddress(error, outgoingMessage)
+      return
+    }
+    this.replyFailuresSinceLastLog++
+    const now = Date.now()
+    if (now - this.lastReplyFailureLoggedAt < this.options.errorLogIntervalMs) {
+      return
+    }
+    this.logger.warn(
+      "Failed to send stored replies. They're kept, and each is retried when its lease ends. This is the latest one.",
+      {
+        failuresSinceLastLog: this.replyFailuresSinceLastLog,
+        messageId: outgoingMessage.id,
+        messageName: (outgoingMessage.message as Message).$name,
+        attempts: outgoingMessage.attempts,
+        error: serializeError(error)
+      }
+    )
+    this.lastReplyFailureLoggedAt = now
+    this.replyFailuresSinceLastLog = 0
+  }
+
+  /**
    * Logs a stored reply whose address the transport doesn't send to. It's kept, since another bus that shares the
    * store, or this one once its transport is configured differently, may send to that address.
    */
@@ -451,7 +553,7 @@ export class OutgoingMessageDispatcher {
       await this.store.releaseOutgoingMessages(claims)
     } catch (error) {
       this.logger.debug(
-        'Failed to release scheduled messages that were not tried. They will be claimable when their lease ends.',
+        `Failed to release ${this.sendsKind} that were not tried. They will be claimable when their lease ends.`,
         { numMessages: claims.length, error: serializeError(error) }
       )
     }
@@ -469,7 +571,7 @@ export class OutgoingMessageDispatcher {
       await this.store.deleteOutgoingMessages([outgoingMessage.id])
     } catch (error) {
       this.logger.error(
-        'Failed to delete a scheduled message that was sent. It will be sent again when its lease ends.',
+        'Failed to delete a stored message that was sent. It will be sent again when its lease ends.',
         { messageId: outgoingMessage.id, error: serializeError(error) }
       )
     }
@@ -541,13 +643,14 @@ export class OutgoingMessageDispatcher {
   private async claim(limit: number): Promise<OutgoingMessage[] | undefined> {
     try {
       return await this.store.claimDueOutgoingMessages({
+        replies: this.replies,
         limit,
         leaseMs: this.options.leaseMs,
         maxLeaseMs: this.options.maxLeaseMs
       })
     } catch (error) {
       if (this.isPaused) {
-        this.logWhilePaused('Failed to claim scheduled messages again', {
+        this.logWhilePaused(`Failed to claim ${this.sendsKind} again`, {
           error: serializeError(error)
         })
       } else {
@@ -577,7 +680,7 @@ export class OutgoingMessageDispatcher {
     this.logger.warn(
       outgoingMessage
         ? 'Paused sending scheduled messages, because one failed to send. Nothing is dropped: sending resumes once a probe succeeds, and this message is retried when its lease ends.'
-        : 'Paused sending scheduled messages, because the store of scheduled messages could not be read. Nothing is dropped: sending resumes once a probe succeeds.',
+        : `Paused sending ${this.sendsKind}, because they could not be claimed from the store. Nothing is dropped: sending resumes once the store can be read.`,
       {
         messageId: outgoingMessage?.id,
         attempts: outgoingMessage?.attempts,
@@ -594,7 +697,7 @@ export class OutgoingMessageDispatcher {
   private resume(): void {
     this.isPaused = false
     this.lastFailedMessageId = undefined
-    this.logger.info('Resumed sending scheduled messages', {
+    this.logger.info(`Resumed sending ${this.sendsKind}`, {
       pausedForMs: Date.now() - this.pausedAt,
       failuresSinceLastLog: this.errorsSinceLastLog
     })
@@ -611,7 +714,7 @@ export class OutgoingMessageDispatcher {
     if (now - this.lastErrorLoggedAt < this.options.errorLogIntervalMs) {
       return
     }
-    this.logger.warn(`${message}, so sending scheduled messages stays paused`, {
+    this.logger.warn(`${message}, so sending ${this.sendsKind} stays paused`, {
       ...context,
       failuresSinceLastLog: this.errorsSinceLastLog,
       probeInMs: this.pauseMs

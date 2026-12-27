@@ -19,7 +19,12 @@ import {
 } from '../test'
 import { TestCommand } from '../test/test-command'
 import { TestEvent } from '../test/test-event'
-import { ReturnAddressInvalid, TransportSendOptions } from '../transport'
+import {
+  InMemoryQueue,
+  ReturnAddressInvalid,
+  TransportSendOptions
+} from '../transport'
+import { sleep } from '../util'
 import {
   defineWorkflow,
   InMemoryPersistence,
@@ -103,12 +108,15 @@ class CountingPersistence extends InMemoryPersistence {
    */
   async storedMessages(): Promise<OutgoingMessage[]> {
     const farFuture = new Date(Date.now() + 24 * 60 * 60_000)
-    const claimed = await this.claimDueOutgoingMessages({
-      limit: 100,
-      leaseMs: 60_000,
-      maxLeaseMs: 60_000,
-      now: farFuture
-    })
+    const claim = async (replies: boolean) =>
+      this.claimDueOutgoingMessages({
+        replies,
+        limit: 100,
+        leaseMs: 60_000,
+        maxLeaseMs: 60_000,
+        now: farFuture
+      })
+    const claimed = [...(await claim(false)), ...(await claim(true))]
     await this.releaseOutgoingMessages(
       claimed.map(({ id, attempts }) => ({ id, attempts: attempts! }))
     )
@@ -190,6 +198,32 @@ class HangingReplyQueue extends RecordingInMemoryQueue {
 
   failReplies(): void {
     this.hanging.forEach(fail => fail())
+  }
+}
+
+/**
+ * A queue that takes a while to send, and emits the kind of message when it starts sending one
+ */
+class SlowQueue extends InMemoryQueue {
+  constructor(
+    private readonly started: EventEmitter,
+    private readonly finished: string[]
+  ) {
+    super()
+  }
+
+  async publish(): Promise<void> {
+    await this.sendSlowly('publish')
+  }
+
+  async sendToAddress(): Promise<void> {
+    await this.sendSlowly('reply')
+  }
+
+  private async sendSlowly(kind: string): Promise<void> {
+    this.started.emit(kind)
+    await sleep(300)
+    this.finished.push(kind)
   }
 }
 
@@ -1114,6 +1148,51 @@ describe('BusInstance transactional outbox', () => {
       expect(
         storedOnceHandled.filter(({ kind }) => kind === 'reply')
       ).toHaveLength(REPLY_COUNT)
+    })
+  })
+
+  describe('when a bus is disposed while a stored reply and another stored message are being sent', () => {
+    const persistence = new CountingPersistence()
+    const finished: string[] = []
+    let finishedOnceDisposed: string[]
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      const queue = new SlowQueue(events, finished)
+      await persistence.storeOutgoingMessages(
+        (['reply', 'publish'] as const).map(kind => ({
+          id: randomUUID(),
+          kind,
+          ...(kind === 'reply' ? { destination: 'requester-queue' } : {}),
+          message: { ...new TestEvent(kind) },
+          attributes: { attributes: {}, stickyAttributes: {} },
+          headers: {},
+          dueAt: new Date(0)
+        }))
+      )
+      const bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .asScheduler()
+        .build()
+      await bus.initialize()
+      const bothStarted = Promise.all([
+        once(events, 'reply'),
+        once(events, 'publish')
+      ])
+      await bus.start()
+      await bothStarted
+      await bus.dispose()
+      finishedOnceDisposed = [...finished]
+    })
+
+    it('should wait for both to be sent', () => {
+      expect(finishedOnceDisposed.sort()).toEqual(['publish', 'reply'])
+    })
+
+    it('should delete both', async () => {
+      expect(await persistence.storedMessageCount()).toEqual(0)
     })
   })
 

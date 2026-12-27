@@ -278,6 +278,7 @@ describe('RabbitMqPublisher', () => {
       if (persistence) {
         expect(
           await persistence.claimDueOutgoingMessages({
+            replies: false,
             limit: 10,
             leaseMs: 1,
             maxLeaseMs: 1

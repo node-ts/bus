@@ -186,11 +186,15 @@ export class InMemoryPersistence implements Persistence {
     limit,
     leaseMs,
     maxLeaseMs,
+    replies,
     now = new Date()
   }: ClaimOutgoingMessagesOptions): Promise<OutgoingMessage[]> {
     const nowMs = now.getTime()
     const claimed = [...this.outgoingMessages.values()]
-      .filter(({ availableAt }) => availableAt <= nowMs)
+      .filter(
+        ({ availableAt, outgoingMessage }) =>
+          availableAt <= nowMs && (outgoingMessage.kind === 'reply') === replies
+      )
       .sort((a, b) => a.availableAt - b.availableAt)
       .slice(0, limit)
     return claimed

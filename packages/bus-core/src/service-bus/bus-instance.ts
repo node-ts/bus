@@ -473,6 +473,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly outbox = new AsyncLocalStorage<Outbox>()
   private readonly outgoingMessageDispatcher:
     OutgoingMessageDispatcher | undefined
+  /**
+   * Sends stored replies, separately so that ones that can't be delivered don't hold up or pause other messages
+   */
+  private readonly replyDispatcher: OutgoingMessageDispatcher | undefined
   private hasWarnedOfNonDurableDelivery = false
   /**
    * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
@@ -524,16 +528,26 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       (PERSISTENCE_USERS.get(persistence) ?? 0) + 1
     )
     if (isOutgoingMessageStore(persistence) && delayedDelivery.dispatch) {
-      this.outgoingMessageDispatcher = new OutgoingMessageDispatcher(
-        persistence,
-        async (outgoingMessage, timeoutMs) =>
-          this.sendStoredMessage(outgoingMessage, timeoutMs),
-        coreDependencies.loggerFactory(
-          '@node-ts/bus-core:outgoing-message-dispatcher'
-        ),
-        DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+      const createDispatcher = (
+        replies: boolean,
+        periodicTask?: PeriodicTask
+      ) =>
+        new OutgoingMessageDispatcher(
+          persistence,
+          async (outgoingMessage, timeoutMs) =>
+            this.sendStoredMessage(outgoingMessage, timeoutMs),
+          coreDependencies.loggerFactory(
+            '@node-ts/bus-core:outgoing-message-dispatcher'
+          ),
+          replies,
+          DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+          periodicTask
+        )
+      this.outgoingMessageDispatcher = createDispatcher(
+        false,
         this.inboxCleanupFor(persistence, scheduler)
       )
+      this.replyDispatcher = createDispatcher(true)
     }
   }
 
@@ -1177,6 +1191,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       // A scheduler doesn't read from a queue, and only sends scheduled messages
       this.internalState = BusState.Started
       this.outgoingMessageDispatcher?.start()
+      this.replyDispatcher?.start()
       this.logger.info('Scheduler started, sending scheduled messages')
       return
     }
@@ -1206,6 +1221,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
 
     this.outgoingMessageDispatcher?.start()
+    this.replyDispatcher?.start()
 
     this.logger.info(`Bus started with concurrency ${this.concurrency}`)
   }
@@ -1328,7 +1344,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   private async stopTransportAndWorkers(): Promise<void> {
-    await this.outgoingMessageDispatcher?.stop()
+    await Promise.all([
+      this.outgoingMessageDispatcher?.stop(),
+      this.replyDispatcher?.stop()
+    ])
     if (!this.scheduler && this.transport.stop) {
       await this.transport.stop()
     }
@@ -2725,7 +2744,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     try {
       // They've never been claimed, so releasing them with no attempts makes them claimable straight away
       await store.releaseOutgoingMessages(notSent)
+      // Either may have some to send, and one that doesn't only makes a claim that finds nothing
       this.outgoingMessageDispatcher?.scheduled(new Date())
+      this.replyDispatcher?.scheduled(new Date())
     } catch (error) {
       this.logger.debug(
         'Failed to release messages that were not sent from the outbox. They will be claimable when their lease ends.',

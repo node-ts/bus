@@ -172,8 +172,10 @@ export interface Persistence {
   storeOutgoingMessages?(outgoingMessages: OutgoingMessage[]): Promise<string[]>
 
   /**
-   * If provided, claims stored messages that are due, so that only the caller sends them. A message can be claimed
-   * when its `dueAt` has passed and it isn't held by a lease. Each claim adds one to the message's `attempts`, and
+   * If provided, claims stored messages that are due, so that only the caller sends them. A claim returns either
+   * replies or sends and publishes (`options.replies`), never both, so that replies to addresses that don't work never
+   * hold up other messages. However many of the other kind are due, they mustn't use up its `limit` or slow it down, so
+   * index the messages by kind. A message can be claimed when its `dueAt` has passed and it isn't held by a lease. Each claim adds one to the message's `attempts`, and
    * leases it for `leaseMs` times its `attempts`, up to `maxLeaseMs`, so a message that keeps failing, such as one
    * the broker rejects, is tried less often. It isn't returned by another claim while the lease holds, and is
    * returned again after that if it hasn't been deleted, such as when the process that claimed it stopped or failed
@@ -182,7 +184,7 @@ export interface Persistence {
    * Times are compared with the store's own clock, such as the database's, so processes whose clocks differ agree on
    * when a message is due and when its lease ends. Claims from several processes at once must never return the same
    * message while its lease holds.
-   * @param options how many messages to claim, and how long to lease them for
+   * @param options which messages to claim, how many, and how long to lease them for
    * @returns up to `limit` claimed messages, choosing those that have been claimable longest, ordered by `dueAt`.
    * Each is as it was stored, with its `attempts`.
    */

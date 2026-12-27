@@ -478,12 +478,14 @@ describe('BusInstance inbox', () => {
       startedAt = Date.now()
       await startWithoutCleanupJitter(bus)
       await removed
+      // A cleanup by the bus' other dispatcher would be due by now too
+      await sleep(10)
       await bus.stop()
     })
 
     afterAll(async () => bus.dispose())
 
-    it('should remove inbox records older than the retention period', () => {
+    it('should remove inbox records older than the retention period, once', () => {
       expect(persistence.removedBefore).toHaveLength(1)
       const removedBefore = persistence.removedBefore[0].getTime()
       expect(removedBefore).toBeGreaterThanOrEqual(
@@ -507,6 +509,8 @@ describe('BusInstance inbox', () => {
       const removed = once(persistence.removals, 'removed')
       await startWithoutCleanupJitter(bus)
       await removed
+      // A cleanup by the bus' other dispatcher would be due by now too
+      await sleep(10)
       await bus.stop()
     })
 
