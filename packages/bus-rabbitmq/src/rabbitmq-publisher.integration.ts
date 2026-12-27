@@ -11,17 +11,21 @@ import {
   MessageFailure,
   MessageNotSendable,
   ResourcesNotProvisioned,
-  retry
+  retry,
+  sleep
 } from '@node-ts/bus-core'
 import { Command, Event, MessageAttributes } from '@node-ts/bus-messages'
 import { Channel, ChannelModel, connect, ConsumeMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import {
+  RabbitMqConnectionRecoveryFailed,
   RabbitMqMessageNotConfirmed,
-  RabbitMqNotConfirmedReason
+  RabbitMqNotConfirmedReason,
+  RabbitMqTopologyRefused
 } from './error'
 import { MAX_HEADERS, MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
+import { withLimits } from './rabbitmq-limits'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import {
@@ -114,17 +118,27 @@ describe('RabbitMqPublisher', () => {
   const range = (prefix: string, length: number) =>
     Array.from({ length }, (_, i) => `${prefix}-${i}`)
 
+  /**
+   * How long the bus waits when it stops, which is 5 s by default
+   */
+  const stopTimeoutMs = 200
+
   const buildBus = (
     configuration: Partial<RabbitMqTransportConfiguration> = {},
     configure: (c: BusConfiguration) => BusConfiguration = c => c
   ) => {
-    const transport = new RabbitMqTransport({
-      queueName,
-      deadLetterQueueName,
-      connectionString: proxy.connectionString,
-      connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 },
-      ...configuration
-    })
+    const transport = new RabbitMqTransport(
+      withLimits(
+        {
+          queueName,
+          deadLetterQueueName,
+          connectionString: proxy.connectionString,
+          connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 },
+          ...configuration
+        },
+        { stopTimeoutMs }
+      )
+    )
     const instance = configure(
       Bus.configure()
         .withMessageTypes(messageTypes)
@@ -325,10 +339,15 @@ describe('RabbitMqPublisher', () => {
         proxy.poison = { marker: 'poison', action: 'close' }
         const healthy = range('healthy', 100)
 
+        // Those confirmed before the first loss would change how the rest are grouped, and so the number of losses
+        proxy.holdReplies = true
+        const lost = logger.logged('Lost connection')
         const sends = healthy.map(async value => bus.send(new TestTask(value)))
         const rejected = range('poison', poisoned).map(async value =>
           bus.send(new TestTask(value)).catch((e: unknown) => e)
         )
+        await lost
+        proxy.release()
 
         await Promise.all(sends)
         for (const error of await Promise.all(rejected)) {
@@ -712,7 +731,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should keep dispose() waiting while it cannot be written, with a warning', async () => {
       await startWorkflow()
-      sut['stopTimeoutMs'] = 100
       proxy.refuseConnections = true
       const lost = logger.logged('Lost connection')
       proxy.drop()
@@ -730,7 +748,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should keep dispose() waiting if it was written before the connection was lost, then send it again', async () => {
       await startWorkflow()
-      sut['stopTimeoutMs'] = 100
       proxy.holdRequests = true
       const requested = proxy.nextRequest()
       release()
@@ -750,7 +767,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should keep dispose() waiting while the broker has blocked the connection', async () => {
       await startWorkflow()
-      sut['stopTimeoutMs'] = 100
       const blocked = logger.logged('stopped reading from the connection')
       proxy.block()
       await blocked
@@ -807,7 +823,6 @@ describe('RabbitMqPublisher', () => {
           )
       const { instance: second } = buildBus({ connectionString }, configure)
       await startBus(configure)
-      sut['stopTimeoutMs'] = 100
       const started = once(events, 'started')
       await bus.send(new TestJob('job'))
       await started
@@ -841,7 +856,6 @@ describe('RabbitMqPublisher', () => {
           })
         )
       )
-      sut['stopTimeoutMs'] = 100
       events.once('handling', () => (proxy.holdRequests = true))
       const handling = once(events, 'handling')
       await bus.send(new TestJob('job'))
@@ -860,7 +874,6 @@ describe('RabbitMqPublisher', () => {
   describe('when the bus is started again while a message waits to be sent', () => {
     it('should not limit it any more', async () => {
       await startBus(c => c.withHandler(handleNothing))
-      sut['stopTimeoutMs'] = 100
       proxy.refuseConnections = true
       const lost = logger.logged('Lost connection')
       proxy.drop()
@@ -878,6 +891,27 @@ describe('RabbitMqPublisher', () => {
       proxy.refuseConnections = false
       await Promise.all([sent, started])
       await tasksReceived('waiting')
+    })
+  })
+
+  describe('when the bus is started again while the connection is lost', () => {
+    it('should fail to start once the connection is given up on', async () => {
+      await startBus(c => c.withHandler(handleNothing), {
+        connectionRecovery: {
+          initialDelay: 20,
+          maxDelay: 100,
+          jitter: 0,
+          maxRetries: 3
+        }
+      })
+      await bus.stop()
+      proxy.refuseConnections = true
+      const lost = logger.logged('RabbitMQ channel closed')
+      proxy.drop()
+      await lost
+      await expect(bus.start()).rejects.toBeInstanceOf(
+        RabbitMqConnectionRecoveryFailed
+      )
     })
   })
 
@@ -905,7 +939,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should return within its limits while the broker does not answer, and reject what was sent', async () => {
       await startBus(c => c.withHandler(handleNothing))
-      sut['stopTimeoutMs'] = 200
       proxy.holdRequests = true
       const sent = bus.send(new TestTask('unanswered')).catch((e: unknown) => e)
       const startedAt = Date.now()
@@ -920,7 +953,6 @@ describe('RabbitMqPublisher', () => {
     describe('and the broker has blocked the connection', () => {
       beforeEach(async () => {
         await startBus(c => c.withHandler(handleNothing))
-        sut['stopTimeoutMs'] = 200
         const blocked = logger.logged('stopped reading from the connection')
         proxy.block()
         await blocked
@@ -1054,6 +1086,69 @@ describe('RabbitMqPublisher', () => {
       proxy.drop()
       await bus.send(new TestTask('missing-queue'))
       await tasksReceived('missing-queue')
+    })
+  })
+
+  describe('when a message waits for the deleted service queue, and that is recreated with other arguments', () => {
+    afterEach(async () => {
+      await channel.deleteQueue(queueName)
+      await provision()
+    })
+
+    it('should reject it', async () => {
+      await startBus(c => c.withAutoProvision().withHandler(handleNothing))
+      // So that the bus can't declare the queue in between
+      proxy.holdRequests = true
+      const cancelled = logger.logged('cancelled the consumer')
+      await channel.deleteQueue(queueName)
+      await channel.assertQueue(queueName, {
+        arguments: { 'x-max-length': 10 }
+      })
+      await cancelled
+      const sent = bus.send(new TestJob('waiting')).catch((e: unknown) => e)
+      expect(await isPending(sent)).toEqual(true)
+
+      proxy.release()
+      expect(await sent).toBeInstanceOf(RabbitMqTopologyRefused)
+    })
+  })
+
+  describe('when the service queue is deleted as the bus stops, and the topology is refused', () => {
+    const retryQueueName = `${queueName}-retry-8ms`
+
+    afterEach(async () => {
+      await channel.deleteQueue(retryQueueName)
+      await provision()
+    })
+
+    it('should dead-letter a message that was not read, as its queue cannot take it back', async () => {
+      ;({ transport: sut, instance: bus } = buildBus({}, c =>
+        c.withAutoProvision().withHandler(handleNothing)
+      ))
+      await bus.initialize()
+      await bus.start()
+      await channel.deleteQueue(retryQueueName)
+      await channel.assertQueue(retryQueueName)
+      // Declares the topology again, which RabbitMQ refuses while the bus goes on consuming
+      const refused = logger.logged('refused to declare')
+      await bus.send(new TestTask('first'))
+      await refused
+
+      // The bus hears of the message and that its consumer was cancelled once it's stopping
+      proxy.holdReplies = true
+      enqueue(new TestJob('unread'))
+      while ((await channel.checkQueue(queueName)).messageCount) {
+        await sleep(10)
+      }
+      await channel.deleteQueue(queueName)
+      const stopped = bus.stop()
+      proxy.release()
+      await stopped
+      await bus.dispose()
+
+      const message = await nextMessage(deadLetterQueueName)
+      expect(valuesOf([message])).toEqual(['unread'])
+      expect(failureOf(message)!.error.name).toEqual('RabbitMqTopologyRefused')
     })
   })
 
