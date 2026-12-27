@@ -11,15 +11,18 @@ import {
   MessageFailure,
   MessageNotSendable,
   ResourcesNotProvisioned,
-  retry
+  retry,
+  sleep
 } from '@node-ts/bus-core'
 import { Command, Event, MessageAttributes } from '@node-ts/bus-messages'
 import { Channel, ChannelModel, connect, ConsumeMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import {
+  RabbitMqConnectionRecoveryFailed,
   RabbitMqMessageNotConfirmed,
-  RabbitMqNotConfirmedReason
+  RabbitMqNotConfirmedReason,
+  RabbitMqTopologyRefused
 } from './error'
 import { MAX_HEADERS, MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
 import { withLimits } from './rabbitmq-limits'
@@ -336,10 +339,15 @@ describe('RabbitMqPublisher', () => {
         proxy.poison = { marker: 'poison', action: 'close' }
         const healthy = range('healthy', 100)
 
+        // Those confirmed before the first loss would change how the rest are grouped, and so the number of losses
+        proxy.holdReplies = true
+        const lost = logger.logged('Lost connection')
         const sends = healthy.map(async value => bus.send(new TestTask(value)))
         const rejected = range('poison', poisoned).map(async value =>
           bus.send(new TestTask(value)).catch((e: unknown) => e)
         )
+        await lost
+        proxy.release()
 
         await Promise.all(sends)
         for (const error of await Promise.all(rejected)) {
@@ -886,6 +894,27 @@ describe('RabbitMqPublisher', () => {
     })
   })
 
+  describe('when the bus is started again while the connection is lost', () => {
+    it('should fail to start once the connection is given up on', async () => {
+      await startBus(c => c.withHandler(handleNothing), {
+        connectionRecovery: {
+          initialDelay: 20,
+          maxDelay: 100,
+          jitter: 0,
+          maxRetries: 3
+        }
+      })
+      await bus.stop()
+      proxy.refuseConnections = true
+      const lost = logger.logged('RabbitMQ channel closed')
+      proxy.drop()
+      await lost
+      await expect(bus.start()).rejects.toBeInstanceOf(
+        RabbitMqConnectionRecoveryFailed
+      )
+    })
+  })
+
   describe('when the bus is disposed', () => {
     it.each<[string, (c: BusConfiguration) => BusConfiguration]>([
       ['a bus that receives', c => c.withHandler(handleNothing)],
@@ -1057,6 +1086,69 @@ describe('RabbitMqPublisher', () => {
       proxy.drop()
       await bus.send(new TestTask('missing-queue'))
       await tasksReceived('missing-queue')
+    })
+  })
+
+  describe('when a message waits for the deleted service queue, and that is recreated with other arguments', () => {
+    afterEach(async () => {
+      await channel.deleteQueue(queueName)
+      await provision()
+    })
+
+    it('should reject it', async () => {
+      await startBus(c => c.withAutoProvision().withHandler(handleNothing))
+      // So that the bus can't declare the queue in between
+      proxy.holdRequests = true
+      const cancelled = logger.logged('cancelled the consumer')
+      await channel.deleteQueue(queueName)
+      await channel.assertQueue(queueName, {
+        arguments: { 'x-max-length': 10 }
+      })
+      await cancelled
+      const sent = bus.send(new TestJob('waiting')).catch((e: unknown) => e)
+      expect(await isPending(sent)).toEqual(true)
+
+      proxy.release()
+      expect(await sent).toBeInstanceOf(RabbitMqTopologyRefused)
+    })
+  })
+
+  describe('when the service queue is deleted as the bus stops, and the topology is refused', () => {
+    const retryQueueName = `${queueName}-retry-8ms`
+
+    afterEach(async () => {
+      await channel.deleteQueue(retryQueueName)
+      await provision()
+    })
+
+    it('should dead-letter a message that was not read, as its queue cannot take it back', async () => {
+      ;({ transport: sut, instance: bus } = buildBus({}, c =>
+        c.withAutoProvision().withHandler(handleNothing)
+      ))
+      await bus.initialize()
+      await bus.start()
+      await channel.deleteQueue(retryQueueName)
+      await channel.assertQueue(retryQueueName)
+      // Declares the topology again, which RabbitMQ refuses while the bus goes on consuming
+      const refused = logger.logged('refused to declare')
+      await bus.send(new TestTask('first'))
+      await refused
+
+      // The bus hears of the message and that its consumer was cancelled once it's stopping
+      proxy.holdReplies = true
+      enqueue(new TestJob('unread'))
+      while ((await channel.checkQueue(queueName)).messageCount) {
+        await sleep(10)
+      }
+      await channel.deleteQueue(queueName)
+      const stopped = bus.stop()
+      proxy.release()
+      await stopped
+      await bus.dispose()
+
+      const message = await nextMessage(deadLetterQueueName)
+      expect(valuesOf([message])).toEqual(['unread'])
+      expect(failureOf(message)!.error.name).toEqual('RabbitMqTopologyRefused')
     })
   })
 

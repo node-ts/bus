@@ -30,17 +30,54 @@ class FakeBroker {
    */
   forbiddenExchange: string | undefined
   /**
+   * Doesn't answer what's published, as when a queue is slow to write it
+   */
+  isSlowToConfirm = false
+  /**
+   * Can't be connected to, so no channel can be opened
+   */
+  isUnreachable = false
+  /**
+   * What a channel for sends waits for before it's opened, or fails to
+   */
+  confirmChannelOpening: Promise<void> | undefined
+  /**
    * How often the service queue was checked
    */
   queueChecks = 0
+  /**
+   * How often the service queue was declared, or refused
+   */
+  queueDeclares = 0
+  /**
+   * The exchanges bound to the service queue
+   */
+  readonly bindings = new Set<string>()
+  /**
+   * The exchange of each message that was sent while it wasn't bound to the service queue. RabbitMQ confirms those, then
+   * drops them.
+   */
+  readonly sentUnbound: string[] = []
+  /**
+   * How many channels that were consumed on were still open when the connection closed. RabbitMQ never gets the acks that
+   * are still buffered for them.
+   */
+  leftOpen: number | undefined
   /**
    * The exchange or queue of each message that was sent
    */
   readonly sent: string[] = []
   readonly connection = Object.assign(new EventEmitter(), {
-    close: async () => undefined,
+    close: async () => {
+      this.leftOpen ??= this.channels.filter(
+        ({ deliver, isClosed }) => deliver && !isClosed
+      ).length
+    },
     createChannel: async () => this.open(),
-    createConfirmChannel: async () => this.open()
+    createConfirmChannel: async () => {
+      await this.confirmChannelOpening
+      return this.open()
+    }
   })
   private readonly channels: FakeChannel[] = []
 
@@ -51,7 +88,19 @@ class FakeBroker {
     return this.channels.filter(({ deliver }) => deliver).at(-1)!
   }
 
+  /**
+   * Loses the connection, and everything that was declared
+   */
+  async crash(): Promise<void> {
+    this.isUnreachable = true
+    this.bindings.clear()
+    await Promise.all(this.channels.map(async channel => channel.close()))
+  }
+
   private open(): FakeChannel {
+    if (this.isUnreachable) {
+      throw new Error('Connection lost')
+    }
     const channel = new FakeChannel(this)
     this.channels.push(channel)
     return channel
@@ -60,14 +109,13 @@ class FakeBroker {
 
 class FakeChannel extends EventEmitter {
   deliver: ((message: ConsumeMessage | null) => void) | undefined
-  private isClosed = false
+  isClosed = false
 
   constructor(private readonly broker: FakeBroker) {
     super()
   }
 
   prefetch = async () => undefined
-  bindQueue = async () => undefined
   cancel = async () => undefined
   ack = () => undefined
   nack = () => undefined
@@ -80,8 +128,17 @@ class FakeChannel extends EventEmitter {
   }
 
   assertQueue = async (name: string) => {
-    if (this.broker.isQueueMissing && name === 'orders') {
-      throw refusal(404)
+    if (name === 'orders') {
+      this.broker.queueDeclares++
+      if (this.broker.isQueueMissing) {
+        throw refusal(404)
+      }
+    }
+  }
+
+  bindQueue = async (queue: string, exchange: string) => {
+    if (queue === 'orders') {
+      this.broker.bindings.add(exchange)
     }
   }
 
@@ -109,7 +166,12 @@ class FakeChannel extends EventEmitter {
     confirm: () => void
   ) => {
     this.broker.sent.push(exchange || routingKey)
-    setImmediate(confirm)
+    if (exchange && !this.broker.bindings.has(exchange)) {
+      this.broker.sentUnbound.push(exchange)
+    }
+    if (!this.broker.isSlowToConfirm) {
+      setImmediate(confirm)
+    }
   }
 
   close = async () => {
@@ -238,6 +300,39 @@ describe('RabbitMqTransport', () => {
     })
   })
 
+  describe('when RabbitMQ is slow to confirm a retry after the transport was stopped and started again', () => {
+    let returned: Promise<void>
+
+    beforeEach(async () => {
+      await start()
+      await sut.stop()
+      await sut.start()
+      const message = await receive()
+      broker.isSlowToConfirm = true
+      returned = sut.returnMessage(message, 1)
+      returned.catch(() => undefined)
+      await jest.advanceTimersByTimeAsync(60_000)
+    })
+
+    it('should wait for as long as it takes', async () => {
+      expect(broker.sent).toHaveLength(1)
+      expect(await isPending(returned)).toEqual(true)
+    })
+  })
+
+  describe('when it disconnects while it waits to try a missing queue again', () => {
+    beforeEach(async () => {
+      await start({ connectionRecovery: { initialDelay: 60_000 } })
+      await loseQueue()
+      await sut.stop()
+      await sut.disconnect()
+    })
+
+    it('should leave no timer that keeps the process running', () => {
+      expect(jest.getTimerCount()).toEqual(0)
+    })
+  })
+
   describe('when the connection returns after the queue has been missing for a while', () => {
     beforeEach(async () => {
       await start({
@@ -255,6 +350,73 @@ describe('RabbitMqTransport', () => {
       expect(broker.queueChecks).toEqual(1)
       await jest.advanceTimersByTimeAsync(100)
       expect(broker.queueChecks).toEqual(2)
+    })
+  })
+
+  describe('when a bus that provisions at startup waits for a missing queue', () => {
+    beforeEach(async () => {
+      await start({
+        autoProvision: true,
+        connectionRecovery: { initialDelay: 100, factor: 1 }
+      })
+      await loseQueue()
+      broker.queueDeclares = 0
+      await jest.advanceTimersByTimeAsync(1_000)
+    })
+
+    it('should declare it once for each attempt', () => {
+      expect(broker.queueDeclares).toEqual(10)
+    })
+  })
+
+  describe('when it disconnects while a message received before the consumer was replaced is being handled', () => {
+    beforeEach(async () => {
+      await start()
+      await receive()
+      await loseQueue()
+      broker.isQueueMissing = false
+      await jest.advanceTimersByTimeAsync(1_000)
+      await sut.stop()
+      await sut.disconnect()
+    })
+
+    it('should close the replaced channel first, so RabbitMQ gets the acks made on it', () => {
+      expect(broker.leftOpen).toEqual(0)
+    })
+  })
+
+  describe('when the topology is refused as a channel for sends is opened, then accepted, then lost with the connection', () => {
+    let sent: Promise<void>
+
+    beforeEach(async () => {
+      await start({
+        autoProvision: true,
+        connectionRecovery: { initialDelay: 100, factor: 1 }
+      })
+      broker.isQueueMissing = true
+      let openChannel: () => void = () => undefined
+      // Straight after the refusal is logged, the channel is opened again without the topology
+      logger.once('logged', () => {
+        broker.confirmChannelOpening = new Promise(
+          resolve => (openChannel = resolve)
+        )
+      })
+      sent = sut.send(new TestCommand('waiting'))
+      await settle()
+      broker.isQueueMissing = false
+      await jest.advanceTimersByTimeAsync(100)
+      await broker.crash()
+      openChannel()
+      await settle()
+      broker.isUnreachable = false
+      broker.connection.emit('connect')
+      await settle()
+    })
+
+    it('should declare it again before sending, or the message would be dropped', async () => {
+      await sent
+      expect(broker.sent).toEqual([TestCommand.NAME])
+      expect(broker.sentUnbound).toEqual([])
     })
   })
 

@@ -1279,6 +1279,16 @@ describe('RabbitMqTransport', () => {
         handlerEvents.on('received', listener)
       })
 
+    /**
+     * Resolves once a new command has been through the retry queue with the shortest delay. Those that were put there
+     * before it are handled first.
+     */
+    const makeRoundTrip = async (value: string) => {
+      const retried = handled(value, 2)
+      await bus.send(new TestRetryCommand(value, 1))
+      await retried
+    }
+
     const readFromDeadLetterQueue = async () => {
       const deadLetterChannel = await connection.createChannel()
       const rabbitMessage = await new Promise<ConsumeMessage>(
@@ -1447,10 +1457,11 @@ describe('RabbitMqTransport', () => {
       let deadLetterQueueDepth: number
 
       beforeAll(async () => {
+        retryDelays = []
         await bus.send(new TestRetryCommand('fail-then-throw', 0))
         ;({ command: deadLetter } = await readFromDeadLetterQueue())
-        // Long enough for a retry to come back if it had been returned as well
-        await sleep(500)
+        // By then a retry would have come back too, if it had been returned as well
+        await makeRoundTrip('after-fail-then-throw')
         ;({ messageCount: deadLetterQueueDepth } = await channel.checkQueue(
           retryConfiguration.deadLetterQueueName!
         ))
@@ -1468,11 +1479,12 @@ describe('RabbitMqTransport', () => {
 
     describe('when a handler returns a message and then throws', () => {
       beforeAll(async () => {
+        retryDelays = []
         const retried = handled('return-then-throw', 2)
         await bus.send(new TestRetryCommand('return-then-throw', 0))
         await retried
-        // Long enough for a second copy to arrive if it had been returned twice
-        await sleep(500)
+        // By then a second copy would have arrived too, if it had been returned twice
+        await makeRoundTrip('after-return-then-throw')
       })
 
       it('should return it once', () => {
