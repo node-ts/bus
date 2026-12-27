@@ -76,7 +76,7 @@ With the default policy, a message's last attempts are about 98 seconds, 8 minut
 - The time counts from when the message is first read, not from the start of the deployment.
 - Old and new instances share the attempts. If only the old ones read a message until its last attempt, that's the first time its handler runs, and if it fails there the message is dead-lettered without a retry.
 - A message can wait about 33 minutes between its last two attempts, even if the deployment finishes in the meantime.
-- If old and new instances run together for longer, such as in a slow canary release, some messages are only read by old instances and end up in the dead letter queue. [Replay them](#replaying-dead-lettered-messages) once the deployment is done.
+- If old and new instances run together for longer, such as in a slow canary release, some messages are only read by old instances and end up in the dead letter queue. Where any instance is as likely as another to read each attempt, as on Postgres, about 1 message in 1,000 uses all 10 attempts on old instances when half are old, 1 in 18 when three quarters are, and 1 in 3 when 9 in 10 are. It's rarer on RabbitMQ and Redis, which give messages to waiting instances in turn. [Replay them](#replaying-dead-lettered-messages) once the deployment is done.
 
 A policy with fewer attempts or shorter delays covers less: 5 attempts a second apart last 4 seconds. To give messages with no handler longer than other failures, wrap your policy:
 

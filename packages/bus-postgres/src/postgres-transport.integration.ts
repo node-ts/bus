@@ -902,10 +902,9 @@ describe('PostgresTransport', () => {
           })
         )
         .withAutoProvision()
-        // Enough attempts that the old instance can't use them all up while both run
         .withRecoverability(({ failedAttempts }) => {
           events.emit('failed')
-          return failedAttempts < 1_000 ? retry(20) : deadLetter()
+          return failedAttempts < 10 ? retry(20) : deadLetter()
         })
         .withHandler(handlerFor(TestOutboxCommand, async () => undefined))
 
@@ -929,6 +928,9 @@ describe('PostgresTransport', () => {
       const failedOnOldInstance = once(oldEvents, 'failed')
       await newInstance.publish(new TestOutboxEvent(runId, 'publish'))
       await failedOnOldInstance
+      // Replaced, as in a deployment, so the test doesn't depend on which instance reads each retry. Stopping waits for
+      // the message to be returned.
+      await oldInstance.stop()
 
       const handled = once(newEvents, 'handled')
       await newInstance.start()

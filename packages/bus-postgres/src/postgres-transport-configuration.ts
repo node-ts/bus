@@ -39,7 +39,8 @@ export interface PostgresTransportConfiguration extends Omit<
 
   /**
    * How often, in milliseconds, the transport checks its queue for messages when it isn't notified of one, such as
-   * for a message whose delay has passed, or when `listen` is off
+   * for a message whose delay has passed, or when `listen` is off. Each wait varies randomly by up to half of it, so
+   * that instances sharing a queue all get a turn at a message that's retried.
    * @default 1000
    */
   pollIntervalMs?: number
