@@ -1,3 +1,4 @@
+import { WorkInProgress } from '../service-bus/work-in-progress'
 import { BusMiddleware, MiddlewareStage } from './bus-middleware'
 import { MiddlewareNextCalledTwice } from './error'
 import { HandlerInvocationContext } from './handler-invocation-context'
@@ -27,9 +28,11 @@ class NextPromise extends Promise<void> {
 }
 
 /**
- * Runs `middlewares` in order around `terminal`, the step the stage wraps, with the first outermost
+ * Runs `middlewares` in order around `terminal`, the step the stage wraps, with the first outermost. Each counts as the
+ * user's code, other than while it waits for `next()`.
  */
 const runMiddleware = async <TContext>(
+  workInProgress: WorkInProgress,
   stage: MiddlewareStage,
   middlewares: Middleware<TContext>[],
   context: TContext,
@@ -45,14 +48,18 @@ const runMiddleware = async <TContext>(
       if (rest) {
         return Promise.reject(new MiddlewareNextCalledTwice(stage))
       }
-      rest = new NextPromise(resolve => resolve(dispatch(index + 1)))
+      rest = new NextPromise(resolve =>
+        resolve(workInProgress.runBusWork(async () => dispatch(index + 1)))
+      )
       // A middleware may do other work before it awaits next(). If next() rejects meanwhile, such as for a message the
       // transport refuses, the rejection would be reported as unhandled and end the process. It still sees the rejection.
       rest.catch(() => undefined)
       rest.isUsed = false
       return rest
     }
-    await middlewares[index](context, next)
+    await workInProgress.runUserCode(async () =>
+      middlewares[index](context, next)
+    )
     // The middleware ignored next(), so nothing else would report its error
     if (rest && !rest.isUsed) {
       await rest
@@ -71,9 +78,13 @@ export class MiddlewarePipeline {
   private readonly outgoing: Middleware<OutgoingContext>[]
 
   /**
+   * @param workInProgress what the bus is doing, which its middleware is counted in
    * @param middleware the middleware of the bus, in the order it was registered
    */
-  constructor(middleware: BusMiddleware[] = []) {
+  constructor(
+    private readonly workInProgress: WorkInProgress,
+    middleware: BusMiddleware[] = []
+  ) {
     this.incoming = middleware.flatMap(m => (m.incoming ? [m.incoming] : []))
     this.handler = middleware.flatMap(m => (m.handler ? [m.handler] : []))
     this.outgoing = middleware.flatMap(m => (m.outgoing ? [m.outgoing] : []))
@@ -88,7 +99,13 @@ export class MiddlewarePipeline {
     context: IncomingContext,
     dispatch: () => Promise<void>
   ): Promise<void> {
-    return runMiddleware('incoming', this.incoming, context, dispatch)
+    return runMiddleware(
+      this.workInProgress,
+      'incoming',
+      this.incoming,
+      context,
+      dispatch
+    )
   }
 
   /**
@@ -100,7 +117,13 @@ export class MiddlewarePipeline {
     context: HandlerInvocationContext,
     invoke: () => Promise<void>
   ): Promise<void> {
-    return runMiddleware('handler', this.handler, context, invoke)
+    return runMiddleware(
+      this.workInProgress,
+      'handler',
+      this.handler,
+      context,
+      invoke
+    )
   }
 
   /**
@@ -112,6 +135,12 @@ export class MiddlewarePipeline {
     context: OutgoingContext,
     dispatch: () => Promise<void>
   ): Promise<void> {
-    return runMiddleware('outgoing', this.outgoing, context, dispatch)
+    return runMiddleware(
+      this.workInProgress,
+      'outgoing',
+      this.outgoing,
+      context,
+      dispatch
+    )
   }
 }

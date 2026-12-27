@@ -24,6 +24,15 @@ export const isNotFound = (error: unknown): boolean =>
   (error as { code?: unknown } | undefined)?.code === NOT_FOUND
 
 /**
+ * Whether the broker says that a queue exists but can't be used, as when the node that has it is down. That's a 404 too, but
+ * the queue keeps its messages.
+ */
+export const isQueueUnavailable = (error: unknown, queue: string): boolean =>
+  isNotFound(error) &&
+  (error as Error).message.includes(` queue '${queue}'`) &&
+  !(error as Error).message.includes(` no queue '${queue}'`)
+
+/**
  * Whether the broker closed a channel because the user has no permission on the exchange or queue it was checked for
  */
 export const isAccessRefused = (error: unknown): boolean =>

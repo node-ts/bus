@@ -18,6 +18,7 @@ import { UnitOfWorkContext } from '../../outbox/unit-of-work-context'
 import { deadLetter } from '../../recoverability'
 import { Bus, BusInstance } from '../../service-bus'
 import { BusDependencies } from '../../service-bus/bus-dependencies'
+import { WorkInProgress } from '../../service-bus/work-in-progress'
 import { testMessageTypes } from '../../test'
 import { InMemoryQueue } from '../../transport'
 import { sleep } from '../../util'
@@ -97,7 +98,8 @@ describe('WorkflowRegistry', () => {
   let sut: WorkflowRegistry
   const persistence = Mock.ofType(InMemoryPersistence)
   const dependencies = {
-    loggerFactory: (name: string) => new DebugLogger(name)
+    loggerFactory: (name: string) => new DebugLogger(name),
+    workInProgress: new WorkInProgress()
   } as unknown as BusDependencies
 
   describe('when registering a workflow after initializing', () => {
@@ -499,7 +501,8 @@ describe('WorkflowRegistry', () => {
       sut.register(testFunctionWorkflow)
       sut.prepare(
         {
-          loggerFactory: (name: string) => new DebugLogger(name)
+          loggerFactory: (name: string) => new DebugLogger(name),
+          workInProgress: new WorkInProgress()
         } as unknown as BusDependencies,
         functionPersistence.object,
         new MessageHandlingContext(),
@@ -635,7 +638,8 @@ describe('WorkflowRegistry', () => {
       sut.register(testFunctionTimeoutWorkflow)
       sut.prepare(
         {
-          loggerFactory: () => logger.object
+          loggerFactory: () => logger.object,
+          workInProgress: new WorkInProgress()
         } as unknown as BusDependencies,
         timeoutPersistence.object,
         new MessageHandlingContext(),

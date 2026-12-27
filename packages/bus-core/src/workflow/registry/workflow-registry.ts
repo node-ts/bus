@@ -658,9 +658,12 @@ export class WorkflowRegistry {
     messageType: MessageDeclaration<Message>,
     handler: FunctionHandler<Message>
   ): void {
+    // It also waits for the persistence. Only the user's function that it calls is the user's code.
+    const busWork: FunctionHandler<Message> = async (...args) =>
+      this.dependencies.workInProgress.runBusWork(async () => handler(...args))
     handlerRegistry.register(
       messageType,
-      Object.defineProperty(handler, 'name', { value: workflowName })
+      Object.defineProperty(busWork, 'name', { value: workflowName })
     )
   }
 
@@ -767,12 +770,10 @@ export class WorkflowRegistry {
       workflowName
     })
 
-    const workflowStateOutput = await invoke(
-      message,
-      immutableWorkflowState,
-      attributes,
-      context
-    )
+    const workflowStateOutput =
+      await this.dependencies.workInProgress.runUserCode(async () =>
+        invoke(message, immutableWorkflowState, attributes, context)
+      )
 
     if (this.messageLifecycleContext.isFailedOrReturned()) {
       // The message will be dead-lettered or handled again, so saving the state would get ahead of it

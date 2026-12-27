@@ -82,7 +82,7 @@ describe('RabbitMqTransport', () => {
     const retried = new Set<string>()
     const events = new EventEmitter()
     // Every handler that's held listens for its release
-    events.setMaxListeners(HANDLING_COUNT)
+    events.setMaxListeners(2 * HANDLING_COUNT)
     let handlingCount = 0
     const logger = Mock.ofType<Logger>()
     const failures: { queueName: string; error: { message: string } }[] = []
@@ -223,6 +223,35 @@ describe('RabbitMqTransport', () => {
           message = await channel.get(queue, { noAck: true })
         }
         return messages
+      },
+      /**
+       * Takes messages off a queue until there have been this many, since retries take a moment to get there
+       */
+      drainAll: async (queue: string, count: number) => {
+        const values: string[] = []
+        for (
+          let attempt = 0;
+          attempt < 50 && values.length < count;
+          attempt++
+        ) {
+          let message = await channel.get(queue, { noAck: true })
+          while (message) {
+            values.push(JSON.parse(message.content.toString()).value)
+            message = await channel.get(queue, { noAck: true })
+          }
+          if (values.length < count) {
+            await sleep(100)
+          }
+        }
+        return values.sort()
+      },
+      /**
+       * Resolves once the queue has no message that wasn't delivered to the bus
+       */
+      allDelivered: async () => {
+        while ((await channel.checkQueue(queueName)).messageCount) {
+          await sleep(20)
+        }
       },
       nextDeadLetter: async () => {
         for (let attempt = 0; attempt < 50; attempt++) {
@@ -623,6 +652,107 @@ describe('RabbitMqTransport', () => {
       await sut.sendAndReceive('declared')
     })
   })
+
+  describe.each([
+    ['without provisioning at startup', false],
+    ['when it provisions at startup', true]
+  ])(
+    'when the bus stops with messages that were not read, %s',
+    (_name, autoProvision) => {
+      const handled = Array.from({ length: HANDLING_COUNT }, (_, i) => `${i}`)
+      const unread = handled.map(value => `unread-${value}`)
+
+      /**
+       * Has every worker hold a message while the queue is replaced, so that what comes from the new queue isn't read
+       */
+      const holdUnread = async (sut: ReturnType<typeof createSut>) => {
+        await sut.start()
+        const handling = sut.handlingAll(HANDLING_COUNT)
+        await Promise.all(
+          handled.map(async value =>
+            sut.bus.send(new TestMissingQueueCommand(value, true))
+          )
+        )
+        await handling
+        await replaceQueue(sut)
+        await Promise.all(
+          unread.map(async value =>
+            sut.bus.send(new TestMissingQueueCommand(value))
+          )
+        )
+        await sut.allDelivered()
+      }
+
+      const replaceQueue = async (sut: ReturnType<typeof createSut>) => {
+        const restored = sut.restored()
+        await channel.deleteQueue(sut.queueName)
+        if (!autoProvision) {
+          await sut.provision()
+        }
+        await restored
+      }
+
+      const stop = async (sut: ReturnType<typeof createSut>) => {
+        const stopping = sut.bus.stop()
+        sut.release('retry')
+        await stopping
+        await sut.bus.dispose()
+      }
+
+      describe('and their queue was deleted and is there again', () => {
+        const sut = createSut(
+          `unread-replaced-${autoProvision}`,
+          autoProvision,
+          {},
+          HANDLING_COUNT
+        )
+
+        beforeAll(async () => {
+          await holdUnread(sut)
+          await replaceQueue(sut)
+          await stop(sut)
+        })
+
+        afterAll(sut.dispose)
+
+        it('should put every message in the new queue', async () => {
+          await expect(
+            sut.drainAll(sut.queueName, 2 * HANDLING_COUNT)
+          ).resolves.toEqual([...handled, ...unread].sort())
+        })
+      })
+
+      describe('and their queue is still missing', () => {
+        const sut = createSut(
+          `unread-missing-${autoProvision}`,
+          autoProvision,
+          {},
+          HANDLING_COUNT
+        )
+
+        beforeAll(async () => {
+          await holdUnread(sut)
+          await channel.deleteQueue(sut.queueName)
+          if (autoProvision) {
+            // Or the bus would declare it again
+            await channel.assertQueue(sut.queueName, {
+              arguments: { 'x-max-length': 1_000 }
+            })
+          }
+          await sut.failed(1)
+          await stop(sut)
+        })
+
+        afterAll(sut.dispose)
+
+        it('should dead-letter every message', async () => {
+          await expect(
+            sut.drainAll(sut.deadLetterQueueName, 2 * HANDLING_COUNT)
+          ).resolves.toEqual([...handled, ...unread].sort())
+        })
+      })
+    }
+  )
 
   describe('when RabbitMQ refuses the consumer while a message from the deleted queue is being handled', () => {
     const sut = createSut('refused-while-handling', false)

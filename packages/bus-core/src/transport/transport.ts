@@ -10,7 +10,7 @@ import {
   PruningPlan
 } from '../provisioning'
 import { MessageFailure } from '../recoverability'
-import { CoreDependencies, Milliseconds } from '../util'
+import { CoreDependencies, DisposeOptions, Milliseconds } from '../util'
 import { TransportMessage } from './transport-message'
 import { TransportOutgoingMessage } from './transport-outgoing-message'
 import { TransportSendOptions } from './transport-send-options'
@@ -370,18 +370,25 @@ export interface Transport<TransportMessageType = {}> {
   /**
    * An optional function that will be called on startup. This gives a chance for the transport
    * to establish any connections to the underlying infrastructure.
+   *
+   * If it rejects, it must leave no connection open. The bus calls it again when the application calls `initialize()`,
+   * `provision()` or `prune()` again, so it may then succeed. It isn't called again once it has resolved.
+   *
+   * The bus calls `connect()`, `initialize()`, `provision()`, `prune()`, `start()` and `stop()` one at a time. Only
+   * `dispose()` can be called while one of them is in progress.
    */
   connect?(options: TransportConnectionOptions): Promise<void>
 
   /**
-   * An optional method called on the transport when it should start consuming messages.
+   * An optional method called on the transport when it should start consuming messages. If it rejects, it must not leave
+   * anything started. The bus may call it again.
    */
   start?(): Promise<void>
 
   /**
-   * An optional method called on the transport when it should no longer consume messages. End the calls to
+   * An optional method called on the transport when it should no longer consume messages, if `start()` resolved. End the calls to
    * `readNextMessage()` that are waiting, which return `undefined`, and give back to the queue what was received but not
-   * read.
+   * read. If its queue may be gone, so that it can't be given back, dead-letter it, and log it if that fails too.
    *
    * Keep the connection open: the messages being handled finish after it's called, so `deleteMessage()`,
    * `returnMessage()`, `fail()` and the sends still have to work until `dispose()`. The bus may also be started again.
@@ -452,9 +459,23 @@ export interface Transport<TransportMessageType = {}> {
    * `bus.dispose()`, after `stop()` if the bus was started. It's also called on a bus that was never initialized, or only
    * provisioned.
    *
-   * It's called again if the bus is disposed again, which must do nothing rather than throw. Code that still holds the
-   * bus can also send after it, which reaches the transport: reject the send if the connection it needs is closed, and
-   * don't open another.
+   * It's normally the last call, once nothing else is in progress. But the bus only waits so long for a broker to answer.
+   * After that it aborts `options.signal`, and calls this even while another method is, such as `connect()` or
+   * `deleteMessage()`. Destroy the connections then, so that everything waiting on them rejects and the process can end.
+   * Keep waiting only if closing would lose messages that nothing else would send, and log why.
+   *
+   * If it rejects, it's called again when the bus is disposed again. Once it has resolved, calling it again must do
+   * nothing rather than throw. Code that still holds the bus can also send after it, which reaches the transport: reject
+   * the send if the connection it needs is closed, and don't open another.
+   * @param options the signal that ends the time to close cleanly
+   * @example
+   * async dispose({ signal }: DisposeOptions): Promise<void> {
+   *   await closeOrDestroy(
+   *     async () => this.client.close(),
+   *     () => this.client.destroy(),
+   *     signal
+   *   )
+   * }
    */
-  dispose?(): Promise<void>
+  dispose?(options: DisposeOptions): Promise<void>
 }

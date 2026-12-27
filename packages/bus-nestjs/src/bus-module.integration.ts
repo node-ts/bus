@@ -370,6 +370,110 @@ describe('BusModule', () => {
     })
   })
 
+  describe('when the application shuts down while a handler takes longer than the broker is given', () => {
+    const events: string[] = []
+    let app: TestingModule
+
+    /**
+     * A provider of a feature module that says goodbye before the application ends
+     */
+    class Farewell implements BeforeApplicationShutdown {
+      async beforeApplicationShutdown(): Promise<void> {
+        await app.get(BusInstance).send(new ChargeCreditCard('farewell', 10))
+        events.push('sent')
+      }
+    }
+    class FarewellModule {}
+
+    let finish: () => void = () => undefined
+
+    beforeAll(async () => {
+      let handling: () => void = () => undefined
+      const handlerStarted = new Promise<void>(resolve => (handling = resolve))
+      const finished = new Promise<void>(resolve => (finish = resolve))
+      app = await startApp({
+        imports: [
+          { module: FarewellModule, providers: [Farewell] },
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(new ProvisionedQueue(events))
+                .withMessageTypes(messageTypes)
+                .withHandler(
+                  handlerFor(ChargeCreditCard, async () => {
+                    handling()
+                    await finished
+                    events.push('handled')
+                  })
+                )
+          })
+        ]
+      })
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      await handlerStarted
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+    })
+
+    afterAll(() => jest.useRealTimers())
+
+    it('should wait for it, and only dispose the bus after the other modules have shut down', async () => {
+      const closing = app.close()
+      await jest.advanceTimersByTimeAsync(100_000)
+      expect(events).toEqual(['start', 'stop'])
+      finish()
+      await jest.advanceTimersByTimeAsync(1_000)
+      await closing
+      expect(events).toEqual(['start', 'stop', 'handled', 'sent', 'dispose'])
+    })
+  })
+
+  describe('when the application shuts down while the broker does not answer', () => {
+    const limitMs = 25_000
+
+    /**
+     * A queue whose broker never answers that a message was deleted
+     */
+    class FrozenQueue extends ProvisionedQueue {
+      async deleteMessage(): Promise<void> {
+        this.calls.push('delete')
+        return new Promise(() => undefined)
+      }
+    }
+    const queue = new FrozenQueue()
+    let app: TestingModule
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(queue)
+                .withMessageTypes(messageTypes)
+                .withHandler(handlerFor(ChargeCreditCard, () => undefined))
+          })
+        ]
+      })
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+    })
+
+    afterAll(() => jest.useRealTimers())
+
+    it('should stop waiting for the bus to stop, and dispose it', async () => {
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      while (!queue.calls.includes('delete')) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      let isClosed = false
+      const closing = app.close().then(() => (isClosed = true))
+      await jest.advanceTimersByTimeAsync(2 * limitMs - 1)
+      expect(isClosed).toEqual(false)
+      await jest.advanceTimersByTimeAsync(1)
+      await closing
+      expect(queue.calls).toEqual(['start', 'delete', 'stop', 'dispose'])
+    })
+  })
+
   describe('when configure() returns a configuration it was not given', () => {
     const logger = new RecordingLogger()
     let app: TestingModule

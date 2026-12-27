@@ -8,6 +8,7 @@ import {
   isAccessRefused,
   isChannelLost,
   isNotFound,
+  isQueueUnavailable,
   isRefused,
   isTemporaryRefusal
 } from './broker-error'
@@ -90,7 +91,8 @@ export class RabbitMqTopologyKeeper {
 
   /**
    * Set while the topology's queues or bindings may be missing, so messages that need them mustn't be sent: from when the
-   * broker cancels the consumer or refuses to declare the topology again, until it accepts it
+   * broker cancels the consumer or refuses to declare the topology again, until it accepts it. When the bus didn't
+   * provision at startup, until the service queue exists.
    */
   get refusal(): TopologyRefusal | undefined {
     return this.currentRefusal
@@ -142,11 +144,11 @@ export class RabbitMqTopologyKeeper {
   }
 
   /**
-   * Called when the broker cancels the consumer, so the queue was probably deleted. Until it's declared again, RabbitMQ
-   * would confirm messages for it and drop them.
+   * Called when the broker cancels the consumer, so the queue was probably deleted. Until it's back, RabbitMQ would
+   * confirm messages for it, and retries that come back through it, and drop them.
    */
   queueMayBeMissing(): void {
-    if (!this.provisioned || this.currentRefusal) {
+    if (this.currentRefusal) {
       return
     }
     this.currentRefusal = {
@@ -176,21 +178,14 @@ export class RabbitMqTopologyKeeper {
       }
       throw error
     }
-    if (this.currentRefusal) {
-      this.currentRefusal = undefined
-      if (this.refusalLog.reset()) {
-        this.logger.info('RabbitMQ topology restored', {
-          queueName: this.definition.queueName
-        })
-      }
-      this.watcher.topologyChanged()
-    }
+    this.accepted()
   }
 
   /**
    * Checks the service queue exists, or declares it with the rest of the topology when the bus provisioned at startup,
    * on a channel of its own
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
+   * @throws the broker's error if the queue can't be used, such as while its node is down
    */
   async restoreServiceQueue(): Promise<void> {
     if (this.provisioned) {
@@ -202,36 +197,42 @@ export class RabbitMqTopologyKeeper {
       }
       return
     }
-    if (!(await this.serviceQueueExists())) {
-      throw new ResourcesNotProvisioned('RabbitMqTransport', [
-        `RabbitMQ queue ${this.definition.queueName}`
-      ])
+    const { queueName } = this.definition
+    const error = await this.serviceQueueError()
+    if (error) {
+      throw isQueueUnavailable(error, queueName)
+        ? error
+        : new ResourcesNotProvisioned('RabbitMqTransport', [
+            `RabbitMQ queue ${queueName}`
+          ])
     }
+    this.accepted()
   }
 
   /**
    * Checks the service queue exists. Consuming from a missing queue would make the broker close the transport's channel,
    * so it's checked on another first, even with `verifyResources` off. It needs no more permission than consuming
    * does.
+   * @returns why the broker says it can't be used, or undefined if it can
    */
-  async serviceQueueExists(): Promise<boolean> {
-    const missing = await this.findMissingResources([
+  async serviceQueueError(): Promise<unknown> {
+    const [missing] = await this.findMissingResources([
       { kind: 'queue', name: this.definition.queueName }
     ])
-    return missing.length === 0
+    return missing?.error
   }
 
   /**
    * Checks exchanges and queues exist with passive declares, on channels of their own: the broker closes a channel
    * when what it checks for doesn't exist, so another is opened after each one that's missing
-   * @returns those that don't exist
+   * @returns those that don't exist, with what the broker said
    * @throws RabbitMqResourceCheckRefused if the user has no permission to check one, which RabbitMQ 4.3.1 and later
    * require
    */
   async findMissingResources(
     resources: RabbitMqResource[]
-  ): Promise<RabbitMqResource[]> {
-    const missing: RabbitMqResource[] = []
+  ): Promise<(RabbitMqResource & { error: unknown })[]> {
+    const missing: (RabbitMqResource & { error: unknown })[] = []
     let channel = await this.connection.openCheckChannel()
     try {
       for (const resource of resources) {
@@ -252,7 +253,7 @@ export class RabbitMqTopologyKeeper {
           if (!isNotFound(error)) {
             throw error
           }
-          missing.push(resource)
+          missing.push({ ...resource, error })
           channel = await this.connection.openCheckChannel()
         }
       }
@@ -333,6 +334,22 @@ export class RabbitMqTopologyKeeper {
       { kind: 'queue', name: definition.name },
       async channel => this.assertQueue(channel, definition)
     )
+  }
+
+  /**
+   * The service queue is there again, with the rest of the topology if the transport declares it
+   */
+  private accepted(): void {
+    if (!this.currentRefusal) {
+      return
+    }
+    this.currentRefusal = undefined
+    if (this.refusalLog.reset()) {
+      this.logger.info('RabbitMQ topology restored', {
+        queueName: this.definition.queueName
+      })
+    }
+    this.watcher.topologyChanged()
   }
 
   /**

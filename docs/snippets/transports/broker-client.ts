@@ -17,6 +17,7 @@ export interface BrokerMessage {
 export interface BrokerClient {
   connect(): Promise<void>
   close(): Promise<void>
+  destroy(): void
   createQueue(queue: string): Promise<void>
   createTopic(topic: string): Promise<void>
   queueExists(queue: string): Promise<boolean>
@@ -45,3 +46,7 @@ export interface BrokerClient {
 export declare class QueueNotFoundError extends Error {}
 
 export declare const brokerClient: BrokerClient
+
+export declare const createBrokerClient: (
+  connectionString: string
+) => BrokerClient

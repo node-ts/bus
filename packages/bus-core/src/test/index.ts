@@ -1,4 +1,5 @@
 export * from './handle-checker'
+export * from './lifecycle-queue'
 export * from './message-types-for'
 export * from './random-int'
 export * from './random-words'
