@@ -2,7 +2,6 @@ import {
   CoreDependencies,
   createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
-  FAILURE_HEADER,
   Logger,
   MessageFailure,
   Milliseconds,
@@ -14,8 +13,6 @@ import {
   serializeError,
   Transport,
   TransportConnectionOptions,
-  TransportHeaderReserved,
-  TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
@@ -27,7 +24,6 @@ import {
   Command,
   Event,
   Message,
-  MessageAttributeMap,
   MessageAttributes
 } from '@node-ts/bus-messages'
 import {
@@ -38,19 +34,19 @@ import {
   ConsumeMessage,
   GetMessage,
   IllegalOperationError,
-  Options,
   Message as RabbitMqMessage,
   RecoveringChannelModel
 } from 'amqplib'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
-import { assertOptionsSendable } from './assert-sendable'
 import {
-  DEAD_LETTER_PENDING_HEADER,
-  DROPPED_HEADERS_HEADER,
-  FAILED_ATTEMPTS_HEADER,
-  isBrokerHeader
-} from './copy-headers'
+  ignoreIllegalOperation,
+  isAccessRefused,
+  isChannelLost,
+  isNotFound,
+  isRefused,
+  isTemporaryRefusal
+} from './broker-error'
 import {
   RabbitMqConnectionRecoveryFailed,
   RabbitMqManagementUrlMissing,
@@ -64,128 +60,24 @@ import {
 } from './rabbitmq-management-client'
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
 import {
+  getFailedAttempts,
+  toPublishOptions,
+  toTransportMessage
+} from './rabbitmq-message-format'
+import {
   DEFAULT_EXCHANGE,
   OutgoingRabbitMqMessage,
   RabbitMqPublisher,
   TopologyRefusal
 } from './rabbitmq-publisher'
+import {
+  RabbitMqQueue,
+  RabbitMqResource,
+  RabbitMqTopology,
+  RabbitMqTopologyDefinition
+} from './rabbitmq-topology'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
-import { MAX_RETRY_DELAY, toRetryQueueDelay } from './retry-delay'
 import { settleBy } from './settle-by'
-
-/**
- * Carries `sentAt`, because the AMQP `timestamp` property only has second precision
- */
-const SENT_AT_HEADER = 'sentAt'
-
-/**
- * The AMQP headers the transport or the broker writes, which outgoing middleware can't set. The transport reads
- * `x-death` to count attempts, so a value set by a client would break retries.
- */
-const RESERVED_HEADERS = new Set([
-  'attributes',
-  'stickyAttributes',
-  SENT_AT_HEADER,
-  FAILED_ATTEMPTS_HEADER,
-  FAILURE_HEADER,
-  DROPPED_HEADERS_HEADER,
-  DEAD_LETTER_PENDING_HEADER
-])
-
-/**
- * Checks that no header set by outgoing middleware is one the transport writes itself
- * @throws TransportHeaderReserved if one is
- */
-const assertHeadersNotReserved = (headers: TransportHeaders): void => {
-  const reservedHeader = Object.keys(headers).find(
-    name => RESERVED_HEADERS.has(name) || isBrokerHeader(name)
-  )
-  if (reservedHeader) {
-    throw new TransportHeaderReserved(reservedHeader, 'RabbitMqTransport')
-  }
-}
-
-/**
- * Writes the attributes and native headers of a message being sent as AMQP properties and headers
- * @throws TransportHeaderReserved if a native header has a name the transport or broker writes
- * @throws MessageNotSendable if amqplib or the broker would refuse them
- */
-const toPublishOptions = (
-  messageName: string,
-  attributes: MessageAttributes,
-  nativeHeaders: TransportHeaders
-): Options.Publish => {
-  assertHeadersNotReserved(nativeHeaders)
-  const options: Options.Publish = {
-    correlationId: attributes.correlationId,
-    replyTo: attributes.replyTo,
-    // The bus always sets a messageId. This only covers the transport being called directly
-    messageId: attributes.messageId ?? randomUUID(),
-    headers: {
-      ...nativeHeaders,
-      [SENT_AT_HEADER]: attributes.sentAt,
-      attributes: attributes.attributes
-        ? JSON.stringify(attributes.attributes)
-        : undefined,
-      stickyAttributes: attributes.stickyAttributes
-        ? JSON.stringify(attributes.stickyAttributes)
-        : undefined
-    }
-  }
-  assertOptionsSendable(messageName, options, attributes, nativeHeaders)
-  return options
-}
-
-/**
- * The delay of every retry queue a message can wait in: each power of two from 1 ms up to the longest delay
- * RabbitMQ accepts
- */
-const RETRY_QUEUE_DELAYS: Milliseconds[] = Array.from(
-  { length: Math.log2(toRetryQueueDelay(MAX_RETRY_DELAY)) + 1 },
-  (_, exponent) => 2 ** exponent
-)
-
-/**
- * The AMQP reply code of a channel the broker closed because an exchange or queue doesn't exist
- */
-const NOT_FOUND = 404
-
-/**
- * The AMQP reply code of a channel the broker closed because the user has no permission for what it did
- */
-const ACCESS_REFUSED = 403
-
-/**
- * The AMQP reply codes of a refused declare or bind that passes only once somebody fixes the cause: no permission, a
- * queue that's exclusive to another connection, and one that exists with other arguments. Any other can pass on its own,
- * such as a 404 while the node that has the queue is down.
- */
-const LASTING_REFUSALS = [ACCESS_REFUSED, 405, 406]
-
-/**
- * Whether the broker closed a channel because the exchange or queue it was checked for doesn't exist
- */
-const isNotFound = (error: unknown): boolean =>
-  (error as { code?: unknown } | undefined)?.code === NOT_FOUND
-
-/**
- * Whether the broker closed a channel because the user has no permission on the exchange or queue it was checked for
- */
-const isAccessRefused = (error: unknown): boolean =>
-  (error as { code?: unknown } | undefined)?.code === ACCESS_REFUSED
-
-/**
- * Whether the broker closed a channel because it refused what was done on it. Only its errors have a numeric code.
- */
-const isRefused = (error: unknown): error is Error & { code: number } =>
-  typeof (error as { code?: unknown } | undefined)?.code === 'number'
-
-/**
- * Whether a request failed because its channel or connection was lost, rather than because the broker refused it
- */
-const isChannelLost = (error: unknown): boolean =>
-  error instanceof IllegalOperationError ||
-  (error instanceof Error && error.message.startsWith('Channel ended'))
 
 /**
  * Checks that a new connection stays open for a round trip. amqplib only listens for it to close a moment after it opens,
@@ -209,58 +101,6 @@ const assertConnectionOpen = async (
   }
 }
 
-/**
- * Escapes a name for a RabbitMQ permission regular expression
- */
-const escapeRegExp = (name: string): string =>
-  name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/**
- * A RabbitMQ permission regular expression that matches exactly the given names, or nothing
- */
-const matchExactly = (names: string[]): string =>
-  names.length ? `^(${[...new Set(names)].map(escapeRegExp).join('|')})$` : '^$'
-
-/**
- * An exchange or queue the transport declares
- */
-interface RabbitMqResource {
-  kind: 'exchange' | 'queue'
-  name: string
-}
-
-/**
- * A queue the transport declares, with the exact AMQP arguments it's declared with. RabbitMQ refuses to declare an
- * existing queue with different arguments, so the plan lists these as they are, for queues declared another way.
- */
-interface RabbitMqQueue {
-  name: string
-  durable: boolean
-  arguments: { [argument: string]: string | number }
-}
-
-/**
- * Everything the transport declares for a bus
- */
-interface RabbitMqTopology {
-  /**
-   * A fanout exchange for each message the bus handles or sends, and each external topic it handles
-   */
-  messageExchanges: string[]
-  /**
-   * The message exchanges bound to the service queue, unless the transport only sends
-   */
-  handledExchanges: string[]
-  /**
-   * Whether the transport only sends, so it declares no queue
-   */
-  sendOnly: boolean
-  /**
-   * Whether the bus may send any message, such as a scheduler, so it needs to publish to any exchange
-   */
-  sendsAnyMessage: boolean
-}
-
 export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryConfiguration> =
   {
     enabled: true,
@@ -280,16 +120,6 @@ const MIN_COPY_MS: Milliseconds = 1_000
  * How often an error is logged while it repeats
  */
 const REPEATED_ERROR_INTERVAL_MS: Milliseconds = 60_000
-
-/**
- * Swallows the error amqplib throws when closing a channel or connection that's already closing or
- * has been lost
- */
-const ignoreIllegalOperation = (error: unknown): void => {
-  if (!(error instanceof IllegalOperationError)) {
-    throw error
-  }
-}
 
 /**
  * The errors that can repeat
@@ -358,10 +188,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   private verifyResources = true
 
-  private deadLetterQueue: string
-  private retryQueue: string
-  private retryQueueExchange: string
-  private serviceQueueExchange: string
+  private readonly definition: RabbitMqTopologyDefinition
 
   private coreDependencies: CoreDependencies
   private logger: Logger
@@ -442,11 +269,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
 
   constructor(private readonly configuration: RabbitMqTransportConfiguration) {
     this.endpointName = configuration.queueName
-    this.deadLetterQueue =
+    this.definition = new RabbitMqTopologyDefinition(
+      configuration.queueName,
       configuration.deadLetterQueueName || DEFAULT_DEAD_LETTER_QUEUE_NAME
-    this.retryQueue = `${configuration.queueName}-retry`
-    this.retryQueueExchange = `${configuration.queueName}-retry`
-    this.serviceQueueExchange = configuration.queueName
+    )
     this.persistentMessages = configuration.persistentMessages ?? true
     this.limits = limitsOf(configuration)
     this.connectionRecovery = {
@@ -504,8 +330,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       },
       {
         serviceQueue: this.configuration.queueName,
-        deadLetterQueue: this.deadLetterQueue,
-        retryQueue: this.retryQueue
+        deadLetterQueue: this.definition.deadLetterQueueName,
+        retryQueue: this.definition.retryQueue
       },
       this.logger,
       this.limits
@@ -550,7 +376,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     }
     this.verifyResources = options.verifyResources
     if (options.verifyResources) {
-      const resources = this.listResources(this.planTopology(options))
+      const resources = this.definition.listResources(
+        this.definition.plan(options)
+      )
       const missingResources = await this.findMissingResources(resources)
       if (missingResources.length) {
         throw new ResourcesNotProvisioned(
@@ -576,13 +404,13 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   async provision(
     options: TransportProvisionOptions
   ): Promise<ProvisioningPlan> {
-    const topology = this.planTopology(options)
+    const topology = this.definition.plan(options)
     const plan: ProvisioningPlan = {
       adapter: 'RabbitMqTransport',
-      resources: this.describeTopology(topology),
+      resources: this.definition.describe(topology),
       runtimePermissions: {
         format: 'rabbitmq-permissions',
-        document: this.runtimePermissions(topology)
+        document: this.definition.runtimePermissions(topology)
       }
     }
     if (options.dryRun) {
@@ -645,7 +473,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       connectionString
     )
     const handledExchanges = new Set(
-      this.planTopology(options).handledExchanges
+      this.definition.plan(options).handledExchanges
     )
     const bindings = await management.getQueueBindings(queueName)
     if (!bindings && !options.allowMissing) {
@@ -795,7 +623,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       binding.destination_type === 'queue' &&
       binding.destination === this.configuration.queueName &&
       binding.source !== DEFAULT_EXCHANGE &&
-      binding.source !== this.serviceQueueExchange &&
+      binding.source !== this.definition.serviceQueueExchange &&
       binding.routing_key === '' &&
       Object.keys(binding.arguments ?? {}).length === 0
     )
@@ -1175,7 +1003,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     }
 
     try {
-      return this.toTransportMessage(rabbitMessage)
+      return toTransportMessage(
+        rabbitMessage,
+        this.coreDependencies.messageSerializer,
+        this.definition.retryQueueExchange
+      )
     } catch (error) {
       // Parsing fails the same way on every delivery, so retrying can't help, and leaving the
       // message unsettled would hold a prefetch slot forever
@@ -1183,7 +1015,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         'Could not parse message. It will be sent to the dead letter queue',
         {
           messageId: rabbitMessage.properties.messageId,
-          deadLetterQueue: this.deadLetterQueue,
+          deadLetterQueue: this.definition.deadLetterQueueName,
           error: serializeError(error)
         }
       )
@@ -1196,46 +1028,6 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         })
       )
       return undefined
-    }
-  }
-
-  private toTransportMessage(
-    rabbitMessage: ConsumeMessage
-  ): TransportMessage<RabbitMqMessage> {
-    const payloadStr = rabbitMessage.content.toString('utf8')
-    const payload =
-      this.coreDependencies.messageSerializer.deserialize(payloadStr)
-
-    const sentAt: unknown = rabbitMessage.properties.headers?.[SENT_AT_HEADER]
-    const replyTo: unknown = rabbitMessage.properties.replyTo
-    const attributes = {
-      correlationId: rabbitMessage.properties.correlationId as
-        string | undefined,
-      messageId: rabbitMessage.properties.messageId as string | undefined,
-      sentAt: typeof sentAt === 'string' ? sentAt : undefined,
-      ...(typeof replyTo === 'string' && replyTo ? { replyTo } : {}),
-      attributes:
-        rabbitMessage.properties.headers &&
-        rabbitMessage.properties.headers.attributes
-          ? (JSON.parse(
-              rabbitMessage.properties.headers.attributes as string
-            ) as MessageAttributeMap)
-          : {},
-      stickyAttributes:
-        rabbitMessage.properties.headers &&
-        rabbitMessage.properties.headers.stickyAttributes
-          ? (JSON.parse(
-              rabbitMessage.properties.headers.stickyAttributes as string
-            ) as MessageAttributeMap)
-          : {}
-    } as unknown as MessageAttributes
-
-    return {
-      id: rabbitMessage.properties.messageId as string,
-      domainMessage: payload,
-      raw: rabbitMessage,
-      attributes,
-      failedAttempts: this.getFailedAttempts(rabbitMessage)
     }
   }
 
@@ -1293,24 +1085,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     }
   }
 
-  /**
-   * Counts how many times handling a message has failed before this attempt
-   */
   private getFailedAttempts(message: RabbitMqMessage): number {
-    const headers = message.properties.headers
-    const failedAttempts: unknown = headers?.[FAILED_ATTEMPTS_HEADER]
-    // Messages returned by earlier versions were counted by the broker as they passed through the retry exchange.
-    // A sender can set either header to anything.
-    const deaths: unknown = headers?.['x-death']
-    const legacyFailedAttempts: unknown = Array.isArray(deaths)
-      ? deaths.find(death => death?.exchange === this.retryQueueExchange)?.count
-      : undefined
-    return Math.max(
-      0,
-      ...[failedAttempts, legacyFailedAttempts].filter(
-        (count): count is number => Number.isFinite(count)
-      )
-    )
+    return getFailedAttempts(message, this.definition.retryQueueExchange)
   }
 
   /**
@@ -1335,9 +1111,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Declares the dead letter queue without the rest of the topology
    */
   private async declareDeadLetterQueue(): Promise<void> {
-    const definition = this.queueDefinitions().find(
-      ({ name }) => name === this.deadLetterQueue
-    )!
+    const definition = this.definition
+      .queueDefinitions()
+      .find(({ name }) => name === this.definition.deadLetterQueueName)!
     await this.declareOrCheck(
       { kind: 'queue', name: definition.name },
       async channel => this.assertQueue(channel, definition)
@@ -1355,7 +1131,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       return
     }
     this.logger.debug('Asserting retry queue', { retryQueue })
-    await this.assertQueue(channel, this.retryQueueDefinition(retryQueue))
+    await this.assertQueue(
+      channel,
+      this.definition.retryQueueDefinition(retryQueue)
+    )
     this.assertedRetryQueues.add(retryQueue)
   }
 
@@ -1683,7 +1462,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private topologyRefused(error: Error & { code: number }): void {
     const { queueName } = this.configuration
     const wasTemporary = this.topologyRefusal?.isTemporary
-    const isTemporary = !LASTING_REFUSALS.includes(error.code)
+    const isTemporary = isTemporaryRefusal(error)
     this.topologyRefusal = { queueName, isTemporary, error }
     if (wasTemporary !== undefined && wasTemporary !== isTemporary) {
       this.loggedAt.delete(TOPOLOGY_REFUSED)
@@ -1754,7 +1533,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       return undefined
     }
     const isAffected = isCopy
-      ? this.isQueueInDoubt() && routingKey !== this.deadLetterQueue
+      ? this.isQueueInDoubt() &&
+        routingKey !== this.definition.deadLetterQueueName
       : exchange === DEFAULT_EXCHANGE
         ? refusal.isTemporary && routingKey === refusal.queueName
         : this.provisionedTopology?.handledExchanges.includes(exchange)
@@ -2295,98 +2075,6 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Works out the exchanges and queues the bus needs
-   */
-  private planTopology({
-    handlerRegistry,
-    sendOnly,
-    messageNames,
-    sendsAnyMessage = false
-  }: Pick<
-    TransportProvisionOptions,
-    'handlerRegistry' | 'sendOnly' | 'messageNames'
-  > &
-    Partial<
-      Pick<TransportProvisionOptions, 'sendsAnyMessage'>
-    >): RabbitMqTopology {
-    if (sendOnly) {
-      return {
-        messageExchanges: [...new Set(messageNames)],
-        handledExchanges: [],
-        sendOnly,
-        sendsAnyMessage
-      }
-    }
-    const handledExchanges = [
-      ...new Set([
-        ...handlerRegistry.getMessageNames(),
-        ...handlerRegistry.getExternallyManagedTopicIdentifiers()
-      ])
-    ]
-    return {
-      messageExchanges: [...new Set([...messageNames, ...handledExchanges])],
-      handledExchanges,
-      sendOnly,
-      sendsAnyMessage
-    }
-  }
-
-  /**
-   * The name of each retry queue a message can wait in
-   */
-  private retryQueues(): string[] {
-    return RETRY_QUEUE_DELAYS.map(delay => `${this.retryQueue}-${delay}ms`)
-  }
-
-  /**
-   * A retry queue, which holds returned messages until their per-message TTL expires, then dead-letters them to the
-   * service queue's exchange with an empty routing key, which routes them to the back of the service queue
-   */
-  private retryQueueDefinition(name: string): RabbitMqQueue {
-    return {
-      name,
-      durable: true,
-      arguments: {
-        'x-dead-letter-exchange': this.serviceQueueExchange,
-        'x-dead-letter-routing-key': ''
-      }
-    }
-  }
-
-  /**
-   * Every queue the transport declares for a bus that receives, with the arguments it's declared with
-   */
-  private queueDefinitions(): RabbitMqQueue[] {
-    return [
-      {
-        name: this.configuration.queueName,
-        durable: true,
-        arguments: {
-          'x-dead-letter-exchange': this.retryQueueExchange,
-          'x-dead-letter-routing-key': 'retry'
-        }
-      },
-      /*
-       Returned messages are delayed in per-delay retry queues (see returnMessage). This retry queue,
-       with its 1 ms TTL, is what earlier versions nacked messages into. It's kept so messages already
-       in it drain back to the service queue, and because the service queue's dead-letter arguments
-       point at it: changing them would make declaring an existing service queue fail.
-      */
-      {
-        name: this.retryQueue,
-        durable: true,
-        arguments: {
-          'x-message-ttl': 1,
-          'x-dead-letter-exchange': this.serviceQueueExchange,
-          'x-dead-letter-routing-key': ''
-        }
-      },
-      { name: this.deadLetterQueue, durable: true, arguments: {} },
-      ...this.retryQueues().map(name => this.retryQueueDefinition(name))
-    ]
-  }
-
-  /**
    * Declares a queue with exactly the durability and arguments of its definition
    */
   private async assertQueue(
@@ -2400,110 +2088,6 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * The exchanges and queues `initialize()` checks exist: those the bus receives through. The exchanges of messages
-   * it only sends are checked the first time it sends to each.
-   */
-  private listResources(topology: RabbitMqTopology): RabbitMqResource[] {
-    if (topology.sendOnly) {
-      return []
-    }
-    const exchanges = [
-      this.retryQueueExchange,
-      this.serviceQueueExchange,
-      ...topology.handledExchanges
-    ]
-    return [
-      ...exchanges.map(name => ({ kind: 'exchange' as const, name })),
-      ...this.queueDefinitions().map(({ name }) => ({
-        kind: 'queue' as const,
-        name
-      }))
-    ]
-  }
-
-  /**
-   * Describes the exchanges, queues and bindings of the topology for a provisioning plan, with every setting they
-   * need, so they can be declared from it by other tooling
-   */
-  private describeTopology(topology: RabbitMqTopology): ProvisionedResource[] {
-    const exchanges: ProvisionedResource[] = topology.messageExchanges.map(
-      name => ({
-        type: 'rabbitmq-exchange',
-        name,
-        properties: { type: 'fanout', durable: true }
-      })
-    )
-    if (topology.sendOnly) {
-      return exchanges
-    }
-    const queueName = this.configuration.queueName
-    const binding = (
-      queue: string,
-      exchange: string,
-      routingKey: string
-    ): ProvisionedResource => ({
-      type: 'rabbitmq-binding',
-      name: `${exchange} -> ${queue}`,
-      properties: { exchange, queue, routingKey }
-    })
-    return [
-      ...[this.retryQueueExchange, this.serviceQueueExchange].map(name => ({
-        type: 'rabbitmq-exchange',
-        name,
-        properties: { type: 'direct', durable: true }
-      })),
-      ...exchanges,
-      ...this.queueDefinitions().map(
-        ({
-          name,
-          durable,
-          arguments: queueArguments
-        }): ProvisionedResource => ({
-          type: 'rabbitmq-queue',
-          name,
-          properties: { durable, arguments: { ...queueArguments } }
-        })
-      ),
-      binding(this.retryQueue, this.retryQueueExchange, 'retry'),
-      binding(this.deadLetterQueue, this.retryQueueExchange, 'error'),
-      binding(queueName, this.serviceQueueExchange, ''),
-      ...topology.handledExchanges.map(exchange =>
-        binding(queueName, exchange, '')
-      )
-    ]
-  }
-
-  /**
-   * The vhost permissions the transport needs at runtime once the topology is declared. It declares nothing, so it
-   * needs no `configure` permission. It publishes to the exchange of each message, or any exchange when it may send
-   * any message, and to the default exchange (for retries, dead letters and replies), and consumes the service
-   * queue. From RabbitMQ 4.3.1, the passive declares that check exchanges and queues exist need some permission on
-   * each, so `read` also covers the dead letter and retry queues, and the service and legacy retry exchanges, which
-   * share the queues' names.
-   */
-  private runtimePermissions(topology: RabbitMqTopology): {
-    configure: string
-    write: string
-    read: string
-  } {
-    return {
-      configure: '^$',
-      write: topology.sendsAnyMessage
-        ? '.*'
-        : matchExactly(['amq.default', ...topology.messageExchanges]),
-      read: topology.sendOnly
-        ? '^$'
-        : `^(${[
-            this.configuration.queueName,
-            this.retryQueue,
-            this.deadLetterQueue
-          ]
-            .map(escapeRegExp)
-            .join('|')}|${escapeRegExp(this.retryQueue)}-\\d+ms)$`
-    }
-  }
-
-  /**
    * Declares the exchanges, queues and bindings of the topology
    */
   private async declareTopology(
@@ -2514,7 +2098,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       await this.createExchanges(channel)
       await this.createQueues(channel)
       await this.bindQueues(channel)
-      for (const retryQueue of this.retryQueues()) {
+      for (const retryQueue of this.definition.retryQueues()) {
         await this.assertRetryQueue(channel, retryQueue)
       }
     }
@@ -2535,34 +2119,42 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   private async createExchanges(channel: Channel): Promise<void> {
-    await channel.assertExchange(this.retryQueueExchange, 'direct', {
+    await channel.assertExchange(this.definition.retryQueueExchange, 'direct', {
       durable: true
     })
 
-    await channel.assertExchange(this.serviceQueueExchange, 'direct', {
-      durable: true
-    })
+    await channel.assertExchange(
+      this.definition.serviceQueueExchange,
+      'direct',
+      {
+        durable: true
+      }
+    )
   }
 
   private async bindQueues(channel: Channel): Promise<void> {
-    await channel.bindQueue(this.retryQueue, this.retryQueueExchange, 'retry')
+    await channel.bindQueue(
+      this.definition.retryQueue,
+      this.definition.retryQueueExchange,
+      'retry'
+    )
 
     await channel.bindQueue(
-      this.deadLetterQueue,
-      this.retryQueueExchange,
+      this.definition.deadLetterQueueName,
+      this.definition.retryQueueExchange,
       'error'
     )
 
     await channel.bindQueue(
       this.configuration.queueName,
-      this.serviceQueueExchange,
+      this.definition.serviceQueueExchange,
       ''
     )
   }
 
   private async createQueues(channel: Channel): Promise<void> {
-    for (const queue of this.queueDefinitions()) {
-      if (!this.retryQueues().includes(queue.name)) {
+    for (const queue of this.definition.queueDefinitions()) {
+      if (!this.definition.retryQueues().includes(queue.name)) {
         await this.assertQueue(channel, queue)
       }
     }
