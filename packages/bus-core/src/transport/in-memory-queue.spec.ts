@@ -147,7 +147,11 @@ describe('InMemoryQueue', () => {
   describe('when sending a message with a bus-failure header', () => {
     it('should throw TransportHeaderReserved', () => {
       expect(() =>
-        sut.assertSendOptions({ headers: { [FAILURE_HEADER]: '{}' } })
+        sut.assertSendable({
+          message: command,
+          attributes: messageOptions,
+          headers: { [FAILURE_HEADER]: '{}' }
+        })
       ).toThrow(TransportHeaderReserved)
     })
   })

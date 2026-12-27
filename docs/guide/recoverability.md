@@ -37,6 +37,10 @@ Pass options to change the number of attempts, the delay, and the errors that ar
 
 An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid`, `TransportReplyNotSupported` and `EndpointNotFound`, and `MessageNameMismatch`, for sending a message whose static `NAME` [isn't its `$name`](/guide/messages#declaring-messages), which no retry can fix.
 
+A handler that sends a message the broker would refuse, such as one with a [sticky attribute](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) it can't hold, runs to its end, and then the message being handled fails with `MessageNotSendable`. That's retried by default, since an instance with another configuration may be able to send it. To dead-letter the message being handled on its first failure instead, add it to `unrecoverable`:
+
+<<< @/snippets/recoverability.ts#not-sendable
+
 ## Custom policies
 
 A policy is a plain function. It gets the `error`, the `message`, its `attributes`, and `failedAttempts`, which counts this failure, so it's `1` the first time a message fails. It returns `retry(delay)` or `deadLetter()`. Use `causedBy()` to look for a type of error, since the error from handlers is a `HandlerDispatchRejected` that lists each handler's error. Always stop retrying at some point: the policy also gets [messages with no handler](#messages-with-no-handler), which may never succeed.

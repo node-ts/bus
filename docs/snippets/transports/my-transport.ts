@@ -4,6 +4,7 @@ import {
   FAILURE_HEADER,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   Milliseconds,
   ProvisioningPlan,
   ResourcesNotProvisioned,
@@ -13,6 +14,7 @@ import {
   TransportHeaderReserved,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
@@ -23,6 +25,9 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { BrokerClient, BrokerMessage } from './broker-client'
+
+// The largest header the broker accepts
+const MAX_HEADER_BYTES = 32_768
 
 // The headers the transport writes itself, which middleware can't set
 const RESERVED_HEADERS = [
@@ -127,14 +132,13 @@ export class MyTransport implements Transport<BrokerMessage> {
     }
   }
 
-  // Called by the bus before it buffers or sends a message, so the send itself rejects
-  assertSendOptions({ headers = {} }: TransportSendOptions): void {
-    const reserved = Object.keys(headers).find(name =>
-      RESERVED_HEADERS.includes(name)
-    )
-    if (reserved) {
-      throw new TransportHeaderReserved(reserved, 'MyTransport')
-    }
+  // Called by the bus before it buffers, stores or sends a message, so a message that can't be sent is refused first
+  assertSendable({
+    message,
+    attributes,
+    headers
+  }: TransportOutgoingMessage): void {
+    this.toHeaders(message.$name, attributes, { headers })
   }
 
   async publish<TEvent extends Event>(
@@ -164,7 +168,7 @@ export class MyTransport implements Transport<BrokerMessage> {
     await this.client.sendToQueue(
       address,
       this.coreDependencies.messageSerializer.serialize(message),
-      this.toHeaders(attributes, sendOptions)
+      this.toHeaders(message.$name, attributes, sendOptions)
     )
   }
 
@@ -237,17 +241,24 @@ export class MyTransport implements Transport<BrokerMessage> {
     await this.client.publish(
       message.$name,
       this.coreDependencies.messageSerializer.serialize(message),
-      this.toHeaders(attributes, sendOptions)
+      this.toHeaders(message.$name, attributes, sendOptions)
     )
   }
 
+  // Shared by assertSendable() and the sends, so both check what's really sent
   private toHeaders(
+    messageName: string,
     attributes: MessageAttributes = { attributes: {}, stickyAttributes: {} },
     { headers = {} }: TransportSendOptions = {}
   ): Record<string, string> {
-    // Native headers set by outgoing middleware
-    this.assertSendOptions({ headers })
-    return {
+    const reserved = Object.keys(headers).find(name =>
+      RESERVED_HEADERS.includes(name)
+    )
+    if (reserved) {
+      throw new TransportHeaderReserved(reserved, 'MyTransport')
+    }
+    const written = {
+      // Native headers set by outgoing middleware
       ...Object.fromEntries(
         Object.entries(headers).map(([name, value]) => [name, String(value)])
       ),
@@ -262,5 +273,17 @@ export class MyTransport implements Transport<BrokerMessage> {
       attributes: JSON.stringify(attributes.attributes),
       stickyAttributes: JSON.stringify(attributes.stickyAttributes)
     }
+    // The broker refuses these however often they're sent. Name what's at fault, never its value
+    for (const [name, value] of Object.entries(written)) {
+      const size = Buffer.byteLength(value)
+      if (size > MAX_HEADER_BYTES) {
+        throw new MessageNotSendable(
+          messageName,
+          'MyTransport',
+          `its ${JSON.stringify(name.slice(0, 100))} header is ${size} bytes, and the most is ${MAX_HEADER_BYTES}`
+        )
+      }
+    }
+    return written
   }
 }

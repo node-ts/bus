@@ -7,8 +7,8 @@ export enum OutgoingMessageDropReason {
    */
   MiddlewareSkipped = 'middleware-skipped',
   /**
-   * The `send()` or `publish()` rejected before the message reached the transport: an outgoing middleware threw, or
-   * the bus or transport rejected a reserved header. A message already buffered in a handler's outbox is taken back
+   * The message was refused before it reached the transport: an outgoing middleware threw, the bus or transport
+   * rejected a reserved header, or the transport's broker would refuse it. A message already buffered in a handler's outbox is taken back
    * out of it. The error is the drop's `cause`.
    */
   Rejected = 'rejected',

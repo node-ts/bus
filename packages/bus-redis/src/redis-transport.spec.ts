@@ -7,7 +7,8 @@ import {
   Logger,
   MessageSerializer,
   ProvisioningPlan,
-  TransportHeaderReserved
+  TransportHeaderReserved,
+  TransportOutgoingMessage
 } from '@node-ts/bus-core'
 import { Command } from '@node-ts/bus-messages'
 import { Mock } from 'typemoq'
@@ -27,6 +28,15 @@ class TestTransportCommand extends Command {
 const configuration = {
   queueName: 'orders',
   connection: {}
+}
+
+/**
+ * A message to check, before a test sets its headers
+ */
+const outgoing: TransportOutgoingMessage = {
+  message: new TestTransportCommand(),
+  attributes: { attributes: {}, stickyAttributes: {} },
+  headers: {}
 }
 
 const handlerRegistryFor = (
@@ -245,12 +255,12 @@ describe('RedisTransport', () => {
     beforeAll(() => {
       sut = new RedisTransport(configuration)
       try {
-        sut.assertSendOptions({ headers: { [FAILURE_HEADER]: 'x' } })
+        sut.assertSendable({ ...outgoing, headers: { [FAILURE_HEADER]: 'x' } })
       } catch (error) {
         reservedError = error
       }
       try {
-        sut.assertSendOptions({ headers: { 'x-tenant': 'a' } })
+        sut.assertSendable({ ...outgoing, headers: { 'x-tenant': 'a' } })
       } catch (error) {
         otherError = error
       }

@@ -264,6 +264,25 @@ interface Outbox {
    * rolled back
    */
   joinedWorkError: { error: unknown } | undefined
+  /**
+   * Whether the handlers, or the work of the `transaction()`, have finished, so a send that's refused after that has
+   * nothing left to fail
+   */
+  workFinished: boolean
+  /**
+   * The error of the first send that was refused, which fails the message or the `transaction()` once its work finishes
+   */
+  refusal: { error: unknown } | undefined
+}
+
+/**
+ * Ends the time in which a refused send fails the message or `transaction()` of an outbox, because its work has
+ * finished
+ * @returns the error of the first send that was refused, if any was
+ */
+const finishWork = (outbox: Outbox): unknown[] => {
+  outbox.workFinished = true
+  return outbox.refusal ? [outbox.refusal.error] : []
 }
 
 /**
@@ -974,6 +993,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws MessageNotSendable if the transport's broker would refuse the event, in which case nothing is stored or
+   * sent. In a handler, or the work of a `transaction()`, it doesn't reject. The message being handled, or the
+   * `transaction()`, fails with the error instead, once the work has finished.
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
@@ -1014,6 +1036,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws MessageNotSendable if the transport's broker would refuse the command, in which case nothing is stored or
+   * sent. In a handler, or the work of a `transaction()`, it doesn't reject. The message being handled, or the
+   * `transaction()`, fails with the error instead, once the work has finished.
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
    * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
@@ -1107,6 +1132,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws OutboxNotEnabled if the bus wasn't configured with `withOutbox()`
    * @throws InvalidOperation if the bus hasn't been initialized
    * @throws the error the work throws, once the transaction has been rolled back
+   * @throws MessageNotSendable if the transport's broker would refuse a message the work sent, once the work has finished
+   * and the transaction has been rolled back
    * @throws the persistence's error if the transaction can't be begun or committed, in which case nothing was kept
    * or sent
    * @example
@@ -1140,9 +1167,27 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         throw error
       }
     }
-    return this.runInOutbox(undefined, async ({ transaction }) =>
-      work(this.createTransactionContext(transaction))
-    )
+    return this.runInOutbox(undefined, async newOutbox => {
+      let result: TResult
+      try {
+        result = await work(
+          this.createTransactionContext(newOutbox.transaction)
+        )
+      } catch (error) {
+        finishWork(newOutbox).forEach(refusal =>
+          this.logger.error(
+            'The work of a transaction() threw, after the transport had also refused a message it sent. The transaction() rejects with what the work threw.',
+            { error: serializeError(refusal) }
+          )
+        )
+        throw error
+      }
+      const refusals = finishWork(newOutbox)
+      if (refusals.length > 0) {
+        throw refusals[0]
+      }
+      return result
+    })
   }
 
   /**
@@ -1717,11 +1762,19 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
           this.dispatchMessageToHandler(transportMessage, handler)
         )
       )
-      const failedHandlers = handlerResults.filter(r => r.status === 'rejected')
-      if (failedHandlers.length) {
-        const reasons = (failedHandlers as PromiseRejectedResult[]).map(
-          h => h.reason
-        )
+      const reasons = handlerResults
+        .filter(result => result.status === 'rejected')
+        .map(({ reason }) => reason as Error)
+      const refusals = finishWork(outbox) as Error[]
+      // Without a refusal, flushing the outbox reports what joined work threw when a handler caught it
+      if (refusals.length && outbox.joinedWorkError) {
+        const joinedWorkError = outbox.joinedWorkError.error as Error
+        if (!reasons.includes(joinedWorkError)) {
+          reasons.push(joinedWorkError)
+        }
+      }
+      reasons.push(...refusals)
+      if (reasons.length) {
         throw new HandlerDispatchRejected(reasons)
       }
       return true
@@ -1881,9 +1934,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws ReplyOutsideHandlingContext if this bus isn't handling `request` in the current async context, or the
    * handler that replies has already finished
    * @throws DelayedReplyNotSupported if `deliverAfter` or `deliverAt` is given
-   * @throws ReturnAddressMissing if the message being replied to has no return address
    * @throws TransportReplyNotSupported if the transport doesn't implement `sendToAddress`
-   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like the message's return address
+   * @throws ReturnAddressMissing if the message being replied to has no return address, and there's no outbox to fail
+   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like the message's return address, and
+   * there's no outbox to fail
    */
   private async reply(
     request: TransportMessage<TTransportMessage>,
@@ -1900,20 +1954,25 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     ) {
       throw new DelayedReplyNotSupported(message.$name)
     }
-    const { replyTo } = request.attributes
-    if (!replyTo) {
-      throw new ReturnAddressMissing(request.domainMessage.$name, message.$name)
-    }
     if (!this.transport.sendToAddress) {
       throw new TransportReplyNotSupported(
         this.transport.constructor.name,
         message.$name
       )
     }
-    // Checked and resolved before anything is buffered or stored, and synchronously, so that a reply the handler
-    // doesn't await still reaches its outbox
-    const destination =
-      this.transport.resolveReturnAddress?.(replyTo) ?? replyTo
+    // Resolved before anything is buffered or stored, and synchronously, so that a reply the handler doesn't await still
+    // reaches its outbox
+    let destination: string
+    try {
+      destination = this.resolveDestination(request, message)
+    } catch (error) {
+      const outbox = this.outbox.getStore()
+      if (outbox) {
+        this.refuseInOutbox(outbox, error)
+        return
+      }
+      throw error
+    }
     this.logger.debug('Replying to message', {
       message,
       destination,
@@ -1932,6 +1991,22 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       },
       undefined
     )
+  }
+
+  /**
+   * Gets the address to send a reply to from the return address of the message being replied to, which its sender chose
+   * @throws ReturnAddressMissing if it has none
+   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like it
+   */
+  private resolveDestination(
+    request: TransportMessage<TTransportMessage>,
+    reply: Message
+  ): string {
+    const { replyTo } = request.attributes
+    if (!replyTo) {
+      throw new ReturnAddressMissing(request.domainMessage.$name, reply.$name)
+    }
+    return this.transport.resolveReturnAddress?.(replyTo) ?? replyTo
   }
 
   /**
@@ -1968,17 +2043,39 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   /**
+   * Handles a send the transport refuses because of the message being handled, whose sender chose its return address
+   * and the attributes a send inherits. Rejecting such a send would let that sender end the process, since a rejection
+   * nothing awaits does. So it fails the message or `transaction()` once its work finishes, or is logged if it already
+   * has.
+   * @param outbox the outbox that was open when the message was sent
+   */
+  private refuseInOutbox(outbox: Outbox, error: unknown): void {
+    if (outbox.workFinished) {
+      this.logger.error(
+        "The transport refused a message, and what sent it had already finished, so nothing fails and the message isn't sent. Await all sends in the handler to avoid this.",
+        { error: serializeError(error) }
+      )
+      return
+    }
+    outbox.refusal ??= { error }
+  }
+
+  /**
    * Runs the outgoing middleware for a message being sent or published. Its last step buffers the message in the
    * current handler's outbox, or when there's no handler running, sends it to the transport, or stores it in the
    * persistence if it's due later.
    * @param dueAt when the message is due, if it was sent with `deliverAfter` or `deliverAt`
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws the error of the transport's check, if no outbox was open when the message was sent
    */
   private async dispatchOutgoing(
     draft: OutgoingDraft,
     dueAt: Date | undefined
   ): Promise<void> {
     assertMessageName(draft.message)
+    const outbox = this.outbox.getStore()
+    // Slow middleware may finish after the outbox has closed, and its send mustn't reject then either
+    const openOutbox = outbox?.state === OutboxState.Open ? outbox : undefined
     const settle = Promise.withResolvers<void>()
     // Middleware may never look at it, so a rejection mustn't be reported as unhandled
     void settle.promise.catch(() => undefined)
@@ -1991,20 +2088,32 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       dispatched: settle.promise
     } as OutgoingContext
     let dispatched = false
+    let refusedInOutbox = false
     let outboxed: OutboxedMessage | undefined
     try {
       await this.middlewarePipeline.runOutgoing(context, async () => {
         dispatched = true
         const outgoingMessage = snapshotOutgoing(context, settle)
-        // Checked before buffering, so the caller's send rejects rather than the outbox failing when it's flushed
-        if (Object.hasOwn(outgoingMessage.headers, FAILURE_HEADER)) {
-          // The bus writes it on dead-lettered messages, whatever the transport
-          throw new TransportHeaderReserved(
-            FAILURE_HEADER,
-            this.transport.constructor.name
-          )
+        // Checked before buffering, so a message the broker always refuses is never stored
+        // A discarded outbox drops the message, so it needn't be one the broker accepts
+        if (outbox?.state !== OutboxState.Discarded) {
+          try {
+            this.assertSendable(outgoingMessage)
+          } catch (error) {
+            // Middleware sets the headers, so a reserved one is the developer's mistake
+            if (openOutbox && !isInstanceOf(error, TransportHeaderReserved)) {
+              refusedInOutbox = true
+              this.refuseInOutbox(openOutbox, error)
+            }
+            // Settled here too, in case a middleware catches the error
+            dropOutgoing(
+              outgoingMessage,
+              OutgoingMessageDropReason.Rejected,
+              error
+            )
+            throw error
+          }
         }
-        this.transport.assertSendOptions?.({ headers: outgoingMessage.headers })
         if (delayedUntil) {
           outgoingMessage.dueAt = delayedUntil
         }
@@ -2023,7 +2132,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       })
     } catch (error) {
       // A middleware that throws after next() still rejects the send, so take back what was buffered
-      const outbox = this.outbox.getStore()
       if (outbox && outboxed) {
         outbox.messages = outbox.messages.filter(m => m !== outboxed)
       }
@@ -2033,6 +2141,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         OutgoingMessageDropReason.Rejected,
         error
       )
+      if (refusedInOutbox) {
+        return
+      }
       throw error
     }
 
@@ -2046,6 +2157,30 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         message: context.message
       })
     }
+  }
+
+  /**
+   * Checks that a message doesn't set the bus' own header, and asks the transport whether its broker would take it
+   * @throws TransportHeaderReserved if the message has a `bus-failure` header
+   * @throws the error of the transport's check
+   */
+  private assertSendable(outgoingMessage: OutgoingDraft): void {
+    const { message, attributes, headers } = outgoingMessage
+    if (Object.hasOwn(headers, FAILURE_HEADER)) {
+      // The bus writes it on dead-lettered messages, whatever the transport
+      throw new TransportHeaderReserved(
+        FAILURE_HEADER,
+        this.transport.constructor.name
+      )
+    }
+    this.transport.assertSendable?.({
+      message,
+      attributes,
+      headers,
+      ...(outgoingMessage.kind === 'reply'
+        ? { destination: outgoingMessage.destination }
+        : {})
+    })
   }
 
   /**
@@ -2544,7 +2679,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       transaction,
       transactionEnded: false,
       workflowStateSaves,
-      joinedWorkError: undefined
+      joinedWorkError: undefined,
+      workFinished: false,
+      refusal: undefined
     }
     return this.outbox.run(outbox, async () =>
       this.unitOfWorkContext.run(

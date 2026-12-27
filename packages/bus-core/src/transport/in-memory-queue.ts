@@ -25,6 +25,7 @@ import {
 import { InMemoryQueueConfiguration } from './in-memory-queue-configuration'
 import { Transport, TransportInitializationOptions } from './transport'
 import { TransportMessage } from './transport-message'
+import { TransportOutgoingMessage } from './transport-outgoing-message'
 import {
   TransportHeaders,
   TransportSendOptions
@@ -178,11 +179,11 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
 
   /**
    * Rejects a `bus-failure` header, which the queue writes on dead-lettered messages itself
-   * @param sendOptions the options the message will be sent with
+   * @param outgoing the message that will be sent, with its headers
    * @throws TransportHeaderReserved if a header is named `bus-failure`
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    if (sendOptions.headers && FAILURE_HEADER in sendOptions.headers) {
+  assertSendable({ headers }: TransportOutgoingMessage): void {
+    if (FAILURE_HEADER in headers) {
       throw new TransportHeaderReserved(FAILURE_HEADER, 'InMemoryQueue')
     }
   }

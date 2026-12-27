@@ -1,7 +1,8 @@
 /**
  * Thrown when the return address of the message being replied to isn't one the transport sends to, such as a URL on
- * a host that isn't the broker's. `ctx.reply()` rejects with it before anything is sent, when the transport
- * implements `Transport.resolveReturnAddress()`.
+ * a host that isn't the broker's. When the transport implements `Transport.resolveReturnAddress()`, nothing is sent, and
+ * the message being handled fails with it once every handler has finished. `ctx.reply()` only rejects with it in incoming
+ * middleware.
  *
  * Retrying can't fix it, so the default recoverability policy dead-letters the message being handled. A stored reply
  * that fails with it when it's sent is kept, and never pauses sending.

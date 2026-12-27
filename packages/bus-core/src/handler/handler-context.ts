@@ -12,6 +12,10 @@ import { BusSender } from './bus-sender'
  * replies route back to the same workflow instance. `reply` sends a message straight back to the endpoint that sent
  * the message being handled, the same way.
  *
+ * If the transport refuses a message because of what's in it, such as a sticky attribute it was sent with, the call
+ * doesn't reject. Once every handler has finished, the message being handled fails with the transport's error, and
+ * nothing is sent. A handler can't catch that error.
+ *
  * It's an interface so a handler can be unit tested by calling it with a fake, such as the recording one from
  * `handlerContext()`.
  * @example
@@ -41,17 +45,18 @@ export interface HandlerContext extends BusSender {
    * being handled as they arrived, so a reply from a workflow handler carries the requester's `workflowId`, not its
    * own, and the requesting workflow's default mapping finds it. Like a send, it runs the outgoing middleware, is
    * buffered until the message's handlers resolve, and is dropped if any of them fails.
+   *
+   * The sender of the message being handled chose its return address. If there's none, such as for one sent by a
+   * send-only bus or a service that isn't on @node-ts/bus, or the transport doesn't send to addresses like it, `reply`
+   * doesn't reject. The message fails with `ReturnAddressMissing` or `ReturnAddressInvalid` once its handlers finish. In
+   * incoming middleware, `reply` rejects with the error.
    * @param message The command or event to reply with
    * @param messageAttributes Attributes to attach to the reply. Given values replace the inherited ones, and
    * `stickyAttributes` are merged over those of the message being handled. A new `messageId` and `sentAt` are set
    * unless given.
-   * @throws ReturnAddressMissing if the message being handled has no return address, such as one sent by a
-   * send-only bus or a service that isn't on @node-ts/bus
    * @throws ReplyOutsideHandlingContext if it's called outside the handling of this message, such as after its
    * handler resolved
    * @throws TransportReplyNotSupported if the bus' transport doesn't implement `sendToAddress`
-   * @throws ReturnAddressInvalid if the return address isn't one the bus' transport sends to, such as a URL on
-   * another host with Amazon SQS
    * @throws MessageNameMismatch if the static `NAME` of the reply's class isn't its `$name`
    * @example
    * const checkCreditHandler = handlerFor(CheckCredit, async (request, _attributes, ctx) => {

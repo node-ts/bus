@@ -4,12 +4,15 @@ import {
   BusInstance,
   CoreDependencies,
   deadLetter,
+  defaultRecoverability,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
   handlerFor,
+  InMemoryPersistence,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   retry,
@@ -17,12 +20,16 @@ import {
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
+  messageTypes as busTestMessageTypes,
   DeadLetteredMessage,
+  TestEvent,
+  TestReply,
+  TestReplyRequest,
   TestSystemMessage,
   transportTests
 } from '@node-ts/bus-test'
 import { EventEmitter, once } from 'node:events'
-import { Mock } from 'typemoq'
+import { It, Mock, Times } from 'typemoq'
 import { AzureServiceBusTransport } from './azure-service-bus-transport'
 import { AzureServiceBusMessageTooLarge } from './error'
 import { toMessageAttributes } from './message-properties'
@@ -117,7 +124,186 @@ describe('AzureServiceBusTransport', () => {
     transport,
     publishSystemMessage,
     systemMessageTopic,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    {
+      accepted: [
+        { large: 'x'.repeat(32_767) },
+        { 'a b/é': '😀', number: 1e15, negative: -1.5, flag: false }
+      ],
+      refused: [
+        { large: 'x'.repeat(32_768) },
+        { number: 2 ** 64 },
+        { list: [] as unknown as string },
+        { a: 'x'.repeat(30_000), b: 'x'.repeat(30_000) }
+      ]
+    }
+  )
+
+  describe('when a request on the queue has more sticky attributes than can be sent', () => {
+    const queueName = `${resourcePrefix}-sendable`
+    const maxAttempts = 2
+    const logger = Mock.ofType<Logger>()
+    let bus: BusInstance
+    let dead: ServiceBusReceivedMessage[]
+    let numScheduled = 0
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      bus = Bus.configure()
+        .withAutoProvision()
+        .withLogger(() => logger.object)
+        .withMessageTypes(busTestMessageTypes)
+        .withTransport(
+          new AzureServiceBusTransport(
+            { queueName, deadLetterQueueName: `${queueName}-dead-letter` },
+            client,
+            administrationClient
+          )
+        )
+        .withPersistence(new InMemoryPersistence())
+        .withOutbox()
+        .withRecoverability(defaultRecoverability({ maxAttempts, delay: 1 }))
+        .withHandler(
+          handlerFor(TestReplyRequest, async ({ id }, _attributes, ctx) =>
+            ctx.reply(new TestReply(id))
+          )
+        )
+        .withHandler(
+          handlerFor(TestEvent, () => {
+            numScheduled++
+            events.emit('scheduled')
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const scheduled = once(events, 'scheduled')
+      await bus.publish(new TestEvent(), { deliverAfter: 500 })
+      // Few enough bytes for it to be received and dead-lettered, but more than the transport sends
+      const sender = client.createSender(queueName)
+      await sender.sendMessages({
+        body: Buffer.from(JSON.stringify(new TestReplyRequest('request'))),
+        replyTo: queueName,
+        applicationProperties: {
+          messageId: 'request',
+          'stickyAttributes.a': 'x'.repeat(29_000),
+          'stickyAttributes.b': 'x'.repeat(29_001)
+        }
+      })
+      await sender.close()
+      dead = await receiveAll(client, `${queueName}-dead-letter`)
+      await scheduled
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should dead-letter the request, naming the attribute', () => {
+      expect(dead).toHaveLength(1)
+      const failure = fromFailureHeader(
+        dead[0].applicationProperties?.[FAILURE_HEADER] as string
+      )!
+      expect(failure.failedAttempts).toEqual(maxAttempts)
+      expect(failure.error.name).toEqual('MessageNotSendable')
+      expect(failure.error.message).toContain('its sticky attribute "b"')
+    })
+
+    it('should not pause scheduled messages', () => {
+      expect(numScheduled).toEqual(1)
+      logger.verify(
+        l =>
+          l.warn(
+            It.is<string>(warning => warning.startsWith('Paused')),
+            It.isAny()
+          ),
+        Times.never()
+      )
+    })
+  })
+
+  describe.each<[string, () => MessageAttributes['stickyAttributes'][]]>([
+    [
+      'text',
+      () =>
+        [28_600, 28_700, 29_000, 29_300].map(length => ({
+          a: 'x'.repeat(27_900),
+          b: 'x'.repeat(length)
+        }))
+    ],
+    [
+      'integers over 2^53, which are received as text',
+      () =>
+        [1_100, 1_200, 1_400, 1_531].map(count =>
+          Object.fromEntries(
+            Array.from({ length: count }, (_, i) => [`k${i}`, 2 ** 63])
+          )
+        )
+    ]
+  ])(
+    'when a handler fails with a long Chinese error, for messages that carry as much %s as can be sent',
+    (_, candidates) => {
+      const queueName = `${resourcePrefix}-failure-size`
+      const maxAttempts = 2
+      let bus: BusInstance
+      let numSent = 0
+      let dead: ServiceBusReceivedMessage[]
+
+      beforeAll(async () => {
+        bus = Bus.configure()
+          .withAutoProvision()
+          .withLogger(() => Mock.ofType<Logger>().object)
+          .withMessageTypes(messageTypes)
+          .withTransport(
+            new AzureServiceBusTransport(
+              { queueName, deadLetterQueueName: `${queueName}-dead-letter` },
+              client,
+              administrationClient
+            )
+          )
+          .withRecoverability(defaultRecoverability({ maxAttempts, delay: 1 }))
+          .withHandler(
+            handlerFor(TestCommand, () => {
+              throw new Error('漢'.repeat(1_100))
+            })
+          )
+          .build()
+        await bus.initialize()
+        await bus.start()
+        for (const stickyAttributes of candidates()) {
+          try {
+            await bus.send(new TestCommand('large'), { stickyAttributes })
+            numSent++
+          } catch (error) {
+            expect(error).toBeInstanceOf(MessageNotSendable)
+          }
+        }
+        dead = []
+        for (let i = 0; i < 4 && dead.length < numSent; i++) {
+          dead.push(...(await receiveAll(client, `${queueName}-dead-letter`)))
+        }
+      })
+
+      afterAll(async () => {
+        await bus.dispose()
+        // Other tests need it to be missing
+        await administrationClient.deleteTopic(
+          'node-ts-bus-azure-service-bus-test-command'
+        )
+        await administrationClient.deleteQueue(queueName)
+        await administrationClient.deleteQueue(`${queueName}-dead-letter`)
+      })
+
+      it('should retry then dead-letter each one, with its failure', () => {
+        expect(numSent).toBeGreaterThan(0)
+        expect(dead).toHaveLength(numSent)
+        dead.forEach(({ applicationProperties }) => {
+          const failure = fromFailureHeader(
+            applicationProperties?.[FAILURE_HEADER]
+          )
+          expect(failure?.failedAttempts).toEqual(maxAttempts)
+          expect(failure?.error.message).toMatch(/^漢+…$/)
+        })
+      })
+    }
   )
 
   describe('when a bus initializes before its resources are provisioned', () => {
