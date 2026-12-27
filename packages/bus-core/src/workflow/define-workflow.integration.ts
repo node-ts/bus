@@ -1,4 +1,3 @@
-import { messageAttributes } from '@node-ts/bus-messages'
 import { EventEmitter, once } from 'node:events'
 import { Mock } from 'typemoq'
 import { Logger } from '../logger'
@@ -7,7 +6,6 @@ import { MessageTypesMissing } from '../serialization'
 import { Bus, BusInstance } from '../service-bus'
 import { messageTypesFor, testMessageTypes } from '../test'
 import { defineWorkflow } from './define-workflow'
-import { MessageWorkflowMapping } from './message-workflow-mapping'
 import { InMemoryPersistence } from './persistence'
 import {
   FinalTask,
@@ -53,16 +51,10 @@ const handled = async (name: string) => {
 }
 
 describe('defineWorkflow', () => {
-  const noAttributes = messageAttributes()
-
   describe('when a workflow declared with defineWorkflow is registered', () => {
     const command = new TestCommand('abc')
     const correlationId = 'define-workflow-correlation-id'
     const persistence = new InMemoryPersistence()
-    const byProperty1: MessageWorkflowMapping<
-      TestCommand,
-      TestFunctionWorkflowState
-    > = { lookup: message => message.property1, mapsTo: 'property1' }
     let bus: BusInstance
     let startedState: TestFunctionWorkflowState[]
 
@@ -91,12 +83,12 @@ describe('defineWorkflow', () => {
         attributes: { source: 'define-workflow-test' }
       })
       await started
-      startedState = await persistence.getWorkflowState(
-        TestFunctionWorkflowState,
-        byProperty1,
-        command,
-        noAttributes
-      )
+      startedState = await persistence.getWorkflowState({
+        workflowStateType: TestFunctionWorkflowState,
+        field: 'property1',
+        value: command.property1!,
+        includeCompleted: false
+      })
     })
 
     afterAll(async () => bus.dispose())
@@ -120,13 +112,12 @@ describe('defineWorkflow', () => {
       let state: TestFunctionStartedByCompletesState[]
 
       beforeAll(async () => {
-        state = await persistence.getWorkflowState(
-          TestFunctionStartedByCompletesState,
-          { lookup: () => command.property1, mapsTo: 'property1' },
-          command,
-          noAttributes,
-          true
-        )
+        state = await persistence.getWorkflowState({
+          workflowStateType: TestFunctionStartedByCompletesState,
+          field: 'property1',
+          value: command.property1!,
+          includeCompleted: true
+        })
       })
 
       it('should save the workflow as complete', () => {
@@ -150,12 +141,12 @@ describe('defineWorkflow', () => {
       let state: TestFunctionStartedByCopyState[]
 
       beforeAll(async () => {
-        state = await persistence.getWorkflowState(
-          TestFunctionStartedByCopyState,
-          { lookup: () => command.property1, mapsTo: 'property1' },
-          command,
-          noAttributes
-        )
+        state = await persistence.getWorkflowState({
+          workflowStateType: TestFunctionStartedByCopyState,
+          field: 'property1',
+          value: command.property1!,
+          includeCompleted: false
+        })
       })
 
       it('should save the state with the fields it returned', () => {
@@ -190,13 +181,12 @@ describe('defineWorkflow', () => {
         const finalTaskHandled = handled(FinalTask.NAME)
         await bus.publish(new TaskRan(command.property1!), { correlationId })
         await finalTaskHandled
-        finalState = await persistence.getWorkflowState(
-          TestFunctionWorkflowState,
-          byProperty1,
-          command,
-          noAttributes,
-          true
-        )
+        finalState = await persistence.getWorkflowState({
+          workflowStateType: TestFunctionWorkflowState,
+          field: 'property1',
+          value: command.property1!,
+          includeCompleted: true
+        })
       })
 
       it('should complete the workflow when the message it sent is handled', () => {
@@ -213,10 +203,6 @@ describe('defineWorkflow', () => {
   describe('when several instances of a workflow send a request that a handler replies to', () => {
     const requests = ['first-request', 'second-request']
     const persistence = new InMemoryPersistence()
-    const byRequest: MessageWorkflowMapping<
-      TestCommand,
-      TestRequestReplyWorkflowState
-    > = { lookup: message => message.property1, mapsTo: 'request' }
     let bus: BusInstance
     let states: TestRequestReplyWorkflowState[][]
 
@@ -249,13 +235,12 @@ describe('defineWorkflow', () => {
       await allRepliesHandled
       states = await Promise.all(
         requests.map(request =>
-          persistence.getWorkflowState(
-            TestRequestReplyWorkflowState,
-            byRequest,
-            new TestCommand(request),
-            noAttributes,
-            true
-          )
+          persistence.getWorkflowState({
+            workflowStateType: TestRequestReplyWorkflowState,
+            field: 'request',
+            value: request,
+            includeCompleted: true
+          })
         )
       )
     })

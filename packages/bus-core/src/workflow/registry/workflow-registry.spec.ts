@@ -32,7 +32,11 @@ import {
   WorkflowRegisteredAfterInitialization,
   WorkflowStateNotProvided
 } from '../error'
-import { InMemoryPersistence, Persistence } from '../persistence'
+import {
+  InMemoryPersistence,
+  Persistence,
+  WorkflowStateQuery
+} from '../persistence'
 import {
   TaskRan,
   testFunctionTimeoutWorkflow,
@@ -511,14 +515,15 @@ describe('WorkflowRegistry', () => {
       )
     })
 
-    it('should record how its state is stored, with its lookups', () => {
+    it("should record how its state is stored, with the fields it's looked up by", () => {
       const [persistedWorkflow] = sut.getPersistedWorkflows()
       expect(persistedWorkflow.workflowStateType).toEqual(
         TestFunctionWorkflowState
       )
-      expect(
-        persistedWorkflow.messageWorkflowMappings.map(m => m.mapsTo)
-      ).toEqual(['property1', '$workflowId'])
+      expect(persistedWorkflow.lookupFields).toEqual([
+        'property1',
+        '$workflowId'
+      ])
     })
 
     it('should report the $name of its state', () => {
@@ -606,22 +611,14 @@ describe('WorkflowRegistry', () => {
       timeoutPersistence
         .setup(p =>
           p.getWorkflowState(
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            false
+            It.is<WorkflowStateQuery>(query => !query.includeCompleted)
           )
         )
         .returns(async () => [])
       timeoutPersistence
         .setup(p =>
           p.getWorkflowState(
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            true
+            It.is<WorkflowStateQuery>(query => query.includeCompleted)
           )
         )
         .returns(async () => stateIncludingCompleted)
@@ -668,11 +665,12 @@ describe('WorkflowRegistry', () => {
         timeoutPersistence.verify(
           p =>
             p.getWorkflowState(
-              TestFunctionTimeoutWorkflowState,
-              It.isAny(),
-              timeout,
-              attributes,
-              true
+              It.isValue({
+                workflowStateType: TestFunctionTimeoutWorkflowState,
+                field: '$workflowId',
+                value: 'workflow-1',
+                includeCompleted: true
+              })
             ),
           Times.once()
         )
@@ -786,11 +784,7 @@ describe('WorkflowRegistry', () => {
         timeoutPersistence.verify(
           p =>
             p.getWorkflowState(
-              It.isAny(),
-              It.isAny(),
-              It.isAny(),
-              It.isAny(),
-              true
+              It.is<WorkflowStateQuery>(query => query.includeCompleted)
             ),
           Times.never()
         )

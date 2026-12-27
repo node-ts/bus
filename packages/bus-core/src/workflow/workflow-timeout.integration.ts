@@ -1,4 +1,4 @@
-import { Message, messageAttributes } from '@node-ts/bus-messages'
+import { Message } from '@node-ts/bus-messages'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { IMock, It, Mock, Times } from 'typemoq'
@@ -99,16 +99,12 @@ describe('Workflow', () => {
       const getWorkflowState = async (
         orderId: string
       ): Promise<TestTimeoutWorkflowState> => {
-        const [state] = await persistence.getWorkflowState(
-          workflowStateType,
-          {
-            lookup: (message: TestPaymentReceived) => message.orderId,
-            mapsTo: 'orderId'
-          },
-          TestPaymentReceived({ orderId }),
-          messageAttributes(),
-          true
-        )
+        const [state] = await persistence.getWorkflowState({
+          workflowStateType: workflowStateType,
+          field: 'orderId',
+          value: orderId,
+          includeCompleted: true
+        })
         return state
       }
 

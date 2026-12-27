@@ -1,4 +1,3 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
   ClaimOutgoingMessagesOptions,
   OutgoingMessage,
@@ -6,9 +5,35 @@ import {
 } from '../../outgoing-message'
 import { ProvisioningPlan } from '../../provisioning'
 import { ClassConstructor, CoreDependencies } from '../../util'
-import { MessageWorkflowMapping } from '../message-workflow-mapping'
 import { WorkflowState } from '../workflow-state'
 import { PersistenceTransaction } from './persistence-transaction'
+
+/**
+ * What a bus reads workflow state by
+ */
+export interface WorkflowStateQuery<
+  TWorkflowState extends WorkflowState = WorkflowState
+> {
+  /**
+   * The class of the workflow state to read. Only state with its `$name` matches.
+   */
+  workflowStateType: ClassConstructor<TWorkflowState>
+
+  /**
+   * The field of the workflow state to match, which is one of its `lookupFields`
+   */
+  field: keyof TWorkflowState & string
+
+  /**
+   * The value the field must have. It's never empty: the bus doesn't query for a message whose lookup has no value.
+   */
+  value: string
+
+  /**
+   * Whether to return state whose `$status` is `complete` too, rather than only `running`
+   */
+  includeCompleted: boolean
+}
 
 /**
  * A workflow state a persistence stores, and the fields of it that messages look it up by
@@ -20,10 +45,10 @@ export interface PersistedWorkflow {
   workflowStateType: ClassConstructor<WorkflowState>
 
   /**
-   * How each message the workflow handles is mapped to its state. Each `mapsTo` field is looked up by
-   * `getWorkflowState`, so a database typically indexes it.
+   * The fields of the workflow state that `getWorkflowState` is called with, each once, so a database typically indexes
+   * them
    */
-  messageWorkflowMappings: MessageWorkflowMapping<Message, WorkflowState>[]
+  lookupFields: string[]
 }
 
 export interface PersistenceInitializationOptions {
@@ -116,26 +141,21 @@ export interface Persistence {
   dispose?(): Promise<void>
 
   /**
-   * Retrieves all workflow state models that match the given `messageMap` criteria. When the lookup returns no
-   * value (`undefined`, `null` or `''`, see `hasLookupValue`) nothing matches, so return an empty array without
-   * querying, rather than matching state whose mapped field is missing or empty.
-   * @param workflowStateConstructor The workflow model type to retrieve
-   * @param messageMap How the message is mapped to workflow state models
-   * @param message The message to map to workflow state
-   * @param includeCompleted If completed workflow state items should also be returned. False by default
+   * Reads every workflow state of a type whose field has a value
+   * @param query the type of workflow state, and the field and value to match
    * @returns the matching workflow state as it was saved. The bus restores its classes, so it doesn't need to be
    * converted.
+   * @example
+   * const [order] = await persistence.getWorkflowState({
+   *   workflowStateType: OrderWorkflowState,
+   *   field: 'orderId',
+   *   value: 'order-1',
+   *   includeCompleted: false
+   * })
    */
-  getWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    messageOptions: MessageAttributes,
-    includeCompleted?: boolean
-  ): Promise<WorkflowStateType[]>
+  getWorkflowState<TWorkflowState extends WorkflowState>(
+    query: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]>
 
   /**
    * Saves a new workflow state model or updates an existing one. Persistence implementations should take care

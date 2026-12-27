@@ -4,12 +4,10 @@ import {
   CoreDependencies,
   INBOX_RETENTION_MS,
   Logger,
-  MessageWorkflowMapping,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { MessageAttributes } from '@node-ts/bus-messages'
 import {
   inboxTests,
   outboxTests,
@@ -327,17 +325,11 @@ describe('MongodbPersistence', () => {
         { name: userIndexName }
       )
 
-      const mappings: MessageWorkflowMapping<TestCommand, TestWorkflowState>[] =
-        [
-          { lookup: message => message.property1, mapsTo: 'property1' },
-          { lookup: () => undefined, mapsTo: '$workflowId' }
-        ]
       await sut.provision({
         workflows: [
           {
             workflowStateType: TestWorkflowState,
-            messageWorkflowMappings:
-              mappings as unknown as MessageWorkflowMapping[]
+            lookupFields: ['property1', '$workflowId']
           }
         ],
         dryRun: false
@@ -382,10 +374,6 @@ describe('MongodbPersistence', () => {
         } as unknown as CoreDependencies)
         return persistence
       })
-      const mappings = [
-        { lookup: () => undefined, mapsTo: 'property1' },
-        { lookup: () => undefined, mapsTo: longField }
-      ] as unknown as MessageWorkflowMapping[]
       try {
         await Promise.all(
           persistences.map(async p =>
@@ -393,7 +381,7 @@ describe('MongodbPersistence', () => {
               workflows: [
                 {
                   workflowStateType: TestWorkflowState,
-                  messageWorkflowMappings: mappings
+                  lookupFields: ['property1', longField]
                 }
               ],
               dryRun: false
@@ -445,7 +433,7 @@ describe('MongodbPersistence', () => {
             workflows: [
               {
                 workflowStateType: TestWorkflowState,
-                messageWorkflowMappings: []
+                lookupFields: []
               }
             ],
             verifyResources: true
@@ -526,9 +514,7 @@ describe('MongodbPersistence', () => {
         workflows: [
           {
             workflowStateType: TestWorkflowState,
-            messageWorkflowMappings: [
-              { lookup: () => undefined, mapsTo: 'property1' }
-            ] as unknown as MessageWorkflowMapping[]
+            lookupFields: ['property1']
           }
         ],
         dryRun: true
@@ -614,24 +600,15 @@ describe('MongodbPersistence', () => {
 
     describe('when getting the workflow state by property', () => {
       const testCommand = new TestCommand(workflowState.property1)
-      const messageOptions: MessageAttributes = {
-        attributes: {},
-        stickyAttributes: {}
-      }
       let dataV1: TestWorkflowState
-      let mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState>
 
       it('should retrieve the item', async () => {
-        mapping = {
-          lookup: message => message.property1,
-          mapsTo: 'property1'
-        }
-        const results = await sut.getWorkflowState(
-          TestWorkflowState,
-          mapping,
-          testCommand,
-          messageOptions
-        )
+        const results = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
         expect(results).toHaveLength(1)
         dataV1 = results[0]
         expect(dataV1).toMatchObject({ ...workflowState, $version: 1 })
@@ -648,12 +625,12 @@ describe('MongodbPersistence', () => {
           }
           await sut.saveWorkflowState(updates)
 
-          const results = await sut.getWorkflowState(
-            TestWorkflowState,
-            mapping,
-            testCommand,
-            messageOptions
-          )
+          const results = await sut.getWorkflowState({
+            workflowStateType: TestWorkflowState,
+            field: 'property1',
+            value: testCommand.property1!,
+            includeCompleted: false
+          })
           dataV2 = results[0]
         })
 
@@ -694,34 +671,24 @@ describe('MongodbPersistence', () => {
       $version: 0,
       property1: randomUUID()
     })
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
     const testCommand = new TestCommand(workflowState.property1)
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
     let runningOnly: TestWorkflowState[]
     let includingCompleted: TestWorkflowState[]
 
     beforeAll(async () => {
       await sut.saveWorkflowState(workflowState)
-      runningOnly = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        false
-      )
-      includingCompleted = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        true
-      )
+      runningOnly = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: false
+      })
+      includingCompleted = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: true
+      })
     })
 
     it('should not find it without includeCompleted', () => {
@@ -750,12 +717,12 @@ describe('MongodbPersistence', () => {
 
     beforeAll(async () => {
       await sut.saveWorkflowState(workflowState)
-      const results = await sut.getWorkflowState(
-        TestWorkflowState,
-        { lookup: () => workflowState.property1, mapsTo: 'property1' },
-        new TestCommand(workflowState.property1),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      const results = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: workflowState.property1,
+        includeCompleted: false
+      })
       result = { ...results[0] }
     })
 
@@ -795,15 +762,12 @@ describe('MongodbPersistence', () => {
         id: workflowState.$workflowId
       })
       storedKeys = collectKeys(document!.data)
-      results = await sut.getWorkflowState(
-        TestWorkflowState,
-        {
-          lookup: () => workflowState.$workflowId,
-          mapsTo: '$workflowId'
-        },
-        new TestCommand(workflowState.property1),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      results = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: '$workflowId',
+        value: workflowState.$workflowId,
+        includeCompleted: false
+      })
     })
 
     it('should store every key without $ or .', () => {

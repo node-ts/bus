@@ -4,7 +4,6 @@ import { HandlerContext } from '../handler'
 import { ClassConstructor } from '../util'
 import {
   FunctionWorkflow,
-  hasLookupValue,
   MessageWorkflowMapping,
   Workflow,
   WorkflowHandlerResult,
@@ -17,6 +16,7 @@ import {
   FunctionWorkflowDefinition,
   isFunctionWorkflow
 } from '../workflow/function-workflow-definition'
+import { hasLookupValue } from '../workflow/has-lookup-value'
 import {
   createRecordingHandlerContext,
   withTypedAccess
@@ -201,7 +201,8 @@ const mapsToInstance = (
   workflowState: WorkflowState
 ): boolean => {
   if (!mapping) {
-    const workflowId: unknown = attributes.stickyAttributes.workflowId
+    const workflowId = attributes.stickyAttributes.workflowId as
+      string | undefined
     return (
       hasLookupValue(workflowId) && workflowId === workflowState.$workflowId
     )

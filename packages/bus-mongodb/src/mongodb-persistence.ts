@@ -1,11 +1,8 @@
 import {
   ClaimOutgoingMessagesOptions,
-  ClassConstructor,
   CoreDependencies,
-  hasLookupValue,
   INBOX_RETENTION_MS,
   Logger,
-  MessageWorkflowMapping,
   OutgoingMessage,
   OutgoingMessageClaim,
   PersistedWorkflow,
@@ -16,9 +13,9 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
-  WorkflowState
+  WorkflowState,
+  WorkflowStateQuery
 } from '@node-ts/bus-core'
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
   AnyBulkWriteOperation,
   ClientSession,
@@ -233,24 +230,10 @@ export class MongodbPersistence implements Persistence {
     this.logger.info('Mongodb persistence disposed')
   }
 
-  async getWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
-    return this.queryWorkflowState(
-      undefined,
-      workflowStateConstructor,
-      messageMap,
-      message,
-      attributes,
-      includeCompleted
-    )
+  async getWorkflowState<TWorkflowState extends WorkflowState>(
+    query: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
+    return this.queryWorkflowState(undefined, query)
   }
 
   async saveWorkflowState<WorkflowStateType extends WorkflowState>(
@@ -417,21 +400,8 @@ export class MongodbPersistence implements Persistence {
             .find({}, { session, projection: { _id: 1 }, limit: 1 })
             .toArray()
         },
-        getWorkflowState: async (
-          workflowStateConstructor,
-          messageMap,
-          message,
-          attributes,
-          includeCompleted
-        ) =>
-          this.queryWorkflowState(
-            session,
-            workflowStateConstructor,
-            messageMap,
-            message,
-            attributes,
-            includeCompleted
-          ),
+        getWorkflowState: async query =>
+          this.queryWorkflowState(session, query),
         saveWorkflowState: async workflowState =>
           this.writeWorkflowState(session, workflowState),
         storeOutgoingMessages: async outgoingMessages =>
@@ -451,31 +421,23 @@ export class MongodbPersistence implements Persistence {
     return transaction
   }
 
-  private async queryWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
+  private async queryWorkflowState<TWorkflowState extends WorkflowState>(
     session: ClientSession | undefined,
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
+    {
+      workflowStateType,
+      field,
+      value,
+      includeCompleted
+    }: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
     this.logger.debug('Getting workflow state', {
-      workflowStateName: workflowStateConstructor.name
+      workflowStateName: workflowStateType.name
     })
-    const workflowStateName = new workflowStateConstructor().$name
+    const workflowStateName = new workflowStateType().$name
     const tableName = resolveQualifiedTableName(workflowStateName)
-    const matcherValue = messageMap.lookup(message, attributes)
-    // A query for no value would match every instance whose mapped field is missing, null or empty. Guarded here, so
-    // a lookup in a transaction is guarded too.
-    if (!hasLookupValue(matcherValue)) {
-      return []
-    }
     const collection = this.database.collection(tableName)
     const findObject = {
-      [resolveWorkflowStateFieldPath(messageMap.mapsTo)]: matcherValue
+      [resolveWorkflowStateFieldPath(field)]: value
     }
     if (!includeCompleted) {
       findObject[resolveWorkflowStateFieldPath('$status')] = 'running'
@@ -491,7 +453,7 @@ export class MongodbPersistence implements Persistence {
     // The bus restores the classes of the state with its own serializer and message types
     return rows
       .filter(row => row !== undefined)
-      .map(row => decodeKeys(row) as WorkflowStateType)
+      .map(row => decodeKeys(row) as TWorkflowState)
   }
 
   private async writeWorkflowState<WorkflowStateType extends WorkflowState>(
@@ -837,7 +799,7 @@ function resolveCollections(
       }
     ]
   })
-  for (const { workflowStateType, messageWorkflowMappings } of workflows) {
+  for (const { workflowStateType, lookupFields } of workflows) {
     const name = resolveQualifiedTableName(new workflowStateType().$name)
     const collection: MongodbCollection = collections.get(name) ?? {
       name,
@@ -850,12 +812,12 @@ function resolveCollections(
       ]
     }
     collections.set(name, collection)
-    for (const { mapsTo } of messageWorkflowMappings) {
-      const indexName = resolveIndexName(name, mapsTo)
+    for (const field of lookupFields) {
+      const indexName = resolveIndexName(name, field)
       if (!collection.indexes.some(index => index.name === indexName)) {
         collection.indexes.push({
           name: indexName,
-          keys: { [resolveWorkflowStateFieldPath(mapsTo)]: 1 }
+          keys: { [resolveWorkflowStateFieldPath(field)]: 1 }
         })
       }
     }

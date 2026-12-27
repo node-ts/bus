@@ -4,6 +4,7 @@ export {
   PersistedWorkflow,
   Persistence,
   PersistenceInitializationOptions,
-  PersistenceProvisionOptions
+  PersistenceProvisionOptions,
+  WorkflowStateQuery
 } from './persistence'
 export { PersistenceTransaction } from './persistence-transaction'

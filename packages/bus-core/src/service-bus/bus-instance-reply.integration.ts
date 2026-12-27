@@ -30,7 +30,6 @@ import {
 import { ClassConstructor } from '../util'
 import {
   InMemoryPersistence,
-  MessageWorkflowMapping,
   Workflow,
   WorkflowState,
   WorkflowStatus
@@ -158,10 +157,6 @@ describe('BusInstance reply', () => {
   ) => {
     const requests = ['first-request', 'second-request', 'third-request']
     const persistence = new InMemoryPersistence()
-    const byRequest: MessageWorkflowMapping<
-      TestWorkflowCommand,
-      TestRequestReplyWorkflowState
-    > = { lookup: message => message.property1, mapsTo: 'request' }
     let bus: BusInstance
     let states: TestRequestReplyWorkflowState[][]
 
@@ -199,13 +194,12 @@ describe('BusInstance reply', () => {
       await allRepliesHandled
       states = await Promise.all(
         requests.map(request =>
-          persistence.getWorkflowState(
-            TestRequestReplyWorkflowState,
-            byRequest,
-            new TestWorkflowCommand(request),
-            { attributes: {}, stickyAttributes: {} },
-            true
-          )
+          persistence.getWorkflowState({
+            workflowStateType: TestRequestReplyWorkflowState,
+            field: 'request',
+            value: request,
+            includeCompleted: true
+          })
         )
       )
     })

@@ -1,7 +1,6 @@
 import {
   CoreDependencies,
   Logger,
-  MessageWorkflowMapping,
   ProvisioningPlan,
   ResourcesNotProvisioned
 } from '@node-ts/bus-core'
@@ -18,12 +17,7 @@ const coreDependencies = {
 
 const testWorkflow = {
   workflowStateType: TestWorkflowState,
-  messageWorkflowMappings: [
-    {
-      lookup: () => undefined,
-      mapsTo: 'property1'
-    } as unknown as MessageWorkflowMapping
-  ]
+  lookupFields: ['property1']
 }
 
 describe('PostgresPersistence', () => {

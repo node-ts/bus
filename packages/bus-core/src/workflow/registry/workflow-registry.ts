@@ -70,7 +70,11 @@ interface UnmatchedWorkflowMessage {
   attributes: MessageAttributes
   workflowName: string
   workflowStateType: ClassConstructor<WorkflowState>
-  mapping: MessageWorkflowMapping
+  mapsTo: MessageWorkflowMapping['mapsTo']
+  /**
+   * What the lookup of the mapping returned for the message
+   */
+  lookupValue: string | undefined
 }
 
 /**
@@ -241,13 +245,13 @@ export class WorkflowRegistry {
       this.registerFnStartedBy(workflowHandlers, handlerRegistry)
       this.registerFnHandles(workflowHandlers, handlerRegistry)
 
-      const messageWorkflowMappings: MessageWorkflowMapping[] = Array.from(
+      const lookupFields = Array.from(
         workflowHandlers.when.values(),
-        ({ customLookup }) => customLookup || workflowLookup
+        ({ customLookup }) => (customLookup || workflowLookup).mapsTo
       )
       this.persistedWorkflows.push({
         workflowStateType: workflowHandlers.workflowStateType,
-        messageWorkflowMappings
+        lookupFields: [...new Set(lookupFields)]
       })
       this.logger.debug('Workflow initialized', {
         workflowName: workflowHandlers.workflowName
@@ -468,11 +472,16 @@ export class WorkflowRegistry {
             msg: message,
             workflowName
           })
-          const storedWorkflowState =
-            await this.workflowStateStore().getWorkflowState<
-              WorkflowState,
-              Message
-            >(workflowStateType, messageMapping, message, attributes, false)
+          const lookupValue = messageMapping.lookup(message, attributes)
+          // A message with no value belongs to no instance, not to every instance whose field is empty
+          const storedWorkflowState = hasLookupValue(lookupValue)
+            ? await this.workflowStateStore().getWorkflowState({
+                workflowStateType,
+                field: messageMapping.mapsTo,
+                value: lookupValue,
+                includeCompleted: false
+              })
+            : []
           const workflowState = storedWorkflowState.map(state =>
             this.toWorkflowState(state, workflowStateType)
           )
@@ -485,7 +494,8 @@ export class WorkflowRegistry {
               attributes,
               workflowName,
               workflowStateType,
-              mapping: messageMapping
+              mapsTo: messageMapping.mapsTo,
+              lookupValue
             })
             return
           }
@@ -529,27 +539,30 @@ export class WorkflowRegistry {
     store: Pick<Persistence, 'getWorkflowState'>,
     unmatched: UnmatchedWorkflowMessage
   ): Promise<void> {
-    const { message, attributes, workflowName, workflowStateType, mapping } =
-      unmatched
-    const lookupValue: unknown = mapping.lookup(message, attributes)
+    const {
+      message,
+      attributes,
+      workflowName,
+      workflowStateType,
+      mapsTo,
+      lookupValue
+    } = unmatched
     const logContext = {
       busMessage: message,
       messageName: message.$name,
       workflowName,
-      mapsTo: mapping.mapsTo,
+      mapsTo,
       lookupValue
     }
 
-    // Only read on a miss, so a message for a running instance costs no extra query, and only with a value to find,
-    // since a message with none can't belong to a completed instance and some persistence matches every row on it
+    // Only read on a miss, so a message for a running instance costs no extra query, and only with a value to find
     const workflowState = hasLookupValue(lookupValue)
-      ? await store.getWorkflowState<WorkflowState, Message>(
+      ? await store.getWorkflowState({
           workflowStateType,
-          mapping,
-          message,
-          attributes,
-          true
-        )
+          field: mapsTo,
+          value: lookupValue,
+          includeCompleted: true
+        })
       : []
     // An instance that started since the first query is running, not completed, so it doesn't count
     const completedWorkflowIds = workflowState
@@ -570,7 +583,7 @@ export class WorkflowRegistry {
         ...logContext,
         attributes,
         help:
-          `Check that the message was meant for ${workflowName}, and that its lookup returns the ${mapping.mapsTo}` +
+          `Check that the message was meant for ${workflowName}, and that its lookup returns the ${mapsTo}` +
           ` of an instance. With the default mapping, only messages sent from the workflow, or from handlers of the` +
           ` messages it sent, carry its workflowId.`
       })

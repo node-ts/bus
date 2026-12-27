@@ -1,10 +1,7 @@
 import {
   ClaimOutgoingMessagesOptions,
-  ClassConstructor,
   CoreDependencies,
-  hasLookupValue,
   Logger,
-  MessageWorkflowMapping,
   OutgoingMessage,
   OutgoingMessageClaim,
   PersistedWorkflow,
@@ -15,9 +12,9 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
-  WorkflowState
+  WorkflowState,
+  WorkflowStateQuery
 } from '@node-ts/bus-core'
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
 import { WorkflowStateNotFound } from './error'
@@ -369,7 +366,7 @@ export class PostgresPersistence implements Persistence {
         new workflow.workflowStateType().$name,
         schemaName
       ),
-      indexes: resolveWorkflowIndexes(workflow.messageWorkflowMappings)
+      indexes: resolveWorkflowIndexes(workflow.lookupFields)
     }))
     const plan: ProvisioningPlan = {
       adapter: 'PostgresPersistence',
@@ -456,24 +453,10 @@ export class PostgresPersistence implements Persistence {
     this.logger.info('Postgres persistence disposed')
   }
 
-  async getWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
-    return this.queryWorkflowState(
-      this.postgres,
-      workflowStateConstructor,
-      messageMap,
-      message,
-      attributes,
-      includeCompleted
-    )
+  async getWorkflowState<TWorkflowState extends WorkflowState>(
+    query: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
+    return this.queryWorkflowState(this.postgres, query)
   }
 
   async saveWorkflowState<WorkflowStateType extends WorkflowState>(
@@ -603,21 +586,7 @@ export class PostgresPersistence implements Persistence {
     }
     this.logger.debug('Began transaction')
     const operations: TransactionOperations = {
-      getWorkflowState: async (
-        workflowStateConstructor,
-        messageMap,
-        message,
-        attributes,
-        includeCompleted
-      ) =>
-        this.queryWorkflowState(
-          client,
-          workflowStateConstructor,
-          messageMap,
-          message,
-          attributes,
-          includeCompleted
-        ),
+      getWorkflowState: async query => this.queryWorkflowState(client, query),
       saveWorkflowState: async workflowState =>
         this.writeWorkflowState(client, workflowState),
       storeOutgoingMessages: async outgoingMessages =>
@@ -637,34 +606,26 @@ export class PostgresPersistence implements Persistence {
     )
   }
 
-  private async queryWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
+  private async queryWorkflowState<TWorkflowState extends WorkflowState>(
     postgres: Queryable,
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
+    {
+      workflowStateType,
+      field,
+      value,
+      includeCompleted
+    }: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
     this.logger.debug('Getting workflow state', {
-      workflowStateName: workflowStateConstructor.name
+      workflowStateName: workflowStateType.name
     })
-    const workflowStateName = new workflowStateConstructor().$name
+    const workflowStateName = new workflowStateType().$name
     const { qualifiedName } = resolveWorkflowTable(
       workflowStateName,
       this.configuration.schemaName
     )
-    const matcherValue = messageMap.lookup(message, attributes)
-    // A query for an empty string would match every instance whose mapped field is empty. Guarded here, so a lookup
-    // in a transaction is guarded too.
-    if (!hasLookupValue(matcherValue)) {
-      return []
-    }
 
     // The field is inlined as a literal rather than bound so the expression matches the secondary index
-    const workflowStateField = resolveWorkflowStateField(messageMap.mapsTo)
+    const workflowStateField = resolveWorkflowStateField(field)
     const statusFilter = includeCompleted
       ? ''
       : `and ${WORKFLOW_DATA_FIELD_NAME}->>'$status' = 'running'`
@@ -682,17 +643,14 @@ export class PostgresPersistence implements Persistence {
     `
     this.logger.debug('Querying workflow state', { query })
 
-    const results = await postgres.query(query, [
-      matcherValue,
-      workflowStateName
-    ])
+    const results = await postgres.query(query, [value, workflowStateName])
 
     this.logger.debug('Got workflow state', {
       resultsCount: results.rows.length
     })
 
     const rows = results.rows as [
-      { [WORKFLOW_DATA_FIELD_NAME]: WorkflowStateType | undefined }
+      { [WORKFLOW_DATA_FIELD_NAME]: TWorkflowState | undefined }
     ]
 
     // The bus restores the classes of the state with its own serializer and message types
@@ -866,7 +824,7 @@ export class PostgresPersistence implements Persistence {
         description: `Postgres index ${qualify(INBOX_INDEX_NAME)}`,
         name: qualify(INBOX_INDEX_NAME)
       },
-      ...workflows.flatMap(({ workflowStateType, messageWorkflowMappings }) => {
+      ...workflows.flatMap(({ workflowStateType, lookupFields }) => {
         const table = resolveWorkflowTable(
           new workflowStateType().$name,
           schemaName
@@ -876,7 +834,7 @@ export class PostgresPersistence implements Persistence {
             description: `Postgres table ${table.qualifiedName}`,
             name: table.qualifiedName
           },
-          ...resolveWorkflowIndexes(messageWorkflowMappings).map(index => {
+          ...resolveWorkflowIndexes(lookupFields).map(index => {
             const indexName = qualify(
               resolveIndexName(table, ...index.nameFields)
             )
@@ -1009,32 +967,25 @@ export class PostgresPersistence implements Persistence {
 }
 
 /**
- * Resolves the indexes of a workflow table: its `(id, version)` index, and a partial index on each distinct field
- * its messages look it up by
+ * Resolves the indexes of a workflow table: its `(id, version)` index, and a partial index on each field its
+ * messages look it up by
  */
-const resolveWorkflowIndexes = (
-  messageWorkflowMappings: MessageWorkflowMapping<Message, WorkflowState>[]
-): WorkflowIndex[] => {
+const resolveWorkflowIndexes = (lookupFields: string[]): WorkflowIndex[] => {
   const primaryIndex: WorkflowIndex = {
     nameFields: ['id', 'version'],
     keys: 'id, version',
     deparsedKeys: ['id', 'version']
   }
 
-  const distinctWorkflowFields = new Set(
-    messageWorkflowMappings.map(mapping => mapping.mapsTo)
-  )
-  const secondaryIndexes = [...distinctWorkflowFields].map(
-    (workflowField): WorkflowIndex => {
-      const workflowStateField = resolveWorkflowStateField(workflowField)
-      return {
-        nameFields: [workflowField],
-        keys: `(${workflowStateField})`,
-        predicate: `(${workflowStateField}) is not null`,
-        deparsedKeys: [deparseWorkflowStateField(workflowField)]
-      }
+  const secondaryIndexes = lookupFields.map((workflowField): WorkflowIndex => {
+    const workflowStateField = resolveWorkflowStateField(workflowField)
+    return {
+      nameFields: [workflowField],
+      keys: `(${workflowStateField})`,
+      predicate: `(${workflowStateField}) is not null`,
+      deparsedKeys: [deparseWorkflowStateField(workflowField)]
     }
-  )
+  })
   return [primaryIndex, ...secondaryIndexes]
 }
 
