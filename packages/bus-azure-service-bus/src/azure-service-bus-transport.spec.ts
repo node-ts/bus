@@ -451,7 +451,6 @@ describe('AzureServiceBusTransport', () => {
   describe('when returning a message', () => {
     const raw = receivedMessage()
     let scheduled: ServiceBusMessage
-    let scheduledFor: Date
     let receiver: IMock<ServiceBusReceiver>
     const returnedAt = Date.now()
 
@@ -459,17 +458,18 @@ describe('AzureServiceBusTransport', () => {
       const started = await startedTransport()
       receiver = started.receiver
       started.sender
-        .setup(s => s.scheduleMessages(It.isAny(), It.isAny(), It.isAny()))
-        .callback((message: ServiceBusMessage, at: Date) => {
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+        .callback((message: ServiceBusMessage) => {
           scheduled = message
-          scheduledFor = at
         })
-        .returns(async () => [])
+        .returns(async () => undefined)
       await started.sut.returnMessage(toTransportMessage(raw, 2), 5_000)
     })
 
     it('should schedule a copy for the delay from now', () => {
-      expect(scheduledFor.getTime()).toBeGreaterThanOrEqual(returnedAt + 5_000)
+      expect(
+        scheduled.scheduledEnqueueTimeUtc!.getTime()
+      ).toBeGreaterThanOrEqual(returnedAt + 5_000)
       expect(scheduled.body).toEqual(raw.body)
     })
 
@@ -517,10 +517,7 @@ describe('AzureServiceBusTransport', () => {
     })
 
     it('should not schedule a copy, since the original is delivered again', () => {
-      sender.verify(
-        s => s.scheduleMessages(It.isAny(), It.isAny(), It.isAny()),
-        Times.never()
-      )
+      sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
     })
 
     it('should not complete the original', () => {

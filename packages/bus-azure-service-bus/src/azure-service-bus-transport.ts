@@ -600,11 +600,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   ): Promise<void> {
     const raw = message.raw as ServiceBusReceivedMessage
     const failedAttempts = message.failedAttempts + 1
-    const copy = toRetryCopy(raw, failedAttempts)
+    const copy = toRetryCopy(raw, failedAttempts, delay)
     await this.settle(raw, 'returned', async () => {
-      await this.renewLock(raw)
       try {
-        await this.sendRetryCopy(copy, message.domainMessage.$name, delay)
+        assertRetryPropertiesFit(copy, message.domainMessage.$name)
+        await this.renewLock(raw)
+        await this.sendRetryCopy(copy, message.domainMessage.$name)
       } catch (error) {
         if (!(error instanceof AzureServiceBusMessageTooLarge)) {
           throw error
@@ -635,38 +636,27 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
-   * Sends a retry copy to the service queue. Its properties are measured first: if they're only just too large,
-   * Service Bus accepts the scheduled copy, then never delivers it, and keeps closing the queue's links.
-   * @throws AzureServiceBusMessageTooLarge if Service Bus can't deliver a copy this large
+   * Sends a retry copy to the service queue, on the link of its sender. `scheduleMessages` would use the link that
+   * renews every lock of the queue. Service Bus closes that link when it refuses a message as too large, and the client
+   * then fails every request on it with the same error, whichever message was too large. On a sender's link it only
+   * refuses that message.
+   * @throws AzureServiceBusMessageTooLarge if Service Bus refuses it as too large
    */
   private async sendRetryCopy(
     copy: ServiceBusMessage,
-    messageName: string,
-    delay: Milliseconds
+    messageName: string
   ): Promise<void> {
-    const tooLarge = (error?: unknown) =>
-      new AzureServiceBusMessageTooLarge(
-        messageName,
-        (copy.body as Buffer).length,
-        error
-      )
-    if (sizeInAmqp({ ...copy, body: undefined }) > MAX_RETRY_PROPERTIES_BYTES) {
-      throw tooLarge()
-    }
-    const sender = this.senderFor(this.endpointName)
     try {
       await withTimeLimit(
         'schedule the retry',
         OPERATION_TIMEOUT_MS,
         async abortSignal =>
-          delay > 0
-            ? sender.scheduleMessages(copy, new Date(Date.now() + delay), {
-                abortSignal
-              })
-            : sender.sendMessages(copy, { abortSignal })
+          this.senderFor(this.endpointName).sendMessages(copy, { abortSignal })
       )
     } catch (error) {
-      throw isMessageTooLarge(error) ? tooLarge(error) : error
+      throw isMessageTooLarge(error)
+        ? retryTooLarge(copy, messageName, error)
+        : error
     }
   }
 
@@ -695,7 +685,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     // Service Bus refuses a dead letter whose properties are too large, and delivers the message again, for ever
     const limitedFailure = limitFailure(
       failure,
-      Math.min(roomForFailure(message), MAX_FAILURE_BYTES)
+      Math.min(roomForFailure(message, this.endpointName), MAX_FAILURE_BYTES)
     )
     if (!limitedFailure) {
       this.logger.warn(
@@ -1377,7 +1367,8 @@ const describeResources = (
  */
 const toRetryCopy = (
   message: ServiceBusReceivedMessage,
-  failedAttempts: number
+  failedAttempts: number,
+  delay: Milliseconds
 ): ServiceBusMessage => {
   const busMessageId = message.applicationProperties?.[MESSAGE_ID_PROPERTY]
   const baseId =
@@ -1396,7 +1387,36 @@ const toRetryCopy = (
     applicationProperties: {
       ...message.applicationProperties,
       [FAILED_ATTEMPTS_PROPERTY]: failedAttempts
-    }
+    },
+    ...(delay > 0
+      ? { scheduledEnqueueTimeUtc: new Date(Date.now() + delay) }
+      : {})
+  }
+}
+
+const retryTooLarge = (
+  copy: ServiceBusMessage,
+  messageName: string,
+  error?: unknown
+) =>
+  new AzureServiceBusMessageTooLarge(
+    messageName,
+    (copy.body as Buffer).length,
+    error
+  )
+
+/**
+ * Measures the properties of a retry copy. If they're only just too large, Service Bus accepts the scheduled copy, then
+ * never delivers it, and keeps closing the queue's links. It's done before the original's lock is renewed, since the
+ * emulator loses about 1 in 200 messages that are dead-lettered straight after that.
+ * @throws AzureServiceBusMessageTooLarge if Service Bus can't deliver a copy this large
+ */
+const assertRetryPropertiesFit = (
+  copy: ServiceBusMessage,
+  messageName: string
+): void => {
+  if (sizeInAmqp({ ...copy, body: undefined }) > MAX_RETRY_PROPERTIES_BYTES) {
+    throw retryTooLarge(copy, messageName)
   }
 }
 

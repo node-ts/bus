@@ -1,10 +1,16 @@
+import { ServiceBusReceivedMessage } from '@azure/service-bus'
 import {
   createMessageFailure,
   fromFailureHeader,
   MessageFailure,
   toFailureHeader
 } from '@node-ts/bus-core'
-import { limitFailure, MAX_FAILURE_BYTES, sizeOfFailure } from './limit-failure'
+import {
+  limitFailure,
+  MAX_FAILURE_BYTES,
+  roomForFailure,
+  sizeOfFailure
+} from './limit-failure'
 
 const failureOf = (text: string, messageId = 'id'): MessageFailure => {
   const error = new Error(text.repeat(5_000))
@@ -96,5 +102,33 @@ describe('limitFailure', () => {
     it('should leave nothing when there is no room for the message', () => {
       expect(limitFailure(failureOf('x'), 500)).toBeUndefined()
     })
+  })
+})
+
+describe('roomForFailure', () => {
+  const properties = {
+    messageId: 'id',
+    applicationProperties: { a: 'x'.repeat(30_000) }
+  }
+  const message = {
+    ...properties,
+    _rawAmqpMessage: properties
+  } as unknown as ServiceBusReceivedMessage
+
+  it('should leave room for the name of the queue, which Service Bus adds', () => {
+    const difference =
+      roomForFailure(message, 'q') - roomForFailure(message, 'q'.repeat(208))
+    expect(difference).toEqual(207)
+    expect(roomForFailure(message, 'q')).toBeLessThan(65_536 - 30_000 - 25)
+  })
+
+  it('should still measure the message if the client gives no raw one', () => {
+    const withoutRaw = { ...message, _rawAmqpMessage: undefined }
+    const room = roomForFailure(
+      withoutRaw as unknown as ServiceBusReceivedMessage,
+      'orders'
+    )
+    expect(room).toBeLessThan(65_536 - 30_000)
+    expect(room).toBeGreaterThan(65_536 - 31_000)
   })
 })

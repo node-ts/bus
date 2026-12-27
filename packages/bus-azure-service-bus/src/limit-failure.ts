@@ -59,23 +59,37 @@ export const sizeOfFailure = (failure: MessageFailure): number =>
 /**
  * Works out how many bytes there are for the failure of a message that's dead-lettered. The message is measured as
  * Service Bus has it, before `convertProperties`. A replayed dead letter has a failure already, which is replaced.
+ * @param message the message as the client delivered it
+ * @param queueName the queue it's dead-lettered from, which Service Bus writes on it
  */
-export const roomForFailure = ({
-  _rawAmqpMessage: raw
-}: ServiceBusReceivedMessage): number =>
-  MAX_PROPERTIES_BYTES -
-  sizeInAmqp({
-    ...raw,
-    body: undefined,
-    applicationProperties: {
-      ...raw?.applicationProperties,
-      [FAILED_ATTEMPTS_PROPERTY]: 0,
-      // Empty, but counted as having the longer lengths that text over 255 bytes has
-      [FAILURE_HEADER]: Buffer.alloc(3),
-      DeadLetterReason: Buffer.alloc(3),
-      DeadLetterErrorDescription: Buffer.alloc(3)
-    }
-  })
+export const roomForFailure = (
+  message: ServiceBusReceivedMessage,
+  queueName: string
+): number => {
+  // The types say it's always there, but a client without it must not make every message look empty
+  const raw: Partial<ServiceBusReceivedMessage['_rawAmqpMessage']> =
+    message._rawAmqpMessage ?? message
+  return (
+    MAX_PROPERTIES_BYTES -
+    sizeInAmqp({
+      ...raw,
+      body: undefined,
+      messageAnnotations: {
+        ...raw.messageAnnotations,
+        'x-opt-deadletter-source': queueName,
+        'x-opt-message-state': 0
+      },
+      applicationProperties: {
+        ...raw.applicationProperties,
+        [FAILED_ATTEMPTS_PROPERTY]: 0,
+        // Empty, but counted as having the longer lengths that text over 255 bytes has
+        [FAILURE_HEADER]: Buffer.alloc(3),
+        DeadLetterReason: Buffer.alloc(3),
+        DeadLetterErrorDescription: Buffer.alloc(3)
+      }
+    })
+  )
+}
 
 /**
  * Shortens a failure to fit in a number of bytes: its error's name and message, and the message's id, to a fixed size

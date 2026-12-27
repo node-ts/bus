@@ -6,3 +6,4 @@ Dead-letter messages that have almost all the properties Service Bus allows (#41
 
 - The `bus-failure` property is shortened to the room the message's own properties leave: first the error's stack, then its message. If there's no room, the message only has its dead letter reason, and a warning is logged with the failure.
 - A message whose retry copy would be too large is dead-lettered with `AzureServiceBusMessageTooLarge` instead of being retried. Service Bus accepted some of those copies and never delivered them.
+- A message that's too large in all to retry is dead-lettered the same way, and no longer makes the retries of other messages fail at the same time. Those were only delivered again after 5 minutes.
