@@ -6,7 +6,8 @@ import {
   PruneOptions,
   PruneRefused,
   PruneResourcesMissing,
-  PruningPlan
+  PruningPlan,
+  sleep
 } from '@node-ts/bus-core'
 import {
   messageTypes,
@@ -320,6 +321,69 @@ describe('RabbitMqTransport pruning', () => {
       expect(error).toBeInstanceOf(PruneRefused)
       expect(error).toMatchObject({ reason: 'handles-nothing' })
       expect(boundExchanges).toContain(TestCommand.NAME)
+    })
+  })
+
+  describe('when a bus is pruned while it sends and receives', () => {
+    // Other tests can send the same message at the same time, so only these are counted
+    const values: string[] = Array.from({ length: 100 }, () => randomUUID())
+    let plans: PruningPlan[]
+    const handled: string[] = []
+    let boundExchanges: string[]
+    const left: string[] = []
+
+    beforeAll(async () => {
+      const channel = await connection.createChannel()
+      await channel.bindQueue(serviceQueue, TestEvent.NAME, '')
+      const bus = configure(serviceQueue)
+        .withHandler(
+          handlerFor(TestCommand, ({ value }) => {
+            if (values.includes(value)) {
+              handled.push(value)
+            }
+          })
+        )
+        .build()
+      const sendAll = async (toSend: string[]) =>
+        Promise.all(
+          toSend.map(async value =>
+            bus.send(new TestCommand(value, new Date()))
+          )
+        )
+      await bus.initialize()
+      await bus.start()
+      const sent = sendAll(values.slice(0, 50))
+      plans = await bus.prune({ apply: true, keep: [topicExchange] })
+      await sent
+      // Sends still work on the same channel, and stopping confirms and acks everything
+      await sendAll(values.slice(50))
+      while (handled.length < values.length) {
+        await sleep(20)
+      }
+      await bus.dispose()
+      boundExchanges = await listBoundExchanges(serviceQueue)
+      for (
+        let message = await channel.get(serviceQueue, { noAck: true });
+        message;
+        message = await channel.get(serviceQueue, { noAck: true })
+      ) {
+        const { value } = JSON.parse(message.content.toString()) as TestCommand
+        left.push(value)
+      }
+      await channel.close()
+    })
+
+    it('should unbind what it no longer handles', () => {
+      expect(plans[0].removed.map(({ name }) => name)).toContain(
+        `${TestEvent.NAME} -> ${serviceQueue}`
+      )
+      expect(boundExchanges).not.toContain(TestEvent.NAME)
+      expect(boundExchanges).toContain(TestCommand.NAME)
+    })
+
+    it('should handle every message once, and leave none behind', () => {
+      expect([...handled].sort()).toEqual([...values].sort())
+      expect(left.filter(value => values.includes(value))).toEqual([])
     })
   })
 })

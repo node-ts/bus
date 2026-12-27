@@ -9,9 +9,7 @@ import { messageTypes } from './message-types.generated'
 const rabbitConfiguration: RabbitMqTransportConfiguration = {
   queueName: 'reservations-service',
   deadLetterQueueName: 'reservations-service-dead-letter',
-  connectionString: 'amqp://guest:guest@localhost',
-  // Survive a broker restart
-  persistentMessages: true
+  connectionString: 'amqp://guest:guest@localhost'
 }
 const rabbitMqTransport = new RabbitMqTransport(rabbitConfiguration)
 

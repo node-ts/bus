@@ -18,9 +18,9 @@ export interface RabbitMqTransportConfiguration extends TransportConfiguration {
   managementUrl?: string
 
   /**
-   * Whether messages are sent as persistent, so they survive a broker restart. Transient messages are
-   * lost when the broker restarts, so set this to `true` in production.
-   * @default false
+   * Whether messages are sent as persistent, so they survive a broker restart. Set it to `false` for messages that
+   * are cheap to lose, since the broker doesn't have to write those to disk.
+   * @default true
    */
   persistentMessages?: boolean
 
