@@ -1,7 +1,11 @@
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { EventEmitter, once } from 'node:events'
 import { It, Mock, Times } from 'typemoq'
-import { HandlerDispatchRejected, handlerFor } from '../handler'
+import {
+  HandlerDispatchRejected,
+  handlerFor,
+  HandlerNotRegistered
+} from '../handler'
 import { Logger } from '../logger'
 import {
   BusMiddleware,
@@ -302,6 +306,7 @@ describe('BusInstance middleware', () => {
   describe('when a receiver passes in messages with and without a handler', () => {
     let bus: BusInstance
     const seen: string[] = []
+    let unhandledError: unknown
 
     beforeAll(async () => {
       bus = Bus.configure()
@@ -319,7 +324,9 @@ describe('BusInstance middleware', () => {
 
       await bus.initialize()
       await bus.receive(new TestCommand())
-      await bus.receive(new TestCommand2())
+      unhandledError = await bus
+        .receive(new TestCommand2())
+        .catch((error: unknown) => error)
     })
 
     afterAll(async () => {
@@ -328,6 +335,10 @@ describe('BusInstance middleware', () => {
 
     it('should run the incoming middleware for both', () => {
       expect(seen).toEqual([TestCommand.NAME, TestCommand2.NAME])
+    })
+
+    it('should reject the message without a handler, so the host retries it', () => {
+      expect(unhandledError).toBeInstanceOf(HandlerNotRegistered)
     })
   })
 

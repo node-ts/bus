@@ -86,6 +86,10 @@ A send-only bus and a [scheduler](/guide/delayed-delivery#running-a-dedicated-sc
 
 Always `await` or return `ctx.reply()`. Otherwise these errors don't reach the bus: they become unhandled rejections, which end the process by default, and whoever sends a request can cause one with a bad return address.
 
+### When the requester has no handler for the reply
+
+A reply is sent to the requester's queue whether or not the requester handles it. If it doesn't, the reply is retried, then moved to the requester's dead letter queue, like any [message with no handler](/guide/recoverability#messages-with-no-handler), since an instance that handles it may still be starting. If a service doesn't need a reply, [discard it by name](/guide/recoverability#discarding-them). Don't leave out the return address instead: `ctx.reply()` then throws `ReturnAddressMissing`, which dead-letters the request. The in-memory queue drops such a reply and logs a warning, since no other instance could take it.
+
 ### When the reply can't be delivered
 
 A reply is sent once the handler resolves, when its outbox is flushed. If the transport finds no queue at the return address, it throws `EndpointNotFound`, which the default recoverability policy also dead-letters straight away. RabbitMQ and Amazon SQS report a missing queue this way, and so does the in-memory queue for any address but its own. Any other failure to send, such as a missing permission, fails the request, which is retried and handled again.
