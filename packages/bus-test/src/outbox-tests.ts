@@ -7,6 +7,7 @@ import {
   InMemoryQueue,
   Logger,
   MessageWorkflowMapping,
+  OutgoingMessage,
   Persistence,
   retry,
   TransportSendOptions
@@ -26,6 +27,12 @@ import {
  * How many times the suite's bus tries a message before it dead-letters it
  */
 const MAX_ATTEMPTS = 3
+
+/**
+ * How long a message stored in a transaction with a lease is held for. Long enough that the suite's running bus never
+ * claims it.
+ */
+const STORED_LEASE_MS = 60_000
 
 const ATTRIBUTES: MessageAttributes = { attributes: {}, stickyAttributes: {} }
 
@@ -83,8 +90,9 @@ class OutboxTestQueue extends InMemoryQueue {
 /**
  * A suite that checks a persistence keeps the guarantees of `withOutbox()`: the workflow state and outgoing messages
  * of a message are kept together or not at all, a handler that fails leaves nothing behind for its retry to repeat,
- * a message or reply the transport fails to send after the transaction is committed is still sent, and
- * `bus.transaction()` sends its messages only once it's committed.
+ * a message or reply the transport fails to send after the transaction is committed is still sent,
+ * `bus.transaction()` sends its messages only once it's committed, and a message stored with a lease isn't claimed until
+ * the lease ends.
  *
  * It runs a bus with an in-memory queue, a workflow and handlers that fail on purpose. The bus provisions with
  * `bus.provision()`, then initializes without provisioning, so `initialize()` only checks that what `provision()`
@@ -336,6 +344,54 @@ export const outboxTests = (persistence: Persistence): void => {
 
       it('should not send what the work sent', () => {
         expect(receivedFrom(runId, 'transaction')).toHaveLength(0)
+      })
+    })
+
+    describe('and a message is stored in a transaction with a lease', () => {
+      const id = randomUUID()
+      const outgoingMessage: OutgoingMessage = {
+        id,
+        kind: 'publish',
+        message: { ...new TestOutboxEvent(randomUUID(), 'leased') },
+        attributes: { ...ATTRIBUTES, messageId: id },
+        headers: {},
+        dueAt: new Date(Date.now() - 1_000)
+      }
+      let claimedWhileLeased: OutgoingMessage | undefined
+      let claimedAfterLease: OutgoingMessage | undefined
+
+      const claimAt = async (
+        now: Date
+      ): Promise<OutgoingMessage | undefined> => {
+        const claimed = await persistence.claimDueOutgoingMessages!(
+          100,
+          STORED_LEASE_MS,
+          STORED_LEASE_MS,
+          now
+        )
+        return claimed.find(message => message.id === id)
+      }
+
+      beforeAll(async () => {
+        const transaction = await persistence.beginTransaction!()
+        await transaction.storeOutgoingMessages([
+          { ...outgoingMessage, leaseMs: STORED_LEASE_MS }
+        ])
+        await transaction.commit()
+        claimedWhileLeased = await claimAt(new Date(Date.now() + 1_000))
+        claimedAfterLease = await claimAt(
+          new Date(Date.now() + 2 * STORED_LEASE_MS)
+        )
+      })
+
+      afterAll(async () => persistence.deleteOutgoingMessages!([id]))
+
+      it('should not claim it once it is committed until the lease ends', () => {
+        expect(claimedWhileLeased).toBeUndefined()
+      })
+
+      it('should claim it once the lease ends, without the lease', () => {
+        expect(claimedAfterLease).toEqual({ ...outgoingMessage, attempts: 1 })
       })
     })
   })

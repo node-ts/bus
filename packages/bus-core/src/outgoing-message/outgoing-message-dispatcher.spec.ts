@@ -361,6 +361,50 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
+  describe('when it sends with a send timeout of its own', () => {
+    const sendTimeoutMs = 100
+    const timeouts = new Map<string, number>()
+
+    beforeAll(async () => {
+      const persistence = preparedInMemoryPersistence()
+      await persistence.storeOutgoingMessages([
+        outgoingMessage('failing-1', new Date(1)),
+        outgoingMessage('failing-2', new Date(2))
+      ])
+      sut = new OutgoingMessageDispatcher(
+        persistence,
+        async ({ id }, timeoutMs) => {
+          timeouts.set(id, timeoutMs)
+          if (id !== 'probe') {
+            throw new Error('broker is unreachable')
+          }
+        },
+        Mock.ofType<Logger>().object,
+        {
+          ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+          sendTimeoutMs,
+          pauseMs: 10
+        }
+      )
+      sut.start()
+      // Both fail, which pauses sending, so the next message is sent as a probe
+      await until(() => sut.paused)
+      await persistence.storeOutgoingMessages([outgoingMessage('probe')])
+      await until(() => timeouts.has('probe'))
+    })
+
+    afterAll(async () => sut.stop())
+
+    it('should pass it to the sender', () => {
+      expect(timeouts.get('failing-1')).toEqual(sendTimeoutMs)
+      expect(timeouts.get('failing-2')).toEqual(sendTimeoutMs)
+    })
+
+    it('should pass it to the sender for a probe', () => {
+      expect(timeouts.get('probe')).toEqual(sendTimeoutMs)
+    })
+  })
+
   describe('when it is stopped after a send timed out', () => {
     const slow = outgoingMessage('slow')
     let finishSend: () => void
