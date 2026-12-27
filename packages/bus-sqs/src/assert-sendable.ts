@@ -59,6 +59,22 @@ const describeAttribute = (name: string): string => {
     : `its header ${quote(name)}`
 }
 
+/**
+ * Names the largest attribute of a message that's too large, unless its body is larger
+ */
+const describeLargest = (
+  body: string,
+  attributes: SnsMessageAttributeMap
+): string => {
+  const [largest] = Object.entries(attributes)
+    .map(([name, { StringValue }]) => ({
+      name,
+      size: name.length + (StringValue ?? '').length
+    }))
+    .sort((a, b) => b.size - a.size)
+  return `. The largest part is ${largest && largest.size > body.length ? describeAttribute(largest.name) : 'its body'}`
+}
+
 const notSendable = (
   messageName: string,
   problem: string,
@@ -126,7 +142,7 @@ export const assertPublishable = (
   if (size > maxMessageSize) {
     throw notSendable(
       messageName,
-      `it's ${size} bytes with its attributes, and the most is ${maxMessageSize}`,
+      `it's ${size} bytes with its attributes, and the most is ${maxMessageSize}${describeLargest(body, attributes)}`,
       MAX_MESSAGE_SIZE_HELP
     )
   }
@@ -137,12 +153,14 @@ export const assertPublishable = (
  * SNS has for them don't apply.
  * @param messageName the `$name` of the reply
  * @param body the body of the SQS message
+ * @param message the serialized reply in the body
  * @param attributes the attributes in the body, to name the one at fault
  * @throws MessageNotSendable if SQS would refuse it
  */
 export const assertReplySendable = (
   messageName: string,
   body: string,
+  message: string,
   attributes: SnsMessageAttributeMap
 ): void => {
   if (NONCHARACTER.test(body)) {
@@ -159,7 +177,7 @@ export const assertReplySendable = (
   if (size > MAX_SQS_MESSAGE_SIZE) {
     throw notSendable(
       messageName,
-      `it's ${size} bytes with its attributes, and the most SQS allows is ${MAX_SQS_MESSAGE_SIZE}`
+      `it's ${size} bytes with its attributes, and the most SQS allows is ${MAX_SQS_MESSAGE_SIZE}${describeLargest(message, attributes)}`
     )
   }
 }

@@ -550,7 +550,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageAttributes: toEnvelopeAttributes(attributeMap)
     }
     const body = JSON.stringify(envelope)
-    assertReplySendable(message.$name, body, attributeMap)
+    assertReplySendable(message.$name, body, envelope.Message, attributeMap)
     return body
   }
 

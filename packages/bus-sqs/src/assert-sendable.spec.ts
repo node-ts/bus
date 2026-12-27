@@ -253,12 +253,14 @@ describe('SqsTransport sendable messages', () => {
           check(attributes, new TestText('x'.repeat(most + 1)))
         )
         expect(error.message).toContain('262145 bytes')
-        expect(error.message).toContain('262144')
+        expect(error.message).toContain('262144. The largest part is its body')
         expect(error.help).toContain('maxMessageSize')
       })
 
       it('should refuse a sticky attribute that is too large on its own', () => {
-        errorOf(() => check(sticky('large', 'x'.repeat(SNS_LIMIT))))
+        expect(
+          errorOf(() => check(sticky('large', 'x'.repeat(SNS_LIMIT)))).message
+        ).toContain('The largest part is its sticky attribute "large"')
       })
 
       it('should allow more when maxMessageSize is raised', () => {
@@ -358,6 +360,12 @@ describe('SqsTransport sendable messages', () => {
       await expect(send(most + 1)).rejects.toBeInstanceOf(MessageNotSendable)
       expect(replied).toHaveLength(2)
     })
+
+    it('should name an attribute that is too large on its own', () =>
+      expect(
+        errorOf(() => checkReply(sticky('large', 'x'.repeat(SQS_LIMIT))))
+          .message
+      ).toContain('The largest part is its sticky attribute "large"'))
 
     it('should send one with a sticky attribute named a b', async () => {
       await sut.sendToAddress(DESTINATION, new TestText(), sticky('a b'))
