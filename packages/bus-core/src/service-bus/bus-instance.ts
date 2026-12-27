@@ -11,10 +11,8 @@ import { assertContainerResolvesClasses } from '../container/assert-classes-reso
 import {
   ClassHandlerNotResolved,
   DelayedReplyNotSupported,
-  FailMessageOutsideHandlingContext,
   ReplyOutsideHandlingContext,
-  ReturnAddressMissing,
-  ReturnMessageOutsideHandlingContext
+  ReturnAddressMissing
 } from '../error'
 import {
   BusSender,
@@ -34,8 +32,7 @@ import {
   HandlerInvocationContext,
   IncomingContext,
   OutgoingContext,
-  OutgoingMessageDropReason,
-  RequestedSettlement
+  OutgoingMessageDropReason
 } from '../middleware'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { OutboxNotEnabled, TransactionContext } from '../outbox'
@@ -71,21 +68,9 @@ import {
   PruneRefused,
   PruningPlan
 } from '../provisioning'
-import {
-  ReceivedMessageFailure,
-  ReceivedMessageReturnedToQueue,
-  Receiver
-} from '../receiver'
-import {
-  createMessageFailure,
-  deadLetter,
-  FailMessageRequested,
-  FAILURE_HEADER,
-  isRecoverabilityAction,
-  RecoverabilityAction,
-  RecoverabilityPolicy,
-  ReturnMessageRequested
-} from '../recoverability'
+import { ReceivedMessageFailure, Receiver } from '../receiver'
+import { FAILURE_HEADER, RecoverabilityPolicy } from '../recoverability'
+import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import {
   Transport,
@@ -152,28 +137,9 @@ interface InterruptSignalListener {
 }
 
 /**
- * How a received message was settled on the transport once handling finished
- */
-type Settlement =
-  | { outcome: 'handled' | 'deadLettered' }
-  | {
-      outcome: 'retried'
-      /**
-       * Reported to a receiver host, so it doesn't delete the message
-       */
-      error: unknown
-    }
-
-/**
  * How many handled messages are deleted from the transport at once when a receiver asks for it
  */
 const MAX_CONCURRENT_DELETES = 10
-
-/**
- * How many failed attempts at a message with no handler there are between warnings, so a policy that never
- * dead-letters it is noticed. The default policy stops well before the first.
- */
-const UNHANDLED_WARNING_INTERVAL_ATTEMPTS = 100
 
 /**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
@@ -181,25 +147,6 @@ const UNHANDLED_WARNING_INTERVAL_ATTEMPTS = 100
  */
 const handlerNameOf = (handler: HandlerDefinition): string =>
   handler.name || 'anonymous'
-
-/**
- * Creates `requestedSettlement()` for one message, reading its own lifecycle context however late it's called
- * @param readLifecycle reads the lifecycle context of that message
- */
-const requestedSettlementOf =
-  (
-    readLifecycle: () =>
-      { messageFailed: boolean; messageReturnedToQueue: boolean } | undefined
-  ) =>
-  (): RequestedSettlement | undefined => {
-    const lifecycle = readLifecycle()
-    if (lifecycle?.messageFailed) {
-      return RequestedSettlement.Failed
-    }
-    return lifecycle?.messageReturnedToQueue
-      ? RequestedSettlement.Returned
-      : undefined
-  }
 
 /**
  * What recording a received message in the inbox found
@@ -248,6 +195,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private stopInProgress: Promise<void> | undefined
   private interruptSignalListeners: InterruptSignalListener[] = []
   private readonly outboxRunner: OutboxRunner
+  private readonly messageSettler: MessageSettler<TTransportMessage>
   /**
    * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
    */
@@ -276,7 +224,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly receiver: Receiver | undefined,
     private readonly messageHandlingContext: MessageHandlingContext,
     private readonly messageLifecycleContext: MessageLifecycleContext,
-    private readonly recoverability: RecoverabilityPolicy,
+    recoverability: RecoverabilityPolicy,
     private readonly persistence: Persistence,
     delayedDelivery: Required<DelayedDeliveryOptions>,
     private readonly scheduler: boolean,
@@ -318,6 +266,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.delayedDelivery,
       messageLifecycleContext,
       unitOfWorkContext,
+      this.logger
+    )
+    this.messageSettler = new MessageSettler(
+      transport,
+      recoverability,
+      messageHandlingContext,
+      messageLifecycleContext,
+      !!receiver,
       this.logger
     )
   }
@@ -808,21 +764,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * while another bus is handling a message
    */
   async failMessage(): Promise<void> {
-    const context = this.messageLifecycleContext.get()
-    const message = this.messageHandlingContext.get()
-    if (!context || !message) {
-      throw new FailMessageOutsideHandlingContext()
-    }
-    this.warnIfInboxRecordCommitted(
-      'failMessage()',
-      context.inboxRecordCommitted,
-      message
-    )
-    this.messageLifecycleContext.set({ ...context, messageFailed: true })
-    this.logger.debug(
-      'Message will be moved to the dead letter queue once handled',
-      { message }
-    )
+    await this.messageSettler.failMessage()
   }
 
   /**
@@ -835,23 +777,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * including while another bus is handling a message
    */
   async returnMessage(): Promise<void> {
-    const context = this.messageLifecycleContext.get()
-    const message = this.messageHandlingContext.get()
-    if (!context || !message) {
-      throw new ReturnMessageOutsideHandlingContext()
-    }
-    this.warnIfInboxRecordCommitted(
-      'returnMessage()',
-      context.inboxRecordCommitted,
-      message
-    )
-    this.messageLifecycleContext.set({
-      ...context,
-      messageReturnedToQueue: true
-    })
-    this.logger.debug('Message will be returned to the queue once handled', {
-      message
-    })
+    await this.messageSettler.returnMessage()
   }
 
   /**
@@ -1195,7 +1121,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
               // Settled outside the incoming middleware, so the message is still deleted when a middleware
               // doesn't call next()
-              return this.settleMessage(message, handlingFailure)
+              return this.messageSettler.settleMessage(message, handlingFailure)
             }
           ),
         true,
@@ -1271,169 +1197,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     )
   }
 
-  /**
-   * Deletes, returns or dead-letters a message once its handling has finished
-   * @param message the message that was handled
-   * @param handlingFailure what the incoming middleware or handlers threw, if anything
-   * @returns how the message was settled
-   */
-  private async settleMessage(
-    message: TransportMessage<TTransportMessage>,
-    handlingFailure: { error: unknown } | undefined
-  ): Promise<Settlement> {
-    const { messageReturnedToQueue, messageFailed } =
-      this.messageLifecycleContext.get()
-    const messageName = message.domainMessage.$name
-
-    // The handler registry warns once about each unhandled message, as rolling deployments cause many of them
-    const isUnhandled = isInstanceOf(
-      handlingFailure?.error,
-      HandlerNotRegistered
-    )
-    if (handlingFailure && !isUnhandled) {
-      this.logger.error('Message was unsuccessfully handled', {
-        messageName,
-        busMessage: message,
-        error: serializeError(handlingFailure.error)
-      })
-    }
-
-    if (messageFailed) {
-      await this.deadLetterMessage(
-        message,
-        handlingFailure
-          ? handlingFailure.error
-          : new FailMessageRequested(messageName)
-      )
-      return { outcome: 'deadLettered' }
-    }
-
-    if (!handlingFailure && !messageReturnedToQueue) {
-      if (!this.receiver) {
-        // Receivers assume that the host is responsible for deleting successful messages
-        await this.transport.deleteMessage(message)
-      }
-      return { outcome: 'handled' }
-    }
-
-    const error = handlingFailure
-      ? handlingFailure.error
-      : new ReturnMessageRequested(messageName)
-    const action = this.decideRecoverability(message, error)
-    if (action.action === 'deadLetter') {
-      await this.deadLetterMessage(message, error)
-      return { outcome: 'deadLettered' }
-    }
-
-    const failedAttempts = this.failedAttemptsOf(message)
-    if (
-      isUnhandled &&
-      failedAttempts % UNHANDLED_WARNING_INTERVAL_ATTEMPTS === 0
-    ) {
-      this.logger.warn('Message still has no handler and is being retried', {
-        messageName,
-        messageId: message.attributes.messageId,
-        failedAttempts,
-        help: "It's retried until the recoverability policy returns deadLetter(), so check that the policy stops at some point."
-      })
-    }
-
-    this.logger.debug('Returning message to the queue for retry', {
-      messageName,
-      messageId: message.attributes.messageId,
-      failedAttempts,
-      delay: action.delay
-    })
-    try {
-      await this.transport.returnMessage(message, action.delay)
-    } catch (returnError) {
-      if (!this.receiver) {
-        throw returnError
-      }
-      // The host still retries the message once it's reported as failed, just without the policy's delay
-      this.logger.error('Failed to return received message to the queue', {
-        messageName,
-        error: serializeError(returnError)
-      })
-    }
-    return {
-      outcome: 'retried',
-      error: handlingFailure
-        ? handlingFailure.error
-        : new ReceivedMessageReturnedToQueue(message)
-    }
-  }
-
-  /**
-   * How many times handling a message has failed, counting the failure being settled
-   */
-  private failedAttemptsOf(message: TransportMessage<unknown>): number {
-    // A transport or receiver written before failedAttempts existed may not set it
-    return (message.failedAttempts ?? 0) + 1
-  }
-
-  /**
-   * Asks the recoverability policy whether to retry or dead-letter a failed message. A policy that throws, or returns
-   * anything but `deadLetter()` or `retry()` with a finite delay of 0 or more (such as `undefined` or a promise),
-   * dead-letters it, so the message is kept but isn't retried in a tight loop.
-   */
-  private decideRecoverability(
-    message: TransportMessage<TTransportMessage>,
-    error: unknown
-  ): RecoverabilityAction {
-    try {
-      const action: unknown = this.recoverability({
-        error,
-        message: message.domainMessage,
-        attributes: message.attributes,
-        failedAttempts: this.failedAttemptsOf(message)
-      })
-      if (isRecoverabilityAction(action)) {
-        return action
-      }
-      if (action instanceof Promise) {
-        // Policies are synchronous. Don't leave a rejection of the promise unhandled.
-        action.catch(() => undefined)
-      }
-      this.logger.error(
-        'Recoverability policy returned neither retry(delay) nor deadLetter(), so the message will be moved to the dead letter queue',
-        {
-          messageName: message.domainMessage.$name,
-          action: String(action)
-        }
-      )
-      return deadLetter()
-    } catch (policyError) {
-      this.logger.error(
-        'Recoverability policy threw, so the message will be moved to the dead letter queue',
-        {
-          messageName: message.domainMessage.$name,
-          error: serializeError(policyError)
-        }
-      )
-      return deadLetter()
-    }
-  }
-
-  /**
-   * Moves a message to the dead letter queue with its failure metadata
-   */
-  private async deadLetterMessage(
-    message: TransportMessage<TTransportMessage>,
-    error: unknown
-  ): Promise<void> {
-    const failure = createMessageFailure(error, {
-      failedAttempts: this.failedAttemptsOf(message),
-      endpoint: this.transport.endpointName,
-      messageId: message.attributes.messageId
-    })
-    this.logger.warn('Moving message to the dead letter queue', {
-      messageName: message.domainMessage.$name,
-      failure
-    })
-    await this.transport.fail(message, failure)
-  }
-
   private async dispatchMessageToHandlers(
     transportMessage: TransportMessage<TTransportMessage>
   ): Promise<void> {
@@ -1488,14 +1251,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     )
     // runInOutbox also resolves when a handler failed or returned the message, after rolling the transaction back, so
     // the record was only committed if neither was requested
-    if (
-      isRecordedInInbox &&
-      !this.messageLifecycleContext.isFailedOrReturned()
-    ) {
-      this.messageLifecycleContext.set({
-        ...this.messageLifecycleContext.get(),
-        inboxRecordCommitted: true
-      })
+    if (isRecordedInInbox) {
+      this.messageSettler.inboxRecordCommitted()
     }
     if (!handled) {
       return
@@ -1539,28 +1296,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
     }
     return recorded ? InboxResult.Recorded : InboxResult.AlreadyHandled
-  }
-
-  /**
-   * Warns when `failMessage()` or `returnMessage()` is called after the message's transaction was committed with its
-   * inbox record, such as from incoming middleware after `next()`: its work is kept, and a retry, or a replay from the
-   * dead letter queue, is skipped as already handled
-   */
-  private warnIfInboxRecordCommitted(
-    requested: 'failMessage()' | 'returnMessage()',
-    inboxRecordCommitted: boolean | undefined,
-    message: TransportMessage<unknown>
-  ): void {
-    if (!inboxRecordCommitted) {
-      return
-    }
-    this.logger.warn(
-      `${requested} was called after the message's transaction was committed, such as from incoming middleware after next(). Its handlers' work and its inbox record are kept, so ${requested === 'failMessage()' ? 'replaying it from the dead letter queue' : 'its retry'} with the same messageId is skipped as already handled. Call ${requested} from a handler, handler middleware, or incoming middleware before next().`,
-      {
-        messageName: message.domainMessage.$name,
-        messageId: message.attributes.messageId
-      }
-    )
   }
 
   /**
@@ -1705,9 +1440,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       message: transportMessage.domainMessage,
       attributes: transportMessage.attributes,
       transportMessage,
-      requestedSettlement: requestedSettlementOf(
-        this.messageLifecycleContext.bindToCurrent()
-      )
+      requestedSettlement: this.messageSettler.bindRequestedSettlement()
     })
   }
 
@@ -1885,9 +1618,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       message,
       attributes,
       transportMessage,
-      requestedSettlement: requestedSettlementOf(
-        this.messageLifecycleContext.bindToCurrent()
-      ),
+      requestedSettlement: this.messageSettler.bindRequestedSettlement(),
       handlerName: handlerNameOf(handler)
     })
 
