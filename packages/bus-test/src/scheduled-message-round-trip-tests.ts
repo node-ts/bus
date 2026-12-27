@@ -586,9 +586,12 @@ export const scheduledMessageRoundTripTests = (
       })
     })
 
-    describe('and several claims run at once', () => {
+    describe.each([
+      ['sends', false],
+      ['replies', true]
+    ])('and several claims of %s run at once', (_name, replies) => {
       const outgoingMessages = Array.from({ length: 20 }, (_, i) =>
-        createOutgoingMessage(at(i))
+        replies ? createReply(at(i)) : createOutgoingMessage(at(i))
       )
       let claimedIds: string[]
 
@@ -597,7 +600,7 @@ export const scheduledMessageRoundTripTests = (
         const claims = await Promise.all(
           [1, 2, 3, 4].map(async () =>
             store().claimDueOutgoingMessages({
-              replies: false,
+              replies,
               limit: 10,
               leaseMs: LEASE_MS,
               maxLeaseMs: MAX_LEASE_MS,

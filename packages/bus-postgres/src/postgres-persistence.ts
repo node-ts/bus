@@ -173,9 +173,9 @@ const insertOutgoingMessages = async (
 }
 
 /**
- * Claims the replies, or the sends and publishes, that are claimable at `now`, or at the database's clock when it isn't given, in one
- * statement. Each claim adds one to a message's attempts and leases it for `leaseMs` times its attempts, up to
- * `maxLeaseMs`.
+ * Claims the replies, or the sends and publishes, that are claimable at `now`, or at the database's clock when it isn't
+ * given, in one statement. Each claim adds one to a message's attempts and leases it for `leaseMs` times its attempts,
+ * up to `maxLeaseMs`.
  */
 const claimOutgoingMessages = async (
   postgres: Queryable,
