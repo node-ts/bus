@@ -106,13 +106,14 @@ jobs:
       - setup
       - run:
           name: Unit Test
-          command: pnpm run test:unit --maxWorkers=4
+          command: pnpm run test:unit --maxConcurrency=1 # CircleCI runs out of mem
       - run:
           name: Integration Test
           # Every package but those with a job of their own, so a new package's
-          # tests run here until it's given one. They share nothing, so the
-          # files run at the same time.
-          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=4 '^(?!(.*/)?packages/bus-(azure-service-bus|mongodb|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda)/).*(src/.+\.|/)integration\.ts$'
+          # tests run here until it's given one. They share nothing, so two
+          # files run at a time. More would keep every CPU busy, which makes
+          # the tests that measure time fail.
+          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/bus-(azure-service-bus|mongodb|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda)/).*(src/.+\.|/)integration\.ts$'
       - mark-passed
 
   test-rabbitmq:
