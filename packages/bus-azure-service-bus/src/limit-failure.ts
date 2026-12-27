@@ -1,9 +1,15 @@
-import { MessageFailure, toFailureHeader } from '@node-ts/bus-core'
+import { ServiceBusReceivedMessage } from '@azure/service-bus'
+import {
+  FAILURE_HEADER,
+  MessageFailure,
+  toFailureHeader
+} from '@node-ts/bus-core'
+import { FAILED_ATTEMPTS_PROPERTY } from './message-properties'
+import { MAX_PROPERTIES_BYTES, sizeInAmqp } from './size-in-amqp'
 
 /**
- * The most bytes the failure of a dead-lettered message takes. It has to fit in the room `MAX_SENT_PROPERTIES_BYTES`
- * leaves, or Service Bus refuses to dead-letter the message and delivers it again, for ever. A failure in ASCII, which
- * bus-core has already shortened, fits as it is.
+ * The most bytes the failure of a dead-lettered message takes, which fits in the room `MAX_SENT_PROPERTIES_BYTES`
+ * leaves on a message the bus sent. A failure in ASCII, which bus-core has already shortened, fits as it is.
  */
 export const MAX_FAILURE_BYTES = 7_000
 
@@ -51,35 +57,66 @@ export const sizeOfFailure = (failure: MessageFailure): number =>
   Buffer.byteLength(toFailureHeader(failure))
 
 /**
+ * Works out how many bytes there are for the failure of a message that's dead-lettered. The message is measured as
+ * Service Bus has it, before `convertProperties`. A replayed dead letter has a failure already, which is replaced.
+ */
+export const roomForFailure = ({
+  _rawAmqpMessage: raw
+}: ServiceBusReceivedMessage): number =>
+  MAX_PROPERTIES_BYTES -
+  sizeInAmqp({
+    ...raw,
+    body: undefined,
+    applicationProperties: {
+      ...raw?.applicationProperties,
+      [FAILED_ATTEMPTS_PROPERTY]: 0,
+      // Empty, but counted as having the longer lengths that text over 255 bytes has
+      [FAILURE_HEADER]: Buffer.alloc(3),
+      DeadLetterReason: Buffer.alloc(3),
+      DeadLetterErrorDescription: Buffer.alloc(3)
+    }
+  })
+
+/**
  * Shortens a failure to fit in a number of bytes: its error's name and message, and the message's id, to a fixed size
- * each, then the stack to what's left, or none if there's no room for it
+ * each, then the stack to what's left. With little room there's no stack, and the message is shortened further.
  * @param failure the failure, which bus-core limits to a number of characters rather than bytes
- * @param maxBytes the most `sizeOfFailure()` of the result can be. The result can be larger if it's under 3,000, since
- * only the stack makes way for the rest.
+ * @param maxBytes the most `sizeOfFailure()` of the result can be
+ * @returns the failure, or `undefined` if there's no room for any of its error's message
  */
 export const limitFailure = (
   failure: MessageFailure,
   maxBytes: number
-): MessageFailure => {
+): MessageFailure | undefined => {
   if (sizeOfFailure(failure) <= maxBytes) {
     return failure
   }
-  const { name, message, stack } = failure.error
-  const withoutStack: MessageFailure = {
+  const withError = (error: MessageFailure['error']): MessageFailure => ({
     ...failure,
-    error: {
-      name: shorten(name, MAX_NAME_BYTES),
-      message: shorten(message, MAX_MESSAGE_BYTES)
-    },
+    error,
     messageId:
       failure.messageId && shorten(failure.messageId, MAX_MESSAGE_ID_BYTES)
+  })
+  const { message, stack } = failure.error
+  const name = shorten(failure.error.name, MAX_NAME_BYTES)
+  // The message is in both the failure and the dead letter description
+  const maxMessageBytes = Math.floor(
+    (maxBytes - sizeOfFailure(withError({ name, message: '' }))) / 2
+  )
+  if (maxMessageBytes < Buffer.byteLength(ELLIPSIS)) {
+    return undefined
+  }
+  const error = {
+    name,
+    message: shorten(message, Math.min(maxMessageBytes, MAX_MESSAGE_BYTES))
   }
   const left =
-    maxBytes - sizeOfFailure(withoutStack) - Buffer.byteLength(',"stack":""')
-  return stack && left > Buffer.byteLength(ELLIPSIS)
-    ? {
-        ...withoutStack,
-        error: { ...withoutStack.error, stack: shorten(stack, left) }
-      }
-    : withoutStack
+    maxBytes -
+    sizeOfFailure(withError(error)) -
+    Buffer.byteLength(',"stack":""')
+  return withError(
+    stack && left > Buffer.byteLength(ELLIPSIS)
+      ? { ...error, stack: shorten(stack, left) }
+      : error
+  )
 }

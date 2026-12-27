@@ -37,7 +37,7 @@ describe('limitFailure', () => {
     ['half of a surrogate pair', '\ud800']
   ])('when the error is all %s', (_, text) => {
     const failure = failureOf(text)
-    const limited = limitFailure(failure, MAX_FAILURE_BYTES)
+    const limited = limitFailure(failure, MAX_FAILURE_BYTES)!
 
     it('should fit, and still be readable', () => {
       expect(sizeOfFailure(limited)).toBeLessThanOrEqual(MAX_FAILURE_BYTES)
@@ -55,6 +55,14 @@ describe('limitFailure', () => {
       }
     })
 
+    it('should fit in any number of bytes, or leave nothing', () => {
+      for (let maxBytes = -100; maxBytes < MAX_FAILURE_BYTES; maxBytes += 7) {
+        const shortened = limitFailure(failure, maxBytes)
+        const size = shortened ? sizeOfFailure(shortened) : maxBytes
+        expect(size).toBeLessThanOrEqual(maxBytes)
+      }
+    })
+
     it('should keep the rest of the failure', () => {
       expect({ ...limited, error: failure.error }).toEqual(failure)
     })
@@ -65,7 +73,7 @@ describe('limitFailure', () => {
       const limited = limitFailure(
         failureOf('漢', 'm'.repeat(30_000)),
         MAX_FAILURE_BYTES
-      )
+      )!
       expect(sizeOfFailure(limited)).toBeLessThanOrEqual(MAX_FAILURE_BYTES)
       expect(limited.messageId).toMatch(/^m+…$/)
     })
@@ -73,15 +81,20 @@ describe('limitFailure', () => {
 
   describe('when there is less room', () => {
     it('should shorten the stack rather than the message', () => {
-      const limited = limitFailure(failureOf('x'), 3_000)
+      const limited = limitFailure(failureOf('x'), 3_000)!
       expect(sizeOfFailure(limited)).toBeLessThanOrEqual(3_000)
       expect(limited.error.message).toMatch(/^x{997}…$/)
       expect(limited.error.stack!.length).toBeLessThan(500)
     })
 
-    it('should leave out the stack when there is no room for it', () => {
-      const limited = limitFailure(failureOf('x'), 2_500)
-      expect(limited.error).not.toHaveProperty('stack')
+    it('should leave out the stack, then shorten the message', () => {
+      const { error } = limitFailure(failureOf('x'), 1_500)!
+      expect(error).not.toHaveProperty('stack')
+      expect(error.message).toMatch(/^x{400,}…$/)
+    })
+
+    it('should leave nothing when there is no room for the message', () => {
+      expect(limitFailure(failureOf('x'), 500)).toBeUndefined()
     })
   })
 })

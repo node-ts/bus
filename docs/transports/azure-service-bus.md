@@ -71,6 +71,8 @@ A `timeToLive` set by another sender isn't copied. It limits how long a message 
 
 When the policy dead-letters a message, the transport uses Service Bus' dead-lettering, with the error's name as the dead letter reason, its message as the description, and the [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` application property. The service queue forwards it to the dead letter queue, with its attributes and headers. Its `failedAttempts` is reset to 0, so a message moved back to the service queue gets all its attempts again. A message that Service Bus dead-letters itself after `maxDeliveryCount` deliveries reaches the same queue without failure metadata.
 
+`bus-failure` is shortened or left out when a message's own properties [leave too little room for it](#size).
+
 A message that can't be forwarded doesn't reach the dead letter queue. When the queue it's forwarded to is full, disabled or deleted, Service Bus moves it to the [transfer dead letter queue](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-dead-letter-queues#path-to-the-transfer-dead-letter-queue) of the subscription or queue it was forwarded from:
 
 - `<topic>/Subscriptions/<subscription>/$Transfer/$DeadLetterQueue` for a message on its way to the service queue
@@ -146,6 +148,13 @@ Its attributes and headers have limits of their own. The transport [refuses](/gu
 - A `messageId` over **128 characters**.
 
 They include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. `AzureServiceBusMessageTooLarge` is a `MessageNotSendable` too.
+
+Other senders can fill all 64 KB, which leaves little or no room for what the transport adds to a message that fails. The transport estimates what its properties take, rounding up, and:
+
+- **When it's dead-lettered**, shortens the failure to the room that's left: first the error's stack, then its message. With a long error message, there's no stack from about 61 KB of properties. From about 63 KB there's no `bus-failure` or description, only the dead letter reason. The transport then logs a warning with the message's id and the whole failure.
+- **When it's retried**, dead-letters the message instead if its copy would be too large. The failure is `AzureServiceBusMessageTooLarge`, and the error its handler threw is only in the logs. A copy can be larger than the original, since it has `failedAttempts` too, and some [types from other platforms](#types-from-other-platforms) take more room as strings. For example, a uuid takes 17 bytes, but 38 as a string.
+
+If Service Bus refuses such a dead letter as too large when you move it back to the service queue, remove its `bus-failure`, `DeadLetterReason` and `DeadLetterErrorDescription` properties first. Its attributes and headers are unchanged.
 
 ## Replies
 
