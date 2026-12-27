@@ -68,6 +68,85 @@ export const withoutBrokerHeaders = (headers: Headers): Headers =>
   )
 
 /**
+ * How deep a header's tables and arrays can be nested. amqplib encodes them recursively, so thousands of levels run it
+ * out of stack.
+ */
+const MAX_DEPTH = 100
+
+/**
+ * Whether amqplib can encode a header value it decoded, which isn't so for all that other clients can send
+ */
+const canEncode = (value: unknown, depth = 0): boolean => {
+  if (typeof value === 'number') {
+    // NaN, and anything below the smallest long, is written as a long, which throws
+    return value >= -(2 ** 63)
+  }
+  if (typeof value !== 'object' || value === null || Buffer.isBuffer(value)) {
+    return true
+  }
+  if (depth >= MAX_DEPTH) {
+    return false
+  }
+  // amqplib reads a `!` key as the type to encode a value as. It only decodes these two that way.
+  if (Object.hasOwn(value, '!')) {
+    const { '!': type, value: typed } = value as Record<string, any>
+    return type === 'timestamp'
+      ? Number.isInteger(typed) && typed >= 0 && typed < 2 ** 64
+      : type === 'decimal' &&
+          Number.isInteger(typed?.digits) &&
+          typed.digits >= 0 &&
+          typed.digits < 2 ** 32 &&
+          typed.places >= 0 &&
+          typed.places < 256
+  }
+  return Object.values(value).every(item => canEncode(item, depth + 1))
+}
+
+/**
+ * The names `droppedHeaders` already lists. A sender can set it to anything.
+ */
+const droppedBefore = (headers: Headers): string[] => {
+  const listed = headers[DROPPED_HEADERS_HEADER]
+  return Array.isArray(listed)
+    ? listed.filter((name): name is string => typeof name === 'string')
+    : []
+}
+
+/**
+ * Adds a name to the list in `droppedHeaders`, unless it's full
+ */
+const listDropped = (listed: string[], name: string): void => {
+  if (listed.includes(name) || listed.at(-1) === MORE_NAMES) {
+    return
+  }
+  const size = Buffer.byteLength([...listed, name].join())
+  listed.push(size <= MAX_DROPPED_NAMES_BYTES ? name : MORE_NAMES)
+}
+
+/**
+ * Leaves out the headers that can't be sent again, and names them in `droppedHeaders`
+ */
+const withoutUnencodableHeaders = (
+  headers: Headers
+): { headers: Headers; dropped: string[] } => {
+  const dropped = Object.keys(headers).filter(name => !canEncode(headers[name]))
+  if (!dropped.length) {
+    return { headers, dropped }
+  }
+  const listed = droppedBefore(headers)
+  dropped.forEach(name => listDropped(listed, name))
+  return {
+    headers: {
+      ...Object.fromEntries(
+        Object.entries(headers).filter(([name]) => !dropped.includes(name))
+      ),
+      [DROPPED_HEADERS_HEADER]: listed
+    },
+    dropped
+  }
+}
+
+/**
  * Whether headers can be sent without closing the connection
  */
 export const headersFit = (headers: Headers): boolean =>
@@ -88,15 +167,18 @@ export const pendingFailureOf = (
 }
 
 /**
- * Makes the headers of a retried message fit, by leaving out those the broker wrote if they don't
+ * Makes the headers of a retried message fit, by leaving out those the broker wrote if they don't. Those that can't be
+ * sent again are always left out.
  * @param headers the headers the copy should have
  * @returns the headers to copy it with, or undefined if they can't fit
  */
-export const fitRetryHeaders = (headers: Headers): Headers | undefined =>
-  [headers, withoutBrokerHeaders(headers)].find(headersFit)
+export const fitRetryHeaders = (received: Headers): Headers | undefined => {
+  const { headers } = withoutUnencodableHeaders(received)
+  return [headers, withoutBrokerHeaders(headers)].find(headersFit)
+}
 
 /**
- * Makes the headers of a dead letter fit, by leaving out the least useful first: what the broker wrote, the error's
+ * Makes the headers of a dead letter fit, by leaving out those that can't be sent again, then the least useful first: what the broker wrote, the error's
  * stack, the end of its name and message, then the sender's own headers from the largest. It never leaves out the
  * failure, or what a replay needs.
  * @param received the headers of the message, without those the dead letter shouldn't have
@@ -107,20 +189,12 @@ export const fitDeadLetterHeaders = (
   received: Headers,
   failure: MessageFailure
 ): { headers: Headers; dropped: string[] } | undefined => {
-  let headers = { ...received }
+  const encodable = withoutUnencodableHeaders(received)
+  let headers = { ...encodable.headers }
   let fittedFailure = failure
-  const dropped: string[] = []
-  const listed = Array.isArray(received[DROPPED_HEADERS_HEADER])
-    ? [...(received[DROPPED_HEADERS_HEADER] as unknown[])]
-    : []
-
-  const list = (name: string) => {
-    if (listed.includes(name) || listed.at(-1) === MORE_NAMES) {
-      return
-    }
-    const size = Buffer.byteLength([...listed, name].join())
-    listed.push(size <= MAX_DROPPED_NAMES_BYTES ? name : MORE_NAMES)
-  }
+  const dropped = [...encodable.dropped]
+  const listed = droppedBefore(headers)
+  const list = (name: string) => listDropped(listed, name)
   const fitted = (): Headers => ({
     ...headers,
     ...(listed.length ? { [DROPPED_HEADERS_HEADER]: listed } : {}),

@@ -6,7 +6,6 @@ import {
 } from '@node-ts/bus-messages'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
@@ -117,8 +116,10 @@ import {
   ClassConstructor,
   CoreDependencies,
   Milliseconds,
+  serializeError,
   sleep
 } from '../util'
+import { isInstanceOf } from '../util/error-text'
 import {
   Persistence,
   PersistenceNotConfigured,
@@ -1517,9 +1518,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     const messageName = message.domainMessage.$name
 
     // The handler registry warns once about each unhandled message, as rolling deployments cause many of them
-    const isUnhandled = handlingFailure?.error instanceof HandlerNotRegistered
+    const isUnhandled = isInstanceOf(
+      handlingFailure?.error,
+      HandlerNotRegistered
+    )
     if (handlingFailure && !isUnhandled) {
       this.logger.error('Message was unsuccessfully handled', {
+        messageName,
         busMessage: message,
         error: serializeError(handlingFailure.error)
       })

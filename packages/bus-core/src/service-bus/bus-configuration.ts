@@ -14,6 +14,7 @@ import {
 } from '../handler/assert-handler-recognized'
 import { HandlerDefinition } from '../handler/handler'
 import { LoggerFactory, createDefaultLoggerFactory } from '../logger'
+import { createNonThrowingLoggerFactory } from '../logger/non-throwing-logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { BusMiddleware } from '../middleware'
@@ -143,7 +144,8 @@ export class BusConfiguration {
     const coreDependencies: CoreDependencies = {
       container: this.container,
       handlerRegistry: this.handlerRegistry,
-      loggerFactory: this.loggerFactory,
+      // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
+      loggerFactory: createNonThrowingLoggerFactory(this.loggerFactory),
       serializer,
       messageSerializer: new MessageSerializer(
         serializer,
@@ -174,7 +176,9 @@ export class BusConfiguration {
       this.concurrency,
       this.workflowRegistry,
       coreDependencies,
-      new MiddlewarePipeline(this.buildMiddleware()),
+      new MiddlewarePipeline(
+        this.buildMiddleware(coreDependencies.loggerFactory)
+      ),
       this.handlerRegistry,
       this.container,
       this.sendOnly,
@@ -197,8 +201,9 @@ export class BusConfiguration {
 
   /**
    * Gets the user's middleware, with the middleware that discards unhandled messages inside it if it's configured
+   * @param loggerFactory creates loggers that don't throw
    */
-  private buildMiddleware(): BusMiddleware[] {
+  private buildMiddleware(loggerFactory: LoggerFactory): BusMiddleware[] {
     if (!this.discardUnhandled) {
       return this.middleware
     }
@@ -206,7 +211,7 @@ export class BusConfiguration {
       ...this.middleware,
       discardUnhandledMessages(
         this.discardUnhandled,
-        this.loggerFactory('@node-ts/bus-core:discard-unhandled-messages')
+        loggerFactory('@node-ts/bus-core:discard-unhandled-messages')
       )
     ]
   }

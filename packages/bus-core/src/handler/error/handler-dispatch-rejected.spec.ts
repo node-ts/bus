@@ -1,3 +1,4 @@
+import { unreadableErrors } from '../../test'
 import { HandlerAlreadyRegistered } from './handler-already-registered'
 import { HandlerDispatchRejected } from './handler-dispatch-rejected'
 
@@ -58,4 +59,16 @@ describe('HandlerDispatchRejected', () => {
       expect(sut.rejections).toEqual(rejections)
     })
   })
+
+  describe.each(unreadableErrors)(
+    'when a handler threw $name',
+    ({ create }) => {
+      it('should still list its error and keep it in rejections', () => {
+        const rejection = create() as Error
+        const sut = new HandlerDispatchRejected([rejection])
+        expect(sut.message).toMatch(/ dead-letter the message: ./)
+        expect(sut.rejections[0] === rejection).toBe(true)
+      })
+    }
+  )
 })

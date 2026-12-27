@@ -36,6 +36,7 @@ import {
   PruningPlan,
   ResourcesNotProvisioned,
   ReturnAddressInvalid,
+  serializeError,
   TransportHeaderReserved,
   TransportInitializationOptions,
   TransportMessage,
@@ -48,7 +49,6 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
-import { serializeError } from 'serialize-error'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
   fromMessageAttributeMap,

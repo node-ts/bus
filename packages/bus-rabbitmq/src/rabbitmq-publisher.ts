@@ -1,6 +1,10 @@
-import { EndpointNotFound, Logger, Milliseconds } from '@node-ts/bus-core'
+import {
+  EndpointNotFound,
+  Logger,
+  Milliseconds,
+  serializeError
+} from '@node-ts/bus-core'
 import { ConfirmChannel, IllegalOperationError, Options } from 'amqplib'
-import { serializeError } from 'serialize-error'
 import {
   RabbitMqMessageNotConfirmed,
   RabbitMqNotConfirmedReason

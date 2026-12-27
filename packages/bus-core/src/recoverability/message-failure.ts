@@ -3,7 +3,8 @@
  */
 export interface MessageFailureError {
   /**
-   * The class of the error, such as `TypeError`, or `NonError` when something other than an `Error` was thrown
+   * The class of the error, such as `TypeError`, or `NonError` when something other than an `Error` was thrown, truncated to
+   * 200 characters
    */
   readonly name: string
 
@@ -42,7 +43,7 @@ export interface MessageFailure {
   readonly endpoint: string
 
   /**
-   * The `messageId` of the message that failed, if it had one
+   * The `messageId` of the message that failed, if it had one that's a string
    */
   readonly messageId: string | undefined
 
