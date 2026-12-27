@@ -23,8 +23,8 @@ Create a `MongodbPersistence` and pass it to the bus configuration:
 ```ts
 import { Bus } from '@node-ts/bus-core'
 import { MongodbConfiguration, MongodbPersistence } from '@node-ts/bus-mongodb'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const configuration: MongodbConfiguration = {
   connection: 'mongodb://localhost:27017',
@@ -44,6 +44,8 @@ const bus = Bus.configure()
 await bus.initialize()
 await bus.start()
 ```
+
+`messageTypes` is [generated from your messages](https://node-ts.github.io/bus/guide/serializers#generated-message-types). This workflow needs it because its messages and state have a `Date`, which JSON can't restore. One with only JSON fields doesn't.
 
 The example uses top-level `await`, so it runs as an ES module. In CommonJS, wrap it in an `async` function.
 

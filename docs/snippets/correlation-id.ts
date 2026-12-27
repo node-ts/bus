@@ -1,6 +1,6 @@
 import { Bus, handlerFor } from '@node-ts/bus-core'
-import { messageTypes } from './message-types.generated'
-import { ChargeCreditCard, CreditCardCharged } from './messages'
+import { messageTypes } from './message-types.generated.js'
+import { ChargeCreditCard, CreditCardCharged } from './messages/index.js'
 
 const bus = Bus.configure()
   .withMessageTypes(messageTypes)

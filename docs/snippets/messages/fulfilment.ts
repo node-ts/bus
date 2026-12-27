@@ -5,8 +5,8 @@ import { Command, Event } from '@node-ts/bus-messages'
  * A customer bought an item from the store
  */
 export class ItemPurchased extends Event {
-  static NAME = 'my-app/store/item-purchased'
-  $name = ItemPurchased.NAME
+  static readonly NAME = 'my-app/store/item-purchased'
+  readonly $name = ItemPurchased.NAME
   $version = 0
 
   constructor(
@@ -21,8 +21,8 @@ export class ItemPurchased extends Event {
  * Ship an item to a customer
  */
 export class ShipItem extends Command {
-  static NAME = 'my-app/shipping/ship-item'
-  $name = ShipItem.NAME
+  static readonly NAME = 'my-app/shipping/ship-item'
+  readonly $name = ShipItem.NAME
   $version = 0
 
   constructor(
@@ -37,8 +37,8 @@ export class ShipItem extends Command {
  * An item was shipped to a customer
  */
 export class ItemShipped extends Event {
-  static NAME = 'my-app/shipping/item-shipped'
-  $name = ItemShipped.NAME
+  static readonly NAME = 'my-app/shipping/item-shipped'
+  readonly $name = ItemShipped.NAME
   $version = 0
 
   constructor(
@@ -53,8 +53,8 @@ export class ItemShipped extends Event {
  * Email a customer the receipt for an item
  */
 export class EmailReceipt extends Command {
-  static NAME = 'my-app/email/email-receipt'
-  $name = EmailReceipt.NAME
+  static readonly NAME = 'my-app/email/email-receipt'
+  readonly $name = EmailReceipt.NAME
   $version = 0
 
   constructor(
@@ -69,8 +69,8 @@ export class EmailReceipt extends Command {
  * The receipt for an item was emailed to its customer
  */
 export class ReceiptEmailed extends Event {
-  static NAME = 'my-app/email/receipt-emailed'
-  $name = ReceiptEmailed.NAME
+  static readonly NAME = 'my-app/email/receipt-emailed'
+  readonly $name = ReceiptEmailed.NAME
   $version = 0
 
   constructor(readonly itemId: string) {

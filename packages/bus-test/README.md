@@ -32,8 +32,8 @@ Call `transportTests()` inside a `describe()` block in your transport's integrat
 ```ts
 import { FAILURE_HEADER, fromFailureHeader } from '@node-ts/bus-core'
 import { TestSystemMessage, transportTests } from '@node-ts/bus-test'
-import { brokerClient } from './broker-client'
-import { MyTransport } from './my-transport'
+import { brokerClient } from './broker-client.js'
+import { MyTransport } from './my-transport.js'
 
 jest.setTimeout(30_000)
 
@@ -116,8 +116,8 @@ import {
   scheduledMessageRoundTripTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
-import { documentStore } from './document-store'
-import { MyPersistence } from './my-persistence'
+import { documentStore } from './document-store.js'
+import { MyPersistence } from './my-persistence.js'
 
 jest.setTimeout(30_000)
 

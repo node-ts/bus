@@ -30,7 +30,7 @@ import {
   BrokerClient,
   BrokerMessage,
   QueueNotFoundError
-} from './broker-client'
+} from './broker-client.js'
 
 // The largest header the broker accepts
 const MAX_HEADER_BYTES = 32_768

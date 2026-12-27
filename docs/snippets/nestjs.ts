@@ -18,8 +18,8 @@ import {
 } from '@node-ts/bus-nestjs'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
 import 'reflect-metadata'
-import { messageTypes } from './message-types.generated'
-import { ChargeCreditCard, CreditCardCharged } from './messages'
+import { messageTypes } from './message-types.generated.js'
+import { ChargeCreditCard, CreditCardCharged } from './messages/index.js'
 
 /**
  * Stands in for the application's own configuration service

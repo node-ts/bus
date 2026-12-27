@@ -5,8 +5,8 @@ import {
   Handler,
   handlerFor
 } from '@node-ts/bus-core'
-import { messageTypes } from './message-types.generated'
-import { ChargeCreditCard } from './messages'
+import { messageTypes } from './message-types.generated.js'
+import { ChargeCreditCard } from './messages/index.js'
 
 // #region closure
 interface PaymentGateway {

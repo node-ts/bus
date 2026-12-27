@@ -1,8 +1,8 @@
 import { Bus, handlerFor } from '@node-ts/bus-core'
 import { PostgresPersistence } from '@node-ts/bus-postgres'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
-import { messageTypes } from './message-types.generated'
-import { ChargeCreditCard, ItemPurchased, ShipItem } from './messages'
+import { messageTypes } from './message-types.generated.js'
+import { ChargeCreditCard, ItemPurchased, ShipItem } from './messages/index.js'
 
 // #region configure
 // Scheduled messages are kept in Postgres until they're due, so a restart doesn't lose them

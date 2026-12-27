@@ -1,9 +1,9 @@
 import { Bus } from '@node-ts/bus-core'
-import { messageTypes } from './message-types.generated'
-import { documentStore } from './persistence/document-store'
-import { MyPersistence } from './persistence/my-persistence'
-import { brokerClient } from './transports/broker-client'
-import { MyTransport } from './transports/my-transport'
+import { messageTypes } from './message-types.generated.js'
+import { documentStore } from './persistence/document-store.js'
+import { MyPersistence } from './persistence/my-persistence.js'
+import { brokerClient } from './transports/broker-client.js'
+import { MyTransport } from './transports/my-transport.js'
 
 // #region transport
 const bus = Bus.configure()

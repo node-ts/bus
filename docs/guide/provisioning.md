@@ -29,6 +29,10 @@ The bus can't see which other messages your handlers send, so on a transport wit
 
 Without it, the topic of `RoomReserved` isn't provisioned and the service isn't allowed to publish to it, so the publish fails, and the command is retried and then dead-lettered. It matters most on a send-only bus, which provisions nothing but the topics or exchanges of what it sends. `bus provision` logs a warning when a bus has neither message types nor `withSentMessages()`. If the bus really sends nothing else, call it with no arguments. The fields of these messages aren't checked, since it's their receiver that restores them.
 
+A service that only sends, such as an API, adds `asSendOnly()`. It then has no queue or subscriptions, and is never started: call `initialize()`, then `send()` or `publish()`.
+
+<<< @/snippets/provisioning.ts#send-only
+
 The topics of [custom handlers](/guide/messages/system-messages) belong to another system, so they're subscribed to but never created.
 
 Provisioning is idempotent: what exists is left as it is and what's missing is created, so it can run on every deploy. It never deletes anything. To remove the subscriptions and bindings of messages a service no longer handles, [prune](#pruning) it after a rollout.

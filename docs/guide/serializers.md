@@ -28,6 +28,8 @@ or use JSON types such as an ISO string": "chargedAt (Date)"
 
 It points at the handler or workflow, and names every field, such as `order.lines[].price (bigint)`. A message that's only sent isn't checked, since restoring it is up to the service that receives it.
 
+Generated message types can't restore every field. For a union of objects where only some variants have a `Date`, such as `{ kind: 'card'; chargedAt: Date } | { kind: 'cash' }`, or a tuple with one, use an ISO string instead. [Types it refuses](/guide/serializers/message-types#types-it-refuses) lists each of these and what to use.
+
 ## What JSON restores
 
 | Field type                                                                                | Without message types                                                                  |
@@ -41,9 +43,11 @@ It points at the handler or workflow, and names every field, such as `order.line
 | A nested object with methods, or a class with private fields, such as `Buffer` or `Money` | An error, as `(class instance)`                                                        |
 | Methods of the message itself                                                             | Restored, unless it has a `toJSON()` or a private or protected field, which are errors |
 
-A handler whose type no longer says which message it handles is an error too, `its type isn't known here (keep the exact type)`. That happens in an array typed `HandlerFor<Message>[]`, in a variable typed `FunctionWorkflow<OrderState>`, and in a generic function that registers handlers of any message. In a generic function, the error only shows the name of the check, `NeedsMessageTypes<...>`. Let TypeScript infer the type. A helper that registers any message takes a `BusConfigurationWithMessageTypes`, which only a bus with message types matches:
+A handler whose type doesn't say which message it handles is an error too, which starts with `Can't tell which message this handles`. That happens for a plain function, which needs `handlerFor(PlaceOrder, ...)`, in an array typed `HandlerFor<Message>[]`, in a variable typed `FunctionWorkflow<OrderState>`, and in a generic function that registers handlers of any message. In a generic function, the error only shows the name of the check, `NeedsMessageTypes<...>`. Let TypeScript infer the type. A helper that registers any message takes a `BusConfigurationWithMessageTypes`, which only a bus with message types matches:
 
 <<< @/snippets/serializers.ts#helper
+
+A public method of a class workflow that takes an object is checked as if it were a handler, since the class' type doesn't say which methods are. If a helper method is reported because it takes a `Date`, make it `private`.
 
 ### What the compiler can't see
 
@@ -55,9 +59,10 @@ These compile, and arrive as plain JSON rather than as their declared type:
 - A field of the message class that holds an arrow function, which looks like a method. It's missing on arrival, so declare a method.
 - `NaN` and `Infinity`, which JSON writes as `null`.
 - A class workflow's `lookup` that reads a `Date` from a message its handler method doesn't take as a parameter.
-- Class workflows, or function workflows with different states, held in an array or conditional variable, as in `const workflows = [WorkflowA, WorkflowB]`. If one has all the fields and methods of another, TypeScript can keep only the simpler type, and the other isn't checked. Pass them straight to `withWorkflow()`, or add `as const` to the array.
+- Some handlers and workflows held in an array or conditional variable, as in `const workflows = [WorkflowA, WorkflowB]`. When one type has everything another has, TypeScript can keep only the simpler one, and the other isn't checked. A `readonly` [name](/guide/messages#declaring-messages) in each message and workflow state keeps them apart. What's left is a class workflow with the same state as another and all of its methods, so pass those straight to `withWorkflow()`, or add `as const` to the array. Without `readonly` names, it also happens to workflows with different states, and to handlers of messages whose fields have the same names, or of any message if `strictFunctionTypes` is off.
+- A function workflow in a variable that's assigned another with more messages, as in `if (paid) workflow = workflow.when(OrderPaid, ...)`. TypeScript rejects it, unless the messages' names aren't `readonly` and one has every field of another.
 
-The bus catches some of these when it runs. The first time it sends a message that it also handles, or saves workflow state, holding a `Date`, `Map`, `Set`, `bigint`, `Buffer` or typed array, it logs a warning that names the message and the field. It can't tell for a message that arrives from another service, and doesn't check when it has message types or a custom serializer.
+The bus catches some of these when it runs. The first time it sends a message that it also handles, or saves workflow state, holding a `Date`, `Map`, `Set`, `bigint`, `Error`, `Buffer` or typed array, it logs a warning that names the message and the field. For a value further inside, it names the field of the message that holds it, and never the keys inside that field, which can be data. It can't tell for a message that arrives from another service, and doesn't check when it has message types or a custom serializer.
 
 ### Types that never end
 
@@ -68,13 +73,13 @@ The compiler fails with `Type instantiation is excessively deep and possibly inf
 The default `JsonSerializer` restores Dates, Maps, Sets, bigints and class instances at any depth of a message or workflow state, using the message types generated by `bus generate-message-types` from `@node-ts/bus-cli`. The generator reads your TypeScript source, so messages stay plain classes, with no decorators or `reflect-metadata`.
 
 ```sh
-npm i -D @node-ts/bus-cli typescript
+npm i -D @node-ts/bus-cli
 npx bus generate-message-types --entry 'src/messages/**/*.ts'
 ```
 
 Pass the generated `messageTypes` to every bus that receives the messages, **before you register its handlers and workflows**:
 
-<<< @/snippets/serializers.ts#message-types
+<<< @/snippets/message-types.ts
 
 `withMessageTypes()` returns the same configuration with a type that accepts every message, so register on what it returns. When you configure the bus in steps, keep it:
 

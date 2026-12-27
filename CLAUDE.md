@@ -86,7 +86,7 @@ They apply to every API and change; [CONTRIBUTING.md](./CONTRIBUTING.md#design-p
 
 ### Messages
 
-- `class X extends Command | Event`, with `static NAME = '@node-ts/<package>/<kebab-name>'`, `$name = X.NAME` and `$version = 0`. Routing uses `$name`. `$version` is the message's contract version, unrelated to a workflow state's.
+- `class X extends Command | Event`, with `static readonly NAME = '@node-ts/<package>/<kebab-name>'`, `readonly $name = X.NAME` and `$version = 0`. Both are `readonly` so the name is a literal type, which keeps messages apart in arrays of handlers. Routing uses `$name`. `$version` is the message's contract version, unrelated to a workflow state's.
 - `NAME` is required and must equal `$name`: the bus reads it without constructing the class, and sending a mismatch throws `MessageNameMismatch`. Anything that takes a message type accepts `MessageDeclaration<T>` (a class, or a `defineCommand`/`defineEvent` definition), not `ClassConstructor`.
 - No decorators, `reflect-metadata` or class-transformer; nested types are restored from generated message types, which only messages with fields JSON can't restore need. Received messages are created without running the constructor, so don't rely on constructor logic or field initializers.
 

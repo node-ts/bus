@@ -12,7 +12,7 @@ import {
   WorkflowStateVersionConflict,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { DocumentStore } from './document-store'
+import { DocumentStore } from './document-store.js'
 
 export class MyPersistence implements Persistence {
   private logger: Logger

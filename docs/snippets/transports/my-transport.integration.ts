@@ -2,8 +2,8 @@
 // #region suite
 import { FAILURE_HEADER, fromFailureHeader } from '@node-ts/bus-core'
 import { TestSystemMessage, transportTests } from '@node-ts/bus-test'
-import { brokerClient } from './broker-client'
-import { MyTransport } from './my-transport'
+import { brokerClient } from './broker-client.js'
+import { MyTransport } from './my-transport.js'
 
 jest.setTimeout(30_000)
 

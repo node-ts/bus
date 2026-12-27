@@ -1,6 +1,6 @@
 import { Bus } from '@node-ts/bus-core'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { ReserveRoom } from './messages'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { ReserveRoom } from './messages/reserve-room.js'
 
 const bus = Bus.configure().withHandler(reserveRoomHandler).build()
 

@@ -2,10 +2,10 @@ import { Bus } from '@node-ts/bus-core'
 import {
   emailReceiptHandler,
   shipItemHandler
-} from './handlers/fulfilment-handlers'
-import { messageTypes } from './message-types.generated'
-import { ItemPurchased } from './messages'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+} from './handlers/fulfilment-handlers.js'
+import { messageTypes } from './message-types.generated.js'
+import { ItemPurchased } from './messages/index.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const bus = Bus.configure()
   // Includes the workflow state, so its Dates are restored when it's read

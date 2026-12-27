@@ -9,7 +9,7 @@ This page declares the state of a workflow and the workflow itself, and register
 
 ## Declaring the state
 
-The state is a class that extends `WorkflowState`. Give it a static `NAME` and a `$name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments.
+The state is a class that extends `WorkflowState`. Give it a `static readonly NAME` and a `readonly $name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments. Its fields are set as the workflow runs, so with `strict`, turn `strictPropertyInitialization` off in your `tsconfig.json`, or declare them as `orderId!: string`.
 
 <<< @/snippets/workflows/fulfilment-workflow-state.ts
 

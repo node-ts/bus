@@ -1,6 +1,6 @@
 import { Bus } from '@node-ts/bus-core'
-import { messageTypes } from './message-types.generated'
-import { DocumentUploaded } from './messages'
+import { messageTypes } from './message-types.generated.js'
+import { DocumentUploaded } from './messages/index.js'
 
 // #region s3-event
 /**

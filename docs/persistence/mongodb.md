@@ -31,6 +31,8 @@ Create a `MongodbPersistence` and pass it to the bus configuration:
 
 <<< @/snippets/mongodb.ts
 
+`messageTypes` is [generated from your messages](/guide/serializers#generated-message-types). This workflow needs it because its messages and state have a `Date`, which JSON can't restore. One with only JSON fields doesn't.
+
 ## Configuration
 
 | Option         | Description                                                                           |

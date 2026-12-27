@@ -4,8 +4,8 @@ import { Command, Event } from '@node-ts/bus-messages'
  * Encode an uploaded video, which can take up to an hour
  */
 export class EncodeVideo extends Command {
-  static NAME = 'my-app/videos/encode-video'
-  $name = EncodeVideo.NAME
+  static readonly NAME = 'my-app/videos/encode-video'
+  readonly $name = EncodeVideo.NAME
   $version = 0
 
   constructor(readonly videoId: string) {
@@ -17,8 +17,8 @@ export class EncodeVideo extends Command {
  * A task that encodes a video was started
  */
 export class VideoEncodingStarted extends Event {
-  static NAME = 'my-app/videos/video-encoding-started'
-  $name = VideoEncodingStarted.NAME
+  static readonly NAME = 'my-app/videos/video-encoding-started'
+  readonly $name = VideoEncodingStarted.NAME
   $version = 0
 
   constructor(
@@ -33,8 +33,8 @@ export class VideoEncodingStarted extends Event {
  * A video was encoded
  */
 export class VideoEncoded extends Event {
-  static NAME = 'my-app/videos/video-encoded'
-  $name = VideoEncoded.NAME
+  static readonly NAME = 'my-app/videos/video-encoded'
+  readonly $name = VideoEncoded.NAME
   $version = 0
 
   constructor(readonly videoId: string) {

@@ -12,11 +12,11 @@ description: Generate the message types that restore Dates, Maps, Sets, bigints 
 Add it as a dev dependency of the package that declares your messages:
 
 ```sh
-npm i -D @node-ts/bus-cli typescript
+npm i -D @node-ts/bus-cli
 npx bus generate-message-types --entry 'src/messages/**/*.ts'
 ```
 
-`typescript` (5.0 or later) is a peer dependency. The generator loads your project's own copy, so your source is read with the compiler version and settings your build uses, the way `tsc --noEmit` does. Nothing in your project is compiled or changed, apart from the file it generates.
+The generator reads your source with your `tsconfig.json`, the way `tsc --noEmit` does. It uses your project's own TypeScript when that's version 5 or 6. TypeScript 7 doesn't have the API it needs, so a project with version 7 is read with TypeScript 6, which `@node-ts/bus-cli` installs for itself (about 24 MB) next to yours. Nothing in your project is compiled or changed, apart from the file it generates.
 
 Generation stops on syntax errors, and on types or modules that can't be resolved, since the generated types would be wrong. Other type errors, such as strictness checks, are printed as warnings. Code that imports the generated file is fine before the file exists or while it's out of date, so a fresh clone generates it on the first run.
 
@@ -30,7 +30,7 @@ Each class and named object type is keyed by its package name, the module that d
 
 Pass it to every bus that receives these messages, with `withMessageTypes()`:
 
-- **A message library**, a package of messages that several services share: re-export the file from the library's entry, with `export * from './message-types.generated'`, so the services that use the library can pass its `messageTypes` to their bus.
+- **A message library**, a package of messages that several services share: re-export the file from the library's entry, with `export * from './message-types.generated.js'`, so the services that use the library can pass its `messageTypes` to their bus.
 - **Messages declared in the service that runs the bus**: import `messageTypes` from the generated file where the bus is configured.
 
 The generator warns if nothing in the project imports the generated file, since it then can't reach a bus. How the bus merges the message types of several libraries is covered in [Serializers](/guide/serializers#generated-message-types).
@@ -104,7 +104,7 @@ Some types that the compiler says need message types can't be generated either. 
 
 | Field type                                                                    | Use instead                                                        |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| A union of objects where some variants have a `Date` or another restored type | An optional field for each variant, or ISO strings in the variants |
+| A union of objects where some variants have a `Date` or another restored type | ISO strings in the variants, or an optional field for each variant |
 | A tuple with a restored type, such as `[Date, Date]`                          | An object, such as `{ from: Date; to: Date }`                      |
 | `Uint8Array`, `Buffer`                                                        | A base64 string                                                    |
 | `Date \| string`                                                              | One of them                                                        |
