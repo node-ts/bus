@@ -14,6 +14,8 @@ const thrownBy = (act: () => unknown): unknown => {
   return undefined
 }
 
+const message = { $name: 'test/command', $version: 0 }
+
 describe('createLazyBus', () => {
   describe('when the bus is not built', () => {
     let sut: BusInstance
@@ -31,7 +33,7 @@ describe('createLazyBus', () => {
       readingState = thrownBy(() => sut.state)
       callingSyncMethod = thrownBy(() => sut.getHandlingContext())
       sendThrewSynchronously = thrownBy(() => {
-        sending = sut.send({ $name: 'test/command', $version: 0 })
+        sending = sut.send(message)
       })
     })
 
@@ -56,6 +58,33 @@ describe('createLazyBus', () => {
       expect(sendThrewSynchronously).toBeUndefined()
       await expect(sending).rejects.toBeInstanceOf(BusNotBuilt)
     })
+
+    it.each<[string, (bus: BusInstance) => Promise<unknown>]>([
+      ['receive', bus => bus.receive({})],
+      ['initialize', bus => bus.initialize()],
+      ['provision', bus => bus.provision()],
+      ['prune', bus => bus.prune()],
+      ['publish', bus => bus.publish(message)],
+      ['send', bus => bus.send(message)],
+      ['failMessage', bus => bus.failMessage()],
+      ['returnMessage', bus => bus.returnMessage()],
+      ['transaction', bus => bus.transaction(async () => undefined)],
+      ['start', bus => bus.start()],
+      ['stop', bus => bus.stop()],
+      ['dispose', bus => bus.dispose()]
+    ])(
+      'should reject with BusNotBuilt, rather than throw, when %s() is called',
+      async (member, call) => {
+        const calling: Promise<unknown>[] = []
+        const threwSynchronously = thrownBy(() => calling.push(call(sut)))
+        const [error] = await Promise.all(
+          calling.map(async result => result.catch((e: unknown) => e))
+        )
+        expect(threwSynchronously).toBeUndefined()
+        expect(error).toBeInstanceOf(BusNotBuilt)
+        expect((error as BusNotBuilt).member).toEqual(member)
+      }
+    )
 
     it('should have the members of every object', () => {
       expect(asString).toEqual('[object Object]')
