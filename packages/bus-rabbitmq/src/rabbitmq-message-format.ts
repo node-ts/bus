@@ -1,0 +1,152 @@
+import {
+  CoreDependencies,
+  FAILURE_HEADER,
+  TransportHeaderReserved,
+  TransportHeaders,
+  TransportMessage
+} from '@node-ts/bus-core'
+import { MessageAttributeMap, MessageAttributes } from '@node-ts/bus-messages'
+import { ConsumeMessage, Options, Message as RabbitMqMessage } from 'amqplib'
+import { randomUUID } from 'node:crypto'
+import { assertOptionsSendable } from './assert-sendable'
+import {
+  DEAD_LETTER_PENDING_HEADER,
+  DROPPED_HEADERS_HEADER,
+  FAILED_ATTEMPTS_HEADER,
+  isBrokerHeader
+} from './copy-headers'
+
+/**
+ * Carries `sentAt`, because the AMQP `timestamp` property only has second precision
+ */
+const SENT_AT_HEADER = 'sentAt'
+
+/**
+ * The AMQP headers the transport or the broker writes, which outgoing middleware can't set. The transport reads
+ * `x-death` to count attempts, so a value set by a client would break retries.
+ */
+const RESERVED_HEADERS = new Set([
+  'attributes',
+  'stickyAttributes',
+  SENT_AT_HEADER,
+  FAILED_ATTEMPTS_HEADER,
+  FAILURE_HEADER,
+  DROPPED_HEADERS_HEADER,
+  DEAD_LETTER_PENDING_HEADER
+])
+
+/**
+ * Checks that no header set by outgoing middleware is one the transport writes itself
+ * @throws TransportHeaderReserved if one is
+ */
+const assertHeadersNotReserved = (headers: TransportHeaders): void => {
+  const reservedHeader = Object.keys(headers).find(
+    name => RESERVED_HEADERS.has(name) || isBrokerHeader(name)
+  )
+  if (reservedHeader) {
+    throw new TransportHeaderReserved(reservedHeader, 'RabbitMqTransport')
+  }
+}
+
+/**
+ * Writes the attributes and native headers of a message being sent as AMQP properties and headers
+ * @throws TransportHeaderReserved if a native header has a name the transport or broker writes
+ * @throws MessageNotSendable if amqplib or the broker would refuse them
+ */
+export const toPublishOptions = (
+  messageName: string,
+  attributes: MessageAttributes,
+  nativeHeaders: TransportHeaders
+): Options.Publish => {
+  assertHeadersNotReserved(nativeHeaders)
+  const options: Options.Publish = {
+    correlationId: attributes.correlationId,
+    replyTo: attributes.replyTo,
+    // The bus always sets a messageId. This only covers the transport being called directly
+    messageId: attributes.messageId ?? randomUUID(),
+    headers: {
+      ...nativeHeaders,
+      [SENT_AT_HEADER]: attributes.sentAt,
+      attributes: attributes.attributes
+        ? JSON.stringify(attributes.attributes)
+        : undefined,
+      stickyAttributes: attributes.stickyAttributes
+        ? JSON.stringify(attributes.stickyAttributes)
+        : undefined
+    }
+  }
+  assertOptionsSendable(messageName, options, attributes, nativeHeaders)
+  return options
+}
+
+/**
+ * Reads a received message
+ * @param rabbitMessage the message as amqplib delivered it
+ * @param messageSerializer the bus' serializer
+ * @param retryQueueExchange the exchange that earlier versions counted attempts on (see `getFailedAttempts`)
+ * @throws if its content or attributes can't be parsed
+ */
+export const toTransportMessage = (
+  rabbitMessage: ConsumeMessage,
+  messageSerializer: CoreDependencies['messageSerializer'],
+  retryQueueExchange: string
+): TransportMessage<RabbitMqMessage> => {
+  const payloadStr = rabbitMessage.content.toString('utf8')
+  const payload = messageSerializer.deserialize(payloadStr)
+
+  const sentAt: unknown = rabbitMessage.properties.headers?.[SENT_AT_HEADER]
+  const replyTo: unknown = rabbitMessage.properties.replyTo
+  const attributes = {
+    correlationId: rabbitMessage.properties.correlationId as string | undefined,
+    messageId: rabbitMessage.properties.messageId as string | undefined,
+    sentAt: typeof sentAt === 'string' ? sentAt : undefined,
+    ...(typeof replyTo === 'string' && replyTo ? { replyTo } : {}),
+    attributes:
+      rabbitMessage.properties.headers &&
+      rabbitMessage.properties.headers.attributes
+        ? (JSON.parse(
+            rabbitMessage.properties.headers.attributes as string
+          ) as MessageAttributeMap)
+        : {},
+    stickyAttributes:
+      rabbitMessage.properties.headers &&
+      rabbitMessage.properties.headers.stickyAttributes
+        ? (JSON.parse(
+            rabbitMessage.properties.headers.stickyAttributes as string
+          ) as MessageAttributeMap)
+        : {}
+  } as unknown as MessageAttributes
+
+  return {
+    id: rabbitMessage.properties.messageId as string,
+    domainMessage: payload,
+    raw: rabbitMessage,
+    attributes,
+    failedAttempts: getFailedAttempts(rabbitMessage, retryQueueExchange)
+  }
+}
+
+/**
+ * Counts how many times handling a message has failed before this attempt
+ * @param message the message as amqplib delivered it
+ * @param retryQueueExchange the exchange that messages returned by earlier versions passed through
+ */
+export const getFailedAttempts = (
+  message: RabbitMqMessage,
+  retryQueueExchange: string
+): number => {
+  const headers = message.properties.headers
+  const failedAttempts: unknown = headers?.[FAILED_ATTEMPTS_HEADER]
+  // Messages returned by earlier versions were counted by the broker as they passed through the retry exchange.
+  // A sender can set either header to anything.
+  const deaths: unknown = headers?.['x-death']
+  const legacyFailedAttempts: unknown = Array.isArray(deaths)
+    ? deaths.find(death => death?.exchange === retryQueueExchange)?.count
+    : undefined
+  return Math.max(
+    0,
+    ...[failedAttempts, legacyFailedAttempts].filter((count): count is number =>
+      Number.isFinite(count)
+    )
+  )
+}

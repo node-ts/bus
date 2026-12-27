@@ -12,6 +12,7 @@ import { Channel, ChannelModel, connect } from 'amqplib'
 import { EventEmitter, once } from 'events'
 import { It, Mock } from 'typemoq'
 import { RabbitMqTopologyRefused } from './error'
+import { withLimits } from './rabbitmq-limits'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import {
@@ -159,7 +160,9 @@ describe('RabbitMqTransport', () => {
       await provisioner.dispose()
     }
 
-    const transport = new RabbitMqTransport(configuration)
+    const transport = new RabbitMqTransport(
+      withLimits(configuration, { stopTimeoutMs: 500 })
+    )
     const configured = configure(transport, logger.object)
     const bus: BusInstance = (
       autoProvision ? configured.withAutoProvision() : configured
@@ -171,10 +174,6 @@ describe('RabbitMqTransport', () => {
       provision,
       queueName,
       deadLetterQueueName,
-      /**
-       * Has the bus stop waiting sooner once it's stopped
-       */
-      shortenStop: () => (transport['stopTimeoutMs'] = 500),
       start: async () => {
         await channel.deleteQueue(queueName)
         await provision()
@@ -265,14 +264,17 @@ describe('RabbitMqTransport', () => {
     }
   }
 
-  const queueExists = async (queueName: string) => {
+  const isFound = async (check: (channel: Channel) => Promise<unknown>) => {
     const checkChannel = await connection.createChannel()
     checkChannel.on('error', () => undefined)
-    return checkChannel.checkQueue(queueName).then(
+    return check(checkChannel).then(
       () => true,
       () => false
     )
   }
+
+  const queueExists = async (queueName: string) =>
+    isFound(async checkChannel => checkChannel.checkQueue(queueName))
 
   describe('when the service queue is deleted', () => {
     const sut = createSut('deleted', false)
@@ -289,6 +291,48 @@ describe('RabbitMqTransport', () => {
       await sut.provision()
       await sut.sendAndReceive('recreated')
       expect(await sut.countConsumers()).toEqual(1)
+    })
+  })
+
+  describe('when the service queue of a bus that only provisioned before it was initialized is deleted', () => {
+    const sut = createSut('provisioned-before', false)
+
+    beforeAll(async () => {
+      await sut.bus.provision()
+      await sut.start()
+      await channel.deleteQueue(sut.queueName)
+      await Promise.race([sut.outlastRetries(), sut.restored()])
+    })
+
+    afterAll(sut.dispose)
+
+    it('should not declare the queue', async () => {
+      expect(await queueExists(sut.queueName)).toEqual(false)
+    })
+  })
+
+  describe('when a bus that provisions at startup reconnects to a broker that lost a retry queue and an exchange', () => {
+    const sut = createSut('lost-topology', true)
+    const retryQueueName = `${sut.queueName}-retry-8ms`
+
+    beforeAll(async () => {
+      await sut.start()
+      await channel.deleteQueue(retryQueueName)
+      await channel.deleteExchange(TestMissingQueueTask.NAME)
+      const restored = sut.restored()
+      await closeConnections(sut.queueName)
+      await restored
+    })
+
+    afterAll(sut.dispose)
+
+    it('should declare them again', async () => {
+      expect(await queueExists(retryQueueName)).toEqual(true)
+      expect(
+        await isFound(async checkChannel =>
+          checkChannel.checkExchange(TestMissingQueueTask.NAME)
+        )
+      ).toEqual(true)
     })
   })
 
@@ -450,7 +494,6 @@ describe('RabbitMqTransport', () => {
       sut: ReturnType<typeof createSut>,
       changeDeadLetterQueue: () => Promise<unknown>
     ) => {
-      sut.shortenStop()
       await sut.start()
       const handling = sut.handlingAll(HANDLING_COUNT)
       await Promise.all(

@@ -23,18 +23,9 @@ import {
   RabbitMqNotConfirmedReason,
   RabbitMqTopologyRefused
 } from './error'
+import { RabbitMqLimits } from './rabbitmq-limits'
 import { DEFAULT_EXCHANGE, OutgoingRabbitMqMessage } from './rabbitmq-publisher'
 import { toRetryDelay, toRetryQueueDelay } from './retry-delay'
-
-/**
- * How long a message that can't be dead-lettered waits before the next try
- */
-const DEAD_LETTER_RETRY_DELAY_MS: Milliseconds = 30_000
-
-/**
- * How long to wait before putting a message back on the service queue, when no other queue took it
- */
-const COPY_REFUSED_PAUSE_MS: Milliseconds = 5_000
 
 /**
  * How long a message waits when the transport stops and nothing else would keep it: the dead letter queue refused it, and
@@ -157,9 +148,6 @@ const messageNameOf = ({ content }: RabbitMqMessage): string | undefined => {
  * copy, so that it's always on at least one queue
  */
 export class RabbitMqMessageCopier {
-  // Tests shorten these
-  private deadLetterRetryDelayMs = DEAD_LETTER_RETRY_DELAY_MS
-  private copyRefusedPauseMs = COPY_REFUSED_PAUSE_MS
   /**
    * How many waiting dead letters were refused again since that was last logged
    */
@@ -169,6 +157,7 @@ export class RabbitMqMessageCopier {
    * @param transport what it needs from the transport
    * @param queues the names of the transport's queues. A retry queue's name adds its delay to `retryQueue`.
    * @param logger the transport's logger
+   * @param limits how long it waits after a queue refuses a message
    */
   constructor(
     private readonly transport: RabbitMqCopierTransport,
@@ -177,7 +166,11 @@ export class RabbitMqMessageCopier {
       deadLetterQueue: string
       retryQueue: string
     },
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    private readonly limits: Pick<
+      RabbitMqLimits,
+      'deadLetterRetryDelayMs' | 'copyRefusedPauseMs'
+    >
   ) {}
 
   /**
@@ -369,11 +362,11 @@ export class RabbitMqMessageCopier {
     )
     this.logger.error(
       'The headers of a message leave no room to dead-letter it, so it waits in a retry queue, and its handler will run again',
-      { messageId, retryDelay: this.deadLetterRetryDelayMs, failure }
+      { messageId, retryDelay: this.limits.deadLetterRetryDelayMs, failure }
     )
     if (!headers) {
       // No copy of it can be sent. Without the pause its handler would run again straight away.
-      await this.transport.pauseUnlessStopped(this.copyRefusedPauseMs)
+      await this.transport.pauseUnlessStopped(this.limits.copyRefusedPauseMs)
       this.transport.settle(rawMessage, 'returned', channel =>
         channel.nack(rawMessage, false, true)
       )
@@ -402,7 +395,7 @@ export class RabbitMqMessageCopier {
   ): RabbitMqCopy[] {
     const isFor = () => this.transport.mayLoseOriginals()
     return [
-      this.retryCopy(rawMessage, this.deadLetterRetryDelayMs, headers),
+      this.retryCopy(rawMessage, this.limits.deadLetterRetryDelayMs, headers),
       this.lastCopy(headers),
       {
         ...this.retryCopy(rawMessage, LAST_RESORT_DELAY_MS, headers),
@@ -438,7 +431,7 @@ export class RabbitMqMessageCopier {
     return {
       queue: this.queues.serviceQueue,
       headers,
-      pauseMs: this.copyRefusedPauseMs
+      pauseMs: this.limits.copyRefusedPauseMs
     }
   }
 

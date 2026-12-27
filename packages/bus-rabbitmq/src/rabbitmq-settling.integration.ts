@@ -15,6 +15,7 @@ import { Channel, ChannelModel, connect, ConsumeMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { MAX_HEADERS, sizeOfHeaders } from './headers-size'
+import { withLimits } from './rabbitmq-limits'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import {
   createUser,
@@ -81,20 +82,28 @@ describe('RabbitMqTransport settling', () => {
     policy = () => deadLetter(),
     configure = c => c,
     onHandled = () => undefined,
-    persistentMessages
+    persistentMessages,
+    // In the 256 ms retry queue
+    deadLetterRetryDelayMs = 200
   }: {
     policy?: Parameters<BusConfiguration['withRecoverability']>[0]
     configure?: (c: BusConfiguration) => BusConfiguration
     onHandled?: (value: string) => unknown
     persistentMessages?: boolean
+    deadLetterRetryDelayMs?: number
   } = {}) => {
-    sut = new RabbitMqTransport({
-      queueName,
-      deadLetterQueueName,
-      connectionString: proxy.connectionString,
-      persistentMessages,
-      connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 }
-    })
+    sut = new RabbitMqTransport(
+      withLimits(
+        {
+          queueName,
+          deadLetterQueueName,
+          connectionString: proxy.connectionString,
+          persistentMessages,
+          connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 }
+        },
+        { stopTimeoutMs: 200, deadLetterRetryDelayMs, copyRefusedPauseMs: 50 }
+      )
+    )
     bus = configure(
       Bus.configure()
         .withMessageTypes(messageTypes)
@@ -113,9 +122,6 @@ describe('RabbitMqTransport settling', () => {
           })
         )
     ).build()
-    // In the 256 ms retry queue
-    sut['copier']['deadLetterRetryDelayMs'] = 200
-    sut['copier']['copyRefusedPauseMs'] = 50
     await bus.initialize()
     await bus.start()
     // Opens the channel copies are sent on, before a test holds back the broker's replies
@@ -557,7 +563,6 @@ describe('RabbitMqTransport settling', () => {
       })
 
       it('should stop within its limit, and still ack the original if it is confirmed before disconnecting', async () => {
-        sut['stopTimeoutMs'] = 200
         const startedAt = Date.now()
         await bus!.stop()
         expect(Date.now() - startedAt).toBeLessThan(3_000)
@@ -570,7 +575,6 @@ describe('RabbitMqTransport settling', () => {
       })
 
       it('should leave the original on the queue if it never is', async () => {
-        sut['stopTimeoutMs'] = 200
         await bus!.dispose()
         bus = undefined
         await proxy.close()
@@ -583,7 +587,6 @@ describe('RabbitMqTransport settling', () => {
   describe('when the bus stops while a waiting dead letter is sent again', () => {
     it('should stop within its limit', async () => {
       await startBus()
-      sut['stopTimeoutMs'] = 200
       const requested = proxy.nextRequest()
       proxy.holdRequests = true
       const failedAt = new Date().toISOString()
@@ -640,9 +643,8 @@ describe('RabbitMqTransport settling', () => {
 
   describe('when the headers of a dead letter that waits only just fit', () => {
     it('should only leave out the marker when it is dead-lettered', async () => {
-      await startBus()
+      await startBus({ deadLetterRetryDelayMs: 60_000 })
       await channel.deleteQueue(deadLetterQueueName)
-      sut['copier']['deadLetterRetryDelayMs'] = 60_000
       const retryQueue = `${queueName}-retry-65536ms`
       await channel.purgeQueue(retryQueue)
       const headers = {
