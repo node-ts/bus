@@ -8,6 +8,7 @@ import { PostgresPersistence } from '@node-ts/bus-postgres'
 import { SqsTransport } from '@node-ts/bus-sqs'
 import { reserveRoomHandler } from './handlers/reserve-room-handler'
 import { messageTypes } from './message-types.generated'
+import { RoomReserved } from './messages'
 import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
 
 // #region module
@@ -31,6 +32,21 @@ export const busConfiguration = (): BusConfiguration =>
     .withHandler(reserveRoomHandler)
     .withWorkflow(fulfilmentWorkflow)
 // #endregion module
+
+export const configurationWithSentMessages = (): BusConfiguration =>
+  // #region sent-messages
+  Bus.configure()
+    .withTransport(
+      new SqsTransport({
+        awsRegion: process.env.AWS_REGION,
+        awsAccountId: process.env.AWS_ACCOUNT_ID,
+        queueName: 'reservations-service'
+      })
+    )
+    .withHandler(reserveRoomHandler)
+    // The handler publishes it, so it needs a topic
+    .withSentMessages(RoomReserved)
+// #endregion sent-messages
 
 const start = async () => {
   // #region start

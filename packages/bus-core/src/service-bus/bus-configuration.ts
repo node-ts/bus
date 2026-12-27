@@ -12,6 +12,7 @@ import {
   assertHandlerRecognized,
   assertRegistrationRecognized
 } from '../handler/assert-handler-recognized'
+import { getMessageName } from '../handler/get-message-name'
 import { HandlerDefinition } from '../handler/handler'
 import { LoggerFactory, createDefaultLoggerFactory } from '../logger'
 import { createNonThrowingLoggerFactory } from '../logger/non-throwing-logger'
@@ -100,6 +101,7 @@ export class BusConfiguration {
   private interruptSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM']
   private receiver: Receiver | undefined
   private messageTypes: MessageTypes[] = []
+  private sentMessageNames: string[] | undefined
 
   /**
    * Constructs an instance of a bus from the configuration
@@ -199,7 +201,8 @@ export class BusConfiguration {
       unitOfWorkContext,
       {
         autoProvision: this.autoProvision,
-        verifyResources: this.verifyResources
+        verifyResources: this.verifyResources,
+        sentMessageNames: this.sentMessageNames
       }
     )
     return this.busInstance
@@ -359,7 +362,8 @@ export class BusConfiguration {
 
   /**
    * Configure the bus to only send messages and not receive them. No queues or subscriptions are provisioned for
-   * this service, only a topic or exchange for each message in its message types (see `withMessageTypes()`).
+   * this service, only a topic or exchange for each message it lists with `withSentMessages()` or has message types
+   * for (see `withMessageTypes()`).
    * @throws BusAlreadyInitialized if called after the bus has been built
    */
   asSendOnly(): this {
@@ -538,6 +542,36 @@ export class BusConfiguration {
     }
 
     this.messageTypes.push(...messageTypes)
+    return this
+  }
+
+  /**
+   * Lists the messages the bus sends or publishes, from its handlers or anywhere else, so that `bus provision` creates
+   * a topic or exchange for each, and allows the service to send to it. Messages it handles, or has message types for
+   * (see `withMessageTypes()`), are already known and can be left out.
+   *
+   * Only transports that route each message through a topic or exchange of its own need it, such as SQS, RabbitMQ and
+   * Azure Service Bus. The fields of the messages aren't checked, since it's their receiver that restores them. Call it
+   * with no arguments if the bus sends nothing else. Calling it again adds to the messages already listed.
+   * @param messages message classes, or definitions from `defineCommand` or `defineEvent`
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws MessageNameMissing if a message has no static `NAME`, or is `undefined` because of a circular import
+   * @throws MessageNameInherited if a message class only has the `NAME` of the class it extends
+   * @example
+   * Bus.configure()
+   *   .withTransport(sqsTransport)
+   *   .withHandler(reserveRoomHandler)
+   *   .withSentMessages(RoomReserved) // reserveRoomHandler publishes it
+   */
+  withSentMessages(...messages: MessageDeclaration<any>[]): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    this.sentMessageNames = [
+      ...(this.sentMessageNames ?? []),
+      ...messages.map(getMessageName)
+    ]
     return this
   }
 

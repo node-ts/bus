@@ -28,7 +28,10 @@ import {
   PruneOptions,
   PruningPlan
 } from '../provisioning'
-import { BusProvisioner } from '../provisioning/bus-provisioner'
+import {
+  BusProvisioner,
+  BusProvisionerOptions
+} from '../provisioning/bus-provisioner'
 import { Receiver } from '../receiver'
 import { BatchReceiver } from '../receiver/batch-receiver'
 import { RecoverabilityPolicy } from '../recoverability'
@@ -83,7 +86,10 @@ type BusInstanceArguments<TTransportMessage> = [
   scheduler: boolean,
   outbox: boolean,
   unitOfWorkContext: UnitOfWorkContext,
-  provisioning: { autoProvision: boolean; verifyResources: boolean }
+  provisioning: Pick<
+    BusProvisionerOptions,
+    'autoProvision' | 'verifyResources' | 'sentMessageNames'
+  >
 ]
 
 /**
@@ -129,10 +135,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly scheduler: boolean,
     outbox: boolean,
     unitOfWorkContext: UnitOfWorkContext,
-    provisioning: {
-      autoProvision: boolean
-      verifyResources: boolean
-    } = { autoProvision: false, verifyResources: true }
+    provisioning: Pick<
+      BusProvisionerOptions,
+      'autoProvision' | 'verifyResources' | 'sentMessageNames'
+    >
   ) {
     this.logger = dependencies.loggerFactory('@node-ts/bus-core:service-bus')
     // build() has checked the persistence supports the outbox
@@ -325,7 +331,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   /**
    * Creates everything the bus needs on its transport and persistence, such as its queue, dead letter queue, a
    * topic or exchange for each message, its subscriptions, tables and indexes. It's worked out from the bus'
-   * handlers, workflows, custom handlers and message types, and is idempotent, so it can run on every deploy.
+   * handlers, workflows, custom handlers, message types and `withSentMessages()`, and is idempotent, so it can run on
+   * every deploy.
    *
    * Run it with deploy credentials, usually through `bus provision` from @node-ts/bus-cli, so the service itself
    * runs without permission to create anything. It doesn't initialize or start the bus, so call `dispose()` when

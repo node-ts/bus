@@ -44,7 +44,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 ## Provisioning and pruning
 
 - Nothing is created at runtime unless `withAutoProvision()` is set. `initialize()` passes adapters `verifyResources`, and they throw `ResourcesNotProvisioned` from read-only checks. Only `autoProvision` lets a transport create something later, such as a topic on first publish.
-- `messageNames` covers handled messages and every message type that isn't workflow state, so send-only buses provision topics for what they send. A scheduler sends other services' messages, so `sendsAnyMessage` widens its permissions.
+- `messageNames` covers handled messages, those listed with `withSentMessages()`, and every message type that isn't workflow state, so send-only buses provision topics for what they send. `provision()` warns when a transport with `hasMessageTopics` is given neither of the last two. A scheduler sends other services' messages, so `sendsAnyMessage` widens its permissions.
 - `prune()` must never remove something live. To a bus configured for another environment, every live subscription looks orphaned. So it refuses doubtful buses (`PruneRefused`), and transports list first and throw `PruneResourcesMissing` when something the bus needs is absent. Transports only touch what's attached to their own queue, never topics, exchanges, queues or persistence. SQS and RabbitMQ implement it.
 
 ## Receiving and settling

@@ -51,6 +51,9 @@ export interface MyTransportConfiguration extends TransportConfiguration {
 }
 
 export class MyTransport implements Transport<BrokerMessage> {
+  // Each message goes through a topic of its own, which provision() creates
+  readonly hasMessageTopics = true
+
   private coreDependencies: CoreDependencies
   private logger: Logger
 

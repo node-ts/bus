@@ -66,6 +66,7 @@ Only when the broker needs them:
 
 - `connect({ concurrency })`: open connections. Use `concurrency` as the prefetch limit if the broker has one.
 - `start()` / `stop()`: begin and end consuming. After `stop()`, give back what was read but not handed to the bus.
+- `hasMessageTopics = true`: only when each message goes through a topic or exchange of its own. `provision()` then warns when the bus doesn't know what it sends.
 - `returnAddress`: only when a queue's name isn't enough for another service to reply to it, as with SQS queue URLs.
 - `resolveReturnAddress(address)`: only when an address could reach something other than a queue. The sender chose it, so throw `ReturnAddressInvalid` for any other kind, without the address in the error, and check again in `sendToAddress`.
 - `prune({ handledMessageNames, topicIdentifiers, messageNames, apply, only, keep, allowMissing })`: only when the queue's subscriptions outlive a removed handler. Without it `bus.prune()` finds nothing. List the service queue's own subscriptions, and with `apply`, remove those to messages it no longer handles; never delete a topic or queue. Follow the JSDoc of `Transport.prune` and `TransportPruneOptions` closely, since a mistake here stops a service receiving.

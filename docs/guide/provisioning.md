@@ -9,7 +9,7 @@ A bus needs infrastructure before it can run: a queue, a topic or exchange for e
 
 ## What gets provisioned
 
-Everything is worked out from the bus' configuration: its transport, persistence, handlers, workflows, custom handlers and message types.
+Everything is worked out from the bus' configuration: its transport, persistence, handlers, workflows, custom handlers, message types and the messages it says it sends.
 
 | Adapter                                                         | Provisions                                                                                                                           |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -21,7 +21,13 @@ Everything is worked out from the bus' configuration: its transport, persistence
 | [Postgres](/persistence/postgres#provisioning)                  | The schema, a table per workflow state with indexes on its lookups, and the outgoing messages table                                  |
 | [MongoDB](/persistence/mongodb#provisioning)                    | A collection per workflow state with indexes on its lookups, and the outgoing messages collection                                    |
 
-A topic or exchange is provisioned for every message the bus handles, and every message in the [message types](/guide/serializers/message-types) passed to `withMessageTypes()`, other than workflow state. That way a service that sends a message doesn't depend on the service that handles it being deployed first. A send-only bus provisions only those topics or exchanges, so **pass a send-only bus the message types of everything it sends**: without them it provisions nothing, its runtime permissions allow sending nothing, and `bus provision` logs a warning. The in-memory queue and persistence have nothing to provision.
+A topic or exchange is provisioned for every message the bus handles, and every message in the [message types](/guide/serializers/message-types) passed to `withMessageTypes()`, other than workflow state. That way a service that sends a message doesn't depend on the service that handles it being deployed first. The in-memory queue and persistence have nothing to provision.
+
+The bus can't see which other messages your handlers send, so on a transport with a topic or exchange per message (SQS, RabbitMQ and Azure Service Bus), **list what the bus sends with `withSentMessages()`**, unless it's in its message types:
+
+<<< @/snippets/provisioning.ts#sent-messages
+
+Without it, the topic of `RoomReserved` isn't provisioned and the service isn't allowed to publish to it, so the publish fails, and the command is retried and then dead-lettered. It matters most on a send-only bus, which provisions nothing but the topics or exchanges of what it sends. `bus provision` logs a warning when a bus has neither message types nor `withSentMessages()`. If the bus really sends nothing else, call it with no arguments. The fields of these messages aren't checked, since it's their receiver that restores them.
 
 The topics of [custom handlers](/guide/messages/system-messages) belong to another system, so they're subscribed to but never created.
 
@@ -139,7 +145,7 @@ Configure the bus with `withAutoProvision()` to create everything when it initia
 
 <<< @/snippets/provisioning.ts#auto-provision
 
-With it, the bus also creates what it finds it needs later, such as the topic of a message sent that isn't in its message types. Don't use it in production: the service would need permission to create and change its infrastructure.
+With it, the bus also creates what it finds it needs later, such as the topic of a message sent that it wasn't told about. Don't use it in production: the service would need permission to create and change its infrastructure.
 
 ## Schedulers and shared stores
 

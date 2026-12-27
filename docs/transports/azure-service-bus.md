@@ -84,7 +84,7 @@ The transport creates nothing when the service starts. Create its entities at de
 
 | Type                             | Resource                                                                                                                                                                                                      |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `azure-service-bus-topic`        | A topic for each message the bus handles or has message types for                                                                                                                                             |
+| `azure-service-bus-topic`        | A topic for each message the bus handles, has message types for or lists with [`withSentMessages()`](/guide/provisioning#what-gets-provisioned)                                                               |
 | `azure-service-bus-queue`        | The dead letter queue, then the service queue with its `lockDuration`, `maxDeliveryCount` and `forwardDeadLetteredMessagesTo`                                                                                 |
 | `azure-service-bus-subscription` | A subscription on the topic of each message the service handles, and on each custom handler's `topicIdentifier`, with `forwardTo` the service queue and `forwardDeadLetteredMessagesTo` the dead letter queue |
 

@@ -11,7 +11,7 @@ Every `@node-ts/bus` package is released as 2.0.0. The adapters peer on `@node-t
   - For local development and tests, add `.withAutoProvision()` to the configuration to keep creating everything at `initialize()`.
   - If the service's credentials can't describe its resources, add `.withResourceVerification(false)`.
   - A topic or exchange is now provisioned for every message in the bus' message types, not only those it handles or has sent, so services can be deployed in any order.
-  - **Pass a send-only bus the message types of what it sends** with `withMessageTypes()`. Publishing no longer creates a topic or exchange the first time a message is sent, so without them a send-only service's topics aren't provisioned and its sends fail.
+  - **Tell the bus what it sends**, with `withSentMessages(OrderPlaced)`, or by passing the message types of what it sends to `withMessageTypes()`. It matters most for a send-only bus. Publishing no longer creates a topic or exchange the first time a message is sent, so without them a send-only service's topics aren't provisioned and its sends fail.
 - **ES modules get their own entry point.** `import` loads an ES module entry and `require` loads the CommonJS build. You don't need to change anything, and named imports like `import { Command } from '@node-ts/bus-messages'` work from ES modules. The ES module entry re-exports the CommonJS build, so code that mixes `import` and `require` still gets one copy of each class.
 
 ## @node-ts/bus-class-serializer

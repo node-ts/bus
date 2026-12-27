@@ -8,10 +8,13 @@ import {
   ServiceBusSender
 } from '@azure/service-bus'
 import {
+  Bus,
+  BusInstance,
   DefaultHandlerRegistry,
   DefaultMessageSerializer,
   FAILURE_HEADER,
   fromFailureHeader,
+  handlerFor,
   JsonSerializer,
   Logger,
   MessageFailure,
@@ -20,7 +23,7 @@ import {
   TransportMessage,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
-import { Event } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent, Event } from '@node-ts/bus-messages'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { AzureServiceBusTransport } from './azure-service-bus-transport'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
@@ -1066,6 +1069,45 @@ describe('AzureServiceBusTransport', () => {
 
     it('should release the read with nothing', () => {
       expect(result).toBeUndefined()
+    })
+  })
+
+  describe('when a bus without message types lists what it sends', () => {
+    const Handled = defineCommand('handled-command')()
+    const Sent = defineEvent('sent-event')<{ at: Date }>()
+    let bus: BusInstance
+    let logger: IMock<Logger>
+    let plan: ProvisioningPlan
+
+    // A dry run doesn't connect to anything
+    beforeAll(async () => {
+      logger = Mock.ofType<Logger>()
+      bus = Bus.configure()
+        .withLogger(() => logger.object)
+        .withTransport(new AzureServiceBusTransport(configuration))
+        .withHandler(handlerFor(Handled, () => undefined))
+        .withSentMessages(Sent)
+        .build()
+      ;[plan] = await bus.provision({ dryRun: true })
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should plan a topic for a message it only sends', () => {
+      expect(
+        plan.resources
+          .filter(({ type }) => type === 'azure-service-bus-topic')
+          .map(({ name }) => name)
+      ).toEqual(expect.arrayContaining(['handled-command', 'sent-event']))
+    })
+
+    it('should allow the service to send it', () => {
+      expect(JSON.stringify(plan.runtimePermissions)).toContain('sent-event')
+    })
+
+    it('should not warn about messages it does not know', () => {
+      logger.verify(l => l.warn(It.isAny(), It.isAny()), Times.never())
+      logger.verify(l => l.warn(It.isAny()), Times.never())
     })
   })
 })
