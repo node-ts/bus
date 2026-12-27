@@ -50,7 +50,7 @@ export class HandlerDispatcher {
   constructor(
     private readonly dependencies: Pick<
       BusDependencies,
-      'handlerRegistry' | 'loggerFactory' | 'container'
+      'handlerRegistry' | 'loggerFactory' | 'container' | 'runningHandlers'
     >,
     private readonly transport: Pick<Transport, 'endpointName'>,
     private readonly middlewarePipeline: Pick<MiddlewarePipeline, 'runHandler'>,
@@ -266,14 +266,16 @@ export class HandlerDispatcher {
     context: HandlerContext
   ): Promise<void> {
     const { domainMessage: message, attributes } = transportMessage
+    const { container, runningHandlers } = this.dependencies
     if (!isClassHandler(handler)) {
       const fnHandler = handler as FunctionHandler<Message>
-      await fnHandler(message, attributes, context)
+      await runningHandlers.run(handler, async () =>
+        fnHandler(message, attributes, context)
+      )
       return
     }
 
     const classHandler = handler as ClassConstructor<Handler<Message>>
-    const container = this.dependencies.container
     let handlerInstance: Handler<Message> | undefined
     if (!container) {
       // Without a container, class handlers are constructed like class workflows are
@@ -308,6 +310,8 @@ export class HandlerDispatcher {
       }
     }
 
-    await handlerInstance.handle(message, attributes, context)
+    await runningHandlers.run(handler, async () =>
+      handlerInstance.handle(message, attributes, context)
+    )
   }
 }

@@ -1,0 +1,684 @@
+import { EventEmitter, once } from 'node:events'
+import { It, Mock, Times } from 'typemoq'
+import { handlerFor } from '../handler'
+import { Logger } from '../logger'
+import {
+  LifecycleQueue,
+  LifecycleStep,
+  TestCommand,
+  TestEvent,
+  testMessageTypes
+} from '../test'
+import { InMemoryPersistence, defineWorkflow } from '../workflow'
+import { RunTask } from '../workflow/test/run-task'
+import { TestWorkflowState } from '../workflow/test/test-workflow-state'
+import { Bus } from './bus'
+import { BusConfiguration } from './bus-configuration'
+import { BusInstance } from './bus-instance'
+import { BusState } from './bus-state'
+import { InvalidBusState, InvalidOperation } from './error'
+
+const connectionError = new Error('The broker is down')
+const fail = async () => Promise.reject(connectionError)
+
+/**
+ * A promise and what settles it, for a step to wait for
+ */
+const createGate = () => {
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  return { wait: async () => promise, open: resolve, fail: reject }
+}
+
+const errorOf = async (promise: Promise<unknown>): Promise<unknown> =>
+  promise.then(
+    () => undefined,
+    (error: unknown) => error
+  )
+
+describe('BusInstance', () => {
+  jest.setTimeout(10_000)
+
+  const createSut = (
+    configure: (
+      configuration: BusConfiguration
+    ) => BusConfiguration = configuration => configuration
+  ) => {
+    const queue = new LifecycleQueue()
+    const logger = Mock.ofType<Logger>()
+    const events = new EventEmitter()
+    let handling = 0
+    let mostHandledAtOnce = 0
+    const bus: BusInstance = configure(
+      Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(() => logger.object)
+        .withConcurrency(1)
+        .withTransport(queue)
+        .withHandler(
+          handlerFor(TestEvent, async () => {
+            mostHandledAtOnce = Math.max(mostHandledAtOnce, ++handling)
+            // For long enough that a second worker would handle another at the same time
+            await new Promise(resolve => setImmediate(resolve))
+            handling--
+            events.emit('handled')
+          })
+        )
+    ).build()
+    return {
+      bus,
+      queue,
+      logger,
+      mostHandledAtOnce: () => mostHandledAtOnce,
+      handleOne: async () => {
+        const handled = once(events, 'handled')
+        await bus.publish(new TestEvent())
+        await handled
+      },
+      handleTwo: async () => {
+        await Promise.all([
+          bus.publish(new TestEvent()),
+          bus.publish(new TestEvent())
+        ])
+        await queue.idle()
+      }
+    }
+  }
+
+  describe('when the transport fails to connect', () => {
+    describe.each<[string, (bus: BusInstance) => Promise<unknown>]>([
+      ['initialize()', async bus => bus.initialize()],
+      ['provision()', async bus => bus.provision()],
+      ['prune()', async bus => bus.prune()]
+    ])('and %s is called again', (name, call) => {
+      const { bus, queue, handleOne } = createSut()
+      let firstError: unknown
+
+      beforeAll(async () => {
+        // The in-memory queue has nothing to provision or prune, and then the bus wouldn't connect it
+        Object.assign(queue, {
+          provision: async () => ({ adapter: name, resources: [] }),
+          prune: async () => ({
+            adapter: name,
+            resources: [],
+            removed: [],
+            failed: [],
+            notFound: []
+          })
+        })
+        queue.next.connect = fail
+        firstError = await errorOf(call(bus))
+        await call(bus)
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should reject with the error of the transport the first time', () => {
+        expect(firstError).toBe(connectionError)
+      })
+
+      it('should connect again', () => {
+        expect(queue.count('connect')).toEqual(2)
+      })
+
+      it('should receive messages once it is started', async () => {
+        if (name !== 'initialize()') {
+          await bus.initialize()
+        }
+        await bus.start()
+        await handleOne()
+        expect(queue.count('connect')).toEqual(2)
+      })
+    })
+  })
+
+  describe('when a step after connecting fails', () => {
+    const { bus, queue, handleOne } = createSut()
+
+    beforeAll(async () => {
+      queue.next.initialize = fail
+      await expect(bus.initialize()).rejects.toBe(connectionError)
+      await bus.initialize()
+      await bus.start()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should only connect once', () => {
+      expect(queue.count('connect')).toEqual(1)
+    })
+
+    it('should receive messages', async () => {
+      await expect(handleOne()).resolves.toBeUndefined()
+    })
+  })
+
+  describe('when the bus is provisioned and initialized at the same time', () => {
+    const { bus, queue } = createSut()
+    let connectedBeforeUse: boolean
+    let secondError: unknown
+
+    beforeAll(async () => {
+      const gate = createGate()
+      let isConnected = false
+      queue.next.connect = async () => {
+        await gate.wait()
+        isConnected = true
+      }
+      queue.next.initialize = async () => {
+        connectedBeforeUse = isConnected
+      }
+      Object.assign(queue, {
+        provision: async () => ({ adapter: 'test', resources: [] })
+      })
+      const calls = Promise.all([
+        bus.provision(),
+        bus.initialize(),
+        errorOf(bus.initialize())
+      ])
+      gate.open()
+      ;[, , secondError] = await calls
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should connect once, before the transport is used', () => {
+      expect(queue.count('connect')).toEqual(1)
+      expect(connectedBeforeUse).toEqual(true)
+    })
+
+    it('should only initialize it once', () => {
+      expect(secondError).toBeInstanceOf(InvalidOperation)
+      expect(queue.count('initialize')).toEqual(1)
+    })
+  })
+
+  describe('when the bus is started while it is stopping', () => {
+    const { bus, queue, handleTwo, mostHandledAtOnce } = createSut()
+    let stateWhileWaiting: BusState
+    let secondStartError: unknown
+
+    beforeAll(async () => {
+      await bus.initialize()
+      await bus.start()
+      const gate = createGate()
+      queue.next.stop = gate.wait
+      const stopping = bus.stop()
+      const starting = bus.start()
+      stateWhileWaiting = bus.state
+      secondStartError = await errorOf(bus.start())
+      gate.open()
+      await Promise.all([stopping, starting])
+    })
+
+    it('should be starting until it has stopped', () => {
+      expect(stateWhileWaiting).toEqual(BusState.Starting)
+      expect(queue.hasOverlapped).toEqual(false)
+    })
+
+    it('should refuse to start twice', () => {
+      expect(secondStartError).toBeInstanceOf(InvalidBusState)
+    })
+
+    it('should handle messages, without the workers of the first start', async () => {
+      await handleTwo()
+      expect(bus.state).toEqual(BusState.Started)
+      expect(mostHandledAtOnce()).toEqual(1)
+    })
+
+    it('should stop and dispose', async () => {
+      await bus.stop()
+      await bus.dispose()
+      expect(bus.state).toEqual(BusState.Stopped)
+    })
+  })
+
+  describe('when the bus is stopped again before it could start', () => {
+    const { bus, queue } = createSut()
+
+    beforeAll(async () => {
+      await bus.initialize()
+      await bus.start()
+      const gate = createGate()
+      queue.next.stop = gate.wait
+      const calls = [bus.stop(), bus.start(), bus.stop()]
+      gate.open()
+      await Promise.all(calls)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should stay stopped', () => {
+      expect(bus.state).toEqual(BusState.Stopped)
+      expect(queue.count('start')).toEqual(1)
+      expect(queue.count('stop')).toEqual(1)
+    })
+  })
+
+  describe('when the bus is stopped and started again before it could start', () => {
+    const { bus, queue, handleTwo, mostHandledAtOnce } = createSut()
+
+    beforeAll(async () => {
+      await bus.initialize()
+      await Promise.all([bus.start(), bus.stop(), bus.start()])
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should be started once', async () => {
+      await handleTwo()
+      expect(bus.state).toEqual(BusState.Started)
+      expect(queue.count('start')).toEqual(1)
+      expect(mostHandledAtOnce()).toEqual(1)
+    })
+  })
+
+  describe('when the transport fails to start', () => {
+    const { bus, queue, handleOne } = createSut()
+
+    beforeAll(async () => {
+      await bus.initialize()
+      queue.next.start = fail
+      await expect(bus.start()).rejects.toBe(connectionError)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should start when it is tried again', async () => {
+      expect(bus.state).toEqual(BusState.Stopped)
+      await bus.start()
+      await handleOne()
+    })
+  })
+
+  describe('when the transport fails to stop', () => {
+    const { bus, queue, handleTwo, mostHandledAtOnce } = createSut()
+
+    beforeAll(async () => {
+      await bus.initialize()
+      await bus.start()
+      queue.next.stop = fail
+      await expect(bus.stop()).rejects.toBe(connectionError)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should start again, without the workers of the first start', async () => {
+      expect(bus.state).toEqual(BusState.Stopped)
+      await bus.start()
+      await handleTwo()
+      expect(mostHandledAtOnce()).toEqual(1)
+    })
+  })
+
+  describe('when the bus is disposed', () => {
+    describe.each<
+      [
+        string,
+        (sut: ReturnType<typeof createSut>) => Promise<unknown>,
+        LifecycleStep[]
+      ]
+    >([
+      ['before it is initialized', async () => undefined, ['dispose']],
+      [
+        'once it is initialized',
+        async ({ bus }) => bus.initialize(),
+        ['connect', 'initialize', 'dispose']
+      ],
+      [
+        'once it is started',
+        async ({ bus }) => {
+          await bus.initialize()
+          await bus.start()
+        },
+        ['connect', 'initialize', 'start', 'stop', 'dispose']
+      ],
+      [
+        'once it is stopped',
+        async ({ bus }) => {
+          await bus.initialize()
+          await bus.start()
+          await bus.stop()
+        },
+        ['connect', 'initialize', 'start', 'stop', 'dispose']
+      ],
+      [
+        'while it is starting',
+        async ({ bus, queue }) => {
+          await bus.initialize()
+          queue.next.start = async () =>
+            new Promise(resolve => setImmediate(resolve))
+          void bus.start()
+        },
+        ['connect', 'initialize', 'start', 'stop', 'dispose']
+      ],
+      [
+        'while it is stopping',
+        async ({ bus, queue }) => {
+          await bus.initialize()
+          await bus.start()
+          queue.next.stop = async () =>
+            new Promise(resolve => setImmediate(resolve))
+          void bus.stop()
+        },
+        ['connect', 'initialize', 'start', 'stop', 'dispose']
+      ],
+      [
+        'while it waits to start again',
+        async ({ bus, queue }) => {
+          await bus.initialize()
+          await bus.start()
+          queue.next.stop = async () =>
+            new Promise(resolve => setImmediate(resolve))
+          void bus.stop()
+          void bus.start()
+        },
+        ['connect', 'initialize', 'start', 'stop', 'dispose']
+      ]
+    ])('%s', (_name, arrange, steps) => {
+      const sut = createSut()
+
+      beforeAll(async () => {
+        await arrange(sut)
+        await Promise.all([sut.bus.dispose(), sut.bus.dispose()])
+        await sut.bus.dispose()
+      })
+
+      it('should close the transport once, after everything else', () => {
+        expect(sut.queue.steps).toEqual(steps)
+        expect(sut.queue.hasOverlapped).toEqual(false)
+        expect(sut.queue.wasOutOfTime).toEqual(false)
+      })
+
+      it.each([
+        ['initialized', async () => sut.bus.initialize()],
+        ['provisioned', async () => sut.bus.provision()],
+        ['pruned', async () => sut.bus.prune()],
+        ['started', async () => sut.bus.start()]
+      ])('should not be %s after it', async (_action, call) => {
+        await expect(call()).rejects.toBeInstanceOf(InvalidOperation)
+        expect(sut.queue.steps).toEqual(steps)
+      })
+    })
+
+    describe('while it is connecting', () => {
+      const { bus, queue } = createSut(configuration =>
+        configuration.withInterruptSignals(['SIGUSR2'])
+      )
+      let initializeError: unknown
+      let listenersBefore: number
+
+      beforeAll(async () => {
+        listenersBefore = process.listenerCount('SIGUSR2')
+        const gate = createGate()
+        const connecting = createGate()
+        queue.next.connect = async () => {
+          connecting.open()
+          await gate.wait()
+        }
+        const initializing = errorOf(bus.initialize())
+        await connecting.wait()
+        const disposing = bus.dispose()
+        gate.open()
+        await disposing
+        initializeError = await initializing
+      })
+
+      it('should close the transport once it has connected', () => {
+        expect(queue.steps.at(0)).toEqual('connect')
+        expect(queue.steps.at(-1)).toEqual('dispose')
+        expect(queue.hasOverlapped).toEqual(false)
+      })
+
+      it('should reject initialize()', () => {
+        expect(initializeError).toBeInstanceOf(InvalidOperation)
+      })
+
+      it('should leave no signal listeners', () => {
+        expect(process.listenerCount('SIGUSR2')).toEqual(listenersBefore)
+      })
+    })
+
+    describe('and the transport fails to stop and to close', () => {
+      const disposePersistence = jest.fn(async () => undefined)
+      const { bus, queue } = createSut(configuration =>
+        configuration.withPersistence(
+          Object.assign(new InMemoryPersistence(), {
+            dispose: disposePersistence
+          })
+        )
+      )
+
+      beforeAll(async () => {
+        await bus.initialize()
+        await bus.start()
+        queue.next.stop = async () => Promise.reject(new Error('Not stopped'))
+        queue.next.dispose = fail
+        await expect(bus.dispose()).rejects.toBe(connectionError)
+      })
+
+      it('should still close the persistence', () => {
+        expect(disposePersistence).toHaveBeenCalledTimes(1)
+      })
+
+      it('should close the transport when it is tried again', async () => {
+        await bus.dispose()
+        expect(queue.count('dispose')).toEqual(2)
+        expect(disposePersistence).toHaveBeenCalledTimes(1)
+      })
+    })
+  })
+
+  describe('when the bus is disposed while something does not answer', () => {
+    // The longest the bus waits for the broker and database, which is over the 20 s an SQS long poll can take
+    const limitMs = 25_000
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    const never = async () => new Promise<void>(() => undefined)
+
+    /**
+     * Calls `dispose()`, and expects it to settle once this long has passed, and not before
+     */
+    const expectDisposedAfter = async (bus: BusInstance, ms: number) => {
+      let isDisposed = false
+      const disposing = bus.dispose().then(() => (isDisposed = true))
+      await jest.advanceTimersByTimeAsync(ms - 1)
+      expect(isDisposed).toEqual(false)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(isDisposed).toEqual(true)
+      await disposing
+    }
+
+    it.each<LifecycleStep>(['connect', 'initialize'])(
+      'should give up on a transport whose %s() never settles',
+      async step => {
+        const { bus, queue } = createSut()
+        queue.next[step] = never
+        bus.initialize().catch(() => undefined)
+        await jest.advanceTimersByTimeAsync(1)
+        await expectDisposedAfter(bus, limitMs)
+        expect(queue.wasOutOfTime).toEqual(true)
+      }
+    )
+
+    it.each<LifecycleStep>(['start', 'stop'])(
+      'should give up on a transport whose %s() never settles',
+      async step => {
+        const { bus, queue } = createSut()
+        await bus.initialize()
+        queue.next[step] = never
+        void bus.start()
+        await jest.advanceTimersByTimeAsync(1)
+        await expectDisposedAfter(bus, limitMs)
+        expect(queue.wasOutOfTime).toEqual(true)
+      }
+    )
+
+    it('should give up on a read that never returns', async () => {
+      const { bus, queue } = createSut()
+      queue.readNextMessage = async () => new Promise(() => undefined)
+      await bus.initialize()
+      await bus.start()
+      await jest.advanceTimersByTimeAsync(1)
+      await expectDisposedAfter(bus, limitMs)
+    })
+
+    it('should give up on settling a message, and log which it was', async () => {
+      const { bus, queue, logger } = createSut()
+      queue.settling = never
+      await bus.initialize()
+      await bus.start()
+      await bus.publish(new TestEvent(), { messageId: 'unsettled' })
+      await jest.advanceTimersByTimeAsync(100)
+      await expectDisposedAfter(bus, limitMs)
+      expect(queue.wasOutOfTime).toEqual(true)
+      logger.verify(
+        l =>
+          l.error(
+            It.is<string>(m => m.includes('did not answer')),
+            It.is<{ unsettledMessages: { messageId: string }[] }>(
+              ({ unsettledMessages }) =>
+                unsettledMessages[0]?.messageId === 'unsettled'
+            )
+          ),
+        Times.once()
+      )
+    })
+
+    it('should give up on a store that never answers the dispatcher', async () => {
+      const persistence = new InMemoryPersistence()
+      const signals: boolean[] = []
+      const { bus } = createSut(configuration =>
+        configuration.withPersistence(
+          Object.assign(persistence, {
+            claimDueOutgoingMessages: never,
+            dispose: async ({ signal }: { signal: AbortSignal }) => {
+              signals.push(signal.aborted)
+            }
+          })
+        )
+      )
+      await bus.initialize()
+      await bus.start()
+      await jest.advanceTimersByTimeAsync(100)
+      await expectDisposedAfter(bus, limitMs)
+      expect(signals).toEqual([true])
+    })
+
+    it('should tell a transport that is closing once the time is up', async () => {
+      const { bus, queue } = createSut()
+      const closing = createGate()
+      Object.assign(queue, {
+        dispose: async ({ signal }: { signal: AbortSignal }) => {
+          signal.addEventListener('abort', () => closing.open())
+          await closing.wait()
+        }
+      })
+      await bus.initialize()
+      await expectDisposedAfter(bus, limitMs)
+    })
+
+    it('should wait for a handler for as long as it takes, and then settle its message', async () => {
+      const handler = createGate()
+      const { bus, queue } = createSut(configuration =>
+        configuration.withHandler(handlerFor(TestCommand, handler.wait))
+      )
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await jest.advanceTimersByTimeAsync(100)
+      let isDisposed = false
+      const disposing = bus.dispose().then(() => (isDisposed = true))
+      await jest.advanceTimersByTimeAsync(4 * limitMs)
+      expect(isDisposed).toEqual(false)
+      expect(queue.depth).toEqual(1)
+      handler.open()
+      await jest.advanceTimersByTimeAsync(1_000)
+      await disposing
+      expect(queue.depth).toEqual(0)
+      expect(queue.wasOutOfTime).toEqual(false)
+    })
+
+    it.each<[string, 'getWorkflowState' | 'saveWorkflowState']>([
+      ['read', 'getWorkflowState'],
+      ['save', 'saveWorkflowState']
+    ])(
+      'should give up on a store that never answers a %s of workflow state',
+      async (_name, method) => {
+        const { bus, queue } = createSut(configuration =>
+          configuration
+            .withPersistence(
+              Object.assign(new InMemoryPersistence(), { [method]: never })
+            )
+            .withWorkflow(
+              defineWorkflow(TestWorkflowState)
+                .startedBy(TestCommand, () => ({ property1: 'started' }))
+                .when(
+                  RunTask,
+                  { lookup: ({ value }) => value, mapsTo: 'property1' },
+                  () => ({})
+                )
+            )
+        )
+        await bus.initialize()
+        await bus.start()
+        await bus.send(
+          method === 'getWorkflowState' ? new RunTask('a') : new TestCommand()
+        )
+        await jest.advanceTimersByTimeAsync(100)
+        await expectDisposedAfter(bus, limitMs)
+        expect(queue.wasOutOfTime).toEqual(true)
+      }
+    )
+
+    it('should wait for a workflow for as long as it takes', async () => {
+      const handler = createGate()
+      const { bus, queue } = createSut(configuration =>
+        configuration.withPersistence(new InMemoryPersistence()).withWorkflow(
+          defineWorkflow(TestWorkflowState).startedBy(TestCommand, async () => {
+            await handler.wait()
+            return { property1: 'started' }
+          })
+        )
+      )
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await jest.advanceTimersByTimeAsync(100)
+      const disposing = bus.dispose()
+      await jest.advanceTimersByTimeAsync(4 * limitMs)
+      handler.open()
+      await jest.advanceTimersByTimeAsync(1_000)
+      await disposing
+      expect(queue.wasOutOfTime).toEqual(false)
+      expect(queue.depth).toEqual(0)
+    })
+
+    it('should start the time again once a handler ends', async () => {
+      const handler = createGate()
+      const { bus, queue } = createSut(configuration =>
+        configuration.withHandler(handlerFor(TestCommand, handler.wait))
+      )
+      queue.settling = never
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await jest.advanceTimersByTimeAsync(100)
+      let isDisposed = false
+      const disposing = bus.dispose().then(() => (isDisposed = true))
+      await jest.advanceTimersByTimeAsync(limitMs - 1)
+      handler.open()
+      await jest.advanceTimersByTimeAsync(limitMs - 1)
+      expect(isDisposed).toEqual(false)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(isDisposed).toEqual(true)
+      await disposing
+    })
+  })
+})

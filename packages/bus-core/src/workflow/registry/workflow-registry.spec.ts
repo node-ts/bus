@@ -11,6 +11,7 @@ import {
   HandlerDispatchRejected,
   HandlerRegistry
 } from '../../handler'
+import { RunningHandlers } from '../../handler/running-handlers'
 import { DebugLogger, Logger } from '../../logger'
 import { MessageHandlingContext } from '../../message-handling-context'
 import { MessageLifecycleContext } from '../../message-lifecycle-context'
@@ -97,7 +98,8 @@ describe('WorkflowRegistry', () => {
   let sut: WorkflowRegistry
   const persistence = Mock.ofType(InMemoryPersistence)
   const dependencies = {
-    loggerFactory: (name: string) => new DebugLogger(name)
+    loggerFactory: (name: string) => new DebugLogger(name),
+    runningHandlers: new RunningHandlers()
   } as unknown as BusDependencies
 
   describe('when registering a workflow after initializing', () => {
@@ -499,7 +501,8 @@ describe('WorkflowRegistry', () => {
       sut.register(testFunctionWorkflow)
       sut.prepare(
         {
-          loggerFactory: (name: string) => new DebugLogger(name)
+          loggerFactory: (name: string) => new DebugLogger(name),
+          runningHandlers: new RunningHandlers()
         } as unknown as BusDependencies,
         functionPersistence.object,
         new MessageHandlingContext(),
@@ -635,7 +638,8 @@ describe('WorkflowRegistry', () => {
       sut.register(testFunctionTimeoutWorkflow)
       sut.prepare(
         {
-          loggerFactory: () => logger.object
+          loggerFactory: () => logger.object,
+          runningHandlers: new RunningHandlers()
         } as unknown as BusDependencies,
         timeoutPersistence.object,
         new MessageHandlingContext(),

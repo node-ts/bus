@@ -1,6 +1,7 @@
 import { MessageTypes } from '@node-ts/bus-messages'
 import { ContainerAdapter } from '../container'
 import { HandlerRegistry } from '../handler'
+import { RunningHandlers } from '../handler/running-handlers'
 import { Serializer } from '../serialization'
 import { CoreDependencies } from '../util'
 
@@ -17,4 +18,5 @@ export interface BusDependencies extends CoreDependencies {
   messageTypes: MessageTypes
   container: ContainerAdapter | undefined
   interruptSignals: NodeJS.Signals[]
+  runningHandlers: RunningHandlers
 }

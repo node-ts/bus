@@ -13,6 +13,7 @@ import {
   assertRegistrationRecognized
 } from '../handler/assert-handler-recognized'
 import { HandlerDefinition } from '../handler/handler'
+import { RunningHandlers } from '../handler/running-handlers'
 import { LoggerFactory, createDefaultLoggerFactory } from '../logger'
 import { createNonThrowingLoggerFactory } from '../logger/non-throwing-logger'
 import { MessageHandlingContext } from '../message-handling-context'
@@ -161,7 +162,8 @@ export class BusConfiguration {
       handlerRegistry: this.handlerRegistry,
       serializer,
       messageTypes,
-      interruptSignals: this.interruptSignals
+      interruptSignals: this.interruptSignals,
+      runningHandlers: new RunningHandlers()
     }
 
     // Send-only buses use the persistence too, to store messages sent with deliverAfter or deliverAt

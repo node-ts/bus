@@ -585,9 +585,9 @@ describe('BusInstance', () => {
       await sut.initialize()
 
       const starting = sut.start()
-      await sut.stop()
+      const stopping = sut.stop()
       releaseStart()
-      await starting
+      await Promise.all([starting, stopping])
     })
 
     afterAll(async () => sut.dispose())

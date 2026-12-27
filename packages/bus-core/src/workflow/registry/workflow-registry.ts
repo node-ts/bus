@@ -652,6 +652,7 @@ export class WorkflowRegistry {
     messageType: MessageDeclaration<Message>,
     handler: FunctionHandler<Message>
   ): void {
+    this.dependencies.runningHandlers.leaveOut(handler)
     handlerRegistry.register(
       messageType,
       Object.defineProperty(handler, 'name', { value: workflowName })
@@ -761,11 +762,9 @@ export class WorkflowRegistry {
       workflowName
     })
 
-    const workflowStateOutput = await invoke(
-      message,
-      immutableWorkflowState,
-      attributes,
-      context
+    const workflowStateOutput = await this.dependencies.runningHandlers.run(
+      invoke,
+      async () => invoke(message, immutableWorkflowState, attributes, context)
     )
 
     if (this.messageLifecycleContext.isFailedOrReturned()) {
