@@ -62,7 +62,9 @@ import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
 import {
   DEFAULT_EXCHANGE,
   MAX_UNCONFIRMED,
-  RabbitMqPublisher
+  OutgoingRabbitMqMessage,
+  RabbitMqPublisher,
+  TopologyRefusal
 } from './rabbitmq-publisher'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import { MAX_RETRY_DELAY, toRetryQueueDelay } from './retry-delay'
@@ -120,6 +122,13 @@ const NOT_FOUND = 404
 const ACCESS_REFUSED = 403
 
 /**
+ * The AMQP reply codes of a refused declare or bind that passes only once somebody fixes the cause: no permission, a
+ * queue that's exclusive to another connection, and one that exists with other arguments. Any other can pass on its own,
+ * such as a 404 while the node that has the queue is down.
+ */
+const LASTING_REFUSALS = [ACCESS_REFUSED, 405, 406]
+
+/**
  * Whether the broker closed a channel because the exchange or queue it was checked for doesn't exist
  */
 const isNotFound = (error: unknown): boolean =>
@@ -134,7 +143,7 @@ const isAccessRefused = (error: unknown): boolean =>
 /**
  * Whether the broker closed a channel because it refused what was done on it. Only its errors have a numeric code.
  */
-const isRefused = (error: unknown): boolean =>
+const isRefused = (error: unknown): error is Error & { code: number } =>
   typeof (error as { code?: unknown } | undefined)?.code === 'number'
 
 /**
@@ -236,6 +245,11 @@ export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryCon
 const STOP_TIMEOUT_MS: Milliseconds = 5_000
 
 /**
+ * How often an error is logged while it repeats
+ */
+const REPEATED_ERROR_INTERVAL_MS: Milliseconds = 60_000
+
+/**
  * Swallows the error amqplib throws when closing a channel or connection that's already closing or
  * has been lost
  */
@@ -244,6 +258,12 @@ const ignoreIllegalOperation = (error: unknown): void => {
     throw error
   }
 }
+
+/**
+ * The errors that can repeat
+ */
+const TOPOLOGY_REFUSED = 'topology-refused'
+const NOT_RECEIVING = 'not-receiving'
 
 enum ConsumptionQueueEvent {
   Pushed = 'pushed',
@@ -291,6 +311,16 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   private provisionedTopology: RabbitMqTopology | undefined
   /**
+   * Set while the topology's queues or bindings may be missing, so messages that need them aren't sent: from when the
+   * broker cancels the consumer or refuses to declare the topology again, until it accepts it
+   */
+  private topologyRefusal: TopologyRefusal | undefined
+  private isRecoveringTopology = false
+  /**
+   * When each error that can repeat was last logged
+   */
+  private readonly loggedAt = new Map<string, number>()
+  /**
    * Whether to check exchanges and queues exist, at startup and before they're first used. Off with
    * `withResourceVerification(false)`, so the transport needs no permission to check them.
    */
@@ -336,6 +366,19 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private readonly recoveryDelays = new Set<() => void>()
   private readonly channelEvents = new EventEmitter()
   private readonly closedChannels = new WeakSet<Channel>()
+  /**
+   * How many times the connection was made, to tell whether it was lost during a wait
+   */
+  private connectionCount = 0
+  /**
+   * The channels that were replaced while messages received on them were being handled. Each is closed once they're
+   * settled.
+   */
+  private readonly retiredChannels = new Set<Channel>()
+  /**
+   * How many messages received on each channel aren't settled
+   */
+  private readonly unsettledCounts = new WeakMap<Channel, number>()
   /**
    * The consumer of the service queue, or undefined when stopped or after the broker cancelled it
    */
@@ -410,10 +453,14 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.concurrency = options.concurrency
     this.isDisconnecting = false
     this.recoveryFailure = undefined
+    this.topologyRefusal = undefined
     this.publisher = new RabbitMqPublisher(
       async () => this.openPublishChannel(),
       this.logger,
-      { maxUnconfirmed: this.maxUnconfirmed }
+      {
+        maxUnconfirmed: this.maxUnconfirmed,
+        topologyRefusal: message => this.topologyRefusalFor(message)
+      }
     )
     this.connection = await this.openConnection()
     const channel = await this.openChannel()
@@ -703,14 +750,17 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.recoveryDelays.forEach(endDelay => endDelay())
     const deadline =
       (await this.publisher?.close(this.stopTimeoutMs)) ?? Date.now()
-    if (
-      this.channel &&
-      !this.closedChannels.has(this.channel) &&
-      !this.publisher?.isBlocked
-    ) {
-      // Flushes its acks
+    if (!this.publisher?.isBlocked) {
+      const channels = [this.channel, ...this.retiredChannels].filter(
+        channel => channel && this.isChannelOpen(channel)
+      )
+      // Flushes their acks
       await settleBy(
-        this.channel.close().catch(ignoreIllegalOperation),
+        Promise.all(
+          channels.map(async channel =>
+            channel!.close().catch(ignoreIllegalOperation)
+          )
+        ),
         deadline
       )
     }
@@ -740,6 +790,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed
+   * @throws RabbitMqTopologyRefused if this service handles the message, and RabbitMQ refuses to let a bus that uses
+   * `withAutoProvision()` declare its queues and bindings again
    */
   async publish<TEvent extends Event>(
     event: TEvent,
@@ -762,6 +814,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed
+   * @throws RabbitMqTopologyRefused if this service handles the message, and RabbitMQ refuses to let a bus that uses
+   * `withAutoProvision()` declare its queues and bindings again
    */
   async send<TCommand extends Command>(
     command: TCommand,
@@ -920,8 +974,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     )
     this.consumptionQueue = this.consumptionQueue.filter(isCurrent)
     for (const message of unreadMessages) {
+      const channel = this.messageChannels.get(message)
       try {
-        this.messageChannels.get(message)?.nack(message, false, true)
+        channel?.nack(message, false, true)
+        this.countSettled(channel)
       } catch (error) {
         // The broker redelivers the messages of a closed channel itself
         ignoreIllegalOperation(error)
@@ -1099,25 +1155,19 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Checks or declares the retry queue a message is about to be copied to, on the channel it was received on
+   * Checks or declares the retry queue a message is about to be copied to
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
    */
   private async prepareRetryQueue(
     message: RabbitMqMessage,
     retryQueue: string
   ): Promise<void> {
-    const channel = this.messageChannels.get(message) ?? this.channel
-    if (!channel || !this.isChannelOpen(channel)) {
-      return
-    }
     try {
-      await this.ensureRetryQueue(channel, retryQueue)
+      await this.ensureRetryQueue(retryQueue)
     } catch (error) {
+      const channel = this.messageChannels.get(message) ?? this.channel
       // A closed channel is logged as stale when settling the message
-      if (
-        !(error instanceof IllegalOperationError) &&
-        this.isChannelOpen(channel)
-      ) {
+      if (channel && this.isChannelOpen(channel) && !isChannelLost(error)) {
         throw error
       }
     }
@@ -1148,15 +1198,17 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * that it exists, since the broker silently drops a message sent to a queue that doesn't
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
    */
-  private async ensureRetryQueue(
-    channel: Channel,
-    retryQueue: string
-  ): Promise<void> {
-    if (this.provisionedTopology) {
-      await this.assertRetryQueue(channel, retryQueue)
+  private async ensureRetryQueue(retryQueue: string): Promise<void> {
+    if (!this.provisionedTopology) {
+      await this.ensureExists({ kind: 'queue', name: retryQueue })
       return
     }
-    await this.ensureExists({ kind: 'queue', name: retryQueue })
+    if (!this.assertedRetryQueues.has(retryQueue)) {
+      await this.declareOrCheck({ kind: 'queue', name: retryQueue }, channel =>
+        this.assertRetryQueue(channel, retryQueue)
+      )
+      this.assertedRetryQueues.add(retryQueue)
+    }
   }
 
   /**
@@ -1172,6 +1224,30 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.logger.debug('Asserting retry queue', { retryQueue })
     await this.assertQueue(channel, this.retryQueueDefinition(retryQueue))
     this.assertedRetryQueues.add(retryQueue)
+  }
+
+  /**
+   * Declares an exchange or queue on a channel of its own, since the broker closes the channel of a refused one. If the
+   * user may no longer declare it, it's enough that it exists.
+   * @throws the broker's error if it's refused
+   */
+  private async declareOrCheck(
+    resource: RabbitMqResource,
+    declare: (channel: Channel) => Promise<void>
+  ): Promise<void> {
+    const channel = await this.openCheckChannel()
+    try {
+      await declare(channel)
+    } catch (error) {
+      if (
+        !isAccessRefused(error) ||
+        (await this.findMissingResources([resource])).length
+      ) {
+        throw error
+      }
+    } finally {
+      this.abandonChannel(channel)
+    }
   }
 
   /**
@@ -1310,7 +1386,12 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         error: serializeError(error)
       })
     )
-    connection.on('connect', () => this.logger.info('Reconnected to RabbitMQ'))
+    connection.on('connect', () => {
+      this.logger.info('Reconnected to RabbitMQ')
+      // What was being waited for may have been fixed with the connection
+      this.connectionCount++
+      this.recoveryDelays.forEach(endDelay => endDelay())
+    })
     connection.on('reconnect-failed', error => this.failRecovery(error))
     this.watchConnection(connection)
     return connection
@@ -1350,7 +1431,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Opens a channel for the publisher, waiting for the connection to be back if it was lost, and declares the topology
    * on it when the bus provisioned at startup. Otherwise the broker could confirm a message, and then drop it because its
    * queue isn't bound again yet. If the broker refuses the topology, such as when the service queue was recreated with
-   * other arguments, the channel is opened without it, since sends mustn't wait for somebody to fix a queue they don't need.
+   * other arguments, the channel is opened without it, for the messages that don't need it (see `topologyRefusalFor`).
    * @throws RabbitMqConnectionRecoveryFailed once it can't be opened
    */
   private async openPublishChannel(): Promise<ConfirmChannel> {
@@ -1385,18 +1466,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           throw this.recoveryFailure
         }
         if (
-          this.provisionedTopology &&
+          this.topologyRefusal &&
           !this.isDisconnecting &&
           !isTopologyRefused &&
           isRefused(error)
         ) {
-          this.logger.error(
-            'RabbitMQ refused to declare the topology again, so messages are sent without it. Those routed to a queue that is missing or not bound are lost',
-            {
-              queueName: this.configuration.queueName,
-              error: serializeError(error)
-            }
-          )
           isTopologyRefused = true
           continue
         }
@@ -1422,11 +1496,14 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private async openChannel(): Promise<Channel | undefined> {
     const channel = await this.connection!.createChannel()
     // A channel without an error listener crashes the process when the broker closes it
-    channel.on('error', error =>
-      this.logger.warn('RabbitMQ channel error', {
-        error: serializeError(error)
-      })
-    )
+    channel.on('error', error => {
+      // On any other, the request that was refused rejects with it
+      if (channel === this.channel || this.retiredChannels.has(channel)) {
+        this.logger.warn('RabbitMQ channel error', {
+          error: serializeError(error)
+        })
+      }
+    })
     channel.on('close', () => this.channelClosed(channel))
 
     try {
@@ -1442,14 +1519,116 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Declares the topology again, when the bus provisioned at startup, in case the broker lost any of it
+   * Declares the topology again, when the bus provisioned at startup, in case the broker lost any of it. While the broker
+   * refuses it, messages that need it aren't sent, and it's tried again in the background.
    */
   private async restoreTopology(channel: Channel): Promise<void> {
     this.assertedExchanges = {}
     this.assertedRetryQueues = new Set()
-    if (this.provisionedTopology) {
-      await this.declareTopology(channel, this.provisionedTopology)
+    if (!this.provisionedTopology) {
+      return
     }
+    try {
+      await this.declareTopology(channel, this.provisionedTopology)
+    } catch (error) {
+      if (isRefused(error) && this.connectionRecovery.enabled) {
+        this.topologyRefused(error)
+      }
+      throw error
+    }
+    if (this.topologyRefusal) {
+      this.topologyRefusal = undefined
+      if (this.loggedAt.delete(TOPOLOGY_REFUSED)) {
+        this.logger.info('RabbitMQ topology restored', {
+          queueName: this.configuration.queueName
+        })
+      }
+      this.publisher.topologyChanged()
+    }
+  }
+
+  private topologyRefused(error: Error & { code: number }): void {
+    const { queueName } = this.configuration
+    const wasTemporary = this.topologyRefusal?.isTemporary
+    const isTemporary = !LASTING_REFUSALS.includes(error.code)
+    this.topologyRefusal = isTemporary
+      ? { queueName, isTemporary }
+      : { queueName, isTemporary, error }
+    if (wasTemporary !== undefined && wasTemporary !== isTemporary) {
+      this.loggedAt.delete(TOPOLOGY_REFUSED)
+      this.publisher.topologyChanged()
+    }
+    this.logRepeatedError(
+      TOPOLOGY_REFUSED,
+      isTemporary
+        ? "RabbitMQ can't declare what the service queue needs, such as because the node that has it is down. Messages this service handles wait to be sent until it can. Trying again"
+        : 'RabbitMQ refused to declare what the service queue needs. Messages this service handles are rejected until that is fixed, as they could be lost. Trying again',
+      {
+        queueName,
+        waiting: this.publisher.heldCount,
+        error: serializeError(error)
+      }
+    )
+    void this.recoverTopology()
+  }
+
+  /**
+   * Declares the topology again until the broker accepts it, unless recovering the consumer does that already
+   */
+  private async recoverTopology(): Promise<void> {
+    if (this.isRecoveringTopology) {
+      return
+    }
+    this.isRecoveringTopology = true
+    let attempt = 1
+    while (
+      this.topologyRefusal &&
+      !this.isDisconnecting &&
+      !this.recoveryFailure
+    ) {
+      attempt = await this.waitBeforeRecovering(attempt)
+      if (
+        this.topologyRefusal &&
+        !this.isDisconnecting &&
+        !this.consumerRecovery
+      ) {
+        // Logged when it's refused. Losing the channel is logged on its own.
+        await this.restoreServiceQueue().catch(() => undefined)
+      }
+    }
+    this.isRecoveringTopology = false
+  }
+
+  /**
+   * Why a message can't be sent yet, if the topology it needs may be missing, so that RabbitMQ could confirm it but then
+   * drop it.
+   *
+   * Only the exchanges this service handles need its topology. A message sent straight to a queue is returned if the
+   * queue is missing, so it can't be lost that way. While a node is down, though, RabbitMQ would refuse to keep one for
+   * the service queue.
+   *
+   * A retry comes back through the service queue's exchange. If the queue was deleted, that would drop it, so its copy
+   * waits. With a consumer, the queue is there.
+   */
+  private topologyRefusalFor({
+    exchange,
+    routingKey,
+    isCopy
+  }: OutgoingRabbitMqMessage): TopologyRefusal | undefined {
+    const refusal = this.topologyRefusal
+    if (!refusal) {
+      return undefined
+    }
+    if (isCopy) {
+      return this.consumer || routingKey === this.deadLetterQueue
+        ? undefined
+        : { ...refusal, isTemporary: true }
+    }
+    const isAffected =
+      exchange === DEFAULT_EXCHANGE
+        ? refusal.isTemporary && routingKey === refusal.queueName
+        : this.provisionedTopology?.handledExchanges.includes(exchange)
+    return isAffected ? refusal : undefined
   }
 
   private channelClosed(channel: Channel): void {
@@ -1457,15 +1636,21 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     if (this.consumer?.channel === channel) {
       this.consumer = undefined
     }
-    if (channel !== this.channel || this.isDisconnecting) {
+    this.retiredChannels.delete(channel)
+    if (this.isDisconnecting) {
       return
     }
-
-    this.channel = undefined
     // Messages received on the closed channel can't be acked. The broker redelivers them.
     this.consumptionQueue = this.consumptionQueue.filter(
       message => this.messageChannels.get(message) !== channel
     )
+    // So a copy that's held for one of them is given up
+    this.publisher.topologyChanged()
+    if (channel !== this.channel) {
+      return
+    }
+
+    this.channel = undefined
 
     if (!this.connectionRecovery.enabled) {
       this.failRecovery(undefined)
@@ -1485,12 +1670,13 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     try {
       for (
         let attempt = 1;
-        !this.isDisconnecting && !this.recoveryFailure;
+        !this.channel && !this.isDisconnecting && !this.recoveryFailure;
         attempt++
       ) {
         try {
           const channel = await this.openChannel()
-          if (channel && this.isDisconnecting) {
+          if (channel && (this.isDisconnecting || this.channel)) {
+            // The recovery of the consumer may have replaced the lost channel meanwhile
             await channel.close().catch(() => undefined)
             return
           }
@@ -1505,7 +1691,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
             return
           }
         } catch (error) {
-          if (attempt > this.connectionRecovery.maxRetries) {
+          if (!this.channel && attempt > this.connectionRecovery.maxRetries) {
             this.failRecovery(error)
             return
           }
@@ -1540,12 +1726,17 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.logger.warn('RabbitMQ cancelled the consumer, consuming again', {
       queueName
     })
+    if (this.provisionedTopology && !this.topologyRefusal) {
+      // The queue was probably deleted. Until it's declared again, RabbitMQ would confirm messages for it and drop them.
+      this.topologyRefusal = { queueName, isTemporary: true }
+      void this.recoverTopology()
+    }
     void this.recoverConsumer()
   }
 
   /**
    * Consumes again, backing off until the service queue exists and the broker accepts the consumer. If the channel is lost
-   * meanwhile, it carries on with the reopened one. It isn't limited by `maxRetries`: sends still work, so nothing
+   * meanwhile, it carries on once it's reopened. It isn't limited by `maxRetries`: sends still work, so nothing
    * would show that the transport had stopped receiving for good. It ends when the transport stops, or gives up on the
    * connection.
    */
@@ -1560,16 +1751,14 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       !this.recoveryFailure &&
       !this.consumer
 
-    for (let attempt = 1; isNeeded(); attempt++) {
+    let attempt = 1
+    while (isNeeded()) {
       try {
         await this.restoreServiceQueue()
         // Only now, since the channel may have been lost and reopened meanwhile
-        const channel = await this.getChannel()
-        if (isNeeded()) {
-          await this.consume(channel)
-        }
-        // The channel can be lost in the same read as the broker's answer
-        if (this.consumer?.channel === channel) {
+        await this.getChannel()
+        if (await this.consumeOnNewChannel(isNeeded)) {
+          this.loggedAt.delete(NOT_RECEIVING)
           this.logger.info('RabbitMQ consumer restored', { queueName })
         }
       } catch (error) {
@@ -1578,12 +1767,75 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         }
       }
       if (isNeeded()) {
-        await this.waitBeforeRecovering(attempt)
+        attempt = await this.waitBeforeRecovering(attempt)
       }
     }
 
     if (this.consumerRecovery === recovery) {
       this.consumerRecovery = undefined
+    }
+  }
+
+  /**
+   * Consumes on a new channel, and uses it instead of the current one if the broker accepts the consumer. If it doesn't,
+   * it closes the channel, and that mustn't be one that messages being handled still have to be settled on.
+   * @param isNeeded whether to consume once the channel is open
+   * @returns whether it's consuming
+   */
+  private async consumeOnNewChannel(isNeeded: () => boolean): Promise<boolean> {
+    const channel = await this.openChannel()
+    if (!channel) {
+      return false
+    }
+    if (!isNeeded()) {
+      this.abandonChannel(channel)
+      return false
+    }
+    await this.consume(channel)
+    if (this.consumer?.channel !== channel) {
+      // Stopped, cancelled or lost meanwhile
+      this.retireChannel(channel)
+      return false
+    }
+    const previous = this.channel
+    this.channel = channel
+    if (previous) {
+      this.retireChannel(previous)
+    } else {
+      this.channelEvents.emit(ChannelEvent.Opened, channel)
+    }
+    return true
+  }
+
+  /**
+   * Closes a channel that's no longer consumed on, once the messages received on it are settled
+   */
+  private retireChannel(channel: Channel): void {
+    if (this.closedChannels.has(channel)) {
+      return
+    }
+    this.retiredChannels.add(channel)
+    this.closeIfSettled(channel)
+  }
+
+  private closeIfSettled(channel: Channel): void {
+    if (
+      this.retiredChannels.has(channel) &&
+      !this.unsettledCounts.get(channel)
+    ) {
+      this.retiredChannels.delete(channel)
+      this.abandonChannel(channel)
+    }
+  }
+
+  /**
+   * Counts a message that was acked or returned on the channel it was received on
+   */
+  private countSettled(channel: Channel | undefined): void {
+    if (channel) {
+      const count = this.unsettledCounts.get(channel) ?? 0
+      this.unsettledCounts.set(channel, Math.max(0, count - 1))
+      this.closeIfSettled(channel)
     }
   }
 
@@ -1630,7 +1882,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       })
       return
     }
-    this.logger.error(
+    this.logRepeatedError(
+      NOT_RECEIVING,
       'Could not consume from the RabbitMQ queue, so no messages are being received. Trying again',
       {
         queueName: this.configuration.queueName,
@@ -1641,13 +1894,35 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Waits after a failed recovery attempt, for longer after each one
+   * Logs an error the first time, then once a minute at most while it repeats. The others are logged for debugging.
+   * @param key what's failing. It's logged straight away again once it's deleted from `loggedAt`.
    */
-  private async waitBeforeRecovering(attempt: number): Promise<void> {
+  private logRepeatedError(
+    key: string,
+    message: string,
+    context: object
+  ): void {
+    const now = Date.now()
+    const loggedAt = this.loggedAt.get(key)
+    if (loggedAt !== undefined && now - loggedAt < REPEATED_ERROR_INTERVAL_MS) {
+      this.logger.debug(message, context)
+      return
+    }
+    this.loggedAt.set(key, now)
+    this.logger.error(message, context)
+  }
+
+  /**
+   * Waits after a failed recovery attempt, for longer after each one, or until the connection is back if it's lost
+   * @returns the number of the next attempt, which starts again if the connection was made again meanwhile
+   */
+  private async waitBeforeRecovering(attempt: number): Promise<number> {
     const { initialDelay, factor, maxDelay } = this.connectionRecovery
+    const { connectionCount } = this
     await this.waitFor(
       Math.min(maxDelay, initialDelay * factor ** (attempt - 1))
     )
+    return connectionCount === this.connectionCount ? attempt + 1 : 1
   }
 
   /**
@@ -1718,7 +1993,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   private isChannelOpen(channel: Channel): boolean {
-    return channel === this.channel && !this.closedChannels.has(channel)
+    return !this.closedChannels.has(channel)
   }
 
   /**
@@ -1744,6 +2019,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
 
     try {
       settle(channel)
+      this.countSettled(channel)
     } catch (error) {
       if (!(error instanceof IllegalOperationError)) {
         throw error
@@ -1757,11 +2033,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Consumes from the service queue, unless the transport is stopped, the channel has closed or it's already consuming
    */
   private async consume(channel: Channel): Promise<void> {
-    if (
-      !this.isStarted ||
-      this.closedChannels.has(channel) ||
-      this.consumer?.channel === channel
-    ) {
+    if (!this.isStarted || this.closedChannels.has(channel) || this.consumer) {
       return
     }
     // The tag is chosen here rather than by the broker, so stop() can cancel a consumer that's still being made
@@ -1779,6 +2051,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
             return
           }
           this.messageChannels.set(msg, channel)
+          this.unsettledCounts.set(
+            channel,
+            (this.unsettledCounts.get(channel) ?? 0) + 1
+          )
           this.consumptionQueue.push(msg)
           this.consumptionQueueEvents.emit(ConsumptionQueueEvent.Pushed)
         },
@@ -1821,6 +2097,13 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       delete this.assertedExchanges[exchange]
       this.checkedResources.delete(`exchange:${exchange}`)
     }
+    if (
+      this.topologyRefusal &&
+      this.provisionedTopology?.handledExchanges.includes(exchange)
+    ) {
+      // It's declared with the topology, which the send waits for or is rejected by
+      return undefined
+    }
     const isKnown = this.provisionedTopology
       ? this.assertedExchanges[exchange]
       : !this.verifyResources ||
@@ -1846,12 +2129,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     for (let attempt = 1; ; attempt++) {
       try {
         if (this.provisionedTopology) {
-          const channel = await this.openCheckChannel()
-          try {
-            await this.assertExchange(channel, exchange)
-          } finally {
-            this.abandonChannel(channel)
-          }
+          await this.declareOrCheck(
+            { kind: 'exchange', name: exchange },
+            channel => this.assertExchange(channel, exchange)
+          )
+          this.assertedExchanges[exchange] = true
         } else {
           await this.ensureExists({ kind: 'exchange', name: exchange })
         }
