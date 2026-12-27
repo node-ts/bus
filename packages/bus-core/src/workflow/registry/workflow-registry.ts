@@ -36,9 +36,13 @@ import {
   FunctionWorkflowHandler,
   isFunctionWorkflow
 } from '../function-workflow-definition'
-import { hasLookupValue } from '../has-lookup-value'
 import { MessageWorkflowMapping } from '../message-workflow-mapping'
-import { PersistedWorkflow, Persistence } from '../persistence'
+import {
+  PersistedWorkflow,
+  Persistence,
+  WorkflowStateQuery
+} from '../persistence'
+import { toPersistedLookupValue } from '../to-persisted-lookup-value'
 import { Workflow } from '../workflow'
 import { WorkflowContext } from '../workflow-context'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
@@ -74,7 +78,11 @@ interface UnmatchedWorkflowMessage {
   /**
    * What the lookup of the mapping returned for the message
    */
-  lookupValue: string | undefined
+  lookupResult: unknown
+  /**
+   * What the persistence was asked for, or `undefined` if no instance can have what the lookup returned
+   */
+  lookupValue: WorkflowStateQuery['value'] | undefined
 }
 
 /**
@@ -115,6 +123,14 @@ interface WorkflowHandlers {
     }
   >
 }
+
+/**
+ * Names the type of a lookup value for a log, without the value, such as `Array` or `Object`
+ */
+const describeType = (value: unknown): string =>
+  typeof value === 'object'
+    ? (value?.constructor?.name ?? 'object')
+    : typeof value
 
 const workflowNameOf = (workflow: RegisteredWorkflow): string =>
   isFunctionWorkflow(workflow)
@@ -472,16 +488,23 @@ export class WorkflowRegistry {
             msg: message,
             workflowName
           })
-          const lookupValue = messageMapping.lookup(message, attributes)
-          // A message with no value belongs to no instance, not to every instance whose field is empty
-          const storedWorkflowState = hasLookupValue(lookupValue)
-            ? await this.workflowStateStore().getWorkflowState({
-                workflowStateType,
-                field: messageMapping.mapsTo,
-                value: lookupValue,
-                includeCompleted: false
-              })
-            : []
+          const lookupResult: unknown = messageMapping.lookup(
+            message,
+            attributes
+          )
+          const lookupValue = toPersistedLookupValue(
+            lookupResult,
+            this.dependencies.serializer
+          )
+          const storedWorkflowState =
+            lookupValue !== undefined
+              ? await this.workflowStateStore().getWorkflowState({
+                  workflowStateType,
+                  field: messageMapping.mapsTo,
+                  value: lookupValue,
+                  includeCompleted: false
+                })
+              : []
           const workflowState = storedWorkflowState.map(state =>
             this.toWorkflowState(state, workflowStateType)
           )
@@ -495,6 +518,7 @@ export class WorkflowRegistry {
               workflowName,
               workflowStateType,
               mapsTo: messageMapping.mapsTo,
+              lookupResult,
               lookupValue
             })
             return
@@ -531,7 +555,9 @@ export class WorkflowRegistry {
   /**
    * Logs a message that found no running workflow instance, which is then ignored. A message for an instance that
    * has completed, such as a timeout that arrives after the step it guards, is expected, so it's logged at debug.
-   * One that matches no instance at all may be misrouted or mapped wrongly, so it's logged as a warning.
+   * One that matches no instance at all may be misrouted or mapped wrongly, so it's logged as a warning. So is one
+   * whose lookup value has the wrong type. It isn't failed: retrying can't change what's in the message, and an error
+   * would also fail the message's other handlers.
    * @param store where to look for completed instances: the message's transaction or the persistence
    * @param unmatched the message, and the workflow and mapping it found no running instance with
    */
@@ -545,6 +571,7 @@ export class WorkflowRegistry {
       workflowName,
       workflowStateType,
       mapsTo,
+      lookupResult,
       lookupValue
     } = unmatched
     const logContext = {
@@ -555,15 +582,31 @@ export class WorkflowRegistry {
       lookupValue
     }
 
+    if (
+      lookupValue === undefined &&
+      ![undefined, null, ''].includes(lookupResult as string | null | undefined)
+    ) {
+      this.logger.warn(
+        "A workflow message's lookup value has a type that no workflow instance is found by. Ignoring.",
+        {
+          ...logContext,
+          lookupValueType: describeType(lookupResult),
+          help: `The lookup of ${workflowName} must return a string, number, bigint, boolean or Date. Check that the sender of ${message.$name} sets what it reads to the type the message declares.`
+        }
+      )
+      return
+    }
+
     // Only read on a miss, so a message for a running instance costs no extra query, and only with a value to find
-    const workflowState = hasLookupValue(lookupValue)
-      ? await store.getWorkflowState({
-          workflowStateType,
-          field: mapsTo,
-          value: lookupValue,
-          includeCompleted: true
-        })
-      : []
+    const workflowState =
+      lookupValue !== undefined
+        ? await store.getWorkflowState({
+            workflowStateType,
+            field: mapsTo,
+            value: lookupValue,
+            includeCompleted: true
+          })
+        : []
     // An instance that started since the first query is running, not completed, so it doesn't count
     const completedWorkflowIds = workflowState
       .filter(state => state.$status === WorkflowStatus.Complete)

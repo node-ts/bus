@@ -10,7 +10,10 @@ import {
   WorkflowAlreadyStartedByMessage,
   WorkflowMappingInvalid
 } from './error'
-import { MessageWorkflowMapping } from './message-workflow-mapping'
+import {
+  CheckedWorkflowMapping,
+  MessageWorkflowMapping
+} from './message-workflow-mapping'
 import { WorkflowState, WorkflowStatus } from './workflow-state'
 import {
   CheckedWorkflowHandler,
@@ -265,7 +268,8 @@ export class WorkflowMapper<
    */
   when<
     MessageType extends Message,
-    THandlerName extends WorkflowHandlerName<WorkflowType> & string
+    THandlerName extends WorkflowHandlerName<WorkflowType> & string,
+    TMapping extends MessageWorkflowMapping<MessageType, WorkflowStateType>
   >(
     message: MessageDeclaration<MessageType>,
     workflowHandler: WorkflowHandlerArgument<
@@ -274,7 +278,8 @@ export class WorkflowMapper<
       MessageType,
       WorkflowStateType
     >,
-    customLookup?: MessageWorkflowMapping<MessageType, WorkflowStateType>
+    customLookup?: TMapping &
+      CheckedWorkflowMapping<TMapping, WorkflowStateType>
   ): this {
     this.assertMapping('when', message, workflowHandler, customLookup)
     if (this.onWhen.has(message)) {

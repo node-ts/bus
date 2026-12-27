@@ -7,10 +7,13 @@ import { TestContinueRoundTripWorkflow } from './test-continue-round-trip-workfl
 import { TestCustomer } from './test-customer.js'
 import { TestEvent } from './test-event.js'
 import { TestFailMessage } from './test-fail-message.js'
+import { TestFindLookupWorkflow } from './test-find-lookup-workflow.js'
+import { TestFindWorkflowById } from './test-find-workflow-by-id.js'
 import { TestFunctionRoundTripWorkflowState } from './test-function-round-trip-workflow-state.js'
 import { TestGeoPoint } from './test-geo-point.js'
 import { TestLimitsCommand } from './test-limits-command.js'
 import { TestLimitsRequest } from './test-limits-request.js'
+import { TestLookupWorkflowState } from './test-lookup-workflow-state.js'
 import { TestOrderLine } from './test-order-line.js'
 import { TestOutboxCommand } from './test-outbox-command.js'
 import { TestOutboxEvent } from './test-outbox-event.js'
@@ -20,6 +23,7 @@ import { TestReplyRequest } from './test-reply-request.js'
 import { TestReply } from './test-reply.js'
 import { TestRoundTripCommand } from './test-round-trip-command.js'
 import { TestRoundTripWorkflowState } from './test-round-trip-workflow-state.js'
+import { TestStartLookupWorkflow } from './test-start-lookup-workflow.js'
 import { TestStartRoundTripWorkflow } from './test-start-round-trip-workflow.js'
 import { TestUnhandledMessage } from './test-unhandled-message.js'
 import { TestUnrecoverableMessage } from './test-unrecoverable-message.js'
@@ -38,12 +42,18 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-test/src/helpers/test-big-int-command#TestBigIntCommand',
     '@node-ts/bus-test/test-continue-round-trip-workflow':
       '@node-ts/bus-test/src/helpers/test-continue-round-trip-workflow#TestContinueRoundTripWorkflow',
+    '@node-ts/bus-test/test-find-lookup-workflow':
+      '@node-ts/bus-test/src/helpers/test-find-lookup-workflow#TestFindLookupWorkflow',
+    '@node-ts/bus-test/test-find-workflow-by-id':
+      '@node-ts/bus-test/src/helpers/test-find-workflow-by-id#TestFindWorkflowById',
     '@node-ts/bus-test/test-function-round-trip-workflow-state':
       '@node-ts/bus-test/src/helpers/test-function-round-trip-workflow-state#TestFunctionRoundTripWorkflowState',
     '@node-ts/bus-test/test-limits-command':
       '@node-ts/bus-test/src/helpers/test-limits-command#TestLimitsCommand',
     '@node-ts/bus-test/test-limits-request':
       '@node-ts/bus-test/src/helpers/test-limits-request#TestLimitsRequest',
+    '@node-ts/bus-test/test-lookup-workflow-state':
+      '@node-ts/bus-test/src/helpers/test-lookup-workflow-state#TestLookupWorkflowState',
     '@node-ts/bus-test/test-outbox-command':
       '@node-ts/bus-test/src/helpers/test-outbox-command#TestOutboxCommand',
     '@node-ts/bus-test/test-outbox-event':
@@ -60,6 +70,8 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-test/src/helpers/test-round-trip-command#TestRoundTripCommand',
     '@node-ts/bus-test/test-round-trip-workflow-state':
       '@node-ts/bus-test/src/helpers/test-round-trip-workflow-state#TestRoundTripWorkflowState',
+    '@node-ts/bus-test/test-start-lookup-workflow':
+      '@node-ts/bus-test/src/helpers/test-start-lookup-workflow#TestStartLookupWorkflow',
     '@node-ts/bus-test/test-start-round-trip-workflow':
       '@node-ts/bus-test/src/helpers/test-start-round-trip-workflow#TestStartRoundTripWorkflow',
     '@node-ts/bus-test/test-unhandled-message':
@@ -115,6 +127,16 @@ export const messageTypes: MessageTypes = {
       class: TestFailMessage,
       fields: {}
     },
+    '@node-ts/bus-test/src/helpers/test-find-lookup-workflow#TestFindLookupWorkflow':
+      {
+        class: TestFindLookupWorkflow,
+        fields: {}
+      },
+    '@node-ts/bus-test/src/helpers/test-find-workflow-by-id#TestFindWorkflowById':
+      {
+        class: TestFindWorkflowById,
+        fields: {}
+      },
     '@node-ts/bus-test/src/helpers/test-function-round-trip-workflow-state#TestFunctionRoundTripWorkflowState':
       {
         class: TestFunctionRoundTripWorkflowState,
@@ -140,6 +162,11 @@ export const messageTypes: MessageTypes = {
       class: TestLimitsRequest,
       fields: {}
     },
+    '@node-ts/bus-test/src/helpers/test-lookup-workflow-state#TestLookupWorkflowState':
+      {
+        class: TestLookupWorkflowState,
+        fields: {}
+      },
     '@node-ts/bus-test/src/helpers/test-order-line#TestOrderLine': {
       class: TestOrderLine,
       fields: {
@@ -213,6 +240,11 @@ export const messageTypes: MessageTypes = {
           },
           checkpoints: { array: 'Date' }
         }
+      },
+    '@node-ts/bus-test/src/helpers/test-start-lookup-workflow#TestStartLookupWorkflow':
+      {
+        class: TestStartLookupWorkflow,
+        fields: {}
       },
     '@node-ts/bus-test/src/helpers/test-start-round-trip-workflow#TestStartRoundTripWorkflow':
       {

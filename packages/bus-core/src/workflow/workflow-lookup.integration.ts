@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { It, Mock, Times } from 'typemoq'
+import { handlerFor } from '../handler'
 import { Logger } from '../logger'
 import { Bus, BusInstance } from '../service-bus'
 import { testMessageTypes } from '../test'
@@ -58,7 +59,7 @@ describe('Workflow lookup', () => {
       const paid = await persistence.getWorkflowState({
         workflowStateType: TestFunctionTimeoutWorkflowState,
         field: 'paid',
-        value: true as unknown as string,
+        value: true,
         includeCompleted: true
       })
       expect(paid).toEqual([])
@@ -73,6 +74,56 @@ describe('Workflow lookup', () => {
           ),
         Times.exactly(noValues.length)
       )
+    })
+  })
+
+  describe('when the lookup of a message returns a value that is not a string, number, bigint, boolean or Date', () => {
+    const values: unknown[] = [['order-1'], { id: 'order-1' }, NaN]
+    const logger = Mock.ofType<Logger>()
+    const persistence = new InMemoryPersistence()
+    const queue = new InMemoryQueue()
+    const handledByOthers: unknown[] = []
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withLogger(() => logger.object)
+        .withMessageTypes(testMessageTypes)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .withWorkflow(testFunctionTimeoutWorkflow)
+        .withHandler(
+          handlerFor(TestPaymentReceived, ({ orderId }) => {
+            handledByOthers.push(orderId)
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      for (const orderId of values) {
+        await bus.send(TestPaymentReceived({ orderId: orderId as string }))
+      }
+      await queue.idle()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should warn with the type of each value, but not the value', () => {
+      for (const lookupValueType of ['Array', 'Object', 'number']) {
+        logger.verify(
+          l =>
+            l.warn(
+              "A workflow message's lookup value has a type that no workflow instance is found by. Ignoring.",
+              It.isObjectWith({ lookupValueType, lookupValue: undefined })
+            ),
+          Times.once()
+        )
+      }
+    })
+
+    it('should still run the other handlers of the message, and not retry it', () => {
+      expect(handledByOthers).toEqual(values)
+      expect(queue.deadLetterQueueDepth).toEqual(0)
     })
   })
 })

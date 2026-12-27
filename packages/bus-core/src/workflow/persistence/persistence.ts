@@ -25,9 +25,12 @@ export interface WorkflowStateQuery<
   field: keyof TWorkflowState & string
 
   /**
-   * The value the field must have. It's never empty: the bus doesn't query for a message whose lookup has no value.
+   * The value the field must have, as it's stored in the state: the bus passes a Date as its ISO string and a bigint
+   * as its digits. It only matches a field of the same type, so `5` doesn't match `'5'`, and a field that holds an
+   * array or object never matches. It's never empty, or anything but a string, a finite number or a boolean: the bus
+   * doesn't query for a message whose lookup has no such value.
    */
-  value: string
+  value: string | number | boolean
 
   /**
    * Whether to return state whose `$status` is `complete` too, rather than only `running`

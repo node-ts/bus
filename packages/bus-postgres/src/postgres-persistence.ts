@@ -618,6 +618,10 @@ export class PostgresPersistence implements Persistence {
     this.logger.debug('Getting workflow state', {
       workflowStateName: workflowStateType.name
     })
+    if (typeof value === 'string' && !isStorableText(value)) {
+      // No stored field has it, and the query would fail each time the message is retried
+      return []
+    }
     const workflowStateName = new workflowStateType().$name
     const { qualifiedName } = resolveWorkflowTable(
       workflowStateName,
@@ -637,13 +641,18 @@ export class PostgresPersistence implements Persistence {
         ${qualifiedName}
       where
         (${workflowStateField}) is not null
-        and (${workflowStateField}::text) = $1
+        and (${workflowStateField}::text) = ($1::jsonb #>> '{}')
+        and jsonb_typeof(${WORKFLOW_DATA_FIELD_NAME}->${escapeLiteral(field)}) = jsonb_typeof($1::jsonb)
         and ${WORKFLOW_DATA_FIELD_NAME}->>'$name' = $2
         ${statusFilter}
     `
     this.logger.debug('Querying workflow state', { query })
 
-    const results = await postgres.query(query, [value, workflowStateName])
+    // As JSON, so a number is compared as Postgres writes it, and only with numbers
+    const results = await postgres.query(query, [
+      JSON.stringify(value),
+      workflowStateName
+    ])
 
     this.logger.debug('Got workflow state', {
       resultsCount: results.rows.length
@@ -1109,6 +1118,12 @@ const resolveQualifiedIndexLiteral = (
  */
 const resolveWorkflowStateField = (field: string): string =>
   `${WORKFLOW_DATA_FIELD_NAME}->>${escapeLiteral(field)}`
+
+/**
+ * Whether Postgres can store a string. It refuses one with a NUL character or half of a surrogate pair in it.
+ */
+const isStorableText = (value: string): boolean =>
+  !value.includes('\0') && value.isWellFormed()
 
 /**
  * Resolves how postgres deparses an index key on a workflow state field, as returned by

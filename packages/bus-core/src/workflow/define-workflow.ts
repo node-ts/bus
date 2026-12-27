@@ -12,7 +12,10 @@ import {
   FunctionWorkflowDefinition,
   FunctionWorkflowHandler
 } from './function-workflow-definition'
-import { MessageWorkflowMapping } from './message-workflow-mapping'
+import {
+  CheckedWorkflowMapping,
+  MessageWorkflowMapping
+} from './message-workflow-mapping'
 import { WorkflowContext } from './workflow-context'
 import { WorkflowState, WorkflowStateConstructor } from './workflow-state'
 import {
@@ -147,10 +150,11 @@ export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
    */
   when<
     TMessage extends Message,
-    THandler extends WorkflowHandlerFunction<TMessage, TWorkflowState>
+    THandler extends WorkflowHandlerFunction<TMessage, TWorkflowState>,
+    TMapping extends MessageWorkflowMapping<TMessage, TWorkflowState>
   >(
     message: MessageDeclaration<TMessage>,
-    mapping: MessageWorkflowMapping<TMessage, TWorkflowState>,
+    mapping: TMapping & CheckedWorkflowMapping<TMapping, TWorkflowState>,
     handler: THandler & CheckedWorkflowHandler<THandler, TWorkflowState>
   ): FunctionWorkflow<TWorkflowState>
 

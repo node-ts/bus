@@ -22,6 +22,7 @@ import {
   CreateIndexesOptions,
   Db,
   Document,
+  Filter,
   MongoClient
 } from 'mongodb'
 import { ReplicaSetRequired, WorkflowStateNotFound } from './error'
@@ -335,7 +336,7 @@ export class MongodbPersistence implements Persistence {
     await this.outgoingMessages().bulkWrite(
       claims.map(({ id, attempts }) => ({
         updateOne: {
-          filter: { _id: id, attempts },
+          filter: { _id: { $eq: id }, attempts },
           update: [
             {
               $set: {
@@ -436,8 +437,8 @@ export class MongodbPersistence implements Persistence {
     const workflowStateName = new workflowStateType().$name
     const tableName = resolveQualifiedTableName(workflowStateName)
     const collection = this.database.collection(tableName)
-    const findObject = {
-      [resolveWorkflowStateFieldPath(field)]: value
+    const findObject: Filter<Document> = {
+      [resolveWorkflowStateFieldPath(field)]: { $eq: value }
     }
     if (!includeCompleted) {
       findObject[resolveWorkflowStateFieldPath('$status')] = 'running'
@@ -451,9 +452,13 @@ export class MongodbPersistence implements Persistence {
 
     const rows = documents.map(x => x[WORKFLOW_DATA_FIELD_NAME])
     // The bus restores the classes of the state with its own serializer and message types
-    return rows
-      .filter(row => row !== undefined)
-      .map(row => decodeKeys(row) as TWorkflowState)
+    return (
+      rows
+        .filter(row => row !== undefined)
+        .map(row => decodeKeys(row) as TWorkflowState)
+        // MongoDB also finds a field that holds an array with the value in it
+        .filter(workflowState => workflowState[field] === value)
+    )
   }
 
   private async writeWorkflowState<WorkflowStateType extends WorkflowState>(
@@ -515,7 +520,7 @@ export class MongodbPersistence implements Persistence {
           leaseMs
         }) => ({
           updateOne: {
-            filter: { _id: id },
+            filter: { _id: { $eq: id } },
             update: [
               {
                 $replaceWith: {
@@ -583,7 +588,7 @@ export class MongodbPersistence implements Persistence {
     // keeps its processedAt, so the update changes nothing. One that another open transaction has inserted fails
     // with a write conflict, which the transaction waits out.
     const result = await this.inbox().updateOne(
-      { endpoint, messageId },
+      { endpoint: { $eq: endpoint }, messageId: { $eq: messageId } },
       [{ $set: { processedAt: { $ifNull: ['$processedAt', '$$NOW'] } } }],
       { upsert: true, session }
     )
@@ -738,7 +743,7 @@ export class MongodbPersistence implements Persistence {
       })
       const result = await collection.findOneAndUpdate(
         {
-          id: workflowId,
+          id: { $eq: workflowId },
           version: oldVersion
         },
         {
