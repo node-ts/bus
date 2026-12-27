@@ -96,8 +96,9 @@ export interface FunctionWorkflow<
 > {
   /**
    * Only exists in the types. Without it, the compiler would take workflows of different messages for the same type,
-   * and an array of them would only keep the messages of one. Taking and returning `TMessages` keeps them apart even
-   * when one message has all the fields of the other.
+   * and an array of them would only keep the messages of one. Taking and returning `TMessages` keeps them apart there
+   * even when one message has all the fields of the other. A variable can still be assigned a workflow that handles such
+   * a message too, unless their `$name`s are literals, as `static readonly NAME` with `readonly $name` makes them.
    */
   readonly [handledMessages]?: (messages: TMessages) => TMessages
 

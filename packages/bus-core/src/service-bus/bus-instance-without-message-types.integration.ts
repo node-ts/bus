@@ -204,7 +204,7 @@ describe('BusInstance', () => {
       )
       expect(warnings).toEqual([
         expect.stringContaining(
-          `${ReserveRoom.NAME} was sent with details.stay.0.checkIn (Date), which JSON can't restore`
+          `${ReserveRoom.NAME} was sent with details (contains a Date), which JSON can't restore`
         )
       ])
       expect(warnings[0]).toContain('Call withMessageTypes()')
@@ -226,7 +226,7 @@ describe('BusInstance', () => {
       expect(warnings).toEqual([
         expect.stringContaining(`${ReserveRoom.NAME} was sent with`),
         expect.stringContaining(
-          `The state of ${ReservationState.NAME} was saved with details.nights (Set), which JSON can't restore`
+          `The state of ${ReservationState.NAME} was saved with details (contains a Set), which JSON can't restore`
         )
       ])
     })

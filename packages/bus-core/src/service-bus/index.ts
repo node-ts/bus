@@ -6,6 +6,7 @@ export * from './error'
 // Types only, for integrations such as bus-nestjs
 export type {
   HandlerRegistration,
+  UnknownRegistration,
   UnrestoredHandled,
   UnrestoredWorkflow,
   WorkflowRegistration

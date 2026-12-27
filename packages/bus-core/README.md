@@ -24,8 +24,8 @@ Declare a message:
 import { Command, Event } from '@node-ts/bus-messages'
 
 export class ReserveRoom extends Command {
-  static NAME = 'reservations/reserve-room'
-  $name = ReserveRoom.NAME
+  static readonly NAME = 'reservations/reserve-room'
+  readonly $name = ReserveRoom.NAME
   $version = 0
 
   constructor(
@@ -37,8 +37,8 @@ export class ReserveRoom extends Command {
 }
 
 export class RoomReserved extends Event {
-  static NAME = 'reservations/room-reserved'
-  $name = RoomReserved.NAME
+  static readonly NAME = 'reservations/room-reserved'
+  readonly $name = RoomReserved.NAME
   $version = 0
 
   constructor(
@@ -56,8 +56,8 @@ Handle it with a function. The handler's context sends and publishes through the
 
 ```ts
 import { handlerFor } from '@node-ts/bus-core'
-import { ReserveRoom, RoomReserved } from '../messages'
-import { reservationService } from '../services'
+import { ReserveRoom, RoomReserved } from '../messages/reserve-room.js'
+import { reservationService } from '../services/reservation-service.js'
 
 export const reserveRoomHandler = handlerFor(
   ReserveRoom,
@@ -75,8 +75,8 @@ Configure the bus with the handler, start it, and send the command:
 
 ```ts
 import { Bus } from '@node-ts/bus-core'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { ReserveRoom } from './messages'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { ReserveRoom } from './messages/reserve-room.js'
 
 const bus = Bus.configure().withHandler(reserveRoomHandler).build()
 

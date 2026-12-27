@@ -154,8 +154,9 @@ describe('UnrestoredFields', () => {
     accept<Money>()
     accept<Box<Money>>()
     check<UnrestoredFields<{ f?: string }>, never>()
-    // It has the fields of an Error, apart from its stack
+    // They have fields of an Error, but not all of them
     accept<{ name: string; message: string }>()
+    accept<{ name: string; message: string; stack?: string }>()
   })
 
   it('should accept types that say nothing about the value', () => {
@@ -302,6 +303,12 @@ describe('UnrestoredFields', () => {
         UnrestoredFields<WithPrivate>,
         'a private or protected member (its type is hidden)'
       >()
+    })
+
+    it('should accept a message with an index signature, which has every key', () => {
+      check<UnrestoredFields<Record<string, string>>, never>()
+      check<UnrestoredFields<{ id: string; [key: string]: unknown }>, never>()
+      check<UnrestoredFields<Record<string, Date>>, '[key] (Date)'>()
     })
 
     it('should reject toJSON(), which replaces the fields', () => {

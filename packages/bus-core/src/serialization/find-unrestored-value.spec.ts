@@ -10,14 +10,30 @@ describe('findUnrestoredValue', () => {
     ['a bigint', { price: 1n }, 'price (bigint)'],
     ['a Buffer', { file: Buffer.from('a') }, 'file (class instance)'],
     ['a typed array', { file: new Uint8Array(1) }, 'file (class instance)'],
-    ['a nested value', { order: { placed: { at } } }, 'order.placed.at (Date)'],
+    ['an Error', { cause: new TypeError('a') }, 'cause (Error)'],
+    [
+      'a nested value',
+      { order: { placed: { at } } },
+      'order (contains a Date)'
+    ],
     [
       'a value in an array',
       { lines: [{ price: 1 }, { price: 2n }] },
-      'lines.1.price (bigint)'
+      'lines (contains a bigint)'
+    ],
+    [
+      'a nested Error',
+      { results: [{ error: new Error('a') }] },
+      'results (contains an Error)'
     ]
   ])('should find %s', (_, value, expected) => {
     expect(findUnrestoredValue(value)).toEqual(expected)
+  })
+
+  it('should not name the keys of nested values, which can be personal data', () => {
+    expect(
+      findUnrestoredValue({ lastSeen: { 'someone@example.com': at } })
+    ).toEqual('lastSeen (contains a Date)')
   })
 
   it('should find nothing in what JSON restores', () => {

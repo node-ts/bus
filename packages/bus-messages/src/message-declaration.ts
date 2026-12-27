@@ -24,8 +24,8 @@ export type DefinedMessage<
  * message it is without constructing it.
  * @example
  * class PlaceOrder extends Command {
- *   static NAME = '@my-org/orders/place-order'
- *   $name = PlaceOrder.NAME
+ *   static readonly NAME = '@my-org/orders/place-order'
+ *   readonly $name = PlaceOrder.NAME
  *   $version = 0
  * }
  */

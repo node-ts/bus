@@ -15,8 +15,8 @@ const ROOT = join(__dirname, '../../../..')
 const EXAMPLE = join(__dirname, 'example.ts')
 
 const DECLARATIONS = `
-import { Command } from '@node-ts/bus-messages'
-import { Bus, defineWorkflow, Handler, handlerFor, HandlerFor, WorkflowState } from '../index'
+import { Command, defineEvent } from '@node-ts/bus-messages'
+import { Bus, defineWorkflow, FunctionWorkflow, Handler, handlerFor, HandlerFor, WorkflowState } from '../index'
 import { Message } from '@node-ts/bus-messages'
 
 class ReserveRoom extends Command {
@@ -40,9 +40,13 @@ const widened: HandlerFor<Message, () => void> = handlerFor(ReserveRoom, () => u
 /**
  * Compiles an example with the repo's compiler options, as `tsc` does
  * @param example the code after the declarations above, with `>>>` where an error is expected
+ * @param overrides compiler options to change
  * @returns the text of each error, and whether it's where `>>>` was
  */
-const compile = (example: string): { text: string; isAtMarker: boolean }[] => {
+const compile = (
+  example: string,
+  overrides: CompilerOptions = {}
+): { text: string; isAtMarker: boolean }[] => {
   const marked = `${DECLARATIONS}${example}`
   const marker = marked.indexOf('>>>')
   const source = marked.replace('>>>', '')
@@ -52,7 +56,8 @@ const compile = (example: string): { text: string; isAtMarker: boolean }[] => {
   const options: CompilerOptions = {
     ...parseJsonConfigFileContent(config, sys, ROOT).options,
     noEmit: true,
-    rootDir: ROOT
+    rootDir: ROOT,
+    ...overrides
   }
   const host = createCompilerHost(options)
   const { fileExists, getSourceFile } = host
@@ -70,6 +75,8 @@ const compile = (example: string): { text: string; isAtMarker: boolean }[] => {
   )
 }
 
+const UNKNOWN =
+  "Can't tell which message this handles. Declare a function handler with handlerFor(Message, handler), and don't widen the type of a handler or workflow"
 const FIX =
   "JSON can't restore these fields. Call withMessageTypes() with generated message types first, or use JSON types such as an ISO string"
 
@@ -97,11 +104,6 @@ describe('NeedsMessageTypes', () => {
       'a custom handler',
       'Bus.configure().withCustomHandler(>>>(event: { tags: Set<string> }) => event.tags, { resolveWith: () => true })',
       ['tags (Set)']
-    ],
-    [
-      'a handler whose type was widened',
-      'Bus.configure().withHandler(>>>widened)',
-      ["its type isn't known here (keep the exact type)"]
     ]
   ])(
     'should report %s where it is registered, naming the fields and the fix',
@@ -113,6 +115,44 @@ describe('NeedsMessageTypes', () => {
       expect(errors[0].isAtMarker).toEqual(true)
     }
   )
+
+  it.each([
+    [
+      'a handler whose type was widened',
+      'Bus.configure().withHandler(>>>widened)'
+    ],
+    [
+      'a function without its message',
+      'Bus.configure().withHandler(>>>async (command: ReserveRoom) => undefined)'
+    ],
+    [
+      'a workflow whose type was widened',
+      'declare const workflow: FunctionWorkflow<{ $name: string } & WorkflowState>; Bus.configure().withWorkflow(>>>workflow)'
+    ]
+  ])('should report %s as unknown, naming handlerFor', (_, example) => {
+    const errors = compile(example)
+    expect(errors).toHaveLength(1)
+    expect(errors[0].text).toContain(
+      `"${UNKNOWN}": "its type isn't known here (keep the exact type)"`
+    )
+    expect(errors[0].text).not.toContain(FIX)
+    expect(errors[0].isAtMarker).toEqual(true)
+  })
+
+  it('should tell a null field from a method without strictNullChecks', () => {
+    expect(
+      compile(
+        `
+        const failed = handlerFor(defineEvent('failed')<{ result: { id: string; error: null; code: undefined } }>(), () => 1)
+        Bus.configure().withHandler(failed)
+        Bus.configure().withHandler(>>>reserveRoom)
+        `,
+        { strictNullChecks: false }
+      )
+    ).toEqual([
+      { text: expect.stringContaining('"checkIn (Date)"'), isAtMarker: true }
+    ])
+  })
 
   it('should report nothing once message types are given', () => {
     expect(

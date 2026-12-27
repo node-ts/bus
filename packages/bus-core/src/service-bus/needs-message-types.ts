@@ -17,17 +17,28 @@ import {
   WorkflowState
 } from '../workflow'
 
+type UnknownType = "its type isn't known here (keep the exact type)"
+
+/**
+ * What's reported in place of fields when the compiler can't tell which message or workflow state a registration is
+ * for, such as a bare function, or a handler whose type was widened
+ */
+export type UnknownRegistration =
+  UnknownType | `${string}(message) is typed any`
+
 /**
  * `unknown` when there are no unrestored fields, and otherwise a type naming them and the fix, which nothing matches,
  * so the compiler reports it
  */
 export type NeedsMessageTypes<TFields> = [TFields] extends [never]
   ? unknown
-  : {
-      "JSON can't restore these fields. Call withMessageTypes() with generated message types first, or use JSON types such as an ISO string": TFields
-    }
-
-type UnknownType = "its type isn't known here (keep the exact type)"
+  : [TFields] extends [UnknownRegistration]
+    ? {
+        "Can't tell which message this handles. Declare a function handler with handlerFor(Message, handler), and don't widen the type of a handler or workflow": TFields
+      }
+    : {
+        "JSON can't restore these fields. Call withMessageTypes() with generated message types first, or use JSON types such as an ISO string": TFields
+      }
 
 /** Whether a type says nothing about its fields: `any`, or the base type of every message or workflow state */
 type IsUnknownType<T, TBase> =

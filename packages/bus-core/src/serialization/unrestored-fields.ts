@@ -19,9 +19,11 @@ type FieldPath<
 export type HasMethod<T> = true extends {
   [K in FieldName<T>]-?: IsAny<T[K]> extends true
     ? false
-    : [Extract<T[K], AnyFunction>] extends [never]
+    : [T[K]] extends [null | undefined] // without strictNullChecks, null is in every type, functions included
       ? false
-      : true
+      : [Extract<T[K], AnyFunction>] extends [never]
+        ? false
+        : true
 }[FieldName<T>]
   ? true
   : false
@@ -57,7 +59,7 @@ type UnrestoredKind<T> =
                         : 'class instance'
                   : HasHiddenMember<T> extends true
                     ? 'class instance'
-                    : [T, 'stack'] extends [Error, keyof T]
+                    : [T, keyof Error] extends [Error, keyof T] // its optional fields too, unlike `{ name; message }`
                       ? 'Error'
                       : never
                 : never
@@ -173,7 +175,11 @@ export type UnrestoredFields<T, TPath extends string = ''> = T extends unknown
   ? | (HasHiddenMember<T> extends true
         ? 'a private or protected member (its type is hidden)'
         : never)
-    | ('toJSON' extends keyof T ? 'toJSON() (replaces the fields)' : never)
+    | (string extends keyof T // an index signature has every key
+        ? never
+        : 'toJSON' extends keyof T
+          ? 'toJSON() (replaces the fields)'
+          : never)
     | {
         // A message or state is created from its prototype, so it keeps its own methods
         [K in FieldName<T>]-?: T[K] extends AnyFunction

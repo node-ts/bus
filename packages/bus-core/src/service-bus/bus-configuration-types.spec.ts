@@ -269,6 +269,95 @@ describe('BusConfiguration types', () => {
       })
     })
 
+    it('should reject one among class handlers in an array, or one or the other', () => {
+      compiles(() => {
+        // Paid has every field of Placed, so without help the compiler keeps only the type of PlacedOnlyHandler
+        class PlacedOnlyHandler implements Handler<Placed> {
+          get messageType() {
+            return Placed
+          }
+          handle(message: Placed) {
+            return message.orderId
+          }
+        }
+        class PaidOnlyHandler implements Handler<Paid> {
+          get messageType() {
+            return Paid
+          }
+          handle(message: Paid) {
+            return message.orderId
+          }
+        }
+        class WithoutFieldsHandler implements Handler<WithoutFields> {
+          get messageType() {
+            return WithoutFields
+          }
+          handle(message: WithoutFields) {
+            return message.$name
+          }
+        }
+        const handlers = [PlacedOnlyHandler, PaidOnlyHandler]
+        const besideOneWithoutFields = [WithoutFieldsHandler, PaidOnlyHandler]
+        const functions = [
+          handlerFor(Placed, () => undefined),
+          handlerFor(Paid, () => undefined)
+        ]
+        const either = handlers.length ? PlacedOnlyHandler : PaidOnlyHandler
+        // @ts-expect-error one of them has a Date
+        untyped().withHandler(...handlers)
+        // @ts-expect-error one of them has a Date
+        untyped().withHandler(...besideOneWithoutFields)
+        // @ts-expect-error one of them has a Date
+        untyped().withHandler(...functions)
+        // @ts-expect-error one or the other
+        untyped().withHandler(either)
+      })
+    })
+
+    it('should keep apart messages whose $name is a literal, even with fields of the same names', () => {
+      class Quoted extends Command {
+        static readonly NAME = 'quoted'
+        readonly $name = Quoted.NAME
+        $version = 0
+        room: { id: string }
+      }
+      class Booked extends Command {
+        static readonly NAME = 'booked'
+        readonly $name = Booked.NAME
+        $version = 0
+        room: { id: string; at: Date }
+      }
+      compiles(() => {
+        const handlers = [
+          handlerFor(Quoted, () => undefined),
+          handlerFor(Booked, () => undefined)
+        ]
+        // @ts-expect-error one of them has a Date
+        untyped().withHandler(...handlers)
+        let workflow = defineWorkflow(OrderState).startedBy(
+          Quoted,
+          () => undefined
+        )
+        // @ts-expect-error its type only has Quoted, so Booked would go unchecked
+        workflow = workflow.when(Booked, () => undefined)
+        return workflow
+      })
+    })
+
+    it('should take a conditional list of handlers or workflows from a variable', () => {
+      compiles(() => {
+        const condition: boolean = Math.random() > 1
+        const handlers = condition ? [PlacedHandler, counted] : [PlacedHandler]
+        const workflows = condition ? [placedWorkflow] : []
+        untyped()
+          .withHandler(...handlers)
+          .withWorkflow(...workflows)
+        const withDates = condition ? [placed, paid] : [placed]
+        // @ts-expect-error one of them has a Date
+        untyped().withHandler(...withDates)
+      })
+    })
+
     it('should reject a bus that is configured in steps', () => {
       compiles(() => {
         const bus = Bus.configure()

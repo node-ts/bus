@@ -1,41 +1,67 @@
 /**
- * Finds a value JSON can't restore in a message or workflow state. Each object is looked at once, so a value that
- * refers to itself, which the in-memory queue can deliver, is safe.
- * @param value the message, workflow state or nested value to look in
- * @param path the path of `value`, ending in a `.`
- * @param seen the objects already looked at
- * @returns its path and what it is, such as `lines.0.shippedAt (Date)`, or `undefined` if there's none
+ * Gets what JSON leaves out or writes as something else in a value itself, not looking inside it
  */
-export const findUnrestoredValue = (
+const unrestoredKind = (value: unknown): string | undefined => {
+  if (typeof value === 'bigint') {
+    return 'bigint'
+  }
+  if (value instanceof Date) {
+    return 'Date'
+  }
+  if (value instanceof Map) {
+    return 'Map'
+  }
+  if (value instanceof Set) {
+    return 'Set'
+  }
+  if (value instanceof Error) {
+    return 'Error'
+  }
+  // A Buffer or typed array: not walked, since each byte is a key
+  return ArrayBuffer.isView(value) ? 'class instance' : undefined
+}
+
+/**
+ * Finds what kind of value JSON can't restore inside an object. Each object is looked at once, so one that refers to
+ * itself, which the in-memory queue can deliver, is safe.
+ */
+const findNestedKind = (
   value: object,
-  path = '',
-  seen = new Set<object>()
+  seen: Set<object>
 ): string | undefined => {
   seen.add(value)
-  for (const key of Object.keys(value)) {
-    const field = (value as Record<string, unknown>)[key]
-    if (typeof field === 'bigint') {
-      return `${path}${key} (bigint)`
+  for (const nested of Object.values(value) as unknown[]) {
+    const kind =
+      unrestoredKind(nested) ??
+      (typeof nested === 'object' && nested !== null && !seen.has(nested)
+        ? findNestedKind(nested, seen)
+        : undefined)
+    if (kind) {
+      return kind
     }
-    if (typeof field !== 'object' || field === null || seen.has(field)) {
-      continue
+  }
+  return undefined
+}
+
+/**
+ * Finds a value JSON can't restore in a message or workflow state. Only the message's own field is named, since the
+ * keys further down can be data, such as the email addresses in a `Record`, which mustn't be logged.
+ * @param message the message or workflow state to look in
+ * @returns the field and what it holds, such as `shippedAt (Date)`, or `lines (contains a Date)` when it's nested, or
+ * `undefined` if there's none
+ */
+export const findUnrestoredValue = (message: object): string | undefined => {
+  const seen = new Set<object>([message])
+  for (const [name, value] of Object.entries(message) as [string, unknown][]) {
+    const kind = unrestoredKind(value)
+    if (kind) {
+      return `${name} (${kind})`
     }
-    if (field instanceof Date) {
-      return `${path}${key} (Date)`
-    }
-    if (field instanceof Map) {
-      return `${path}${key} (Map)`
-    }
-    if (field instanceof Set) {
-      return `${path}${key} (Set)`
-    }
-    // A Buffer or typed array: not walked, since each byte is a key
-    if (ArrayBuffer.isView(field)) {
-      return `${path}${key} (class instance)`
-    }
-    const nested = findUnrestoredValue(field, `${path}${key}.`, seen)
-    if (nested) {
-      return nested
+    if (typeof value === 'object' && value !== null && !seen.has(value)) {
+      const nestedKind = findNestedKind(value, seen)
+      if (nestedKind) {
+        return `${name} (contains ${nestedKind === 'Error' ? 'an' : 'a'} ${nestedKind})`
+      }
     }
   }
   return undefined
