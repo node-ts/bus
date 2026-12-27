@@ -140,6 +140,15 @@ A message can be lost:
 - When it's in a queue that's deleted, or RabbitMQ routes it to a service queue that's [missing](#when-the-service-queue-is-missing), including a retry that falls due.
 - When the service queue is full and has `x-overflow` set to `reject-publish`, and a message in a retry queue falls due. RabbitMQ drops it without telling the transport, whether it's a retry or a [dead letter that waits](#when-a-message-can-t-be-retried-or-dead-lettered), so don't set that on a service queue.
 - Without `withOutbox()`, when the process is killed before a message is confirmed.
+- When the broker crashes soon after a retry falls due, even with `withOutbox()`. See [below](#retries-and-broker-crashes).
+
+#### Retries and broker crashes
+
+When a retry's delay ends, RabbitMQ moves it from its retry queue to the service queue. It can remove it from the first before the second is written to disk, and it doesn't tell the transport. If the broker is killed or its machine fails in between, **the retry is lost**, whether it was waiting in the service queue or already being handled. Restarting the broker cleanly doesn't lose any.
+
+RabbitMQ writes the service queue to disk when it confirms a message that was sent to it, so the gap is usually well under a second on a queue that keeps getting new messages. On one that gets little but retries, it can be several seconds. A dead letter that [waits for its queue](#when-a-message-can-t-be-retried-or-dead-lettered) is moved the same way, so it can be lost too.
+
+A retry whose delay hasn't ended is safe, and so is a message that hasn't been retried.
 
 ### Stopping while messages are being sent
 
