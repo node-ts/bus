@@ -46,13 +46,11 @@ import {
   TransactionRolledBack
 } from '../outbox'
 import { BufferedWorkflowStateStore } from '../outbox/buffered-workflow-state-store'
-import { inboxCleanupFor } from '../outbox/inbox-cleanup'
 import {
   isOutboxPersistence,
   OutboxPersistence
 } from '../outbox/outbox-persistence'
 import {
-  DelayedMessage,
   dropOutgoing,
   isDelayed,
   OutboxedMessage,
@@ -69,20 +67,17 @@ import {
 import {
   DelayedDeliveryNotSupported,
   DelayedDeliveryOptions,
-  DelayedDeliveryUnsupportedReason,
   OutgoingMessage,
   OutgoingMessageClaim,
-  OutgoingMessageDestinationMissing,
   SendOptions
 } from '../outgoing-message'
-import { assertDeliveryOptions } from '../outgoing-message/assert-delivery-options'
 import { assertMessageName } from '../outgoing-message/assert-message-name'
+import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-  isOutgoingMessageStore,
-  OutgoingMessageDispatcher,
-  PeriodicTask
+  isOutgoingMessageStore
 } from '../outgoing-message/outgoing-message-dispatcher'
+import { TransportSender } from '../outgoing-message/transport-sender'
 import {
   ProvisioningPlan,
   ProvisionOptions,
@@ -111,13 +106,11 @@ import {
   Transport,
   TransportHeaderReserved,
   TransportMessage,
-  TransportReplyNotSupported,
-  TransportSendOptions
+  TransportReplyNotSupported
 } from '../transport'
 import {
   ClassConstructor,
   CoreDependencies,
-  Milliseconds,
   serializeError,
   sleep
 } from '../util'
@@ -129,7 +122,6 @@ import {
 } from '../workflow/persistence'
 import {
   addPersistenceUser,
-  isPersistenceShared,
   removePersistenceUser
 } from '../workflow/persistence/persistence-users'
 import { WorkflowRegistry } from '../workflow/registry'
@@ -360,16 +352,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private runningWorkerCount = 0
   private logger: Logger
   private isInitialized = false
+  private readonly transportSender: TransportSender
+  private readonly delayedDelivery: DelayedDelivery
   private stopInProgress: Promise<void> | undefined
   private interruptSignalListeners: InterruptSignalListener[] = []
   private readonly outbox = new AsyncLocalStorage<Outbox>()
-  private readonly outgoingMessageDispatcher:
-    OutgoingMessageDispatcher | undefined
-  /**
-   * Sends stored replies, separately so that ones that can't be delivered don't hold up or pause other messages
-   */
-  private readonly replyDispatcher: OutgoingMessageDispatcher | undefined
-  private hasWarnedOfNonDurableDelivery = false
   /**
    * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
    */
@@ -400,7 +387,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly messageLifecycleContext: MessageLifecycleContext,
     private readonly recoverability: RecoverabilityPolicy,
     private readonly persistence: Persistence,
-    private readonly delayedDelivery: Required<DelayedDeliveryOptions>,
+    delayedDelivery: Required<DelayedDeliveryOptions>,
     private readonly scheduler: boolean,
     outbox: boolean,
     private readonly unitOfWorkContext: UnitOfWorkContext,
@@ -416,28 +403,22 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.outboxPersistence =
       outbox && isOutboxPersistence(persistence) ? persistence : undefined
     addPersistenceUser(persistence)
-    if (isOutgoingMessageStore(persistence) && delayedDelivery.dispatch) {
-      const createDispatcher = (
-        replies: boolean,
-        periodicTask?: PeriodicTask
-      ) =>
-        new OutgoingMessageDispatcher(
-          persistence,
-          async (outgoingMessage, timeoutMs) =>
-            this.sendStoredMessage(outgoingMessage, timeoutMs),
-          coreDependencies.loggerFactory(
-            '@node-ts/bus-core:outgoing-message-dispatcher'
-          ),
-          replies,
-          DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-          periodicTask
-        )
-      this.outgoingMessageDispatcher = createDispatcher(
-        false,
-        inboxCleanupFor(persistence, outbox, scheduler)
-      )
-      this.replyDispatcher = createDispatcher(true)
-    }
+    this.transportSender = new TransportSender(
+      transport,
+      coreDependencies.messageSerializer
+    )
+    this.delayedDelivery = new DelayedDelivery(
+      persistence,
+      this.transportSender,
+      coreDependencies,
+      {
+        dispatch: delayedDelivery.dispatch,
+        canStart: this.canStart,
+        outbox,
+        scheduler
+      },
+      this.logger
+    )
   }
 
   /**
@@ -561,7 +542,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         this.workflowRegistry
       )
     }
-    if (this.scheduler && !this.outgoingMessageDispatcher) {
+    if (this.scheduler && !this.delayedDelivery.canDispatch) {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
     }
 
@@ -593,7 +574,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       })
     }
 
-    this.warnIfOutboxIsNeverDispatched()
+    this.delayedDelivery.warnIfOutboxIsNeverDispatched()
     this.subscribeToInterruptSignals(this.coreDependencies.interruptSignals)
     this.isInitialized = true
     this.logger.debug('Bus initialized', {
@@ -862,7 +843,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     options: SendOptions = {}
   ): Promise<void> {
     this.logger.debug('Publishing event', { event, options })
-    const dueAt = this.resolveDueAt(event, options)
+    const dueAt = this.delayedDelivery.resolveDueAt(event, options)
     await this.dispatchOutgoing(
       {
         kind: 'publish',
@@ -905,7 +886,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     options: SendOptions = {}
   ): Promise<void> {
     this.logger.debug('Sending command', { command, options })
-    const dueAt = this.resolveDueAt(command, options)
+    const dueAt = this.delayedDelivery.resolveDueAt(command, options)
     await this.dispatchOutgoing(
       {
         kind: 'send',
@@ -1093,8 +1074,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (this.scheduler) {
       // A scheduler doesn't read from a queue, and only sends scheduled messages
       this.internalState = BusState.Started
-      this.outgoingMessageDispatcher?.start()
-      this.replyDispatcher?.start()
+      this.delayedDelivery.start()
       this.logger.info('Scheduler started, sending scheduled messages')
       return
     }
@@ -1123,8 +1103,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       }, 0)
     }
 
-    this.outgoingMessageDispatcher?.start()
-    this.replyDispatcher?.start()
+    this.delayedDelivery.start()
 
     this.logger.info(`Bus started with concurrency ${this.concurrency}`)
   }
@@ -1246,10 +1225,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   private async stopTransportAndWorkers(): Promise<void> {
-    await Promise.all([
-      this.outgoingMessageDispatcher?.stop(),
-      this.replyDispatcher?.stop()
-    ])
+    await this.delayedDelivery.stop()
     if (!this.scheduler && this.transport.stop) {
       await this.transport.stop()
     }
@@ -1978,11 +1954,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
           return
         }
         if (isDelayed(outgoingMessage)) {
-          await this.storeAndSettle([outgoingMessage])
+          await this.delayedDelivery.storeAndSettle([outgoingMessage])
         } else {
           await settleDispatched(
             [outgoingMessage],
-            this.dispatchToTransport(outgoingMessage)
+            this.transportSender.dispatchToTransport(outgoingMessage)
           )
         }
       })
@@ -2037,223 +2013,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         ? { destination: outgoingMessage.destination }
         : {})
     })
-  }
-
-  /**
-   * Sends, publishes or replies with a message on the transport, with the headers set by outgoing middleware
-   * @param timeoutMs how long the bus waits for it, given only for a stored message, which is sent again if it fails
-   */
-  private async dispatchToTransport(
-    outgoingMessage: OutgoingDraft,
-    timeoutMs?: Milliseconds
-  ): Promise<void> {
-    const { attributes, headers } = outgoingMessage
-    const sendOptions: TransportSendOptions = {
-      headers,
-      ...(timeoutMs === undefined ? {} : { timeoutMs })
-    }
-    switch (outgoingMessage.kind) {
-      case 'send':
-        await this.transport.send(
-          outgoingMessage.message,
-          attributes,
-          sendOptions
-        )
-        return
-      case 'publish':
-        await this.transport.publish(
-          outgoingMessage.message,
-          attributes,
-          sendOptions
-        )
-        return
-      case 'reply':
-        if (!this.transport.sendToAddress) {
-          // reply() checked this, so it only happens if the transport changed since
-          throw new TransportReplyNotSupported(
-            this.transport.constructor.name,
-            outgoingMessage.message.$name
-          )
-        }
-        await this.transport.sendToAddress(
-          outgoingMessage.destination,
-          outgoingMessage.message,
-          attributes,
-          sendOptions
-        )
-    }
-  }
-
-  /**
-   * Works out when a message sent with `deliverAfter` or `deliverAt` is due, and warns once if the persistence
-   * won't keep it through a restart
-   * @returns when the message is due, or `undefined` if it's sent straight away
-   * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
-   * @throws DelayedDeliveryNotSupported if the persistence can't store messages to send later
-   */
-  private resolveDueAt(
-    message: Message,
-    options: SendOptions
-  ): Date | undefined {
-    if (!assertDeliveryOptions(message, options)) {
-      return undefined
-    }
-    const { deliverAfter, deliverAt } = options
-    if (!isOutgoingMessageStore(this.persistence)) {
-      throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
-    }
-    const neverDispatches =
-      this.sendOnly || !!this.receiver || !this.delayedDelivery.dispatch
-    const isSharedWithAnotherBus = isPersistenceShared(this.persistence)
-    if (
-      neverDispatches &&
-      this.persistence.durable === false &&
-      !isSharedWithAnotherBus
-    ) {
-      // Nothing would ever send it: this bus doesn't dispatch, and no other process can see the store
-      throw new DelayedDeliveryNotSupported(
-        this.persistence.constructor.name,
-        DelayedDeliveryUnsupportedReason.NeverSent
-      )
-    }
-    if (
-      this.persistence.durable === false &&
-      !this.hasWarnedOfNonDurableDelivery
-    ) {
-      this.hasWarnedOfNonDurableDelivery = true
-      this.logger.warn(
-        `Messages sent with deliverAfter or deliverAt are stored in ${this.persistence.constructor.name}, which doesn't survive a restart, so they're lost if the process stops before they're due. Configure a durable persistence with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres.`,
-        { persistence: this.persistence.constructor.name }
-      )
-    }
-    return deliverAt ?? new Date(Date.now() + (deliverAfter ?? 0))
-  }
-
-  /**
-   * Stores delayed messages, and settles their `dispatched` promises: resolved once stored, rejected as `duplicate`
-   * when a message with the same `messageId` was already stored, or with the persistence's error, which is rethrown
-   */
-  private async storeAndSettle(
-    outgoingMessages: DelayedMessage[]
-  ): Promise<void> {
-    // Stores don't agree on how they report an id repeated within one batch, so only the first is given to the store
-    const { unique, repeated } = splitRepeatedIds(outgoingMessages)
-    if (repeated.length > 0) {
-      this.warnOfDuplicates(repeated.map(m => m.attributes.messageId!))
-    }
-    repeated.forEach(m => dropOutgoing(m, OutgoingMessageDropReason.Duplicate))
-    let stored: boolean[]
-    try {
-      stored = await this.storeOutgoing(unique)
-    } catch (error) {
-      unique.forEach(m => m.settle.reject(error))
-      throw error
-    }
-    unique.forEach((m, index) =>
-      stored[index]
-        ? m.settle.resolve()
-        : dropOutgoing(m, OutgoingMessageDropReason.Duplicate)
-    )
-  }
-
-  /**
-   * Warns that delayed messages weren't stored, because messages with the same `messageId` are already scheduled
-   * @param duplicateIds the ids of the messages that weren't stored
-   */
-  private warnOfDuplicates(duplicateIds: string[]): void {
-    this.logger.warn(
-      'Scheduled messages were not stored, because messages with the same messageId are already scheduled. Give each message sent with deliverAfter or deliverAt a messageId of its own.',
-      { duplicateIds }
-    )
-  }
-
-  /**
-   * Stores messages in the persistence to send once they're due
-   * @returns whether each message was stored, in order. One whose id was already stored is skipped. The ids must be
-   * unique within `outgoingMessages`, so the store only reports ids it already had.
-   * @throws DelayedDeliveryNotSupported if the persistence can't store messages to send later, which `send()` and
-   * `publish()` have already checked
-   */
-  private async storeOutgoing(
-    outgoingMessages: DelayedMessage[]
-  ): Promise<boolean[]> {
-    if (!isOutgoingMessageStore(this.persistence)) {
-      throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
-    }
-    const toStore = outgoingMessages.map(outgoingMessage =>
-      toOutgoingMessage(
-        outgoingMessage,
-        this.coreDependencies.serializer,
-        outgoingMessage.dueAt
-      )
-    )
-    const duplicateIds = await this.persistence.storeOutgoingMessages(toStore)
-    if (duplicateIds.length > 0) {
-      this.warnOfDuplicates(duplicateIds)
-    }
-    this.logger.debug('Stored outgoing messages to send when they are due', {
-      outgoingMessages: toStore.map(({ id, kind, dueAt }) => ({
-        id,
-        kind,
-        dueAt
-      }))
-    })
-    toStore.forEach(({ dueAt }) =>
-      this.outgoingMessageDispatcher?.scheduled(dueAt)
-    )
-    const skipped = new Set(duplicateIds)
-    return toStore.map(({ id }) => !skipped.has(id))
-  }
-
-  /**
-   * Sends a message from the persistence that's due, as the outgoing middleware left it when it was stored. Its
-   * classes are restored with this bus' message types where it has them, for transports that don't serialize.
-   * @param timeoutMs how long the dispatcher waits for it
-   * @throws OutgoingMessageDestinationMissing if it's a reply the persistence returned without its destination
-   */
-  private async sendStoredMessage(
-    outgoingMessage: OutgoingMessage,
-    timeoutMs: Milliseconds
-  ): Promise<void> {
-    const { messageSerializer } = this.coreDependencies
-    const message = messageSerializer.deserialize(
-      messageSerializer.serialize(outgoingMessage.message as Message)
-    )
-    const { attributes, headers } = outgoingMessage
-    const dispatch = async (draft: OutgoingDraft): Promise<void> =>
-      this.dispatchToTransport(draft, timeoutMs)
-    switch (outgoingMessage.kind) {
-      case 'send':
-        await dispatch({
-          kind: 'send',
-          message: message as Command,
-          attributes,
-          headers
-        })
-        return
-      case 'publish':
-        await dispatch({
-          kind: 'publish',
-          message: message as Event,
-          attributes,
-          headers
-        })
-        return
-      case 'reply':
-        if (!outgoingMessage.destination) {
-          throw new OutgoingMessageDestinationMissing(
-            outgoingMessage.id,
-            message.$name
-          )
-        }
-        await dispatch({
-          kind: 'reply',
-          message,
-          destination: outgoingMessage.destination,
-          attributes,
-          headers
-        })
-    }
   }
 
   /**
@@ -2443,7 +2202,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     const immediateMessages = outboxedMessages.filter(m => !isDelayed(m))
     if (delayedMessages.length > 0) {
       try {
-        await this.storeAndSettle(delayedMessages)
+        await this.delayedDelivery.storeAndSettle(delayedMessages)
       } catch (error) {
         immediateMessages.forEach(m =>
           dropOutgoing(m, OutgoingMessageDropReason.OutboxFlushFailed)
@@ -2467,7 +2226,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
             await messageToSend.runInSendContext(async () =>
               settleDispatched(
                 [messageToSend],
-                this.dispatchToTransport(messageToSend)
+                this.transportSender.dispatchToTransport(messageToSend)
               )
             )
           }
@@ -2627,7 +2386,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     committed
       .filter(({ outboxedMessage }) => isDelayed(outboxedMessage))
       .forEach(({ outgoingMessage }) =>
-        this.outgoingMessageDispatcher?.scheduled(outgoingMessage.dueAt)
+        this.delayedDelivery.scheduled(outgoingMessage.dueAt)
       )
     await this.sendCommittedMessages(
       committed.filter(({ outboxedMessage }) => !isDelayed(outboxedMessage)),
@@ -2723,9 +2482,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     try {
       // They've never been claimed, so releasing them with no attempts makes them claimable straight away
       await store.releaseOutgoingMessages(notSent)
-      // Either may have some to send, and one that doesn't only makes a claim that finds nothing
-      this.outgoingMessageDispatcher?.scheduled(new Date())
-      this.replyDispatcher?.scheduled(new Date())
+      this.delayedDelivery.released()
     } catch (error) {
       this.logger.debug(
         'Failed to release messages that were not sent from the outbox. They will be claimable when their lease ends.',
@@ -2770,9 +2527,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       timeout = setTimeout(() => resolve(false), sendTimeoutMs)
     })
     // race() handles a rejection that comes after the timeout, so it's never unhandled
-    const sent = this.dispatchToTransport(outboxedMessage, sendTimeoutMs).then(
-      () => true
-    )
+    const sent = this.transportSender
+      .dispatchToTransport(outboxedMessage, sendTimeoutMs)
+      .then(() => true)
     try {
       const isSentInTime = await Promise.race([sent, timedOut])
       if (!isSentInTime) {
@@ -2801,27 +2558,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.logger.error('Failed to roll back a transaction', {
         error: serializeError(error)
       })
-    }
-  }
-
-  /**
-   * Warns when messages committed to the outbox that fail to send straight away would never be sent: this bus doesn't
-   * send stored messages itself, and its persistence doesn't outlive the process or reach another bus.
-   */
-  private warnIfOutboxIsNeverDispatched(): void {
-    const neverDispatches =
-      this.sendOnly || !!this.receiver || !this.delayedDelivery.dispatch
-    const isSharedWithAnotherBus = isPersistenceShared(this.persistence)
-    if (
-      this.outboxPersistence &&
-      neverDispatches &&
-      this.persistence.durable === false &&
-      !isSharedWithAnotherBus
-    ) {
-      this.logger.warn(
-        `Messages committed to the outbox that fail to send straight away are left in ${this.persistence.constructor.name} for a started bus to send, but this bus doesn't send them (it's send-only, has a receiver or has dispatching turned off), and ${this.persistence.constructor.name} isn't durable or used by another bus in this process, so they'd be lost. Use a durable persistence, such as PostgresPersistence from @node-ts/bus-postgres, that a started bus also uses.`,
-        { persistence: this.persistence.constructor.name }
-      )
     }
   }
 
