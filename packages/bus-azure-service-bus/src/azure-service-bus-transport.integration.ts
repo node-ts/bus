@@ -282,7 +282,15 @@ describe('AzureServiceBusTransport', () => {
         }
       })
 
-      afterAll(async () => bus.dispose())
+      afterAll(async () => {
+        await bus.dispose()
+        // Other tests need it to be missing
+        await administrationClient.deleteTopic(
+          'node-ts-bus-azure-service-bus-test-command'
+        )
+        await administrationClient.deleteQueue(queueName)
+        await administrationClient.deleteQueue(`${queueName}-dead-letter`)
+      })
 
       it('should retry then dead-letter each one, with its failure', () => {
         expect(numSent).toBeGreaterThan(0)
