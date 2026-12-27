@@ -4,8 +4,7 @@ import {
   PostgresTransport,
   PostgresTransportConfiguration
 } from '@node-ts/bus-postgres'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 
 const connection = {
   connectionString: 'postgres://postgres:password@localhost:5432/postgres'
@@ -21,7 +20,6 @@ const transportConfiguration: PostgresTransportConfiguration = {
 const postgresTransport = new PostgresTransport(transportConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(postgresTransport)
   // Optional: workflow state and delayed messages in the same database
   .withPersistence(

@@ -48,7 +48,7 @@ export interface TransportInitializationOptions {
   /**
    * Whether the bus was configured with `withAutoProvision()`, and so has just called `provision()`. Only then may
    * the transport create resources it finds it needs later, such as the topic of a message sent that isn't in the
-   * bus' message types. Otherwise it must create nothing at runtime.
+   * bus' message types or `withSentMessages()`. Otherwise it must create nothing at runtime.
    */
   autoProvision: boolean
 }
@@ -66,8 +66,8 @@ export interface TransportProvisionOptions {
   topicIdentifiers: string[]
 
   /**
-   * The `$name` of every message the bus handles or has message types for (see `withMessageTypes()`), without workflow
-   * state. A transport that routes each message through its own topic or exchange provisions one for each of these, so
+   * The `$name` of every message the bus handles, has message types for (see `withMessageTypes()`) or lists with
+   * `withSentMessages()`, without workflow state. A transport that routes each message through its own topic or exchange provisions one for each of these, so
    * senders and receivers can be deployed in any order.
    */
   messageNames: string[]
@@ -107,7 +107,8 @@ export interface TransportPruneOptions {
   topicIdentifiers: string[]
 
   /**
-   * The `$name` of every message the bus handles or has message types for, without workflow state
+   * The `$name` of every message the bus handles, has message types for or lists with `withSentMessages()`, without
+   * workflow state
    */
   messageNames: string[]
 
@@ -164,6 +165,13 @@ export interface Transport<TransportMessageType = {}> {
    * @example https://sqs.us-east-1.amazonaws.com/123456789012/order-booking-service
    */
   readonly returnAddress?: string
+
+  /**
+   * Whether each message goes through a topic or exchange of its own, which must exist before it's sent. `provision()`
+   * then warns when the bus doesn't know which messages it sends.
+   * @default false
+   */
+  readonly hasMessageTopics?: boolean
 
   /**
    * Publishes an event to the underlying transport. This is generally done to a topic or some other

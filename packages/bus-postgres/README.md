@@ -26,8 +26,8 @@ import {
   PostgresConfiguration,
   PostgresPersistence
 } from '@node-ts/bus-postgres'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const postgresConfiguration: PostgresConfiguration = {
   // Passed to a pg Pool
@@ -52,6 +52,8 @@ await bus.initialize()
 await bus.start()
 ```
 
+`messageTypes` is [generated from your messages](https://node-ts.github.io/bus/guide/serializers#generated-message-types). This workflow needs it because its messages and state have a `Date`, which JSON can't restore. One with only JSON fields doesn't.
+
 To keep the bus' queues in Postgres too, configure a `PostgresTransport`. It needs Postgres 13 or later:
 
 <!-- <<< @/snippets/postgres-transport.ts -->
@@ -63,8 +65,7 @@ import {
   PostgresTransport,
   PostgresTransportConfiguration
 } from '@node-ts/bus-postgres'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 
 const connection = {
   connectionString: 'postgres://postgres:password@localhost:5432/postgres'
@@ -80,7 +81,6 @@ const transportConfiguration: PostgresTransportConfiguration = {
 const postgresTransport = new PostgresTransport(transportConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(postgresTransport)
   // Optional: workflow state and delayed messages in the same database
   .withPersistence(

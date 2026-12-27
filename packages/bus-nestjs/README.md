@@ -16,36 +16,17 @@ npm i @node-ts/bus-nestjs @node-ts/bus-core
 
 ## Usage
 
-Register the bus once, in the root module:
+Class handlers are providers, found by `@BusHandler()`. This one handles a `ChargeCreditCard` [message](https://node-ts.github.io/bus/guide/messages#declaring-messages):
 
-<!-- <<< @/snippets/nestjs.ts#app-module -->
-
-```ts
-@Module({
-  imports: [
-    BusModule.forRootAsync({
-      imports: [AppConfigModule],
-      inject: [AppConfig],
-      useFactory: (bus, config: AppConfig) =>
-        bus.withMessageTypes(messageTypes).withTransport(
-          new RabbitMqTransport({
-            queueName: 'payments-service',
-            deadLetterQueueName: 'payments-service-dead-letter',
-            connectionString: config.rabbitMqUrl
-          })
-        )
-    }),
-    PaymentsModule
-  ]
-})
-export class AppModule {}
-```
-
-Class handlers are providers, found by `@BusHandler()`:
-
-<!-- <<< @/snippets/nestjs.ts#class-handler -->
+<!-- <<< @/snippets/nestjs/charge-credit-card-handler.ts -->
 
 ```ts
+import { Injectable } from '@nestjs/common'
+import { Handler } from '@node-ts/bus-core'
+import { BusHandler } from '@node-ts/bus-nestjs'
+import { ChargeCreditCard } from '../messages/charge-credit-card.js'
+import { PaymentGateway } from './payment-gateway.js'
+
 @BusHandler()
 @Injectable()
 export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
@@ -61,17 +42,50 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
 }
 ```
 
-The bus is initialized and started when the application bootstraps. Call `app.enableShutdownHooks()` so a `SIGTERM` stops it gracefully:
+Register the bus once, in the root module:
 
-<!-- <<< @/snippets/nestjs.ts#main -->
+<!-- <<< @/snippets/nestjs/app-module.ts -->
 
 ```ts
-// src/main.ts
+import { Module } from '@nestjs/common'
+import { BusModule } from '@node-ts/bus-nestjs'
+import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
+import { ChargeCreditCardHandler } from './charge-credit-card-handler.js'
+import { PaymentGateway } from './payment-gateway.js'
+
+@Module({
+  imports: [
+    BusModule.forRoot({
+      configure: bus =>
+        bus.withTransport(
+          new RabbitMqTransport({
+            queueName: 'payments-service',
+            deadLetterQueueName: 'payments-service-dead-letter',
+            connectionString: 'amqp://guest:guest@localhost'
+          })
+        )
+    })
+  ],
+  providers: [ChargeCreditCardHandler, PaymentGateway]
+})
+export class AppModule {}
+```
+
+The bus is initialized and started when the application bootstraps. Call `app.enableShutdownHooks()` so a `SIGTERM` stops it gracefully:
+
+<!-- <<< @/snippets/nestjs/main.ts -->
+
+```ts
+import { NestFactory } from '@nestjs/core'
+import { AppModule } from './app-module.js'
+
 const app = await NestFactory.create(AppModule)
 // Without it, a SIGTERM ends the process without stopping the bus, so the messages it's handling are retried
 app.enableShutdownHooks()
 await app.listen(3000)
 ```
+
+A message with a field that JSON can't restore, such as a `Date`, needs [generated message types](https://node-ts.github.io/bus/guide/nestjs#messages-that-need-generated-types). `@BusHandler()` doesn't compile without them, and the error names the field.
 
 ## Learn more
 

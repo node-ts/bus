@@ -4,9 +4,14 @@ import {
   Handler,
   HandlerDefinition,
   HandlerFor,
-  Workflow
+  HandlerRegistration,
+  UnrestoredHandled,
+  UnrestoredWorkflow,
+  Workflow,
+  WorkflowRegistration
 } from '@node-ts/bus-core'
 import { Message } from '@node-ts/bus-messages'
+import { NeedsGeneratedTypes } from './needs-generated-types'
 
 /**
  * A handler to register with `BusModule.forFeature()`: a class that implements `Handler`, or a handler declared
@@ -30,9 +35,33 @@ export interface BusFeature {
   /**
    * Class handlers, which must also be providers, and handlers declared with `handlerFor()`
    */
-  handlers?: BusFeatureHandler[]
+  handlers?: readonly BusFeatureHandler[]
   /**
    * Class workflows, which must also be providers, and workflows declared with `defineWorkflow()`
    */
-  workflows?: BusFeatureWorkflow[]
+  workflows?: readonly BusFeatureWorkflow[]
+}
+
+/**
+ * A `BusFeature` whose handlers and workflows the compiler checks, so one with a field that JSON can't restore, such as
+ * a `Date`, is reported. `TMessages` and `TWorkflows` are inferred from them.
+ */
+export interface CheckedBusFeature<
+  TMessages extends readonly unknown[],
+  TWorkflows extends readonly WorkflowRegistration[]
+> {
+  /**
+   * Class handlers, which must also be providers, and handlers declared with `handlerFor()`
+   */
+  handlers?: {
+    [K in keyof TMessages]: HandlerRegistration<TMessages[K]> &
+      NeedsGeneratedTypes<UnrestoredHandled<TMessages[K]>>
+  }
+  /**
+   * Class workflows, which must also be providers, and workflows declared with `defineWorkflow()`
+   */
+  workflows?: {
+    [K in keyof TWorkflows]: TWorkflows[K] &
+      NeedsGeneratedTypes<UnrestoredWorkflow<TWorkflows[K]>>
+  }
 }

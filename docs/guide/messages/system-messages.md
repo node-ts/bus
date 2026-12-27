@@ -28,7 +28,7 @@ Register the handler with `withCustomHandler()`. Its second argument has:
 
 <<< @/snippets/system-messages.ts#custom-handler
 
-Messages handled this way don't need [message types](/guide/serializers).
+Messages handled this way aren't in the bus' [message types](/guide/serializers), so they arrive as JSON. The compiler checks the fields you declare for them, as it does for other handlers: declare a time as a string, not a `Date`.
 
 ## Messages no resolver matches
 

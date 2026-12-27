@@ -19,12 +19,14 @@ A message is sent or published by one service and received by any number of othe
 
 A message is a class that extends `Command` or `Event` from `@node-ts/bus-messages`. It has:
 
-- a static `NAME`, and a `$name` set to it. The bus routes messages by this name, so make it unique, in a namespace style such as `my-app/accounts/charge-credit-card`.
+- a `static readonly NAME`, and a `readonly $name` set to it. The bus routes messages by this name, so make it unique, in a namespace style such as `my-app/accounts/charge-credit-card`.
 - a `$version`, the version of its contract. Increment it when its fields change in a way that isn't backwards compatible.
 
 <<< @/snippets/messages/charge-credit-card.ts
 
 The bus reads the static `NAME` without constructing the class, so constructors can take arguments. A subclass needs its own `NAME`, or the bus rejects it.
+
+Both are `readonly` so that each message's name is part of its type. TypeScript then keeps messages apart in a list of handlers, even when one has every field of another, so [the check for fields that JSON can't restore](/guide/serializers#when-you-need-message-types) sees them all. In a message that others extend, type them as `string`, as in `static readonly NAME: string = '...'`, so a subclass can have a name of its own.
 
 Handlers are subscribed to `NAME`, and messages are sent under their `$name`, so a message whose class has a different `NAME` would never reach its handlers. Sending, publishing or replying with one throws `MessageNameMismatch`. If a handler sent it, the message being handled goes to the [dead letter queue](/guide/recoverability#the-default-policy).
 

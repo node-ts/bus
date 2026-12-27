@@ -23,8 +23,8 @@ Configure an `SqsTransport` and pass it to the bus configuration:
 ```ts
 import { Bus } from '@node-ts/bus-core'
 import { SqsTransport, SqsTransportConfiguration } from '@node-ts/bus-sqs'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { RoomReserved } from './messages/reserve-room.js'
 
 const sqsConfiguration: SqsTransportConfiguration = {
   awsRegion: process.env.AWS_REGION,
@@ -35,9 +35,10 @@ const sqsConfiguration: SqsTransportConfiguration = {
 const sqsTransport = new SqsTransport(sqsConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(sqsTransport)
   .withHandler(reserveRoomHandler)
+  // The handler publishes it, so it needs a topic
+  .withSentMessages(RoomReserved)
   // For local development: creates the queues, topics and subscriptions when the bus initializes. In production,
   // create them at deploy time with `bus provision` instead.
   .withAutoProvision()

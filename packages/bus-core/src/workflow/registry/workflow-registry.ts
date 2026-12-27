@@ -18,6 +18,7 @@ import {
   UnitOfWorkContext,
   WorkflowStateStore
 } from '../../outbox/unit-of-work-context'
+import { UnrestoredValueWarning } from '../../serialization/unrestored-value-warning'
 import { BusDependencies } from '../../service-bus/bus-dependencies'
 import { TransportMessage } from '../../transport'
 import { ClassConstructor } from '../../util'
@@ -153,6 +154,7 @@ export class WorkflowRegistry {
   private isInitializing = false
   private logger: Logger
   private persistence: Persistence
+  private unrestoredValueWarning: UnrestoredValueWarning
   private dependencies: BusDependencies
   private messageHandlingContext: MessageHandlingContext
   private messageLifecycleContext: MessageLifecycleContext
@@ -178,6 +180,10 @@ export class WorkflowRegistry {
       '@node-ts/bus-core:workflow-registry'
     )
     this.dependencies = dependencies
+    this.unrestoredValueWarning = new UnrestoredValueWarning(
+      dependencies,
+      this.logger
+    )
     this.persistence = persistence
     this.messageHandlingContext = messageHandlingContext
     this.messageLifecycleContext = messageLifecycleContext
@@ -837,6 +843,7 @@ export class WorkflowRegistry {
   }
 
   private async persist(data: WorkflowState) {
+    this.unrestoredValueWarning.checkSavedState(data)
     try {
       // The persistence stores plain JSON values, so it doesn't need this bus' serializer
       await this.workflowStateStore().saveWorkflowState(

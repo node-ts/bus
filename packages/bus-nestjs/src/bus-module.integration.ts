@@ -17,6 +17,7 @@ import {
   HandlerNotRecognized,
   InMemoryQueue,
   Logger,
+  MessageTypesMissing,
   handlerFor,
   retry
 } from '@node-ts/bus-core'
@@ -674,6 +675,35 @@ describe('BusModule', () => {
     })
   })
 
+  describe('when the messages only have JSON fields, and the bus has no message types', () => {
+    const queue = new InMemoryQueue()
+    let app: TestingModule
+    let recorder: Recorder
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration => configuration.withTransport(queue)
+          })
+        ],
+        providers: [ChargeCreditCardHandler]
+      })
+      recorder = app.get(Recorder)
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should handle them', () => {
+      expect(
+        recorder.by(ChargeCreditCardHandler.name).map(({ message }) => message)
+      ).toEqual([new ChargeCreditCard('order-1', 10)])
+    })
+  })
+
   describe('when the application fails to start', () => {
     const startFails = async (
       metadata: Parameters<typeof Test.createTestingModule>[0]
@@ -835,6 +865,82 @@ describe('BusModule', () => {
         })
       }
     )
+
+    describe.each([
+      [
+        'forFeature()',
+        BusModule.forFeature({
+          generatedTypes: true,
+          handlers: [handlerFor(ChargeCreditCard, async () => undefined)]
+        })
+      ],
+      [
+        'forFeatureAsync()',
+        BusModule.forFeatureAsync({
+          generatedTypes: true,
+          useFactory: () => ({
+            handlers: [handlerFor(ChargeCreditCard, async () => undefined)]
+          })
+        })
+      ]
+    ])(
+      'and %s sets generatedTypes, but the bus has no message types',
+      (_, feature) => {
+        let error: unknown
+
+        beforeAll(async () => {
+          error = await startFails({
+            imports: [
+              BusModule.forRoot({
+                configure: configuration =>
+                  configuration.withTransport(new InMemoryQueue())
+              }),
+              feature
+            ]
+          })
+        })
+
+        it('should throw MessageTypesMissing, naming the message', () => {
+          expect(error).toBeInstanceOf(MessageTypesMissing)
+          expect((error as MessageTypesMissing).message).toContain(
+            ChargeCreditCard.NAME
+          )
+        })
+      }
+    )
+
+    describe('and a decorated handler sets generatedTypes, but the bus has no message types', () => {
+      let error: unknown
+
+      beforeAll(async () => {
+        class GeneratedTypesHandler implements Handler<ChargeCreditCard> {
+          get messageType() {
+            return ChargeCreditCard
+          }
+
+          async handle(): Promise<void> {
+            // Never reached, the bus doesn't start
+          }
+        }
+        BusHandler({ generatedTypes: true })(GeneratedTypesHandler)
+        error = await startFails({
+          imports: [
+            BusModule.forRoot({
+              configure: configuration =>
+                configuration.withTransport(new InMemoryQueue())
+            })
+          ],
+          providers: [GeneratedTypesHandler]
+        })
+      })
+
+      it('should throw MessageTypesMissing, naming the message', () => {
+        expect(error).toBeInstanceOf(MessageTypesMissing)
+        expect((error as MessageTypesMissing).message).toContain(
+          ChargeCreditCard.NAME
+        )
+      })
+    })
 
     describe('and the transport fails to initialize', () => {
       const transportError = new Error('Connection refused')

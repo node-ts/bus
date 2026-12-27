@@ -8,6 +8,7 @@ import {
 import { DiscoveryService, ModuleRef } from '@nestjs/core'
 import {
   BusConfiguration,
+  BusConfigurationWithMessageTypes,
   BusInstance,
   BusState,
   ClassConstructor,
@@ -44,6 +45,10 @@ type ProviderWrapper = ReturnType<DiscoveryService['getProviders']>[number]
 interface BusRegistrations {
   handlers: Set<BusFeatureHandler>
   workflows: Set<BusFeatureWorkflow>
+  /**
+   * Whether any of them was registered with `generatedTypes`
+   */
+  needsMessageTypes: boolean
   /**
    * What registered them, for errors
    */
@@ -136,14 +141,19 @@ export class BusLifecycleHost
   onModuleInit(): void {
     const registrations = this.findRegistrations()
     const own = registrations.get(this.name)
+    // Each was checked by the compiler where it was declared, unless it needs message types. Asking for them here keeps
+    // any the bus has, and makes it fail to start if they're missing.
+    const configuration = own?.needsMessageTypes
+      ? this.configuration.withMessageTypes()
+      : (this.configuration as BusConfigurationWithMessageTypes)
 
     const classes: ClassConstructor<unknown>[] = []
     for (const handler of own?.handlers ?? []) {
       if (typeof handler === 'function') {
-        this.configuration.withHandler(handler)
+        configuration.withHandler(handler)
         classes.push(handler)
       } else {
-        this.configuration.withHandler(handler)
+        configuration.withHandler(handler)
         if (isClassHandler(handler.messageHandler)) {
           classes.push(handler.messageHandler as ClassConstructor<Handler>)
         }
@@ -151,7 +161,7 @@ export class BusLifecycleHost
     }
     const workflows = [...(own?.workflows ?? [])]
     if (workflows.length) {
-      this.configuration.withWorkflow(...workflows)
+      configuration.withWorkflow(...workflows)
     }
     classes.push(
       ...workflows.filter(
@@ -161,7 +171,7 @@ export class BusLifecycleHost
     )
     this.assertProvided(classes)
 
-    const bus = this.configuration
+    const bus = configuration
       .withContainer(nestContainer(this.moduleRef))
       .build()
     if (typeof (bus as Partial<BusInstance>).canStart !== 'boolean') {
@@ -263,6 +273,7 @@ export class BusLifecycleHost
         found = {
           handlers: new Set(),
           workflows: new Set(),
+          needsMessageTypes: false,
           registeredBy: new Set()
         }
         registrations.set(busName, found)
@@ -286,6 +297,7 @@ export class BusLifecycleHost
         instance.feature.workflows?.forEach(workflow =>
           found.workflows.add(workflow)
         )
+        found.needsMessageTypes ||= instance.generatedTypes
         found.registeredBy.add('BusModule.forFeature()')
       } else {
         this.assertFeatureResolved(wrapper)
@@ -305,6 +317,7 @@ export class BusLifecycleHost
       )
       const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
       found.handlers.add(handler)
+      found.needsMessageTypes ||= options?.generatedTypes ?? false
       found.registeredBy.add(handler.name)
     }
     for (const wrapper of this.discovery.getProviders({
@@ -320,6 +333,7 @@ export class BusLifecycleHost
       )
       const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
       found.workflows.add(workflow)
+      found.needsMessageTypes ||= options?.generatedTypes ?? false
       found.registeredBy.add(workflow.name)
     }
 

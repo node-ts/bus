@@ -231,8 +231,7 @@ export const transportTests = (
       // With the fixtures' generated message types, this checks the transport (de)serializes through the
       // bus' serializer, so nested types survive the round trip
       bus = roundTripReceiver
-        .withHandlers(Bus.configure())
-        .withMessageTypes(messageTypes)
+        .withHandlers(Bus.configure().withMessageTypes(messageTypes))
         .withSerializer(new TestSerializer())
         .withTransport(transport)
         .withHandler(

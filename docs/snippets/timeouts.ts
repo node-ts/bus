@@ -14,8 +14,8 @@ import {
   PaymentReceived,
   PaymentTimedOut,
   ShipOrder
-} from './messages'
-import { OrderPaymentState } from './workflows/order-payment-state'
+} from './messages/index.js'
+import { OrderPaymentState } from './workflows/order-payment-state.js'
 
 // #region workflow
 export const TIME_TO_PAY_MS = 24 * 60 * 60 * 1_000

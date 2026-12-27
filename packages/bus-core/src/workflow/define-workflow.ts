@@ -70,14 +70,38 @@ export type WorkflowHandlerCall<
   ): Promise<WorkflowHandlerResult<TWorkflowState>>
 }['bivarianceHack']
 
+declare const handledMessages: unique symbol
+
+/**
+ * The messages of a workflow that has no handlers yet. Only exists in the types. It isn't `never`, since a
+ * `FunctionWorkflow<State, never>` couldn't be passed where a `FunctionWorkflow<State>` is wanted.
+ */
+export interface NoMessages extends Message {
+  readonly [handledMessages]: never
+}
+
 /**
  * A workflow declared with `defineWorkflow`. Each `startedBy` and `when` returns a new workflow with the handler
  * added, so a workflow can be built up step by step and registered with `withWorkflow()`.
  *
  * What a handler returns is checked against the workflow state: fields of the wrong type, and fields at any depth
  * that aren't in the state, don't compile. See `CheckedWorkflowHandler` for what can't be checked.
+ * @typeParam TWorkflowState The workflow's state
+ * @typeParam TMessages The messages the workflow handles, collected by `startedBy` and `when`, so `withWorkflow()` can
+ * check them. Without it, as in an annotation, they aren't known, and only a bus with message types takes the workflow.
  */
-export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
+export interface FunctionWorkflow<
+  TWorkflowState extends WorkflowState,
+  TMessages extends Message = any
+> {
+  /**
+   * Only exists in the types. Without it, the compiler would take workflows of different messages for the same type,
+   * and an array of them would only keep the messages of one. Taking and returning `TMessages` keeps them apart there
+   * even when one message has all the fields of the other. A variable can still be assigned a workflow that handles such
+   * a message too, unless their `$name`s are literals, as `static readonly NAME` with `readonly $name` makes them.
+   */
+  readonly [handledMessages]?: (messages: TMessages) => TMessages
+
   /**
    * The name of the workflow, which is the `$name` of its state
    */
@@ -111,7 +135,7 @@ export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
   >(
     message: MessageDeclaration<TMessage>,
     handler: THandler & CheckedWorkflowHandler<THandler, TWorkflowState>
-  ): FunctionWorkflow<TWorkflowState>
+  ): FunctionWorkflow<TWorkflowState, Exclude<TMessages, NoMessages> | TMessage>
 
   /**
    * Dispatches `message` to the running instances of the workflow that have the `workflowId` sticky attribute of
@@ -131,7 +155,7 @@ export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
   >(
     message: MessageDeclaration<TMessage>,
     handler: THandler & CheckedWorkflowHandler<THandler, TWorkflowState>
-  ): FunctionWorkflow<TWorkflowState>
+  ): FunctionWorkflow<TWorkflowState, Exclude<TMessages, NoMessages> | TMessage>
 
   /**
    * Dispatches `message` to the running instances of the workflow that `mapping` finds
@@ -157,7 +181,7 @@ export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
     message: MessageDeclaration<TMessage>,
     mapping: TMapping & CheckedWorkflowMapping<TMapping, TWorkflowState>,
     handler: THandler & CheckedWorkflowHandler<THandler, TWorkflowState>
-  ): FunctionWorkflow<TWorkflowState>
+  ): FunctionWorkflow<TWorkflowState, Exclude<TMessages, NoMessages> | TMessage>
 
   /**
    * Gets the `startedBy` handler of `message`, typed by the message, to call it directly in a test
@@ -220,7 +244,7 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
   workflowStateType: WorkflowStateConstructor<TWorkflowState>,
   startedByHandlers: ReadonlyArray<FunctionWorkflowHandler<TWorkflowState>>,
   whenHandlers: ReadonlyArray<FunctionWorkflowHandler<TWorkflowState>>
-): FunctionWorkflowDefinition<TWorkflowState> =>
+): FunctionWorkflowDefinition<TWorkflowState, any> =>
   Object.freeze({
     name,
     workflowStateType,
@@ -292,7 +316,7 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
  */
 export const defineWorkflow = <TWorkflowState extends WorkflowState>(
   workflowStateType: WorkflowStateConstructor<TWorkflowState>
-): FunctionWorkflow<TWorkflowState> =>
+): FunctionWorkflow<TWorkflowState, NoMessages> =>
   createFunctionWorkflow(
     new workflowStateType().$name,
     workflowStateType,

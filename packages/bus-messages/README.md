@@ -24,8 +24,8 @@ A command is an instruction, sent to one handler, and an event is something that
 import { Command, Event } from '@node-ts/bus-messages'
 
 export class ReserveRoom extends Command {
-  static NAME = 'reservations/reserve-room'
-  $name = ReserveRoom.NAME
+  static readonly NAME = 'reservations/reserve-room'
+  readonly $name = ReserveRoom.NAME
   $version = 0
 
   constructor(
@@ -37,8 +37,8 @@ export class ReserveRoom extends Command {
 }
 
 export class RoomReserved extends Event {
-  static NAME = 'reservations/room-reserved'
-  $name = RoomReserved.NAME
+  static readonly NAME = 'reservations/room-reserved'
+  readonly $name = RoomReserved.NAME
   $version = 0
 
   constructor(

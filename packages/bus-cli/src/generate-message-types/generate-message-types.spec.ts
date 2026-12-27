@@ -1,3 +1,11 @@
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { MessageTypeGenerationFailed } from './error'
 import {
@@ -327,11 +335,62 @@ describe('generateMessageTypes', () => {
       )
     })
 
-    it('should warn that nothing imports the generated file', () => {
+    it('should warn that nothing imports the generated file, and say how to', () => {
       expect(sut.warnings).toContainEqual(
-        expect.stringContaining(
-          'Nothing in the project imports src/message-types.generated.ts, so no bus gets its types'
+        expect.stringMatching(
+          /^Nothing in the project imports src\/message-types\.generated\.ts, so no bus gets its types\. .* `export \* from '\.\/message-types\.generated(\.js)?'`, so the services that use the library can pass it to their buses$/
         )
+      )
+    })
+  })
+
+  describe('when the project has TypeScript 7, which has no compiler API', () => {
+    let project: string
+    let sut: GeneratedMessageTypes
+
+    beforeAll(() => {
+      const tmp = join(TEST_DIRECTORY, '..', 'tmp')
+      mkdirSync(tmp, { recursive: true })
+      project = mkdtempSync(join(tmp, 'type-script-7-'))
+      cpSync(fixture('imports-generated'), project, { recursive: true })
+      // TypeScript 7 only exports its version, and has targets that TypeScript 6 doesn't
+      const typeScript = join(project, 'node_modules', 'typescript')
+      mkdirSync(typeScript, { recursive: true })
+      writeFileSync(
+        join(typeScript, 'index.js'),
+        "exports.version = '7.1.2'\nexports.versionMajorMinor = '7.1'\n"
+      )
+      const configFile = join(project, 'tsconfig.json')
+      const config = JSON.parse(readFileSync(configFile, 'utf8'))
+      Object.assign(config.compilerOptions, {
+        target: 'es2026',
+        lib: ['es2026'],
+        deduplicatePackages: true
+      })
+      writeFileSync(configFile, JSON.stringify(config))
+      sut = generateMessageTypes({ cwd: project })
+    })
+
+    afterAll(() => rmSync(project, { recursive: true, force: true }))
+
+    it('should read it with the version that bus-cli depends on', () => {
+      expect(sut.messageCount).toEqual(1)
+      expect(sut.warnings).toEqual([])
+      expect(sut.content).toEqual(
+        generateMessageTypes({ cwd: fixture('imports-generated') }).content
+      )
+    })
+
+    it('should say which version read it, next to any warnings', () => {
+      // A message that isn't exported is warned about
+      writeFileSync(
+        join(project, 'src', 'hidden.ts'),
+        "class Hidden {\n  $name = 'hidden'\n}\nexport {}\n"
+      )
+      const { warnings } = generateMessageTypes({ cwd: project })
+      expect(warnings).toHaveLength(2)
+      expect(warnings[1]).toMatch(
+        /^The project was read with TypeScript 6\.\S+, since its TypeScript 7\.1\.2 has no compiler API$/
       )
     })
   })

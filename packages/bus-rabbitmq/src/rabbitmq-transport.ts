@@ -79,6 +79,11 @@ export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryCon
  * meanwhile.
  */
 export class RabbitMqTransport implements Transport<RabbitMqMessage> {
+  /**
+   * Each message goes through an exchange of its own
+   */
+  readonly hasMessageTopics = true
+
   private readonly definition: RabbitMqTopologyDefinition
   private readonly persistentMessages: boolean
   private readonly limits: RabbitMqLimits

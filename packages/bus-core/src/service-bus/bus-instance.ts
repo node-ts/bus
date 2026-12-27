@@ -28,12 +28,16 @@ import {
   PruneOptions,
   PruningPlan
 } from '../provisioning'
-import { BusProvisioner } from '../provisioning/bus-provisioner'
+import {
+  BusProvisioner,
+  BusProvisionerOptions
+} from '../provisioning/bus-provisioner'
 import { Receiver } from '../receiver'
 import { BatchReceiver } from '../receiver/batch-receiver'
 import { RecoverabilityPolicy } from '../recoverability'
 import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
+import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
 import { Transport, TransportMessage } from '../transport'
 import { serializeError, sleep } from '../util'
 import {
@@ -84,7 +88,10 @@ type BusInstanceArguments<TTransportMessage> = [
   scheduler: boolean,
   outbox: boolean,
   unitOfWorkContext: UnitOfWorkContext,
-  provisioning: { autoProvision: boolean; verifyResources: boolean }
+  provisioning: Pick<
+    BusProvisionerOptions,
+    'autoProvision' | 'verifyResources' | 'sentMessageNames'
+  >
 ]
 
 /**
@@ -148,10 +155,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly scheduler: boolean,
     outbox: boolean,
     unitOfWorkContext: UnitOfWorkContext,
-    provisioning: {
-      autoProvision: boolean
-      verifyResources: boolean
-    } = { autoProvision: false, verifyResources: true }
+    provisioning: Pick<
+      BusProvisionerOptions,
+      'autoProvision' | 'verifyResources' | 'sentMessageNames'
+    >
   ) {
     this.logger = dependencies.loggerFactory('@node-ts/bus-core:service-bus')
     // build() has checked the persistence supports the outbox
@@ -209,6 +216,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.delayedDelivery,
       this.outboxRunner,
       transportSender,
+      new UnrestoredValueWarning(dependencies, this.logger),
       !sendOnly && !scheduler,
       this.logger
     )
@@ -302,8 +310,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    *
    * If it rejects, such as when the broker can't be reached, it can be called again.
    * @throws InvalidOperation if the bus has already been initialized, or has been disposed
-   * @throws MessageTypesMissing if the bus receives messages, but a handled message or a workflow state has no
-   * entry in the message types passed to `withMessageTypes()`
+   * @throws MessageTypesMissing if `withMessageTypes()` was called and the bus receives messages, but a handled message
+   * or a workflow state has no entry in the message types passed to it
    * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
    * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
@@ -323,11 +331,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
     await this.provisioner.registerWorkflows()
     if (!this.sendOnly) {
-      assertMessageTypesConfigured(
-        this.dependencies.messageTypes,
-        this.handlerRegistry,
-        this.workflowRegistry
-      )
+      if (this.dependencies.hasMessageTypes) {
+        assertMessageTypesConfigured(
+          this.dependencies.messageTypes,
+          this.handlerRegistry,
+          this.workflowRegistry
+        )
+      }
       await assertContainerResolvesClasses(
         this.container,
         this.handlerRegistry,
@@ -353,7 +363,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   /**
    * Creates everything the bus needs on its transport and persistence, such as its queue, dead letter queue, a
    * topic or exchange for each message, its subscriptions, tables and indexes. It's worked out from the bus'
-   * handlers, workflows, custom handlers and message types, and is idempotent, so it can run on every deploy.
+   * handlers, workflows, custom handlers, message types and `withSentMessages()`, and is idempotent, so it can run on
+   * every deploy.
    *
    * Run it with deploy credentials, usually through `bus provision` from @node-ts/bus-cli, so the service itself
    * runs without permission to create anything. It doesn't initialize or start the bus, so call `dispose()` when

@@ -63,6 +63,10 @@ export interface BusProvisionerOptions {
    * Whether to check that everything exists, which `withResourceVerification(false)` turns off
    */
   verifyResources: boolean
+  /**
+   * The `$name` of each message listed with `withSentMessages()`, or `undefined` if it wasn't called
+   */
+  sentMessageNames: string[] | undefined
 }
 
 /**
@@ -78,7 +82,12 @@ export class BusProvisioner {
   constructor(
     private readonly transport: Pick<
       Transport,
-      'endpointName' | 'connect' | 'initialize' | 'provision' | 'prune'
+      | 'endpointName'
+      | 'hasMessageTopics'
+      | 'connect'
+      | 'initialize'
+      | 'provision'
+      | 'prune'
     >,
     private readonly persistence: Persistence,
     private readonly workflowRegistry: Pick<
@@ -117,7 +126,7 @@ export class BusProvisioner {
   async initializeResources(): Promise<void> {
     const { autoProvision } = this.options
     if (autoProvision) {
-      await this.provision()
+      await this.provisionResources({})
     }
     // There's no need to check what's just been provisioned
     const verifyResources = this.options.verifyResources && !autoProvision
@@ -148,6 +157,15 @@ export class BusProvisioner {
    * Creates what the bus needs, as `BusInstance.provision()` describes
    */
   async provision(options: ProvisionOptions = {}): Promise<ProvisioningPlan[]> {
+    await this.registerWorkflows()
+    // Not with withAutoProvision(), which creates a topic or exchange as a message is first sent
+    this.warnIfSentMessagesAreUnknown()
+    return this.provisionResources(options)
+  }
+
+  private async provisionResources(
+    options: ProvisionOptions
+  ): Promise<ProvisioningPlan[]> {
     const dryRun = options.dryRun ?? false
     this.logger.info(
       dryRun ? 'Planning provisioning' : 'Provisioning resources...'
@@ -164,19 +182,13 @@ export class BusProvisioner {
       )
     }
     if (this.transport.provision) {
-      const messageNames = this.getMessageNames()
-      if (this.options.sendOnly && messageNames.length === 0) {
-        this.logger.warn(
-          'The send-only bus has no message types, so no topic or exchange is provisioned for what it sends, and its runtime permissions allow sending nothing. Pass the message types it sends to withMessageTypes().'
-        )
-      }
       if (!dryRun) {
         await this.connectTransport()
       }
       plans.push(
         await this.transport.provision({
           ...this.getHandledMessages(),
-          messageNames,
+          messageNames: this.getMessageNames(),
           sendOnly: this.options.sendOnly || this.options.scheduler,
           // A scheduler sends the stored messages of every service that shares its persistence
           sendsAnyMessage: this.options.scheduler,
@@ -308,25 +320,48 @@ export class BusProvisioner {
   }
 
   /**
-   * Gets the `$name` of every message the bus handles or has message types for, leaving out workflow state, which
-   * is never sent
+   * Warns when the bus was told nothing about the messages it sends, and its transport needs a topic or exchange for
+   * each. Publishing one from a handler would then fail, and the message being handled would be dead-lettered.
+   */
+  private warnIfSentMessagesAreUnknown(): void {
+    if (
+      this.transport.hasMessageTopics &&
+      !this.options.scheduler && // it may send anything
+      !this.options.sentMessageNames &&
+      this.getTypedMessageNames().length === 0
+    ) {
+      this.logger.warn(
+        "The bus has no message types, so no topic or exchange is provisioned for a message it sends but doesn't handle, and its runtime permissions don't allow sending one. List what it sends with withSentMessages(), or call it with no arguments if it sends nothing else."
+      )
+    }
+  }
+
+  /**
+   * Gets the `$name` of every message the bus handles, has message types for or was told it sends
    */
   private getMessageNames(): string[] {
+    return [
+      ...new Set([
+        ...this.handlerRegistry.getMessageNames(),
+        ...this.getTypedMessageNames(),
+        ...(this.options.sentMessageNames ?? [])
+      ])
+    ]
+  }
+
+  /**
+   * Gets the `$name` of every message the bus has message types for, leaving out workflow state, which is never sent
+   */
+  private getTypedMessageNames(): string[] {
     const workflowStateNames = new Set(
       this.workflowRegistry.getWorkflowStateNames()
     )
-    const typedMessageNames = Object.entries(this.messageTypes.messages)
+    return Object.entries(this.messageTypes.messages)
       .filter(
         ([name, typeKey]) =>
           !workflowStateNames.has(name) &&
           !isWorkflowStateClass(this.messageTypes.types[typeKey]?.class)
       )
       .map(([name]) => name)
-    return [
-      ...new Set([
-        ...this.handlerRegistry.getMessageNames(),
-        ...typedMessageNames
-      ])
-    ]
   }
 }

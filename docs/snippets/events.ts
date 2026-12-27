@@ -1,7 +1,7 @@
 import { Bus, Handler, handlerFor } from '@node-ts/bus-core'
-import { messageTypes } from './message-types.generated'
-import { CreditCardCharged } from './messages'
-import { receiptService } from './services'
+import { messageTypes } from './message-types.generated.js'
+import { CreditCardCharged } from './messages/index.js'
+import { receiptService } from './services/index.js'
 
 const bus = Bus.configure().build()
 

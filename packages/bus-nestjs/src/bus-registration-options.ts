@@ -7,4 +7,10 @@ export interface BusRegistrationOptions {
    * @default 'default'
    */
   bus?: string
+  /**
+   * Set when the bus is given generated message types (`withMessageTypes()`) for this handler or workflow, so fields that JSON can't restore,
+   * such as Dates, are allowed. The bus then fails to start without message types for everything it handles.
+   * @default false
+   */
+  generatedTypes?: boolean
 }

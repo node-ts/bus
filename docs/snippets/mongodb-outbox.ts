@@ -1,9 +1,9 @@
 import { Bus, handlerFor } from '@node-ts/bus-core'
 import { MongodbPersistence, mongoSession } from '@node-ts/bus-mongodb'
 import { Collection, MongoClient } from 'mongodb'
-import { messageTypes } from './message-types.generated'
-import { ItemPurchased, ItemShipped, ShipItem } from './messages'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { ItemPurchased, ItemShipped, ShipItem } from './messages/index.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 interface Shipment {
   itemId: string

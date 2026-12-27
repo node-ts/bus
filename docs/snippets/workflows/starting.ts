@@ -5,8 +5,8 @@ import {
   WorkflowMapper
 } from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
-import { ItemPurchased, ShipItem } from '../messages'
-import { FulfilmentWorkflowState } from './fulfilment-workflow-state'
+import { ItemPurchased, ShipItem } from '../messages/index.js'
+import { FulfilmentWorkflowState } from './fulfilment-workflow-state.js'
 
 // #region function
 export const fulfilmentWorkflow = defineWorkflow(FulfilmentWorkflowState)

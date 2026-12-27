@@ -78,7 +78,7 @@ The transport creates nothing when the service starts. Create its resources at d
 
 | Type               | Resource                                                                                                                                                                                |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sns-topic`        | A topic for each message the bus handles or has message types for, named by `resolveTopicName`.                                                                                         |
+| `sns-topic`        | A topic for each message the bus handles, has message types for or lists with [`withSentMessages()`](/guide/provisioning#what-gets-provisioned), named by `resolveTopicName`.           |
 | `sqs-queue`        | The dead letter queue, with `messageRetentionPeriod`, and the service queue, with `visibilityTimeout` and a redrive policy to the dead letter queue after `maxReceiveCount` receives.   |
 | `sns-subscription` | A subscription of the service queue to the topic of each message it handles, and to each `topicIdentifier` of a [custom handler](/guide/messages/system-messages), which isn't created. |
 | `sqs-queue-policy` | The service queue's access policy, below.                                                                                                                                               |

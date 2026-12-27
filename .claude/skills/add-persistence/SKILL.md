@@ -65,7 +65,7 @@ An interface with JSDoc on every field. The README repeats these docs.
 
 ## 5. Tests
 
-- Copy `packages/bus-postgres/test/` (the `TestWorkflowState`, `TestCommand`, `RunTask`, `TaskRan` and `TestWorkflow` fixtures plus `index.ts`), renaming the `$name`s to `@node-ts/bus-<name>/...`. Copy bus-postgres' `generate:message-types`/`check:message-types` scripts and its `@node-ts/bus-cli` devDependency, and run the script, since every bus that receives messages needs message types for them. Export the generated file from `test/index.ts`.
+- Copy `packages/bus-postgres/test/` (the `TestWorkflowState`, `TestCommand`, `RunTask`, `TaskRan` and `TestWorkflow` fixtures plus `index.ts`), renaming the `$name`s to `@node-ts/bus-<name>/...`. Copy bus-postgres' `generate:message-types`/`check:message-types` scripts and its `@node-ts/bus-cli` devDependency, and run the script, since the tests give their buses message types with `withMessageTypes()`. Export the generated file from `test/index.ts`.
 - `src/<name>-persistence.integration.ts`, mirroring `postgres-persistence.integration.ts`:
   - Start with a top-level `configuration` constant.
   - In `beforeAll`: `Bus.configure().withLogger(() => Mock.ofType<Logger>().object).withMessageTypes(messageTypes).withPersistence(sut).withWorkflow(TestWorkflow).withAutoProvision().build()`, then `initialize()` and `start()`.

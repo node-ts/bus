@@ -53,7 +53,7 @@ The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold a
 - **Nothing is created at runtime** by default. Adapters create queues, topics and tables in `provision()`; `initialize()` only checks, with read-only calls.
 - **The bus decides what happens to a failed message.** Transports only carry out `deleteMessage`, `returnMessage` and `fail`.
 - **A request's sender chooses** its return address, `correlationId` and sticky attributes. Errors and logs about them never hold their values, and nothing they contain may end the process or stop other messages.
-- **There's no global message type registry.** Each bus gets its generated types from `withMessageTypes()`, and one that receives needs them for every message it handles.
+- **There's no global message type registry.** Each bus gets its generated types from `withMessageTypes()`. Without it, the compiler rejects handlers and workflows with fields JSON can't restore; once it's called, everything the bus handles needs an entry.
 
 ## Conventions
 
@@ -86,15 +86,15 @@ They apply to every API and change; [CONTRIBUTING.md](./CONTRIBUTING.md#design-p
 
 ### Messages
 
-- `class X extends Command | Event`, with `static NAME = '@node-ts/<package>/<kebab-name>'`, `$name = X.NAME` and `$version = 0`. Routing uses `$name`. `$version` is the message's contract version, unrelated to a workflow state's.
+- `class X extends Command | Event`, with `static readonly NAME = '@node-ts/<package>/<kebab-name>'`, `readonly $name = X.NAME` and `$version = 0`. Both are `readonly` so the name is a literal type, which keeps messages apart in arrays of handlers. Routing uses `$name`. `$version` is the message's contract version, unrelated to a workflow state's.
 - `NAME` is required and must equal `$name`: the bus reads it without constructing the class, and sending a mismatch throws `MessageNameMismatch`. Anything that takes a message type accepts `MessageDeclaration<T>` (a class, or a `defineCommand`/`defineEvent` definition), not `ClassConstructor`.
-- No decorators, `reflect-metadata` or class-transformer; nested types are restored from generated message types. Received messages are created without running the constructor, so don't rely on constructor logic or field initializers.
+- No decorators, `reflect-metadata` or class-transformer; nested types are restored from generated message types, which only messages with fields JSON can't restore need. Received messages are created without running the constructor, so don't rely on constructor logic or field initializers.
 
 ### Tests
 
 - Prefer integration tests, so code can be refactored without rewriting them: use the public API, with a real bus on an `InMemoryQueue` in bus-core, or a real broker or database in an adapter (`handler/handler-for.integration.ts`). Write unit tests for pure logic with many cases, and failures that can't be produced reliably otherwise. Never read private members.
 - Tests sit next to the code: `<name>.spec.ts` for unit tests, `<name>.integration.ts` for a real bus or infra. Fixtures go in a `test/` folder (`src/test`, bus-core's `src/workflow/test`, `test` in bus-postgres and bus-mongodb) or bus-test's `src/helpers`.
-- After changing a fixture message or state, run `pnpm --filter <package> run generate:message-types` and commit the file. Every test bus that receives calls `.withMessageTypes(...)`.
+- After changing a fixture message or state, run `pnpm --filter <package> run generate:message-types` and commit the file. A test bus that receives messages with Dates or classes calls `.withMessageTypes(...)` before registering its handlers.
 - The top-level `describe` is the class name. Nested blocks read `'when …'`, then `'and …'`, `'with …'` or `'without …'`, and every `it` starts with `'should …'`. Arrange and act in `beforeAll`/`beforeEach` inside the `when` block; `it` blocks only assert.
 - Call the object under test `sut`. Mock with typemoq, not `jest.fn`. Assert handler calls through a checker mock (`bus-test/src/helpers/handle-checker.ts`). Silence the bus with `.withLogger(() => Mock.ofType<Logger>().object)`.
 - `beforeAll` builds, initializes and starts the bus, and `afterAll` disposes it. On real infra it uses `.withAutoProvision()`. Wait with `await queue.idle()` on an `InMemoryQueue`, or else for a `'received'` event the handler emits. Don't `sleep`. Raise slow timeouts with `jest.setTimeout` at the top of the file.
