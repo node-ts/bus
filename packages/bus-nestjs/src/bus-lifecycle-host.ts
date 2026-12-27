@@ -46,6 +46,10 @@ interface BusRegistrations {
   handlers: Set<BusFeatureHandler>
   workflows: Set<BusFeatureWorkflow>
   /**
+   * Whether any of them was registered with `generatedTypes`
+   */
+  needsMessageTypes: boolean
+  /**
    * What registered them, for errors
    */
   registeredBy: Set<string>
@@ -131,8 +135,11 @@ export class BusLifecycleHost
   onModuleInit(): void {
     const registrations = this.findRegistrations()
     const own = registrations.get(this.name)
-    // These were found at runtime, so the compiler can't check that JSON restores them
-    const configuration = this.configuration as BusConfigurationWithMessageTypes
+    // Each was checked by the compiler where it was declared, unless it needs message types. Asking for them here keeps
+    // any the bus has, and makes it fail to start if they're missing.
+    const configuration = own?.needsMessageTypes
+      ? this.configuration.withMessageTypes()
+      : (this.configuration as BusConfigurationWithMessageTypes)
 
     const classes: ClassConstructor<unknown>[] = []
     for (const handler of own?.handlers ?? []) {
@@ -248,6 +255,7 @@ export class BusLifecycleHost
         found = {
           handlers: new Set(),
           workflows: new Set(),
+          needsMessageTypes: false,
           registeredBy: new Set()
         }
         registrations.set(busName, found)
@@ -271,6 +279,7 @@ export class BusLifecycleHost
         instance.feature.workflows?.forEach(workflow =>
           found.workflows.add(workflow)
         )
+        found.needsMessageTypes ||= instance.generatedTypes
         found.registeredBy.add('BusModule.forFeature()')
       } else {
         this.assertFeatureResolved(wrapper)
@@ -290,6 +299,7 @@ export class BusLifecycleHost
       )
       const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
       found.handlers.add(handler)
+      found.needsMessageTypes ||= options?.generatedTypes ?? false
       found.registeredBy.add(handler.name)
     }
     for (const wrapper of this.discovery.getProviders({
@@ -305,6 +315,7 @@ export class BusLifecycleHost
       )
       const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
       found.workflows.add(workflow)
+      found.needsMessageTypes ||= options?.generatedTypes ?? false
       found.registeredBy.add(workflow.name)
     }
 

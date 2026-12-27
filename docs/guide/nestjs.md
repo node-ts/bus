@@ -53,6 +53,16 @@ Class handlers and workflows can also be registered by listing them in `BusModul
 
 <<< @/snippets/nestjs.ts#for-feature
 
+### Messages that need generated types
+
+A message or workflow state with a field that JSON can't restore, such as a `Date`, needs [generated message types](/guide/serializers/message-types). The compiler can't see from a feature module whether the bus has them, so it rejects these registrations, naming the fields, until you set `generatedTypes: true`. The decorators, `forFeature()` and `forFeatureAsync()` all take it:
+
+<<< @/snippets/nestjs.ts#generated-types
+
+Then pass the types to the bus in `forRoot()`, with `withMessageTypes()`. If you don't, the application fails to start with `MessageTypesMissing`, which lists the messages. Once the bus has message types, everything it handles needs an entry in them, so generate them for every message. See [What JSON restores](/guide/serializers#what-json-restores) for the fields that need them.
+
+### Registration errors
+
 When the application starts, it fails with `BusClassNotProvided` if a class handler or workflow isn't a provider, and with `BusNotRegistered` if they're registered with a bus no `forRoot()` registers. Classes added to the bus in `forRoot()`'s `configure` are checked when the bus initializes, which throws `ContainerRegistrationsMissing`, listing every one that isn't a provider.
 
 ## Sending from a service

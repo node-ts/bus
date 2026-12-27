@@ -81,6 +81,8 @@ export const creditCardChargedHandler = (receipts: Receipts) =>
     BusModule.forFeatureAsync({
       imports: [PaymentGatewayModule],
       inject: [Receipts],
+      // CreditCardCharged has a Date, which the bus' generated message types restore
+      generatedTypes: true,
       useFactory: (receipts: Receipts) => ({
         handlers: [creditCardChargedHandler(receipts)]
       })
@@ -104,6 +106,21 @@ export class PaymentsModule {}
 })
 export class PaymentsWithoutDecoratorsModule {}
 // #endregion for-feature
+
+// #region generated-types
+@BusHandler({ generatedTypes: true })
+@Injectable()
+export class ChargeAuditHandler implements Handler<CreditCardCharged> {
+  get messageType() {
+    return CreditCardCharged
+  }
+
+  async handle(event: CreditCardCharged) {
+    // A Date, which JSON alone would deliver as a string
+    event.chargedAt.toISOString()
+  }
+}
+// #endregion generated-types
 
 // #region app-module
 @Module({
@@ -161,7 +178,7 @@ export class CheckoutService {
 })
 export class TwoBusesModule {}
 
-@BusHandler({ bus: 'billing' })
+@BusHandler({ bus: 'billing', generatedTypes: true })
 @Injectable()
 export class InvoiceHandler implements Handler<CreditCardCharged> {
   get messageType() {

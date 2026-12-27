@@ -14,9 +14,11 @@ export class BusFeatureRegistration {
   /**
    * @param busName the bus to register them with
    * @param feature the handlers and workflows
+   * @param generatedTypes whether the bus must be given generated message types for them
    */
   constructor(
     readonly busName: string,
-    readonly feature: BusFeature
+    readonly feature: BusFeature,
+    readonly generatedTypes = false
   ) {}
 }
