@@ -8,6 +8,7 @@ description: Scaffold a new @node-ts/bus transport adapter package (e.g. Kafka, 
 Start from the skeleton in `docs/snippets/transports/my-transport.ts`, which has every method a transport needs and nothing else, and its integration test next to it. Then read:
 
 - `packages/bus-core/src/transport/transport.ts`, the contract. Its JSDoc is the specification; this skill only adds what's specific to this repo.
+- `packages/bus-core/CLAUDE.md`, for how the bus uses a transport: provisioning, settling, sending and stored messages.
 - `packages/bus-postgres/src/postgres-transport.ts`, the simplest complete transport here, for how waiting reads, `stop()` and retries fit together. Take the package files from `packages/bus-redis`, since bus-postgres is a persistence too.
 - `packages/bus-sqs/src/sqs-subscription-pruner.ts` only if the broker has subscriptions to prune. Don't start from bus-rabbitmq or bus-azure-service-bus: most of their code recovers push consumers and connections.
 
