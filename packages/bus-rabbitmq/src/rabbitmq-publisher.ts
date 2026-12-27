@@ -216,7 +216,7 @@ export class RabbitMqPublisher {
    * @param openChannel opens a channel, waiting for the connection to be back. It rejects once it can't be recovered.
    * @param logger the transport's logger
    * @param serviceQueue knows why a message can't be sent yet, if it can't. That's asked just before a message is written,
-   * and again after `topologyChanged()`.
+   * and again after `recheckHeld()`.
    * @param maxUnconfirmed how many messages can be unconfirmed at once
    */
   constructor(
@@ -293,7 +293,7 @@ export class RabbitMqPublisher {
   /**
    * Checks again whether the sends that wait for the topology can be sent, or are still needed
    */
-  topologyChanged(): void {
+  recheckHeld(): void {
     this.releaseHeld()
     this.pump()
   }

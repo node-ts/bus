@@ -30,7 +30,7 @@ import {
 } from './rabbitmq-management-client'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
-import { TestCommand } from './test'
+import { FakeBroker, TestCommand } from './test'
 
 /**
  * Writes and reads messages as plain JSON
@@ -56,6 +56,15 @@ const connectTo = <TConnection extends object>(connection: TConnection) => {
   )
   jest.mocked(connect).mockResolvedValue(connected as any)
   return connected
+}
+
+/**
+ * Has the next transport that connects use a fake broker
+ */
+const connectToBroker = (): FakeBroker => {
+  const broker = new FakeBroker()
+  jest.mocked(connect).mockResolvedValue(broker.connection as any)
+  return broker
 }
 
 const reservedHeaderNames = [
@@ -1191,39 +1200,7 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when RabbitMQ cannot find a queue of the topology as it is declared again', () => {
-    /**
-     * A channel on which declaring a queue fails while the node that has it is down
-     */
-    class ClusterChannel extends EventEmitter {
-      constructor(
-        private readonly cluster: { isNodeDown: boolean; sent: string[] }
-      ) {
-        super()
-      }
-      prefetch = async () => undefined
-      assertExchange = async () => undefined
-      bindQueue = async () => undefined
-      close = async () => undefined
-      assertQueue = async () => {
-        if (this.cluster.isNodeDown) {
-          throw Object.assign(new Error('NOT_FOUND - home node is down'), {
-            code: 404
-          })
-        }
-      }
-      publish = (
-        exchange: string,
-        routingKey: string,
-        _content: Buffer,
-        _options: object,
-        confirm: () => void
-      ) => {
-        this.cluster.sent.push(exchange || routingKey)
-        setImmediate(confirm)
-      }
-    }
-
-    const cluster = { isNodeDown: false, sent: [] as string[] }
+    let broker: FakeBroker
     let logger: IMock<Logger>
     let sut: RabbitMqTransport
     let settled: string[]
@@ -1243,8 +1220,8 @@ describe('RabbitMqTransport', () => {
         loggerFactory: () => logger.object,
         messageSerializer
       })
-      const open = async () => new ClusterChannel(cluster)
-      connectTo({ createChannel: open, createConfirmChannel: open })
+      broker = connectToBroker()
+      broker.missingReason = 'NOT_FOUND - home node is down'
       await sut.connect({ concurrency: 1 })
       await sut.provision({
         handledMessageNames: [TestCommand.NAME],
@@ -1254,7 +1231,7 @@ describe('RabbitMqTransport', () => {
         sendsAnyMessage: false,
         dryRun: false
       })
-      cluster.isNodeDown = true
+      broker.isQueueMissing = true
       settled = []
       const track = (name: string, send: Promise<void>) =>
         send.then(() => settled.push(name))
@@ -1272,9 +1249,9 @@ describe('RabbitMqTransport', () => {
         .send(new TestCommand('stored'), undefined, { timeoutMs: 10_000 })
         .catch((e: unknown) => e)
       await jest.advanceTimersByTimeAsync(130_000)
-      sentWhileDown = [...cluster.sent]
+      sentWhileDown = [...broker.sent]
       settledWhileDown = [...settled]
-      cluster.isNodeDown = false
+      broker.isQueueMissing = false
       await jest.advanceTimersByTimeAsync(1_000)
       await new Promise(resolve => setImmediate(resolve))
     })
@@ -1294,7 +1271,7 @@ describe('RabbitMqTransport', () => {
     })
 
     it('should send the messages it handles once the queue is back', () => {
-      expect(cluster.sent.slice(2).sort()).toEqual([TestCommand.NAME, 'orders'])
+      expect(broker.sent.slice(2).sort()).toEqual([TestCommand.NAME, 'orders'])
       expect(settled).toHaveLength(4)
     })
 
@@ -1315,65 +1292,6 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when it stops while a queue of the topology cannot be found', () => {
-    const queueNotFound = () =>
-      Object.assign(new Error("NOT_FOUND - no queue 'orders' in vhost '/'"), {
-        code: 404
-      })
-
-    /**
-     * A channel to a broker that can't find the service queue once `isNodeDown` is set, and refuses what's sent to the
-     * queues in `refuses`
-     */
-    class StoppingChannel extends EventEmitter {
-      constructor(
-        private readonly broker: {
-          isNodeDown: boolean
-          refuses: string[]
-          sent: { queue: string; headers: Record<string, unknown> }[]
-          settled: string[]
-          consumerTag?: string
-          deliver?: (message: ConsumeMessage | null) => void
-        }
-      ) {
-        super()
-      }
-      prefetch = async () => undefined
-      assertExchange = async () => undefined
-      bindQueue = async () => undefined
-      close = async () => undefined
-      cancel = async () => undefined
-      checkQueue = async () => undefined
-      assertQueue = async (queue: string) => {
-        if (this.broker.isNodeDown && queue === 'orders') {
-          throw queueNotFound()
-        }
-      }
-      consume = async (
-        _queue: string,
-        deliver: (message: ConsumeMessage | null) => void,
-        { consumerTag }: { consumerTag: string }
-      ) => {
-        this.broker.consumerTag = consumerTag
-        this.broker.deliver = deliver
-      }
-      publish = (
-        exchange: string,
-        routingKey: string,
-        _content: Buffer,
-        { headers }: { headers: Record<string, unknown> },
-        confirm: (error?: Error) => void
-      ) => {
-        const queue = exchange || routingKey
-        const isRefused = this.broker.refuses.includes(queue)
-        if (!isRefused) {
-          this.broker.sent.push({ queue, headers })
-        }
-        setImmediate(() => confirm(isRefused ? new Error('nack') : undefined))
-      }
-      ack = () => this.broker.settled.push('ack')
-      nack = () => this.broker.settled.push('nack')
-    }
-
     /**
      * Receives a message, then loses the consumer to a queue that can't be found, unless `isConsuming`
      */
@@ -1383,12 +1301,9 @@ describe('RabbitMqTransport', () => {
       headers = {} as Record<string, unknown>
     } = {}) => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
-      const broker: ConstructorParameters<typeof StoppingChannel>[0] = {
-        isNodeDown: false,
-        refuses,
-        sent: [],
-        settled: []
-      }
+      const broker = connectToBroker()
+      broker.missingReason = "NOT_FOUND - no queue 'orders' in vhost '/'"
+      broker.refuses = refuses
       const sut = new RabbitMqTransport({
         queueName: 'orders',
         connectionString: 'amqp://guest:guest@0.0.0.0',
@@ -1398,8 +1313,6 @@ describe('RabbitMqTransport', () => {
         loggerFactory: () => Mock.ofType<Logger>().object,
         messageSerializer
       })
-      const open = async () => new StoppingChannel(broker)
-      connectTo({ createChannel: open, createConfirmChannel: open })
       await sut.connect({ concurrency: 1 })
       await sut.provision({
         handledMessageNames: [TestCommand.NAME],
@@ -1410,18 +1323,19 @@ describe('RabbitMqTransport', () => {
         dryRun: false
       })
       await sut.start()
-      broker.deliver!({
+      const { deliver, consumerTag } = broker.consuming
+      deliver!({
         content: Buffer.from('{}'),
-        fields: { consumerTag: broker.consumerTag },
+        fields: { consumerTag },
         properties: { headers, messageId: 'received' }
       } as any as ConsumeMessage)
-      broker.isNodeDown = true
+      broker.isQueueMissing = true
       if (isConsuming) {
         // Opens the channel for sends, which declares the topology first
         await sut.sendToAddress('billing', new TestCommand('sent'))
-        broker.sent = []
+        broker.sent.length = 0
       } else {
-        broker.deliver!(null)
+        deliver!(null)
       }
       await jest.advanceTimersByTimeAsync(1_000)
       return { sut, broker }
@@ -1437,9 +1351,6 @@ describe('RabbitMqTransport', () => {
       await jest.advanceTimersByTimeAsync(5_000)
       await immediates()
     }
-
-    const queuesOf = ({ sent }: { sent: { queue: string }[] }) =>
-      sent.map(({ queue }) => queue)
 
     afterEach(() => {
       jest.useRealTimers()
@@ -1492,8 +1403,8 @@ describe('RabbitMqTransport', () => {
 
       it('should dead-letter the message being handled when it then fails', async () => {
         await sut.returnMessage(handling!, 10)
-        expect(queuesOf(broker)).toEqual(['dead-letter'])
-        expect(broker.settled).toEqual(['ack'])
+        expect(broker.sent).toEqual(['dead-letter'])
+        expect(broker.acked).toEqual(1)
       })
 
       it('should wait again once it is started', async () => {
@@ -1523,15 +1434,15 @@ describe('RabbitMqTransport', () => {
 
       it('should dead-letter the message, then ack it', async () => {
         const broker = await retryWhileStopping({})
-        expect(queuesOf(broker)).toEqual(['dead-letter'])
-        expect(broker.settled).toEqual(['ack'])
+        expect(broker.sent).toEqual(['dead-letter'])
+        expect(broker.acked).toEqual(1)
       })
 
       it('should keep it in a retry queue for a week if the dead letter queue refuses it', async () => {
         const broker = await retryWhileStopping({ refuses: ['dead-letter'] })
-        expect(queuesOf(broker)).toEqual(['orders-retry-1073741824ms'])
-        expect(broker.sent[0].headers).toHaveProperty('deadLetterPending')
-        expect(broker.settled).toEqual(['ack'])
+        expect(broker.sent).toEqual(['orders-retry-1073741824ms'])
+        expect(broker.lastHeaders).toHaveProperty('deadLetterPending')
+        expect(broker.acked).toEqual(1)
       })
     })
 
@@ -1542,7 +1453,7 @@ describe('RabbitMqTransport', () => {
         await sut.stop()
         const returned = sut.returnMessage(message!, 10)
         await immediates()
-        expect(queuesOf(broker)).toEqual(['orders-retry-16ms'])
+        expect(broker.sent).toEqual(['orders-retry-16ms'])
         await returned
         await passStopDeadline()
       })
@@ -1555,14 +1466,14 @@ describe('RabbitMqTransport', () => {
         const disconnected = sut.dispose()
         await passStopDeadline()
         await disconnected
-        expect(queuesOf(broker)).toEqual(['dead-letter'])
-        expect(broker.settled).toEqual(['ack'])
+        expect(broker.sent).toEqual(['dead-letter'])
+        expect(broker.acked).toEqual(1)
       })
 
       it('should return it to the queue if it was still consuming', async () => {
         const { sut, broker } = await startStopping({ isConsuming: true })
         await sut.stop()
-        expect(broker.settled).toEqual(['nack'])
+        expect(broker.returned).toEqual(1)
         expect(broker.sent).toHaveLength(0)
         await sut.dispose()
       })
@@ -1575,28 +1486,8 @@ describe('RabbitMqTransport', () => {
     beforeAll(async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
       logger = Mock.ofType<Logger>()
-      let deliver: (message: ConsumeMessage) => void = () => undefined
-      const open = async () =>
-        Object.assign(new EventEmitter(), {
-          prefetch: async () => undefined,
-          checkQueue: async () => undefined,
-          close: async () => undefined,
-          ack: () => undefined,
-          consume: async (_queue: string, consume: typeof deliver) => {
-            deliver = consume
-          },
-          publish: (
-            _exchange: string,
-            queue: string,
-            _content: Buffer,
-            _options: object,
-            confirm: (error?: Error) => void
-          ) =>
-            setImmediate(() =>
-              confirm(queue === 'dead-letter' ? new Error('nack') : undefined)
-            )
-        })
-      connectTo({ createChannel: open, createConfirmChannel: open })
+      const broker = connectToBroker()
+      broker.refuses = ['dead-letter']
       const transport = new RabbitMqTransport({
         queueName: 'orders',
         connectionString: 'amqp://guest:guest@0.0.0.0'
@@ -1615,7 +1506,7 @@ describe('RabbitMqTransport', () => {
       })
       // One every 10 s, for 2 minutes
       for (let i = 0; i <= 12; i++) {
-        deliver({
+        broker.consuming.deliver!({
           content: Buffer.from('{}'),
           fields: {},
           properties: {

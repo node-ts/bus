@@ -48,7 +48,7 @@ export interface HeldMessages {
   /**
    * Asks again about each message that waits
    */
-  topologyChanged(): void
+  recheckHeld(): void
 }
 
 /**
@@ -331,7 +331,7 @@ export class RabbitMqServiceQueue {
         queueName: this.definition.queueName
       })
     }
-    this.held?.topologyChanged()
+    this.held?.recheckHeld()
   }
 
   /**
@@ -344,7 +344,7 @@ export class RabbitMqServiceQueue {
     this.currentRefusal = { queueName, isTemporary, error }
     if (wasTemporary !== undefined && wasTemporary !== isTemporary) {
       this.refusalLog.reset()
-      this.held?.topologyChanged()
+      this.held?.recheckHeld()
     }
     this.refusalLog.log(
       isTemporary

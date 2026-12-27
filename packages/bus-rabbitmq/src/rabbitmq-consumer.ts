@@ -343,7 +343,7 @@ export class RabbitMqConsumer {
       message => !this.deliveries.wasReceivedOn(message, channel)
     )
     // So a copy that's held for one of them is given up
-    this.publisher.topologyChanged()
+    this.publisher.recheckHeld()
     if (channel !== this.channel) {
       return
     }

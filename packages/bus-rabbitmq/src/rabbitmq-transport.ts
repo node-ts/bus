@@ -462,7 +462,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   async stop(): Promise<void> {
     // Before the publisher's limit, so that it doesn't warn that it waits for these
-    this.stopPeriod.begin(() => this.publisher.topologyChanged())
+    this.stopPeriod.begin(() => this.publisher.recheckHeld())
     this.publisher.limitSends(this.limits.stopTimeoutMs)
     await this.consumer.stop(this.limits.stopTimeoutMs, this.copier)
   }
