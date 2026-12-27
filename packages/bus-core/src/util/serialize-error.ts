@@ -61,9 +61,13 @@ const truncate = (text: string, maxLength: number): string => {
 const createSerializer = () => {
   let remaining = MAX_LENGTH
 
+  const spend = (length: number): void => {
+    remaining = Math.max(0, remaining - length)
+  }
+
   const writeText = (text: string): string => {
     const written = truncate(text, Math.min(remaining, MAX_TEXT_LENGTH))
-    remaining = Math.max(0, remaining - written.length)
+    spend(written.length)
     return written
   }
 
@@ -91,11 +95,12 @@ const createSerializer = () => {
         break
       }
       const value = texts.get(key) ?? source[key]
-      remaining = Math.max(0, remaining - VALUE_LENGTH)
+      const name = truncate(key, MAX_TEXT_LENGTH)
+      spend(name.length + VALUE_LENGTH)
       if (typeof value === 'function') {
         continue
       }
-      to[writeText(key)] = texts.has(key) ? value : write(value, ancestors)
+      to[name] = texts.has(key) ? value : write(value, ancestors)
     }
     for (const [property, text] of texts) {
       to[property] = text

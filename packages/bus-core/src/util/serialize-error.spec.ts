@@ -138,6 +138,21 @@ describe('serializeError', () => {
     })
   })
 
+  describe('when the limit is reached at any point in a list', () => {
+    it.each(Array.from({ length: 12 }, (_, i) => i))(
+      'should count every value it leaves out (offset %i)',
+      offset => {
+        const { data } = serializeError({
+          pad: 'p'.repeat(offset),
+          data: Array.from({ length: 200_000 }, () => 1)
+        }) as { data: unknown[] }
+        const left = /^\[Truncated: (\d+) more\]$/.exec(String(data.at(-1)))
+        expect(data.length - 1 + Number(left?.[1])).toEqual(200_000)
+        expect(Object.keys(data)).toHaveLength(data.length)
+      }
+    )
+  })
+
   describe('when an error refers to the same objects many times', () => {
     it('should limit what is logged', () => {
       let shared: object = {}
