@@ -14,6 +14,11 @@ const MAX_SQS_MESSAGE_SIZE = 1_048_576
 const MAX_ATTRIBUTE_NAME_LENGTH = 256
 
 /**
+ * The most characters the subject of an SNS message can have, which the transport sets to the message's `$name`
+ */
+const MAX_SUBJECT_LENGTH = 99
+
+/**
  * Letters, digits, `_`, `-` and periods, with no period at either end or next to another
  */
 const ATTRIBUTE_NAME = /^[\w-]+(\.[\w-]+)*$/
@@ -24,7 +29,7 @@ const ATTRIBUTE_NAME = /^[\w-]+(\.[\w-]+)*$/
 const SURROGATE = /[\ud800-\udfff]/
 
 /**
- * The characters SQS refuses in a body that JSON doesn't escape
+ * The characters SQS refuses in a body or an attribute that JSON doesn't escape
  */
 const NONCHARACTER = /[\ufffe\uffff]/
 
@@ -35,7 +40,7 @@ const MAX_MESSAGE_SIZE_HELP =
 
 /**
  * Quotes a name for an error. Whoever sent the message being handled may have chosen it, so it's shortened, and
- * anything that isn't printable is escaped.
+ * control characters are escaped. So are those SQS refuses, or it wouldn't take the error on a dead letter.
  */
 const quote = (name: string): string =>
   JSON.stringify(
@@ -43,6 +48,8 @@ const quote = (name: string): string =>
       ? `${name.slice(0, MAX_QUOTED_LENGTH)}…`
       : name
   )
+    .replaceAll('\ufffe', '\\ufffe')
+    .replaceAll('\uffff', '\\uffff')
 
 /**
  * Describes an SNS message attribute as what the bus wrote it from
@@ -128,6 +135,13 @@ export const assertPublishable = (
   attributes: SnsMessageAttributeMap,
   maxMessageSize: number
 ): void => {
+  if (messageName.length > MAX_SUBJECT_LENGTH) {
+    throw notSendable(
+      messageName,
+      `its $name is ${messageName.length} characters, and the most SNS allows is ${MAX_SUBJECT_LENGTH}`,
+      "The transport publishes a message with its $name as the subject. Shorten the static NAME of the message's class, and its $name."
+    )
+  }
   let size = Buffer.byteLength(body)
   for (const [name, attribute] of Object.entries(attributes)) {
     const problem = findNameProblem(name) ?? findValueProblem(name, attribute)
@@ -183,10 +197,11 @@ export const assertReplySendable = (
 }
 
 /**
- * The parameters SNS can call invalid that come from the transport's configuration, so they say nothing about the
- * message. It names them at the start of the error.
+ * What SNS can call invalid that comes from the transport's configuration or the topic's, such as a FIFO topic, so it
+ * says nothing about the message. It's named at the start of the error.
  */
-const CONFIGURATION_ERROR = /^Invalid parameter: (TopicArn|TargetArn)\b/
+const CONFIGURATION_ERROR =
+  /^Invalid parameter: (TopicArn|TargetArn|The MessageGroupId|The topic)\b/
 
 /**
  * Whether SNS refused a message for what's in it, however often it's published

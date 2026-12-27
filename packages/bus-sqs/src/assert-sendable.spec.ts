@@ -272,6 +272,15 @@ describe('SqsTransport sendable messages', () => {
       })
     })
 
+    it('should accept a $name of 99 characters, and refuse a longer one', () => {
+      const checkName = (length: number) =>
+        check(attributesWith({}), { $name: 'n'.repeat(length), $version: 0 })
+      expect(() => checkName(99)).not.toThrow()
+      const error = errorOf(() => checkName(100))
+      expect(error.message).toContain('its $name is 100 characters')
+      expect(error.help).toContain('NAME')
+    })
+
     it('should be checked by send() and publish() too, before any request', async () => {
       const refused = [sticky('a b')] as const
       await expect(sut.send(new TestText(), ...refused)).rejects.toBeInstanceOf(
@@ -300,6 +309,16 @@ describe('SqsTransport sendable messages', () => {
 
     it.each([
       ['the topic', 'InvalidParameterException', 'Invalid parameter: TopicArn'],
+      [
+        'a FIFO topic',
+        'InvalidParameterException',
+        'Invalid parameter: The MessageGroupId parameter is required for FIFO topics'
+      ],
+      [
+        'the deduplication of a FIFO topic',
+        'InvalidParameterException',
+        'Invalid parameter: The topic should either have ContentBasedDeduplication enabled or MessageDeduplicationId provided explicitly'
+      ],
       ['permissions', 'AuthorizationErrorException', 'Not authorized'],
       ['throttling', 'ThrottledException', 'Rate exceeded']
     ])(
@@ -344,6 +363,20 @@ describe('SqsTransport sendable messages', () => {
           errorOf(() => checkReply(attributesWith({}), new TestText(character)))
             .message
         ).toContain('its body')
+      }
+    )
+
+    it.each(['\ufffe', '\uffff'])(
+      'should escape a character SQS does not allow in the error, so the error can be written on a dead letter',
+      character => {
+        const { message } = errorOf(() => checkReply(sticky(`a${character}`)))
+        expect(message).not.toContain(character)
+        expect(message).toContain(
+          `"a\\u${character.charCodeAt(0).toString(16)}"`
+        )
+        expect(
+          errorOf(() => check(sticky(`a${character}`))).message
+        ).not.toContain(character)
       }
     )
 
