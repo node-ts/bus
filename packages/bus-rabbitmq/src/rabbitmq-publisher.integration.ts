@@ -1121,7 +1121,10 @@ describe('RabbitMqPublisher', () => {
       await provision()
     })
 
-    it('should dead-letter a message that was not read, as its queue cannot take it back', async () => {
+    /**
+     * Stops and disposes the bus while its service queue is gone and a message it received wasn't read
+     */
+    const stopWithUnread = async (headers: Record<string, unknown>) => {
       ;({ transport: sut, instance: bus } = buildBus({}, c =>
         c.withAutoProvision().withHandler(handleNothing)
       ))
@@ -1136,7 +1139,7 @@ describe('RabbitMqPublisher', () => {
 
       // The bus hears of the message and that its consumer was cancelled once it's stopping
       proxy.holdReplies = true
-      enqueue(new TestJob('unread'))
+      enqueue(new TestJob('unread'), headers)
       while ((await channel.checkQueue(queueName)).messageCount) {
         await sleep(10)
       }
@@ -1145,10 +1148,24 @@ describe('RabbitMqPublisher', () => {
       proxy.release()
       await stopped
       await bus.dispose()
+    }
 
+    it('should dead-letter a message that was not read, as its queue cannot take it back', async () => {
+      await stopWithUnread({})
       const message = await nextMessage(deadLetterQueueName)
       expect(valuesOf([message])).toEqual(['unread'])
       expect(failureOf(message)!.error.name).toEqual('RabbitMqTopologyRefused')
+    })
+
+    it('should dead-letter a message that was not read and whose headers leave no room for a retry', async () => {
+      const room = MAX_HEADERS - sizeOfHeaders({ 'x-large': '' })
+      await stopWithUnread({ 'x-large': 'x'.repeat(room) })
+      const message = await nextMessage(deadLetterQueueName)
+      expect(valuesOf([message])).toEqual(['unread'])
+      expect(failureOf(message)).toMatchObject({
+        error: { name: 'MessageNotSendable' },
+        failedAttempts: 0
+      })
     })
   })
 
