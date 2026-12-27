@@ -7,7 +7,7 @@ import {
 } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { MessageTypeGenerationFailed, TypeScriptNotFound } from './error'
+import { MessageTypeGenerationFailed } from './error'
 import {
   DEFAULT_MESSAGE_TYPES_FILE,
   generateMessageTypes
@@ -79,7 +79,7 @@ const generate = (
       : undefined
     const isUpToDate =
       existing !== undefined &&
-      isSameMessageTypes(loadTypeScript(options.cwd!), existing, content)
+      isSameMessageTypes(loadTypeScript(options.cwd!).ts, existing, content)
 
     if (check) {
       if (isUpToDate) {
@@ -102,10 +102,7 @@ const generate = (
     output.log(`Wrote ${messageCount} message types to ${displayPath}`)
     return 0
   } catch (error) {
-    if (
-      error instanceof MessageTypeGenerationFailed ||
-      error instanceof TypeScriptNotFound
-    ) {
+    if (error instanceof MessageTypeGenerationFailed) {
       output.error(`${error.message}\n\n${error.help}`)
       return 1
     }

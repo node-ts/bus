@@ -1,5 +1,12 @@
 import { existsSync, globSync, readFileSync } from 'node:fs'
-import { dirname, join, matchesGlob, relative, resolve } from 'node:path'
+import {
+  basename,
+  dirname,
+  join,
+  matchesGlob,
+  relative,
+  resolve
+} from 'node:path'
 import type * as TS from 'typescript'
 import { MessageTypeGenerationFailed } from './error'
 import { GenerateMessageTypesOptions } from './generate-message-types-options'
@@ -43,6 +50,22 @@ export const DEFAULT_MESSAGE_TYPES_FILE = 'src/message-types.generated.ts'
  * then still type checks on the first run, before the file exists, or while it's out of date.
  */
 const OUT_FILE_STUB = `export const messageTypes: any = { messages: {}, types: {} }\n`
+
+/**
+ * The errors for an option or value the compiler doesn't know, such as `"target": "es2026"`, which TypeScript 7 added
+ */
+const UNKNOWN_OPTION_CODES = [5023, 5025, 6046]
+
+/**
+ * Stands in for a `target` or `lib` the compiler doesn't know, which it leaves out, with the newest ones it has
+ */
+const newestLibrary = (
+  ts: typeof TS,
+  { target, lib }: TS.CompilerOptions
+): TS.CompilerOptions => ({
+  target: target ?? ts.ScriptTarget.ESNext,
+  lib: lib && [...lib, 'lib.esnext.d.ts']
+})
 
 const toPosix = (path: string): string => path.split('\\').join('/')
 
@@ -89,10 +112,10 @@ const findPackage = (
  * Reads the messages and workflow state declared in a TypeScript project, and generates the source
  * of a file that maps each `$name` to how its fields are restored from JSON. Pass the file's
  * `messageTypes` export to `Bus.configure().withMessageTypes()`. The project is only read, like
- * `tsc --noEmit`, with the project's own copy of TypeScript, and nothing is written.
+ * `tsc --noEmit`, and nothing is written. It's read with the project's own copy of TypeScript, or with TypeScript 6
+ * when that's version 7, which has no compiler API, or isn't installed.
  * @param options where the project is and which files to read
  * @returns the generated source, where to write it, and warnings about the project
- * @throws TypeScriptNotFound if the project doesn't have TypeScript installed
  * @throws MessageTypeGenerationFailed if the project can't be read, or a message has a type that
  * can't be restored from JSON
  * @example
@@ -103,7 +126,7 @@ export const generateMessageTypes = (
   options: GenerateMessageTypesOptions = {}
 ): GeneratedMessageTypes => {
   const cwd = resolve(options.cwd ?? process.cwd())
-  const ts = loadTypeScript(cwd)
+  const { ts, isProjectVersion } = loadTypeScript(cwd)
   const configFile = resolve(cwd, options.project ?? 'tsconfig.json')
   const outFile = resolve(cwd, options.out ?? DEFAULT_MESSAGE_TYPES_FILE)
   const entry = options.entry ?? []
@@ -124,8 +147,14 @@ export const generateMessageTypes = (
         : [`${configFile} could not be read`]
     )
   }
+  // The project's compiler is newer than the one reading it, so it may have options this one doesn't
+  const newerOptions = isProjectVersion
+    ? []
+    : parsed.errors.filter(({ code }) => UNKNOWN_OPTION_CODES.includes(code))
   const parseErrors = parsed.errors.filter(
-    diagnostic => diagnostic.category === ts.DiagnosticCategory.Error
+    diagnostic =>
+      diagnostic.category === ts.DiagnosticCategory.Error &&
+      !newerOptions.includes(diagnostic)
   )
   if (parseErrors.length) {
     throw new MessageTypeGenerationFailed(parseErrors.map(formatDiagnostic))
@@ -135,7 +164,8 @@ export const generateMessageTypes = (
   const compilerOptions = {
     ...parsed.options,
     noEmit: true,
-    rootDir: undefined
+    rootDir: undefined,
+    ...(newerOptions.length ? newestLibrary(ts, parsed.options) : {})
   }
   const host = ts.createCompilerHost(compilerOptions)
   const isOutFile = (fileName: string) => resolve(fileName) === outFile
@@ -205,22 +235,21 @@ export const generateMessageTypes = (
     throw new MessageTypeGenerationFailed(problems)
   }
 
+  const importExtension = resolveImportExtension(ts, parsed.options)
+
   // The stub is only part of the program when another file imports it
   if (!program.getSourceFile(outFile)) {
+    const name = basename(outFile).replace(/\.[mc]?tsx?$/, '')
+    const specifier = `./${name}${importExtension === 'js' ? '.js' : ''}`
     warnings.push(
-      `Nothing in the project imports ${toPosix(relative(cwd, outFile))}, so no bus gets its types. Pass its \`messageTypes\` to \`Bus.configure().withMessageTypes(messageTypes)\` where the bus is configured, or export it from the package's entry, e.g. \`export * from './message-types.generated'\` in src/index.ts, so services can`
+      `Nothing in the project imports ${toPosix(relative(cwd, outFile))}, so no bus gets its types. Pass its \`messageTypes\` to \`Bus.configure().withMessageTypes(messageTypes)\` where the bus is configured. In a message library, export it from the package's entry instead, with \`export * from '${specifier}'\`, so the services that use the library can pass it to their buses`
     )
   }
 
   const source = `${keyPrefix}${toPosix(relative(packageInfo.root, outFile)).replace(/\.[mc]?tsx?$/, '')}`
   return {
     outFile,
-    content: writeMessageTypes(
-      model,
-      outFile,
-      resolveImportExtension(ts, parsed.options),
-      source
-    ),
+    content: writeMessageTypes(model, outFile, importExtension, source),
     messageCount: model.messages.length,
     warnings
   }

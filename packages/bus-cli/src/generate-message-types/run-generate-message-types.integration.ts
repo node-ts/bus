@@ -385,8 +385,8 @@ describe('runGenerateMessageTypes', () => {
       writeFileSync(
         messageFile,
         readFileSync(messageFile, 'utf8').replace(
-          "readonly $name = 'fixture/ping'\n",
-          "readonly $name = 'fixture/ping'\n  pingedAt: Date\n"
+          'readonly $name = Ping.NAME\n',
+          'readonly $name = Ping.NAME\n  pingedAt: Date\n'
         )
       )
       result = await run(project, '--check')

@@ -690,13 +690,27 @@ export class MessageTypeReader {
     return key
   }
 
+  /**
+   * The properties of a type, without the fields that have a symbol as their key, which JSON leaves out, such as the
+   * one that only exists in the types of `Message`. The compiler prefixes those names with `__@`.
+   */
+  private dataPropertiesOf(type: TS.Type): TS.Symbol[] {
+    return this.checker
+      .getPropertiesOfType(type)
+      .filter(
+        ({ escapedName, flags }) =>
+          flags & this.ts.SymbolFlags.Method ||
+          !String(escapedName).startsWith('__@')
+      )
+  }
+
   private fieldsOf(
     type: TS.Type,
     owner: string,
     ownerKey: string
   ): TypeModel['fields'] {
     const fields: TypeModel['fields'] = []
-    for (const property of this.checker.getPropertiesOfType(type)) {
+    for (const property of this.dataPropertiesOf(type)) {
       const name = property.getName()
       if (
         property.flags & this.skippedMemberFlags ||
@@ -900,7 +914,7 @@ export class MessageTypeReader {
       return known
     }
 
-    const properties = this.checker.getPropertiesOfType(type)
+    const properties = this.dataPropertiesOf(type)
     const method = properties.find(
       property => property.flags & ts.SymbolFlags.Method
     )
