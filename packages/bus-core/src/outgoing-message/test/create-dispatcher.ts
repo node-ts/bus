@@ -8,14 +8,13 @@ import {
   OutgoingMessageSender,
   OutgoingMessageStore
 } from '../outgoing-message-dispatcher'
+import { ReplyDispatcher } from '../reply-dispatcher'
+import { ScheduledMessageDispatcher } from '../scheduled-message-dispatcher'
 
 /**
  * What tests use of a dispatcher
  */
-export type TestDispatcher = Pick<
-  OutgoingMessageDispatcher,
-  'start' | 'stop' | 'scheduled' | 'dispatchDueMessages' | 'paused'
->
+export type TestDispatcher = OutgoingMessageDispatcher
 
 export interface TestDispatcherOptions {
   store: OutgoingMessageStore
@@ -50,13 +49,11 @@ export const createDispatcher = ({
   options,
   periodicTask
 }: TestDispatcherOptions): TestDispatcher => {
-  const dispatcher = new OutgoingMessageDispatcher(
-    store,
-    send,
-    logger,
-    replies,
-    { ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS, ...options }
-  )
+  const Dispatcher = replies ? ReplyDispatcher : ScheduledMessageDispatcher
+  const dispatcher = new Dispatcher(store, send, logger, {
+    ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+    ...options
+  })
   if (!periodicTask) {
     return dispatcher
   }
