@@ -120,6 +120,7 @@ Apply these to every API and change; the full text, with what each rules out, is
 
 ### Tests
 
+- Prefer integration tests, so code can be refactored without rewriting them: test through the public API (a real bus on an `InMemoryQueue` in bus-core, or a real broker or database in an adapter), as in `handler/handler-for.integration.ts`. Write unit tests for pure logic with many cases, and for failures that can't be produced reliably otherwise. Never read private members in a test.
 - Test files sit next to the code: `<name>.spec.ts` for unit tests (mocked) and `<name>.integration.ts` for tests that build a real bus or use real infra. Fixtures (messages, handlers, workflows) go in a `test/` folder: `bus-core/src/test`, `bus-core/src/workflow/test`, `<adapter>/test`, or `bus-test/src/helpers`.
 - The top-level `describe` is the class name. Nested blocks read `'when …'`, then `'and …'`, `'with …'` or `'without …'`. Every `it` starts with `'should …'`. Arrange and act in `beforeAll`/`beforeEach` inside the `when` block; `it` blocks only assert.
 - Call the object under test `sut`. Mock with typemoq (`Mock.ofType<T>()`, `It.isObjectWith`, `Times.once()`), not `jest.fn`. Assert handler calls through a checker mock (`bus-test/src/helpers/handle-checker.ts`). Silence the bus with `.withLogger(() => Mock.ofType<Logger>().object)`.
