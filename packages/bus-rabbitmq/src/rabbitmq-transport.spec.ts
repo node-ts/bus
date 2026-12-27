@@ -972,7 +972,7 @@ describe('RabbitMqTransport', () => {
       } as any as CoreDependencies)
       // One every 10 s, for 2 minutes
       for (let i = 0; i <= 12; i++) {
-        transport['logStillRefused'](new Error('Refused'))
+        transport['copier']['logStillRefused'](new Error('Refused'))
         jest.advanceTimersByTime(10_000)
       }
     })

@@ -97,17 +97,20 @@ Each copy has the same `messageId`, so a receiver that uses `withOutbox()` skips
 A message can be lost:
 
 - When RabbitMQ routes it to a service queue that's missing, including a retry that falls due.
-- Without `withOutbox()`, when the process is killed before a message is confirmed, or when the connection is lost while the bus stops.
+- When the service queue is full and has `x-overflow` set to `reject-publish`, and a message in a retry queue falls due. RabbitMQ drops it without telling the transport, whether it's a retry or a [dead letter that waits](#when-a-message-can-t-be-retried-or-dead-lettered), so don't set that on a service queue.
+- Without `withOutbox()`, when the process is killed before a message is confirmed.
 
 ### Stopping while messages are being sent
 
-After the bus starts to stop, handlers can still send. From 5 seconds after that, a send no longer waits for its confirm: it resolves once it's written, and a warning is logged that the message may be lost. A stored message is left for another instance to send instead. A message that's being retried or dead-lettered stops waiting at the same time, and if RabbitMQ never confirms its copy, it's delivered again. If the broker doesn't answer at all, `dispose()` can take about 21 seconds, plus the time your handlers need, which fits the 30 seconds Kubernetes gives a pod by default.
+After the bus starts to stop, handlers can still send, and `dispose()` waits until RabbitMQ confirms what they sent. During an outage or an alarm that can take as long as the outage or alarm does, since nothing else would send those messages. A warning is logged after 5 seconds and then every minute, with how many there are. If the process is killed first, they can be lost.
 
-A message that a handler sends while RabbitMQ can't be reached is different. Nothing else would send it, so `dispose()` waits until RabbitMQ is back, and logs a warning after 5 seconds and then every minute. To avoid that, use `withOutbox()`, which keeps the messages and ends the wait, or limit it with `connectionRecovery.maxRetries`, which loses them.
+With `withOutbox()`, `dispose()` doesn't wait for that. The messages are stored, so after 5 seconds they're left for another instance to send. `connectionRecovery.maxRetries` also ends the wait in an outage, but loses the messages.
+
+A message that's being retried or dead-lettered stops waiting after 5 seconds too, and is delivered again if RabbitMQ never confirms its copy. A send from outside a handler that isn't confirmed within 5 seconds of the bus disconnecting rejects with the reason `stopped`, unless an alarm is holding it up.
 
 ## When a message can't be retried or dead-lettered
 
-If RabbitMQ refuses the copy of a message, such as when a queue was deleted or is full, the message goes to another queue, so that it's kept without holding up the messages behind it:
+If RabbitMQ refuses the copy of a message, such as when a queue was deleted or is full, the message goes to another queue, so that it isn't lost and doesn't hold up the messages behind it:
 
 | Refused by            | Then it goes to                                                    | And if that refuses it too                        |
 | --------------------- | ------------------------------------------------------------------ | ------------------------------------------------- |
@@ -117,6 +120,8 @@ If RabbitMQ refuses the copy of a message, such as when a queue was deleted or i
 **A dead letter that waits isn't handled again.** The recoverability policy has already given up on it, so the transport only tries the dead letter queue again, every 30 seconds until the queue accepts it, however long that takes. It arrives with the failure it was first dead-lettered with. While it waits, a `deadLetterPending` header marks it.
 
 An error is logged when a message is first refused, with its id, the queue and RabbitMQ's reason, and then at most once a minute while messages are still refused. With `withAutoProvision()`, a missing dead letter queue is declared again straight away instead.
+
+A message that waits comes back through the service queue. If that's full by then and has `x-overflow` set to `reject-publish`, RabbitMQ drops the message.
 
 While you upgrade a service from an earlier version, instances that still run it don't know the `deadLetterPending` header, and handle such a message again.
 

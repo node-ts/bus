@@ -7,6 +7,11 @@ import {
 import { MAX_HEADERS, sizeOfHeaders } from './headers-size'
 
 /**
+ * Counts how many times handling the message has failed
+ */
+export const FAILED_ATTEMPTS_HEADER = 'failedAttempts'
+
+/**
  * Names the headers that were left out of a dead letter because they didn't fit
  */
 export const DROPPED_HEADERS_HEADER = 'droppedHeaders'

@@ -94,9 +94,6 @@ describe('RabbitMqTransport settling', () => {
       persistentMessages,
       connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 }
     })
-    // In the 256 ms retry queue
-    sut['deadLetterRetryDelayMs'] = 200
-    sut['copyRefusedPauseMs'] = 50
     bus = configure(
       Bus.configure()
         .withMessageTypes(messageTypes)
@@ -115,6 +112,9 @@ describe('RabbitMqTransport settling', () => {
           })
         )
     ).build()
+    // In the 256 ms retry queue
+    sut['copier']['deadLetterRetryDelayMs'] = 200
+    sut['copier']['copyRefusedPauseMs'] = 50
     await bus.initialize()
     await bus.start()
     // Opens the channel copies are sent on, before a test holds back the broker's replies
@@ -550,7 +550,7 @@ describe('RabbitMqTransport settling', () => {
     it('should only leave out the marker when it is dead-lettered', async () => {
       await startBus()
       await channel.deleteQueue(deadLetterQueueName)
-      sut['deadLetterRetryDelayMs'] = 60_000
+      sut['copier']['deadLetterRetryDelayMs'] = 60_000
       const retryQueue = `${queueName}-retry-65536ms`
       await channel.purgeQueue(retryQueue)
       const headers = {

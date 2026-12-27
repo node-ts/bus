@@ -9,6 +9,11 @@ import { MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
 import { settleBy } from './settle-by'
 
 /**
+ * The broker's default exchange, which routes a message to the queue named by its routing key
+ */
+export const DEFAULT_EXCHANGE = ''
+
+/**
  * The most messages that are sent but not confirmed yet. It bounds what a lost connection can repeat, and what amqplib
  * buffers.
  */
