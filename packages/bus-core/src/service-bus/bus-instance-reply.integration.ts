@@ -864,7 +864,7 @@ describe('BusInstance reply', () => {
     let bus: BusInstance
     let outsideContext: unknown
     let delayed: unknown
-    let notSupported: unknown
+    const notSupported: unknown[] = []
 
     beforeAll(async () => {
       const transport = queueWithoutReplies()
@@ -881,12 +881,8 @@ describe('BusInstance reply', () => {
       let keptContext: HandlerContext
       ;({ bus } = await startReplyingBus(async ctx => {
         keptContext = ctx
-        const { replyTo } = bus.getHandlingContext()!.attributes
-        if (replyTo) {
-          notSupported = await replyError(ctx)
-        } else {
-          delayed = await replyError(ctx, withDelay)
-        }
+        delayed ??= await replyError(ctx, withDelay)
+        notSupported.push(await replyError(ctx))
         handled.emit('handled')
       }, transport))
 
@@ -909,8 +905,10 @@ describe('BusInstance reply', () => {
       expect(delayed).toBeInstanceOf(DelayedReplyNotSupported)
     })
 
-    it('should throw TransportReplyNotSupported before it checks the address with the transport', () => {
-      expect(notSupported).toBeInstanceOf(TransportReplyNotSupported)
+    it('should throw TransportReplyNotSupported before it checks the return address', () => {
+      const [withoutAddress, withInvalidAddress] = notSupported
+      expect(withoutAddress).toBeInstanceOf(TransportReplyNotSupported)
+      expect(withInvalidAddress).toBeInstanceOf(TransportReplyNotSupported)
     })
   })
 })
