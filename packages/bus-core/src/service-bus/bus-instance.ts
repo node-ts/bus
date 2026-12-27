@@ -4,7 +4,6 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
@@ -39,44 +38,30 @@ import {
   RequestedSettlement
 } from '../middleware'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
-import {
-  OutboxNotEnabled,
-  TransactionContext,
-  TransactionRollbackReason,
-  TransactionRolledBack
-} from '../outbox'
-import { BufferedWorkflowStateStore } from '../outbox/buffered-workflow-state-store'
+import { OutboxNotEnabled, TransactionContext } from '../outbox'
+import { OutboxState } from '../outbox/outbox'
 import {
   isOutboxPersistence,
   OutboxPersistence
 } from '../outbox/outbox-persistence'
+import { OutboxRunner } from '../outbox/outbox-runner'
 import {
   dropOutgoing,
   isDelayed,
   OutboxedMessage,
   OutgoingDraft,
   settleDispatched,
-  snapshotOutgoing,
-  splitRepeatedIds,
-  toOutgoingMessage
+  snapshotOutgoing
 } from '../outbox/outboxed-message'
-import {
-  UnitOfWorkContext,
-  UnitOfWorkScope
-} from '../outbox/unit-of-work-context'
+import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import {
   DelayedDeliveryNotSupported,
   DelayedDeliveryOptions,
-  OutgoingMessage,
-  OutgoingMessageClaim,
   SendOptions
 } from '../outgoing-message'
 import { assertMessageName } from '../outgoing-message/assert-message-name'
 import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
-import {
-  DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-  isOutgoingMessageStore
-} from '../outgoing-message/outgoing-message-dispatcher'
+import { isOutgoingMessageStore } from '../outgoing-message/outgoing-message-dispatcher'
 import { TransportSender } from '../outgoing-message/transport-sender'
 import {
   ProvisioningPlan,
@@ -166,21 +151,6 @@ interface InterruptSignalListener {
   listener: () => void
 }
 
-enum OutboxState {
-  /**
-   * The handlers are running, so outgoing messages are buffered
-   */
-  Open = 'open',
-  /**
-   * The handlers resolved and their buffered messages were dispatched
-   */
-  Flushed = 'flushed',
-  /**
-   * A handler failed and the buffered messages were dropped
-   */
-  Discarded = 'discarded'
-}
-
 /**
  * How a received message was settled on the transport once handling finished
  */
@@ -193,85 +163,6 @@ type Settlement =
        */
       error: unknown
     }
-
-/**
- * Buffers the messages sent while a received message is handled, which all of its handlers share, or while the work
- * of a `transaction()` runs
- */
-interface Outbox {
-  state: OutboxState
-  messages: OutboxedMessage[]
-  /**
-   * Why the outbox was discarded, which a message sent after that is dropped for too
-   */
-  discardReason?: OutgoingMessageDropReason
-  /**
-   * The persistence transaction the outbox is stored in and committed with, on a bus configured with `withOutbox()`
-   */
-  transaction: PersistenceTransaction | undefined
-  /**
-   * Whether the transaction has been committed or rolled back
-   */
-  transactionEnded: boolean
-  /**
-   * The workflow state the handlers saved, held until the outbox is flushed, on a bus without `withOutbox()`
-   */
-  workflowStateSaves: BufferedWorkflowStateStore<UnitOfWorkScope> | undefined
-  /**
-   * What work given to `transaction()` threw while it was joined to the outbox's transaction, which can then only be
-   * rolled back
-   */
-  joinedWorkError: { error: unknown } | undefined
-  /**
-   * Whether the handlers, or the work of the `transaction()`, have finished, so a send that's refused after that has
-   * nothing left to fail
-   */
-  workFinished: boolean
-  /**
-   * The error of the first send that was refused, which fails the message or the `transaction()` once its work finishes
-   */
-  refusal: { error: unknown } | undefined
-}
-
-/**
- * Ends the time in which a refused send fails the message or `transaction()` of an outbox, because its work has
- * finished
- * @returns the error of the first send that was refused, if any was
- */
-const finishWork = (outbox: Outbox): unknown[] => {
-  outbox.workFinished = true
-  return outbox.refusal ? [outbox.refusal.error] : []
-}
-
-/**
- * Drops what an outbox holds: its messages, rejecting their `dispatched` promises, and the workflow state saves it
- * holds without `withOutbox()`. Later sends into it are dropped too, for the same reason.
- */
-const discardOutbox = (
-  outbox: Outbox,
-  reason: OutgoingMessageDropReason,
-  cause?: unknown
-): void => {
-  outbox.state = OutboxState.Discarded
-  outbox.discardReason = reason
-  outbox.messages.forEach(m => dropOutgoing(m, reason, cause))
-  outbox.messages = []
-  outbox.workflowStateSaves?.discard()
-}
-
-/**
- * An outgoing message that's been committed to the store in an outbox's transaction, and the message as it was
- * buffered
- */
-interface CommittedMessage {
-  outboxedMessage: OutboxedMessage
-  outgoingMessage: OutgoingMessage
-}
-
-/**
- * How many messages an outbox sends to the transport at once
- */
-const OUTBOX_SEND_CONCURRENCY = 10
 
 /**
  * How many handled messages are deleted from the transport at once when a receiver asks for it
@@ -356,7 +247,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly delayedDelivery: DelayedDelivery
   private stopInProgress: Promise<void> | undefined
   private interruptSignalListeners: InterruptSignalListener[] = []
-  private readonly outbox = new AsyncLocalStorage<Outbox>()
+  private readonly outboxRunner: OutboxRunner
   /**
    * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
    */
@@ -417,6 +308,16 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         outbox,
         scheduler
       },
+      this.logger
+    )
+    this.outboxRunner = new OutboxRunner(
+      persistence,
+      this.outboxPersistence,
+      coreDependencies.serializer,
+      this.transportSender,
+      this.delayedDelivery,
+      messageLifecycleContext,
+      unitOfWorkContext,
       this.logger
     )
   }
@@ -994,38 +895,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         'Bus must be initialized before running a transaction'
       )
     }
-    const outbox = this.outbox.getStore()
-    if (outbox?.transaction && outbox.state === OutboxState.Open) {
-      try {
-        return await work(this.createTransactionContext(outbox.transaction))
-      } catch (error) {
-        // The work is part of the transaction it joined, so that can't be committed without it, even if the error
-        // is caught
-        outbox.joinedWorkError ??= { error }
-        throw error
-      }
-    }
-    return this.runInOutbox(undefined, async newOutbox => {
-      let result: TResult
-      try {
-        result = await work(
-          this.createTransactionContext(newOutbox.transaction)
-        )
-      } catch (error) {
-        finishWork(newOutbox).forEach(refusal =>
-          this.logger.error(
-            'The work of a transaction() threw, after the transport had also refused a message it sent. The transaction() rejects with what the work threw.',
-            { error: serializeError(refusal) }
-          )
-        )
-        throw error
-      }
-      const refusals = finishWork(newOutbox)
-      if (refusals.length > 0) {
-        throw refusals[0]
-      }
-      return result
-    })
+    return this.outboxRunner.runInTransaction(async transaction =>
+      work(this.createTransactionContext(transaction))
+    )
   }
 
   /**
@@ -1577,40 +1449,43 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     // The handlers share one outbox, so a handler that fails drops what the others sent too, rather than leaving it
     // to be sent again when the message is retried
     let isRecordedInInbox = false
-    const handled = await this.runInOutbox(message, async outbox => {
-      // The inbox, first in the message's transaction, so the record is committed or rolled back with the handlers' work
-      if (outbox.transaction) {
-        const inbox = await this.recordInInbox(
-          transportMessage,
-          outbox.transaction
-        )
-        if (inbox === InboxResult.AlreadyHandled) {
-          return false
+    const handled = await this.outboxRunner.runInOutbox(
+      message,
+      async outbox => {
+        // The inbox, first in the message's transaction, so the record is committed or rolled back with the handlers' work
+        if (outbox.transaction) {
+          const inbox = await this.recordInInbox(
+            transportMessage,
+            outbox.transaction
+          )
+          if (inbox === InboxResult.AlreadyHandled) {
+            return false
+          }
+          isRecordedInInbox = inbox === InboxResult.Recorded
         }
-        isRecordedInInbox = inbox === InboxResult.Recorded
-      }
-      const handlerResults = await Promise.allSettled(
-        handlers.map(async handler =>
-          this.dispatchMessageToHandler(transportMessage, handler)
+        const handlerResults = await Promise.allSettled(
+          handlers.map(async handler =>
+            this.dispatchMessageToHandler(transportMessage, handler)
+          )
         )
-      )
-      const reasons = handlerResults
-        .filter(result => result.status === 'rejected')
-        .map(({ reason }) => reason as Error)
-      const refusals = finishWork(outbox) as Error[]
-      // Without a refusal, flushing the outbox reports what joined work threw when a handler caught it
-      if (refusals.length && outbox.joinedWorkError) {
-        const joinedWorkError = outbox.joinedWorkError.error as Error
-        if (!reasons.includes(joinedWorkError)) {
-          reasons.push(joinedWorkError)
+        const reasons = handlerResults
+          .filter(result => result.status === 'rejected')
+          .map(({ reason }) => reason as Error)
+        const refusals = outbox.finishWork() as Error[]
+        // Without a refusal, flushing the outbox reports what joined work threw when a handler caught it
+        if (refusals.length && outbox.joinedWorkError) {
+          const joinedWorkError = outbox.joinedWorkError.error as Error
+          if (!reasons.includes(joinedWorkError)) {
+            reasons.push(joinedWorkError)
+          }
         }
+        reasons.push(...refusals)
+        if (reasons.length) {
+          throw new HandlerDispatchRejected(reasons)
+        }
+        return true
       }
-      reasons.push(...refusals)
-      if (reasons.length) {
-        throw new HandlerDispatchRejected(reasons)
-      }
-      return true
-    })
+    )
     // runInOutbox also resolves when a handler failed or returned the message, after rolling the transaction back, so
     // the record was only committed if neither was requested
     if (
@@ -1689,44 +1564,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   /**
-   * Buffers an outgoing message in the current outbox, if there is one: that of the message being handled, or of a
-   * `transaction()`.
-   * @returns true if the outbox took the message (buffered or dropped), or false if it should be dispatched now
-   */
-  private addToOutbox(outgoingMessage: OutboxedMessage): boolean {
-    // The outbox only exists while handlers are running. Sends from elsewhere in the handling context, such as
-    // incoming middleware, have no outbox and are dispatched directly.
-    const outbox = this.outbox.getStore()
-    if (!outbox) {
-      return false
-    }
-
-    const { message } = outgoingMessage
-    switch (outbox.state) {
-      case OutboxState.Open:
-        outgoingMessage.sentBy = this.unitOfWorkContext.currentScope()
-        outbox.messages.push(outgoingMessage)
-        return true
-      case OutboxState.Flushed:
-        this.logger.warn(
-          'Message was sent after its handler resolved, so it will be dispatched immediately instead of outboxed. Await all sends in the handler to avoid this.',
-          { message }
-        )
-        return false
-      case OutboxState.Discarded:
-        this.logger.warn(
-          'Message was sent after its handler failed and will be dropped',
-          { message }
-        )
-        dropOutgoing(
-          outgoingMessage,
-          outbox.discardReason ?? OutgoingMessageDropReason.HandlerFailed
-        )
-        return true
-    }
-  }
-
-  /**
    * Creates the context passed to a handler. Its methods delegate to this bus, so sends go through the handler's
    * outbox and pick up the correlation and sticky attributes of the message being handled, including the
    * workflow id when called from a workflow handler. Replies use the attributes the message arrived with instead.
@@ -1737,7 +1574,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     return Object.freeze({
       correlationId: transportMessage.attributes.correlationId,
       // Only set inside the outbox of a message, so incoming middleware, which runs outside it, has none
-      transaction: this.outbox.getStore()?.transaction,
+      transaction: this.outboxRunner.current()?.transaction,
       send: async <TCommand extends Command>(
         command: TCommand,
         options?: SendOptions
@@ -1798,9 +1635,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     try {
       destination = this.resolveDestination(request, message)
     } catch (error) {
-      const outbox = this.outbox.getStore()
+      const outbox = this.outboxRunner.current()
       if (outbox) {
-        this.refuseInOutbox(outbox, error)
+        outbox.refuse(error)
         return
       }
       throw error
@@ -1853,7 +1690,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     const isRequest =
       this.messageHandlingContext.getReceived() === request &&
       this.messagesBeingHandled.has(request)
-    const outbox = this.outbox.getStore()
+    const outbox = this.outboxRunner.current()
     return isRequest && (!outbox || outbox.state === OutboxState.Open)
   }
 
@@ -1875,24 +1712,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   /**
-   * Handles a send the transport refuses because of the message being handled, whose sender chose its return address
-   * and the attributes a send inherits. Rejecting such a send would let that sender end the process, since a rejection
-   * nothing awaits does. So it fails the message or `transaction()` once its work finishes, or is logged if it already
-   * has.
-   * @param outbox the outbox that was open when the message was sent
-   */
-  private refuseInOutbox(outbox: Outbox, error: unknown): void {
-    if (outbox.workFinished) {
-      this.logger.error(
-        "The transport refused a message, and what sent it had already finished, so nothing fails and the message isn't sent. Await all sends in the handler to avoid this.",
-        { error: serializeError(error) }
-      )
-      return
-    }
-    outbox.refusal ??= { error }
-  }
-
-  /**
    * Runs the outgoing middleware for a message being sent or published. Its last step buffers the message in the
    * current handler's outbox, or when there's no handler running, sends it to the transport, or stores it in the
    * persistence if it's due later.
@@ -1905,7 +1724,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     dueAt: Date | undefined
   ): Promise<void> {
     assertMessageName(draft.message)
-    const outbox = this.outbox.getStore()
+    const outbox = this.outboxRunner.current()
     // Slow middleware may finish after the outbox has closed, and its send mustn't reject then either
     const openOutbox = outbox?.state === OutboxState.Open ? outbox : undefined
     const settle = Promise.withResolvers<void>()
@@ -1935,7 +1754,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
             // Middleware sets the headers, so a reserved one is the developer's mistake
             if (openOutbox && !isInstanceOf(error, TransportHeaderReserved)) {
               refusedInOutbox = true
-              this.refuseInOutbox(openOutbox, error)
+              openOutbox.refuse(error)
             }
             // Settled here too, in case a middleware catches the error
             dropOutgoing(
@@ -1949,7 +1768,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         if (delayedUntil) {
           outgoingMessage.dueAt = delayedUntil
         }
-        if (this.addToOutbox(outgoingMessage)) {
+        if (this.outboxRunner.addToCurrent(outgoingMessage)) {
           outboxed = outgoingMessage
           return
         }
@@ -1965,7 +1784,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     } catch (error) {
       // A middleware that throws after next() still rejects the send, so take back what was buffered
       if (outbox && outboxed) {
-        outbox.messages = outbox.messages.filter(m => m !== outboxed)
+        outbox.remove(outboxed)
       }
       // A no-op if the message already reached the transport, or the transport's error already rejected it
       dropOutgoing(
@@ -2080,485 +1899,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
           this.invokeHandler(transportMessage, handler, context)
         )
     )
-  }
-
-  /**
-   * Dispatches the messages buffered while the handlers ran, once they all resolve. If the message being handled was
-   * failed or returned by then, with `failMessage()` or `returnMessage()`, the outbox is discarded instead and its
-   * transaction rolled back, as when a handler throws: the message will be dead-lettered or handled again, so its
-   * sends would be wrong or duplicated. That's decided first, before anything is dispatched.
-   *
-   * With `withOutbox()`, the messages are stored in the outbox's transaction, which is committed before any is sent.
-   * Without it, the workflow state the handlers saved is saved first, then the messages are sent.
-   * @param message the message being handled, or `undefined` for the outbox of a `transaction()`
-   * @throws TransactionRolledBack if work given to `transaction()` threw while it was joined to the outbox's
-   * transaction
-   * @throws the persistence's error if the transaction can't be committed, or the workflow state can't be saved,
-   * such as when it was saved elsewhere since it was read, in which case nothing is sent
-   */
-  private async flushOutbox(
-    outbox: Outbox,
-    message: Message | undefined
-  ): Promise<void> {
-    if (outbox.joinedWorkError) {
-      discardOutbox(
-        outbox,
-        OutgoingMessageDropReason.TransactionWorkFailed,
-        outbox.joinedWorkError.error
-      )
-      await this.rollback(outbox)
-      throw new TransactionRolledBack(
-        TransactionRollbackReason.JoinedWorkFailed,
-        this.persistence.constructor.name,
-        outbox.joinedWorkError.error
-      )
-    }
-
-    if (message && this.messageLifecycleContext.isFailedOrReturned()) {
-      if (outbox.messages.length > 0) {
-        this.logger.debug(
-          'Message was failed or returned, so the messages its handlers sent are dropped',
-          { messageName: message.$name, dropped: outbox.messages.length }
-        )
-      }
-      discardOutbox(outbox, OutgoingMessageDropReason.MessageFailedOrReturned)
-      await this.rollback(outbox)
-      return
-    }
-
-    if (outbox.transaction) {
-      // Close the outbox before flushing so that any later sends go straight to the transport instead of being lost
-      outbox.state = OutboxState.Flushed
-      const outboxedMessages = outbox.messages
-      outbox.messages = []
-      await this.commitOutbox(outbox, outbox.transaction, outboxedMessages)
-      return
-    }
-
-    // Saved before anything is sent, so a state saved elsewhere since it was read fails the message, and the retry
-    // makes the changes and sends the messages again
-    const saves = await outbox.workflowStateSaves?.apply()
-    if (saves?.failure) {
-      await this.sendForSavedScopes(outbox, saves.savedBy)
-      discardOutbox(
-        outbox,
-        OutgoingMessageDropReason.HandlerFailed,
-        saves.failure.error
-      )
-      throw saves.failure.error
-    }
-
-    // Close the outbox before flushing so that any later sends go straight to the transport instead of being lost
-    outbox.state = OutboxState.Flushed
-    // Only reached when the message wasn't failed or returned, so a discarded outbox schedules nothing either
-    const outboxedMessages = outbox.messages
-    outbox.messages = []
-    await this.dispatchOutboxed(outboxedMessages)
-  }
-
-  /**
-   * Sends the messages of the handler calls and workflow instances whose workflow state was saved before another save
-   * failed, on a bus without `withOutbox()`. The message is then retried, and those handlers find their state saved, so they could
-   * skip sending the messages again: sending them now means they may be sent twice, but aren't lost. A failure to send
-   * them is logged, since the message fails anyway.
-   */
-  private async sendForSavedScopes(
-    outbox: Outbox,
-    savedBy: Set<UnitOfWorkScope>
-  ): Promise<void> {
-    const toSend = outbox.messages.filter(
-      ({ sentBy }) => sentBy !== undefined && savedBy.has(sentBy)
-    )
-    if (toSend.length === 0) {
-      return
-    }
-    outbox.messages = outbox.messages.filter(m => !toSend.includes(m))
-    this.logger.warn(
-      "Saving a workflow's state failed after other workflows' state was saved, so the messages those workflows sent are sent before the message is retried. They may be sent again by the retry. Use withOutbox() to save state and send messages together.",
-      {
-        savedBy: [...savedBy].map(({ name }) => name),
-        numMessages: toSend.length
-      }
-    )
-    try {
-      await this.dispatchOutboxed(toSend)
-    } catch (error) {
-      this.logger.error(
-        'Failed to send the messages of workflows whose state was saved',
-        { error: serializeError(error) }
-      )
-    }
-  }
-
-  /**
-   * Stores the delayed messages of an outbox and sends the rest, a few at a time, settling their `dispatched`
-   * promises
-   * @throws the persistence's or transport's error, once every message has been sent or dropped
-   */
-  private async dispatchOutboxed(
-    outboxedMessages: OutboxedMessage[]
-  ): Promise<void> {
-    const delayedMessages = outboxedMessages.filter(isDelayed)
-    const immediateMessages = outboxedMessages.filter(m => !isDelayed(m))
-    if (delayedMessages.length > 0) {
-      try {
-        await this.delayedDelivery.storeAndSettle(delayedMessages)
-      } catch (error) {
-        immediateMessages.forEach(m =>
-          dropOutgoing(m, OutgoingMessageDropReason.OutboxFlushFailed)
-        )
-        throw error
-      }
-    }
-    if (immediateMessages.length > 0) {
-      // In case of a large number of messages to send, use a worker pool to dispatch so that we don't blow out heap usage
-      const dispatchWorkerCount = Math.min(immediateMessages.length, 10)
-      const workers = new Array(dispatchWorkerCount)
-        .fill(undefined)
-        .map(async () => {
-          while (true) {
-            const messageToSend = immediateMessages.shift()
-            if (messageToSend === undefined) {
-              break
-            }
-            // The outgoing middleware already ran when the message was sent, so it isn't run again. It's sent in
-            // the async context it was sent in, so tracing spans started around next() are active.
-            await messageToSend.runInSendContext(async () =>
-              settleDispatched(
-                [messageToSend],
-                this.transportSender.dispatchToTransport(messageToSend)
-              )
-            )
-          }
-        })
-
-      const results = await Promise.allSettled(workers)
-      // Each worker stops at its first failed send, so messages are only left over when every worker failed
-      immediateMessages.forEach(m =>
-        dropOutgoing(m, OutgoingMessageDropReason.OutboxFlushFailed)
-      )
-      const failure = results.find(result => result.status === 'rejected')
-      if (failure) {
-        throw failure.reason
-      }
-    }
-  }
-
-  /**
-   * Runs work with an outbox of its own, which holds the messages it sends until it resolves: one for each message
-   * received, which all of its handlers share, and one for each `transaction()`. With `withOutbox()`, the work runs in
-   * a transaction of the persistence too, which the outbox is stored in and committed with, and workflow state is
-   * read and saved in it. Without it, the workflow state saved is held until the outbox is flushed. If the work
-   * throws, the outbox is discarded and the transaction rolled back.
-   * @param message the message being handled, or `undefined` for a `transaction()`
-   * @param work what to run, given its outbox
-   * @returns what the work returns, once the outbox is flushed
-   * @throws the error the work throws, or the persistence's error if the transaction can't be begun or committed
-   */
-  private async runInOutbox<TResult>(
-    message: Message | undefined,
-    work: (outbox: Outbox) => Promise<TResult>
-  ): Promise<TResult> {
-    const transaction = await this.outboxPersistence?.beginTransaction()
-    const workflowStateSaves = transaction
-      ? undefined
-      : new BufferedWorkflowStateStore(this.persistence, () =>
-          this.unitOfWorkContext.currentScope()
-        )
-    const outbox: Outbox = {
-      state: OutboxState.Open,
-      messages: [],
-      transaction,
-      transactionEnded: false,
-      workflowStateSaves,
-      joinedWorkError: undefined,
-      workFinished: false,
-      refusal: undefined
-    }
-    return this.outbox.run(outbox, async () =>
-      this.unitOfWorkContext.run(
-        transaction ?? workflowStateSaves!,
-        async () => {
-          try {
-            let result: TResult
-            try {
-              result = await work(outbox)
-            } catch (error) {
-              discardOutbox(
-                outbox,
-                message
-                  ? OutgoingMessageDropReason.HandlerFailed
-                  : OutgoingMessageDropReason.TransactionWorkFailed,
-                error
-              )
-              throw error
-            }
-            await this.flushOutbox(outbox, message)
-            return result
-          } finally {
-            // Whatever failed, such as a message that couldn't be converted to store it, the transaction is never left
-            // open, holding its connection and locks
-            await this.rollback(outbox)
-          }
-        }
-      )
-    )
-  }
-
-  /**
-   * Stores an outbox's messages in its transaction and commits it, then sends the messages that aren't delayed and
-   * deletes them from the store. The others are sent by the dispatcher once they're due.
-   *
-   * Their `dispatched` promises settle at the commit: resolved for those committed, which the dispatcher sends if
-   * sending them now fails, rejected as `duplicate` for those whose `messageId` was already stored, or rejected as
-   * `transaction-failed` if nothing could be kept.
-   * @throws the persistence's error if the messages can't be converted or stored, or the transaction committed, in
-   * which case nothing was kept or sent. The caller rolls the transaction back if it's still open.
-   */
-  private async commitOutbox(
-    outbox: Outbox,
-    transaction: PersistenceTransaction,
-    outboxedMessages: OutboxedMessage[]
-  ): Promise<void> {
-    const { leaseMs, sendTimeoutMs } =
-      DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
-    const { serializer } = this.coreDependencies
-    const storedAt = Date.now()
-    // Stores don't agree on how they report an id repeated within one batch, so only the first is given to the store
-    const { unique, repeated } = splitRepeatedIds(outboxedMessages)
-    let committed: CommittedMessage[]
-    let duplicateIds: string[]
-    try {
-      const toStore = unique.map((outboxedMessage): CommittedMessage => ({
-        outboxedMessage,
-        outgoingMessage: isDelayed(outboxedMessage)
-          ? toOutgoingMessage(
-              outboxedMessage,
-              serializer,
-              outboxedMessage.dueAt
-            )
-          : // Only this process sends it until the lease ends, so the dispatcher doesn't send it at the same time
-            toOutgoingMessage(
-              outboxedMessage,
-              serializer,
-              new Date(storedAt),
-              leaseMs
-            )
-      }))
-      duplicateIds =
-        toStore.length > 0
-          ? await transaction.storeOutgoingMessages(
-              toStore.map(({ outgoingMessage }) => outgoingMessage)
-            )
-          : []
-      // Ends the transaction, even when it throws
-      outbox.transactionEnded = true
-      await transaction.commit()
-      const notStoredIds = new Set(duplicateIds)
-      committed = toStore.filter(
-        ({ outgoingMessage: { id } }) => !notStoredIds.has(id)
-      )
-    } catch (error) {
-      outboxedMessages.forEach(m =>
-        dropOutgoing(m, OutgoingMessageDropReason.TransactionFailed, error)
-      )
-      throw error
-    }
-
-    const allDuplicateIds = [
-      ...repeated.map(m => m.attributes.messageId!),
-      ...duplicateIds
-    ]
-    if (allDuplicateIds.length > 0) {
-      this.logger.warn(
-        'Messages were not stored in the outbox, because messages with the same messageId are already stored. Give each message its own messageId.',
-        { duplicateIds: allDuplicateIds }
-      )
-    }
-    const committedMessages = new Set(
-      committed.map(({ outboxedMessage }) => outboxedMessage)
-    )
-    outboxedMessages.forEach(m =>
-      committedMessages.has(m)
-        ? m.settle.resolve()
-        : dropOutgoing(m, OutgoingMessageDropReason.Duplicate)
-    )
-    committed
-      .filter(({ outboxedMessage }) => isDelayed(outboxedMessage))
-      .forEach(({ outgoingMessage }) =>
-        this.delayedDelivery.scheduled(outgoingMessage.dueAt)
-      )
-    await this.sendCommittedMessages(
-      committed.filter(({ outboxedMessage }) => !isDelayed(outboxedMessage)),
-      // A send can take up to sendTimeoutMs, and mustn't outlive the lease, or the dispatcher could send it too
-      storedAt + leaseMs - sendTimeoutMs
-    )
-  }
-
-  /**
-   * Sends messages committed to the store, a few at a time, and deletes them once they're sent. Once one fails or
-   * times out, or the lease is nearly over, the rest are left in the store and released, so that the dispatcher of a
-   * started bus that uses the persistence sends them on its next check. One that timed out keeps its lease, since it
-   * may still be sent: it's deleted if it is, and otherwise sent again once the lease ends. It never throws, since the
-   * messages are already committed.
-   * @param sendBefore when, by this process' clock, no more sends start
-   */
-  private async sendCommittedMessages(
-    committed: CommittedMessage[],
-    sendBefore: number
-  ): Promise<void> {
-    const store = this.outboxPersistence
-    if (!store || committed.length === 0) {
-      return
-    }
-    const isReply = ({ outgoingMessage }: CommittedMessage) =>
-      outgoingMessage.kind === 'reply'
-    const timedOutIds: string[] = []
-    const notSent: OutgoingMessageClaim[] = []
-    let sendError: unknown
-    const sendAndDelete = async (toSend: CommittedMessage[]) => {
-      const sentIds: string[] = []
-      // A pool of workers, so that a large number of messages doesn't blow out heap usage
-      const workers = new Array(
-        Math.min(toSend.length, OUTBOX_SEND_CONCURRENCY)
-      )
-        .fill(undefined)
-        .map(async () => {
-          while (true) {
-            const next = toSend.shift()
-            if (next === undefined) {
-              break
-            }
-            const { outboxedMessage, outgoingMessage } = next
-            if (sendError !== undefined || Date.now() > sendBefore) {
-              notSent.push({ id: outgoingMessage.id, attempts: 0 })
-              continue
-            }
-            try {
-              // The outgoing middleware already ran when the message was sent, so it isn't run again. It's sent in the
-              // async context it was sent in, so tracing spans started around next() are active. Its dispatched promise
-              // settled at the commit, since the dispatcher sends it if this fails.
-              const sent = await outboxedMessage.runInSendContext(async () =>
-                this.dispatchWithTimeout(outboxedMessage, async () =>
-                  this.deleteSentFromOutbox(store, [outgoingMessage.id])
-                )
-              )
-              if (sent) {
-                sentIds.push(outgoingMessage.id)
-              } else {
-                timedOutIds.push(outgoingMessage.id)
-                // Only logged, so it doesn't need an error class
-                sendError ??= {
-                  message: `Sending the message took longer than ${DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.sendTimeoutMs}ms`
-                }
-              }
-            } catch (error) {
-              sendError ??= error
-              notSent.push({ id: outgoingMessage.id, attempts: 0 })
-            }
-          }
-        })
-      await Promise.all(workers)
-      await this.deleteSentFromOutbox(store, sentIds)
-    }
-    // Replies go last, so one to an address that fails or hangs doesn't hold back the other messages. Those are deleted
-    // first, so they aren't sent again if the process stops while a reply hangs.
-    await sendAndDelete(committed.filter(message => !isReply(message)))
-    await sendAndDelete(committed.filter(isReply))
-    if (notSent.length === 0 && timedOutIds.length === 0) {
-      return
-    }
-    this.logger.warn(
-      'Messages were committed to the outbox but not sent straight away. They stay in the outbox, and a started bus that uses the same persistence sends them.',
-      {
-        numMessages: notSent.length + timedOutIds.length,
-        timedOutIds,
-        error: serializeError(sendError)
-      }
-    )
-    if (notSent.length === 0) {
-      return
-    }
-    try {
-      // They've never been claimed, so releasing them with no attempts makes them claimable straight away
-      await store.releaseOutgoingMessages(notSent)
-      this.delayedDelivery.released()
-    } catch (error) {
-      this.logger.debug(
-        'Failed to release messages that were not sent from the outbox. They will be claimable when their lease ends.',
-        { numMessages: notSent.length, error: serializeError(error) }
-      )
-    }
-  }
-
-  /**
-   * Deletes messages committed to the store that were sent. It never throws.
-   */
-  private async deleteSentFromOutbox(
-    store: OutboxPersistence,
-    ids: string[]
-  ): Promise<void> {
-    if (ids.length === 0) {
-      return
-    }
-    try {
-      await store.deleteOutgoingMessages(ids)
-    } catch (error) {
-      this.logger.error(
-        'Failed to delete messages from the outbox once they were sent. They will be sent again when their lease ends.',
-        { numMessages: ids.length, error: serializeError(error) }
-      )
-    }
-  }
-
-  /**
-   * Sends a message to the transport, giving up waiting after the dispatcher's `sendTimeoutMs`
-   * @param onSentLate called if it's sent after that. It must not throw.
-   * @returns true if it was sent, or false if it took too long, in which case it may still be sent
-   * @throws the transport's error if it failed in time
-   */
-  private async dispatchWithTimeout(
-    outboxedMessage: OutboxedMessage,
-    onSentLate: () => Promise<void>
-  ): Promise<boolean> {
-    const { sendTimeoutMs } = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
-    let timeout: NodeJS.Timeout | undefined
-    const timedOut = new Promise<false>(resolve => {
-      timeout = setTimeout(() => resolve(false), sendTimeoutMs)
-    })
-    // race() handles a rejection that comes after the timeout, so it's never unhandled
-    const sent = this.transportSender
-      .dispatchToTransport(outboxedMessage, sendTimeoutMs)
-      .then(() => true)
-    try {
-      const isSentInTime = await Promise.race([sent, timedOut])
-      if (!isSentInTime) {
-        // Not awaited, since the message being handled doesn't wait for it. If the bus is disposed first, the message
-        // may stay stored, and is sent again. A failure was already handled as a timeout.
-        void sent.then(onSentLate, () => undefined)
-      }
-      return isSentInTime
-    } finally {
-      clearTimeout(timeout)
-    }
-  }
-
-  /**
-   * Rolls back an outbox's transaction, if it has one that hasn't ended. It never throws, so the error that caused
-   * it isn't lost; the rollback ends the transaction even when it fails.
-   */
-  private async rollback(outbox: Outbox): Promise<void> {
-    if (!outbox.transaction || outbox.transactionEnded) {
-      return
-    }
-    outbox.transactionEnded = true
-    try {
-      await outbox.transaction.rollback()
-    } catch (error) {
-      this.logger.error('Failed to roll back a transaction', {
-        error: serializeError(error)
-      })
-    }
   }
 
   /**
