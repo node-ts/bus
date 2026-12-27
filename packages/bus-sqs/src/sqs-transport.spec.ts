@@ -2034,6 +2034,25 @@ describe('sqs-transport', () => {
       })
     })
 
+    describe('with verifyQueuePolicy', () => {
+      let plan: ProvisioningPlan
+
+      beforeAll(async () => {
+        ;({ plan } = await provisionTransport({ verifyQueuePolicy: true }))
+      })
+
+      it("should need permission to read the queues' attributes at runtime, to check the policy", () => {
+        expect(plan.runtimePermissions?.document).toMatchObject({
+          Statement: expect.arrayContaining([
+            expect.objectContaining({
+              Action: ['sqs:GetQueueUrl', 'sqs:GetQueueAttributes'],
+              Resource: [deadLetterQueueArn, queueArn]
+            })
+          ])
+        })
+      })
+    })
+
     describe('with queue attributes that differ from the configuration', () => {
       let sqs: IMock<SQSClient>
 
@@ -2839,6 +2858,47 @@ describe('sqs-transport', () => {
                 )
               ),
             Times.once()
+          )
+        })
+      })
+
+      describe('with auto provisioning, and creating its topic fails the first time', () => {
+        const creationError = new Error('Rate exceeded')
+        let firstPublish: Promise<void>
+        let sns: IMock<SNSClient>
+
+        beforeAll(async () => {
+          let sut: SqsTransport
+          ;({ sut, sns } = await initializeTransport({
+            verifyResources: false,
+            autoProvision: true
+          }))
+          let creations = 0
+          sns.reset()
+          sns
+            .setup(s => s.send(It.isAny()))
+            .returns(async (command: any): Promise<any> => {
+              if (command instanceof CreateTopicCommand && ++creations === 1) {
+                throw creationError
+              }
+              return {}
+            })
+          firstPublish = sut.publish(new TestUnprovisionedEvent())
+          await firstPublish.catch(() => undefined)
+          await sut.publish(new TestUnprovisionedEvent())
+        })
+
+        it('should reject the publish', async () => {
+          await expect(firstPublish).rejects.toBe(creationError)
+        })
+
+        it('should create it on the next publish', () => {
+          sns.verify(
+            s =>
+              s.send(
+                It.is((command: any) => command instanceof CreateTopicCommand)
+              ),
+            Times.exactly(2)
           )
         })
       })

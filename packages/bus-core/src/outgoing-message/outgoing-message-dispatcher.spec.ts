@@ -325,6 +325,39 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
+  describe('when sending pauses before it tries a message that failed before', () => {
+    const failing = [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
+    const slow = Array.from({ length: 8 }, (_, i) =>
+      outgoingMessage(`slow-${i}`)
+    )
+    const retried = { ...outgoingMessage('retried'), attempts: 3 }
+
+    beforeAll(async () => {
+      // Ten sends start at once, so the retried message is still waiting when the failing ones pause sending
+      createSut()
+      claims([...failing, ...slow, retried])
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          if (message.id.startsWith('failing')) {
+            throw new Error('broker is unreachable')
+          }
+          await sleep(50)
+        })
+      await sut.dispatchDueMessages()
+    })
+
+    it('should release it with the attempts its claim counted, since the store ignores any other', () => {
+      store.verify(
+        async s =>
+          s.releaseOutgoingMessages(
+            It.isValue([{ id: 'retried', attempts: 3 }])
+          ),
+        Times.once()
+      )
+    })
+  })
+
   describe('when the same message fails again', () => {
     const rejected = outgoingMessage('rejected')
 
@@ -606,6 +639,34 @@ describe('OutgoingMessageDispatcher', () => {
         DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.claimLimit
       )
       resumed.forEach(message => expect(wasSent(message)).toEqual(true))
+    })
+  })
+
+  describe('when one message fails to send after sending resumed', () => {
+    const failing = [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
+    const probe = outgoingMessage('probe')
+    const rejected = outgoingMessage('rejected')
+    let pausedByOutage: boolean
+
+    beforeAll(async () => {
+      createSut()
+      claims(failing, [probe], [rejected])
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          if (message.id !== 'probe') {
+            throw new Error('rejected')
+          }
+        })
+      await sut.dispatchDueMessages()
+      pausedByOutage = sut.paused
+      await sut.dispatchDueMessages()
+    })
+
+    it('should not pause again, since only one message has failed since', () => {
+      expect(pausedByOutage).toEqual(true)
+      expect(wasSent(rejected)).toEqual(true)
+      expect(sut.paused).toEqual(false)
     })
   })
 
