@@ -91,7 +91,7 @@ The last argument is optional. For each `accepted` one the suite checks that the
 
 The suite builds its own bus around the transport, provisions it with `bus.provision()`, then initializes it without provisioning, so your transport's `initialize()` checks what its `provision()` created. It disposes the bus when it's done. Create anything else the suite needs, such as the system message topic, before it runs, and remove what it creates afterwards. The other suites provision their buses the same way.
 
-Your transport has to retry a returned message at least 10 times before it dead-letters it, because the suite waits for 10 delivery attempts.
+The suite's bus decides when a message has failed too often, so your transport must keep returning messages for as long as the bus asks it to, and only dead-letter those passed to `fail()`.
 
 Your transport has to implement `sendToAddress()`, which sends a message straight to the queue at a return address for [`ctx.reply()`](https://node-ts.github.io/bus/guide/workflows/request-reply), and carry the `replyTo` attribute with every message. The suite sends a message to the transport's own `returnAddress` (or `endpointName`) and checks it arrives without a subscription, and that a reply reaches the requester with the request's correlation id and sticky attributes.
 
