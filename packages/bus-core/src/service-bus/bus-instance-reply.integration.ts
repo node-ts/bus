@@ -857,4 +857,58 @@ describe('BusInstance reply', () => {
       )
     })
   })
+
+  describe('when a reply is wrong in several ways', () => {
+    let bus: BusInstance
+    let outsideContext: unknown
+    let delayed: unknown
+    let notSupported: unknown
+
+    beforeAll(async () => {
+      const transport = queueWithoutReplies()
+      transport.resolveReturnAddress = () => {
+        throw new ReturnAddressInvalid('QueueWithoutReplies', 'Use another.')
+      }
+      const replyError = async (
+        ctx: HandlerContext,
+        attributes?: Partial<MessageAttributes>
+      ): Promise<unknown> =>
+        ctx.reply(new TestEvent(), attributes).catch((error: unknown) => error)
+      const withDelay = { deliverAfter: 1_000 } as Partial<MessageAttributes>
+      const handled = new EventEmitter()
+      let keptContext: HandlerContext
+      ;({ bus } = await startReplyingBus(async ctx => {
+        keptContext = ctx
+        const { replyTo } = bus.getHandlingContext()!.attributes
+        if (replyTo) {
+          notSupported = await replyError(ctx)
+        } else {
+          delayed = await replyError(ctx, withDelay)
+        }
+        handled.emit('handled')
+      }, transport))
+
+      const withoutAddress = once(handled, 'handled')
+      await bus.send(new TestCommand(), { replyTo: undefined })
+      await withoutAddress
+      outsideContext = await replyError(keptContext!, withDelay)
+      const withInvalidAddress = once(handled, 'handled')
+      await bus.send(new TestCommand(), { replyTo: 'invalid' })
+      await withInvalidAddress
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should first throw ReplyOutsideHandlingContext', () => {
+      expect(outsideContext).toBeInstanceOf(ReplyOutsideHandlingContext)
+    })
+
+    it('should then throw DelayedReplyNotSupported', () => {
+      expect(delayed).toBeInstanceOf(DelayedReplyNotSupported)
+    })
+
+    it('should throw TransportReplyNotSupported before it checks the address with the transport', () => {
+      expect(notSupported).toBeInstanceOf(TransportReplyNotSupported)
+    })
+  })
 })

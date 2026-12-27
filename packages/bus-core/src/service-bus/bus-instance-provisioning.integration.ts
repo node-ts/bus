@@ -454,4 +454,25 @@ describe('BusInstance provisioning', () => {
       expect(initializeError).toBe(provisionError)
     })
   })
+
+  describe('when a send-only bus is provisioned', () => {
+    const warning =
+      'The send-only bus has no message types, so no topic or exchange is provisioned for what it sends, and its runtime permissions allow sending nothing. Pass the message types it sends to withMessageTypes().'
+
+    it.each<[string, MessageTypes[], Times]>([
+      ['warn when it has no message types', [], Times.once()],
+      ['not warn when it has message types', [testMessageTypes], Times.never()]
+    ])('should %s', async (_, messageTypes, times) => {
+      const logger = Mock.ofType<Logger>()
+      const sut = Bus.configure()
+        .withLogger(() => logger.object)
+        .withMessageTypes(...messageTypes)
+        .withTransport(new ProvisioningQueue())
+        .asSendOnly()
+        .build()
+      await sut.provision()
+      await sut.dispose()
+      logger.verify(l => l.warn(warning), times)
+    })
+  })
 })

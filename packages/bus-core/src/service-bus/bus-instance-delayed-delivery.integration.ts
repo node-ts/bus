@@ -828,4 +828,62 @@ describe('BusInstance delayed delivery', () => {
       expect(error).toBeInstanceOf(DelayedDeliveryNotSupported)
     })
   })
+
+  describe('when a bus is stopped while it sends a stored message', () => {
+    let bus: BusInstance
+    const steps: string[] = []
+
+    beforeAll(async () => {
+      const isSending = Promise.withResolvers<void>()
+      const canFinish = Promise.withResolvers<void>()
+
+      /**
+       * An in-memory queue that sends slowly, and records when it's stopped
+       */
+      class SlowSendQueue extends InMemoryQueue {
+        async send(): Promise<void> {
+          isSending.resolve()
+          await canFinish.promise
+          steps.push('sent')
+        }
+
+        async stop(): Promise<void> {
+          steps.push('transport stopped')
+        }
+      }
+
+      const persistence = new InMemoryPersistence()
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(new SlowSendQueue({ receiveTimeoutMs: 100 }))
+        .withPersistence(persistence)
+        .build()
+      await bus.initialize()
+      // Already due, so the bus sends it as soon as it starts
+      await persistence.storeOutgoingMessages([
+        {
+          id: 'stored',
+          kind: 'send',
+          message: new TestCommand(),
+          attributes: { attributes: {}, stickyAttributes: {} },
+          headers: {},
+          dueAt: new Date()
+        }
+      ])
+      await bus.start()
+      await isSending.promise
+      const stopped = bus.stop()
+      // Long enough for a transport that's stopped without waiting for the send to be recorded first
+      await new Promise(resolve => setImmediate(resolve))
+      canFinish.resolve()
+      await stopped
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should finish sending it before the transport is stopped', () => {
+      expect(steps).toEqual(['sent', 'transport stopped'])
+    })
+  })
 })
