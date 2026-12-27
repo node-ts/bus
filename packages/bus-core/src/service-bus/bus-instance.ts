@@ -659,10 +659,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * The bus instance can not be used after this has been called. It first waits for whatever is in progress, such as an
    * `initialize()`, which then rejects, and stops the bus if it's started.
    *
-   * Then it waits for your code that had begun when it was called (handlers, middleware and the work of a `transaction()`), however long
-   * that takes. Once none of it is running, the broker and database have 25 seconds to answer, or the bus closes their
-   * connections anyway. The messages it was settling are logged, and delivered again. It doesn't wait for a `transaction()`
-   * or `receive()` that's called later.
+   * Then it waits for your code that had begun when it was called (handlers, middleware and the work of a
+   * `transaction()`), however long that takes. Once none of it is running, the broker and database have 25 seconds to
+   * answer, or the bus closes their connections anyway. The messages it was settling are logged, and delivered again. It
+   * doesn't wait for a `transaction()` or `receive()` that's called later.
    *
    * Don't await it inside a handler or middleware, which it waits for.
    *
