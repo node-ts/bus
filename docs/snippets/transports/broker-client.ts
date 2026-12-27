@@ -20,6 +20,7 @@ export interface BrokerClient {
   createQueue(queue: string): Promise<void>
   queueExists(queue: string): Promise<boolean>
   subscribe(queue: string, topic: string): Promise<void>
+  isSubscribed(queue: string, topic: string): Promise<boolean>
   publish(
     topic: string,
     body: string,

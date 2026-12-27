@@ -1,19 +1,17 @@
 import {
   ClassConstructor,
   CoreDependencies,
-  hasLookupValue,
   Logger,
-  MessageWorkflowMapping,
   Persistence,
   PersistenceInitializationOptions,
   PersistenceProvisionOptions,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
+  WorkflowStateQuery,
   WorkflowStateVersionConflict,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { DocumentStore } from './document-store'
 
 export class MyPersistence implements Persistence {
@@ -58,11 +56,9 @@ export class MyPersistence implements Persistence {
     dryRun
   }: PersistenceProvisionOptions): Promise<ProvisioningPlan> {
     const collections = workflows.map(
-      ({ workflowStateType, messageWorkflowMappings }) => ({
+      ({ workflowStateType, lookupFields }) => ({
         name: collectionName(workflowStateType),
-        indexedFields: [
-          ...new Set(messageWorkflowMappings.map(mapping => mapping.mapsTo))
-        ]
+        indexedFields: lookupFields
       })
     )
     if (!dryRun) {
@@ -81,28 +77,16 @@ export class MyPersistence implements Persistence {
     }
   }
 
-  async getWorkflowState<
-    TWorkflowState extends WorkflowState,
-    TMessage extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<TWorkflowState>,
-    messageMap: MessageWorkflowMapping<TMessage, TWorkflowState>,
-    message: TMessage,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<TWorkflowState[]> {
-    const lookupValue = messageMap.lookup(message, attributes)
-    // A message without a value belongs to no workflow, even one whose field is missing or empty
-    if (!hasLookupValue(lookupValue)) {
-      return []
-    }
-    const documents = await this.store.find(
-      collectionName(workflowStateConstructor),
-      {
-        [`data.${messageMap.mapsTo}`]: lookupValue,
-        ...(!includeCompleted && { 'data.$status': WorkflowStatus.Running })
-      }
-    )
+  async getWorkflowState<TWorkflowState extends WorkflowState>({
+    workflowStateType,
+    field,
+    value,
+    includeCompleted
+  }: WorkflowStateQuery<TWorkflowState>): Promise<TWorkflowState[]> {
+    const documents = await this.store.find(collectionName(workflowStateType), {
+      [`data.${field}`]: value,
+      ...(!includeCompleted && { 'data.$status': WorkflowStatus.Running })
+    })
     // Return the state as it was stored. The bus restores its classes.
     return documents.map(document => document.data as TWorkflowState)
   }

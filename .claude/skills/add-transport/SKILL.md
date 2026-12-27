@@ -5,18 +5,24 @@ description: Scaffold a new @node-ts/bus transport adapter package (e.g. Kafka, 
 
 # Add a transport package
 
-Use `packages/bus-rabbitmq` (a push-based broker) or `packages/bus-sqs` (a polled queue) as the template, whichever is closer. Read `packages/bus-core/src/transport/transport.ts` and the chosen package's `CLAUDE.md` before writing code. Follow the Conventions section of the root `CLAUDE.md`.
+Start from the skeleton in `docs/snippets/transports/my-transport.ts`, which has every method a transport needs and nothing else, and its integration test next to it. Then read:
+
+- `packages/bus-core/src/transport/transport.ts`, the contract. Its JSDoc is the specification; this skill only adds what's specific to this repo.
+- `packages/bus-postgres/src/postgres-transport.ts`, the simplest complete transport here, for how waiting reads, `stop()` and retries fit together. Take the package files from `packages/bus-redis`, since bus-postgres is a persistence too.
+- `packages/bus-sqs/src/sqs-subscription-pruner.ts` only if the broker has subscriptions to prune. Don't start from bus-rabbitmq or bus-azure-service-bus: most of their code recovers push consumers and connections.
+
+Follow the Conventions section of the root `CLAUDE.md`.
 
 ## 1. Package skeleton — `packages/bus-<name>/`
 
-- `package.json`, copied from bus-rabbitmq and changed:
-  - `name` `@node-ts/bus-<name>`, `version` `1.0.0`, plus `description`, `license: MIT`, and `repository` with `directory: packages/bus-<name>`.
+- `package.json`, copied from bus-redis and changed:
+  - `name` `@node-ts/bus-<name>`, `version` `0.0.0` (the first release's changeset raises it), plus `description`, `license: MIT`, and `repository` with `directory: packages/bus-<name>`.
   - Keep `type`, `main`, `types`, `exports` and `files` as they are: `exports` points `import` at `dist/index.mjs` and `require` at `dist/index.js`. Keep `publishConfig.access: public`.
   - scripts: `clean`, `build: tsc`, `build:watch`.
-  - `dependencies`: the client SDK, `@node-ts/bus-messages: workspace:^`, `tslib`.
+  - `dependencies`: `@node-ts/bus-messages: workspace:^`, `tslib`, and the client SDK, unless users pass a client of their own, as in bus-redis, where it's a peer and dev dependency.
   - `devDependencies`: `@node-ts/bus-core: workspace:^`, `@node-ts/bus-test: workspace:^`, `typemoq`, `typescript`.
-  - `peerDependencies`: `"@node-ts/bus-core": "^2.0.0"`.
-- `tsconfig.json`, copied from bus-rabbitmq: extends `../../tsconfig.json` and excludes `*.spec.ts`, `*.integration.ts` and `test` from the build.
+  - `peerDependencies`: `@node-ts/bus-core`, with the range the other adapters have.
+- `tsconfig.json`, copied from bus-redis: extends `../../tsconfig.json` and excludes `*.spec.ts`, `*.integration.ts` and `test` from the build. The root `tsconfig.eslint.json` and Jest config pick the package up on their own.
 - `src/index.mts`, copied as is. It is the ESM entry and re-exports the CJS build, so `import` and `require` share one module instance. The copied `tsconfig.json` already includes it. After `pnpm build`, run `pnpm check:packages` to lint the packed package.
 - `pnpm-workspace.yaml` already includes `packages/**`. Run `pnpm i`.
 
@@ -28,22 +34,40 @@ An interface that extends `TransportConfiguration` from bus-core (`queueName`, `
 
 `export class <Name>Transport implements Transport<RawMessage>`. The constructor takes the configuration, plus an optional client so tests can inject one.
 
-The bus calls methods in this order: `prepare` → `connect` → `initialize` → `start` → … → `stop` → `disconnect` → `dispose`. `provision` runs after `connect` at deploy time (`bus provision`), or before `initialize` with `withAutoProvision()`; see `docs/guide/provisioning.md`.
+The bus calls `prepare` → `connect` → `initialize` → `start` → … → `stop` → `dispose`. `provision` runs after `connect` at deploy time (`bus provision`), or before `initialize` with `withAutoProvision()`; `prune` runs after `connect` (`bus prune`). See `docs/guide/provisioning.md`. A dry run of `provision` comes without `connect`, and `dispose` may come without either.
 
-- `endpointName` (required, readonly): the service queue's name.
-- `prepare(coreDependencies)`: store the dependencies and create the logger with `coreDependencies.loggerFactory('@node-ts/bus-<name>:<name>-transport')`.
-- `connect?({ concurrency })` / `disconnect?()`: open and close connections. Use `concurrency` as the prefetch limit if the broker supports one.
-- `provision?({ handlerRegistry, sendOnly, messageNames, dryRun })`: returns a `ProvisioningPlan` (`adapter`, `resources` of `{ type, name, properties? }` with kebab `<broker>-<kind>` types, and `runtimePermissions` in the broker's native form). Unless `dryRun`, create a topic for each of `messageNames`, and unless `sendOnly`, the service queue, the dead-letter queue, and subscriptions of the service queue to `handlerRegistry.getMessageNames()` plus `handlerRegistry.getExternallyManagedTopicIdentifiers()` (the `topicIdentifier`s from `withCustomHandler`). It must be idempotent.
-- `initialize?({ handlerRegistry, sendOnly, messageNames, verifyResources, autoProvision })`: create nothing. When `verifyResources` is set, check with read-only calls that everything `provision()` creates exists, and throw `ResourcesNotProvisioned('<Name>Transport', missing)` naming each missing resource. Only when `autoProvision` is set may `publish`/`send` create a topic they find missing.
-- `publish(event, attrs?, sendOptions?)` / `send(command, attrs?, sendOptions?)`: serialize with `coreDependencies.messageSerializer.serialize`, and carry `correlationId`, `messageId`, `sentAt`, `attributes` and `stickyAttributes` through the broker's headers or attributes. They must survive `returnMessage` and the dead-letter queue. Use the broker's native id as `TransportMessage.id` when it has one (SQS `MessageId`). A broker with no native id uses the bus `messageId` (RabbitMQ's AMQP `messageId` property). Write `sendOptions.headers` (set by outgoing middleware) as native headers, and throw `TransportHeaderReserved` for a name the transport writes itself, both there and in `assertSendable?(outgoing)`, which the bus calls with the whole message, attributes and headers before buffering, storing or sending it. There, also throw `MessageNotSendable` for what the broker refuses however often it's sent, such as an attribute's name or size: build the headers in one function that `assertSendable` and the sends share (`bus-rabbitmq`'s `toPublishOptions` and `src/assert-sendable.ts`), name the attribute but never its value, and refuse nothing the broker might accept. Map the broker's own permanent refusals to it too, since the dispatcher never pauses for a `MessageNotSendable`.
-- `send`, `publish` and `sendToAddress` resolve only once the broker has the message. `sendOptions.timeoutMs` is set only for a message the bus has stored and will send again: a transport that holds messages back, such as while it reconnects, must reject within it and never send the message afterwards. Without it, wait for as long as it takes, and after `stop()` don't reject a send that could still be sent.
-- `readNextMessage()`: return `{ id, domainMessage, raw, attributes }` (a `TransportMessage`), or `undefined` when there's nothing to read. It must not block forever, and `stop()` must release any reads still waiting.
-- `deleteMessage(msg)`: ack the message.
-- Unhandled messages: deliver a message the service has no handler for like any other, and never delete or filter it in the transport. The bus fails it with `HandlerNotRegistered`, so it's returned with a delay and then dead-lettered, which lets an instance that has the handler take it during a rolling deployment. `transportTests` checks this. Only a transport no other instance can read from, like `InMemoryQueue`, may drop them before queuing.
-- `readNextMessage()` sets `TransportMessage.failedAttempts`: how many times handling the message failed before this delivery, `0` the first time (a delivery count minus one, or a header `returnMessage` writes).
-- `returnMessage(msg, delay)`: make it visible again after `delay` milliseconds (from the bus' recoverability policy), with one more failed attempt. Never dead-letter here: the bus decides when a message is out of attempts and calls `fail` instead.
-- `fail(msg, failure)`: copy it to the dead-letter queue with its attributes and headers, plus a `bus-failure` header (`FAILURE_HEADER`) holding `toFailureHeader(failure)`, then remove it from the service queue (ack/delete). The bus calls exactly one of `deleteMessage`, `returnMessage` or `fail` per message. Reserve `bus-failure` in `assertSendable`.
-- `start?()`, `stop?()`, `dispose?()` as needed.
+Required:
+
+- `endpointName` (readonly): the service queue's name.
+- `prepare(coreDependencies)`: keep the `messageSerializer`, and create the logger with `coreDependencies.loggerFactory('@node-ts/bus-<name>:<name>-transport')`.
+- `publish(event, attributes?, sendOptions?)` / `send(command, attributes?, sendOptions?)`: write the body with `messageSerializer.serialize`, and `correlationId`, `messageId`, `sentAt`, `replyTo`, `attributes` and `stickyAttributes` as the broker's headers or attributes. Write `sendOptions.headers` (set by outgoing middleware) as native headers. Build them all in one function that the sends and `assertSendable` share.
+  - Resolve only once the broker has the message.
+  - `sendOptions.timeoutMs` is set only for a message the bus has stored and will send again: a transport that holds messages back, such as while it reconnects, must reject within it and never send the message afterwards. Without it, wait for as long as it takes, and after `stop()` don't reject a send that could still be sent.
+- `readNextMessage()`: return a new `TransportMessage` for each delivery, or `undefined` when there's nothing to read. It must not block forever, and `stop()` must release reads that are waiting.
+  - `id` is the broker's own id when it has one (SQS `MessageId`), or else the bus `messageId` (RabbitMQ).
+  - `failedAttempts` is how many times handling it failed before this delivery, `0` the first time: a delivery count minus one, or a header `returnMessage` writes.
+  - Dead-letter a message whose body can't be parsed, with `createMessageFailure`, or it's delivered forever.
+  - Deliver a message the service has no handler for like any other. The bus fails it with `HandlerNotRegistered`, so it's returned and then dead-lettered, and an instance that has the handler can take it during a rolling deployment. Only a transport no other instance can read from may drop it, by asking `isHandled(message)` from `initialize`'s options, as `InMemoryQueue` does.
+- The bus calls exactly one of these for each message it was given. They're also called after `stop()`, until `dispose()`:
+  - `deleteMessage(message)`: ack it.
+  - `returnMessage(message, delay)`: make it visible again after `delay` milliseconds, with one more failed attempt and everything else as it was. Never dead-letter here: the bus decides when a message is out of attempts. If the broker would refuse the retry however often it's tried, such as a copy with too many headers, leave the message as it is and throw `MessageNotSendable`, and the bus calls `fail` with the handler's error.
+  - `fail(message, failure)`: copy it to the dead-letter queue with its attributes and headers, plus a `bus-failure` header (`FAILURE_HEADER`) holding `toFailureHeader(failure)`, then remove it from the service queue.
+
+Optional in the interface, but every transport in this repo needs them:
+
+- `sendToAddress(address, message, attributes?, sendOptions?)`: `ctx.reply()`. Send straight to one queue, bypassing topics, written as `send` does. Throw `EndpointNotFound` when the broker says there's no such queue.
+- `assertSendable({ message, attributes, headers, destination })`: called before a message is buffered, stored or sent. It's synchronous and doesn't call the broker. Throw `TransportHeaderReserved` for a header the transport writes itself, `bus-failure` included, and `MessageNotSendable` for what the broker refuses however often it's sent, naming the attribute but never its value. Refuse nothing the broker might accept. Make the same checks in the sends, and map the broker's own permanent refusals to `MessageNotSendable` too, since the dispatcher never pauses for one.
+- `provision({ handledMessageNames, topicIdentifiers, messageNames, sendOnly, sendsAnyMessage, dryRun })`: return a `ProvisioningPlan` (`adapter`, `resources` of `{ type, name, properties? }` with kebab `<broker>-<kind>` types, and `runtimePermissions` in the broker's native form, allowing sends of any message when `sendsAnyMessage`). Unless `dryRun`, create a topic for each of `messageNames` if the broker has them, and unless `sendOnly`, the service queue, the dead-letter queue, and subscriptions of the service queue to `handledMessageNames` and `topicIdentifiers`. The last are topics of `withCustomHandler()` that others manage, so don't create them. It must be idempotent.
+- `initialize({ handledMessageNames, topicIdentifiers, isHandled, sendOnly, verifyResources, autoProvision })`: create nothing. When `verifyResources` is set, check with read-only calls that what the bus receives through exists, and throw `ResourcesNotProvisioned('<Name>Transport', missing)` naming each missing resource. Only when `autoProvision` is set may a later `publish` or `send` create a topic it finds missing.
+- `dispose()`: close everything the transport opened. It must work when nothing was opened.
+
+Only when the broker needs them:
+
+- `connect({ concurrency })`: open connections. Use `concurrency` as the prefetch limit if the broker has one.
+- `start()` / `stop()`: begin and end consuming. After `stop()`, give back what was read but not handed to the bus.
+- `returnAddress`: only when a queue's name isn't enough for another service to reply to it, as with SQS queue URLs.
+- `resolveReturnAddress(address)`: only when an address could reach something other than a queue. The sender chose it, so throw `ReturnAddressInvalid` for any other kind, without the address in the error, and check again in `sendToAddress`.
+- `prune({ handledMessageNames, topicIdentifiers, messageNames, apply, only, keep, allowMissing })`: only when the queue's subscriptions outlive a removed handler. Without it `bus.prune()` finds nothing. List the service queue's own subscriptions, and with `apply`, remove those to messages it no longer handles; never delete a topic or queue. Follow the JSDoc of `Transport.prune` and `TransportPruneOptions` closely, since a mistake here stops a service receiving.
 
 Put errors in `src/error/`, following the root error convention.
 
@@ -53,12 +77,12 @@ Export the configuration and the transport, plus any attribute helpers other pac
 
 ## 5. Tests
 
-- `src/<name>-transport.integration.ts`: `describe('<Name>Transport', () => { … transportTests(transport, publishSystemMessage, systemMessageTopicIdentifier, readAllFromDeadLetterQueue, { accepted, refused }) })`, importing `transportTests` and `TestSystemMessage` from `@node-ts/bus-test`. The last argument is optional: sticky attributes just within and just over each of the broker's limits, with `replies: { accepted, refused }` if replies have others.
+- `src/<name>-transport.integration.ts`, starting from `docs/snippets/transports/my-transport.integration.ts`: `describe('<Name>Transport', () => { … transportTests(transport, publishSystemMessage, systemMessageTopicIdentifier, readAllFromDeadLetterQueue, { accepted, refused }) })`, importing `transportTests` and `TestSystemMessage` from `@node-ts/bus-test`. The last argument is optional: sticky attributes just within and just over each of the broker's limits, with `replies: { accepted, refused }` if replies have others.
   - `publishSystemMessage(value)` publishes a raw `TestSystemMessage` with the attribute `systemMessage = value` onto `systemMessageTopicIdentifier`.
   - `readAllFromDeadLetterQueue()` waits for a message to arrive, then reads, deletes and returns `DeadLetteredMessage[]` (`{ message, attributes, failure }`, with `failure` from `fromFailureHeader()`).
   - The suite provisions its bus with `bus.provision()` and then initializes it without provisioning. Create anything else, such as the system message topic, in `beforeAll`, and purge or delete what's created in `afterAll`. Put any env vars in the root `test.env`.
   - Every other test bus uses `.withAutoProvision()`. Test that `initialize()` without provisioning throws `ResourcesNotProvisioned` naming what's missing, and that a dry run creates nothing.
-  - The shared suites pass bus-test's own generated message types to their buses. Every other bus the test builds that receives messages needs `.withMessageTypes(messageTypes)` with its fixtures' types: add `generate:message-types`/`check:message-types` scripts and a `@node-ts/bus-cli` devDependency, and export the generated file from the fixtures' `index.ts` (see bus-rabbitmq's `src/test`). Give each bus its own transport instance, since `build()` throws `TransportAlreadyInUse` for one another bus uses.
+  - The shared suites pass bus-test's own generated message types to their buses. Every other bus the test builds that receives messages needs `.withMessageTypes(messageTypes)`: bus-test's exported `messageTypes` with its fixtures, such as `TestCommand`, or for fixtures of your own, add `generate:message-types`/`check:message-types` scripts and a `@node-ts/bus-cli` devDependency, and export the generated file from the fixtures' `index.ts` (see bus-rabbitmq's `src/test` and `package.json`). Give each bus its own transport instance, since `build()` throws `TransportAlreadyInUse` for one another bus uses.
   - bus-test is imported from its build (`dist`), like bus-core, so run `pnpm build` after changing it. `packages/bus-test/README.md` documents the suite's parameters for third-party transport authors.
 - `src/<name>-transport.spec.ts`: unit tests using a typemoq mock of the client, following the test conventions in the root `CLAUDE.md`.
 
@@ -66,7 +90,7 @@ Export the configuration and the transport, plus any attribute helpers other pac
 
 - A docs page, `docs/transports/<name>.md`, laid out like `docs/transports/rabbitmq.md`, with its snippet in `docs/snippets/<name>.ts`, a sidebar entry in `docs/.vitepress/config.mts` and a card in `docs/transports.md`.
 - `README.md`, following the Package READMEs template in `docs/README.md` (like bus-rabbitmq's): install line with the `@node-ts/bus-core` peer, a Usage block synced from the docs snippet with a `<!-- <<< @/snippets/<name>.ts -->` marker (`pnpm docs:sync-readmes`), a Configuration table matching the configuration interface's `@default`s, and Learn more links to the docs page. No Development section: local infra goes in `docker-compose.yml`.
-- Add a bullet to `## Components` in the root `README.md`.
+- Add a bullet to `## Components` in the root `README.md`, and a `minor` changeset for the package.
 - Add `packages/bus-<name>/CLAUDE.md` (design, config defaults, retry semantics, local infra), and add the infra line to the root `CLAUDE.md` Commands section.
 
 ## 7. Verify

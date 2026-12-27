@@ -5,17 +5,17 @@ description: Scaffold a new @node-ts/bus workflow persistence adapter package (e
 
 # Add a persistence package
 
-Use `packages/bus-postgres` as the template; it's the cleaner of the two existing adapters. Before writing code, read `packages/bus-core/src/workflow/persistence/persistence.ts` and `packages/bus-postgres/CLAUDE.md`. Follow the Conventions section of the root `CLAUDE.md`.
+Start from the skeleton in `docs/snippets/persistence/my-persistence.ts`, which stores workflow state only, and use `packages/bus-postgres` (its `postgres-persistence*.ts` files; the rest is a transport) as the template for the package and the optional parts. Before writing code, read `packages/bus-core/src/workflow/persistence/persistence.ts`, the contract, and `packages/bus-postgres/CLAUDE.md`. Follow the Conventions section of the root `CLAUDE.md`.
 
 ## 1. Package skeleton — `packages/bus-<name>/`
 
 - `package.json`, copied from bus-postgres and changed:
-  - `name` `@node-ts/bus-<name>`, `version` `1.0.0`, plus `description`.
+  - `name` `@node-ts/bus-<name>`, `version` `0.0.0` (the first release's changeset raises it), plus `description`.
   - Keep `type`, `main`, `types`, `exports` and `files` as they are: `exports` points `import` at `dist/index.mjs` and `require` at `dist/index.js`. Keep `publishConfig.access: public`.
   - scripts: `clean`, `build`, `build:watch`.
   - `dependencies`: the driver, `@node-ts/bus-messages: workspace:^`, `tslib`.
   - `devDependencies`: `@node-ts/bus-core: workspace:^`, `@node-ts/bus-test: workspace:^`.
-  - `peerDependencies`: `"@node-ts/bus-core": "^2.0.0"`.
+  - `peerDependencies`: `@node-ts/bus-core`, with the range the other adapters have.
 - `tsconfig.json`: copy it from bus-postgres, which excludes specs, integration tests and `test/` from the build. Then run `pnpm i`.
 - `src/index.mts`, copied as is. It is the ESM entry and re-exports the CJS build, so `import` and `require` share one module instance. The copied `tsconfig.json` already includes it. After `pnpm build`, run `pnpm check:packages` to lint the packed package.
 
@@ -30,21 +30,21 @@ An interface with JSDoc on every field. The README repeats these docs.
 - `prepare(coreDependencies)`: create the logger with `loggerFactory('@node-ts/bus-persistence:<name>-persistence')` (existing persistence packages use this shared prefix).
 - `provision?({ workflows, dryRun })` (deploy time, `bus provision`, or `withAutoProvision()`; see `docs/guide/provisioning.md`): returns a `ProvisioningPlan` (`adapter`, `resources` of `{ type, name, properties? }` with kebab `<database>-<kind>` types, and `runtimePermissions` in the database's native form). Unless `dryRun`, connect and:
   - Create one table or collection per workflow state (`workflows[].workflowStateType`), named from `new workflowStateType().$name`, normalised the same way as bus-postgres.
-  - Index `(id, version)`, plus each distinct `workflows[].messageWorkflowMappings[].mapsTo`.
+  - Index `(id, version)`, plus each of `workflows[].lookupFields`, which has no duplicates.
   - Create the outgoing messages storage if it stores outgoing messages.
   - Running it more than once, and from several processes at once, must be safe.
   - Don't drop indexes it didn't create.
 - `initialize?({ workflows, verifyResources })` and `dispose?()`: open and close connections. `initialize()` creates nothing: when `verifyResources` is set, check with read-only calls that everything `provision()` creates exists and throw `ResourcesNotProvisioned('<Name>Persistence', missing)` naming each missing resource (`bus-postgres`'s `findMissingResources`).
-- `getWorkflowState(ctor, mapping, message, attributes, includeCompleted = false)`:
-  - Match the value from `mapping.lookup(message, attributes)` against the stored state property `mapping.mapsTo`.
+- `getWorkflowState({ workflowStateType, field, value, includeCompleted })`:
+  - Return every state of the type whose `field` has the `value`. The bus runs the lookup, and never queries without a value.
   - Return only `$status === 'running'` unless `includeCompleted` is true.
   - Return the stored state as it was saved. Don't convert it with a serializer: the bus restores its classes with its own serializer and message types, so one persistence can be shared by several buses.
-  - Always bind values as parameters. Validate or escape `mapsTo` before putting it in a query.
+  - Always bind values as parameters. Validate or escape `field` before putting it in a query.
 - `saveWorkflowState(state)`: the state is already plain JSON values, so store it as it is (e.g. `JSON.stringify`).
   - When `$version === 0`, insert.
   - Otherwise, update conditionally on `id` and the old `version`.
   - Store `$version + 1`.
-  - If nothing matched, throw `WorkflowStateNotFound` so the registry fails the handler and the message is retried.
+  - If nothing matched, throw bus-core's `WorkflowStateVersionConflict`, so the message is retried with the latest state.
 - `readonly durable = true` for a database that survives a restart.
 - `storeOutgoingMessages`, `claimDueOutgoingMessages`, `deleteOutgoingMessages` and `releaseOutgoingMessages` (delayed delivery, see `docs/guide/delayed-delivery.md`):
   - Create the table or collection in `provision()`, with an index on the kind and an "available at" field (Postgres: a partial index for replies and one for the rest; MongoDB: `{ kind: 1, availableAt: 1 }`), so a claim never reads through messages of the other kind. "Available at" is the due time (or, with a `leaseMs`, the store's clock plus `leaseMs` if that's later) when stored, and the end of the lease once claimed.
@@ -61,8 +61,7 @@ An interface with JSDoc on every field. The README repeats these docs.
 
 ## 4. Errors and exports
 
-- `src/error/workflow-state-not-found.ts` and `src/error/index.ts`, following the root error convention.
-- `src/index.ts` exports the configuration and the persistence class.
+- `src/index.ts` exports the configuration, the persistence class and any errors of its own, which go in `src/error/`, following the root error convention.
 
 ## 5. Tests
 
@@ -76,7 +75,7 @@ An interface with JSDoc on every field. The README repeats these docs.
     - an insert gives `$version` 1
     - a lookup by `property1` works
     - an update gives `$version` 2
-    - saving with a stale version throws `WorkflowStateNotFound`
+    - saving with a stale version throws `WorkflowStateVersionConflict`
   - Assert by querying the database directly.
   - In `afterAll`, drop what the test created and `dispose()` the bus.
   - At the end of the top-level `describe`, call `workflowStateRoundTripTests(new <Name>Persistence(configuration))` from `@node-ts/bus-test`, with an instance of its own, to check workflow state with Dates and nested classes survives the round trip.
@@ -87,7 +86,7 @@ An interface with JSDoc on every field. The README repeats these docs.
 
 - A docs page, `docs/persistence/<name>.md`, laid out like `docs/persistence/postgres.md`, with its snippet in `docs/snippets/<name>.ts`, a sidebar entry in `docs/.vitepress/config.mts` and a card in `docs/persistence.md`.
 - `README.md`, following the Package READMEs template in `docs/README.md` (like bus-postgres'): install line with the `@node-ts/bus-core` peer, a Usage block synced from the docs snippet with a `<!-- <<< @/snippets/<name>.ts -->` marker (`pnpm docs:sync-readmes`), a Configuration table matching the configuration interface, and Learn more links to the docs page. No Development section: local infra goes in `docker-compose.yml`.
-- List the package in the root `README.md` `## Components`.
+- List the package in the root `README.md` `## Components`, and add a `minor` changeset for it.
 - Add `packages/bus-<name>/CLAUDE.md`, and add the infra line to the root `CLAUDE.md`.
 
 ## 7. Verify
