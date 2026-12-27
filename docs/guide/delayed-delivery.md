@@ -46,9 +46,30 @@ When one message fails to send, or takes longer than 10 seconds, the bus logs a 
 
 A message that has failed before never pauses sending, however often it fails. When a different message fails for the first time too, or the persistence can't be read, the broker is probably down or refusing the bus' credentials, so the bus pauses its scheduled sends and logs a warning with the error. Messages it had claimed but not tried are released for the next try. While it's paused, it tries up to three due messages, one at a time, after a second, then waits twice as long after each try that fails, up to a minute, and logs a warning at most once a minute. Stopping the bus stops these tries straight away. Once a message is sent, it logs that it resumed and sends the rest.
 
-A [reply](/guide/workflows/request-reply) stored by the [outbox](/guide/outbox) whose address the dispatching bus' transport doesn't send to (`ReturnAddressInvalid`) never pauses sending either. It's kept and logged as an error each time it's tried. Fix the configuration of the bus that sends it, such as its region or endpoint, or delete the reply from the persistence yourself.
-
 So a broker outage pauses scheduled sends until the broker is back, and they're all sent once it is.
+
+### Replies that can't be delivered
+
+A [reply](/guide/workflows/request-reply) stored by the [outbox](/guide/outbox) goes to an address set by whoever sent the request, which may not exist or may not be reachable. So the bus sends stored replies separately, up to 10 at a time, and however many of them fail or hang, they never pause or hold up scheduled messages.
+
+A reply that fails to send is kept, and tried again each time its lease ends, waiting 30 seconds longer each time, up to 5 minutes. Replies aren't paused in a broker outage, so one can arrive up to 5 minutes after the broker is back. The bus logs a warning at most once a minute, with the number of replies that failed since the last one and the error of the latest. A reply whose address the transport doesn't send to (`ReturnAddressInvalid`) is logged as an error each time it's tried instead: fix the configuration of the bus that sends it, such as its region or endpoint.
+
+Replies that can never be delivered stay in the persistence until you delete them. Many of them make other stored replies wait longer for their turn. To find them, look for replies that have been tried often, such as on Postgres:
+
+```sql
+SELECT id, destination, attempts, message->>'$name' AS message_name, due_at
+FROM "workflows"."outgoing_messages"
+WHERE kind = 'reply' AND attempts > 5
+ORDER BY due_at;
+```
+
+or on MongoDB:
+
+```js
+db.outgoingmessages.find({ kind: 'reply', attempts: { $gt: 5 } })
+```
+
+A good reply is tried this often too during an outage of about 10 minutes, so check that the broker is up and the `destination` is wrong, then delete them by `id`.
 
 ## Why transports don't delay messages
 

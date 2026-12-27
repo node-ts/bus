@@ -94,6 +94,8 @@ A reply is sent to the requester's queue whether or not the requester handles it
 
 A reply is sent once the handler resolves, when its outbox is flushed. If the transport finds no queue at the return address, it throws `EndpointNotFound`, which the default recoverability policy also dead-letters straight away. RabbitMQ and Amazon SQS report a missing queue this way, and so does the in-memory queue for any address but its own. Any other failure to send, such as a missing permission, fails the request, which is retried and handled again.
 
+With the [transactional outbox](/guide/outbox), the reply is stored and committed before it's sent, so the request has been handled by then and isn't retried or dead-lettered. The reply is kept and tried again, up to 5 minutes apart, without holding up other messages. See [Replies that can't be delivered](/guide/delayed-delivery#replies-that-can-t-be-delivered) for how to find and delete ones that never will be.
+
 ## When the replier can't use ctx.reply()
 
 The replying service can't use `ctx.reply()` when:
