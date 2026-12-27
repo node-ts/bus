@@ -43,7 +43,7 @@ const reservedHeaderNames = [
  * A message to check, before a test sets its headers
  */
 const outgoing: TransportOutgoingMessage = {
-  message: new TestCommand(),
+  message: new TestCommand('value'),
   attributes: { attributes: {}, stickyAttributes: {} },
   headers: {}
 }
