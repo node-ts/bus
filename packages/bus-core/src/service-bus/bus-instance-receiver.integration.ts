@@ -1,6 +1,10 @@
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { It, Mock, Times } from 'typemoq'
-import { handlerFor, HandlerNotRegistered } from '../handler'
+import {
+  HandlerDispatchRejected,
+  handlerFor,
+  HandlerNotRegistered
+} from '../handler'
 import { Logger } from '../logger'
 import {
   ReceivedBatch,
@@ -713,6 +717,160 @@ describe('BusInstance Receiver', () => {
 
     it('should reject with the error from the hook', async () => {
       await expect(result).rejects.toThrow('Batch rejected by receiver')
+    })
+  })
+
+  describe('when configuring Bus with a Receiver and a batch larger than its concurrency', () => {
+    const CONCURRENCY = 2
+    const BATCH_SIZE = 5
+    let bus: BusInstance
+    let handling = 0
+    let mostHandledAtOnce = 0
+    let handled = 0
+
+    beforeAll(async () => {
+      const isFullyUsed = Promise.withResolvers<void>()
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(Mock.ofType<InMemoryQueue>().object)
+        .withReceiver(new PassthroughReceiver())
+        .withConcurrency(CONCURRENCY)
+        .withHandler(
+          handlerFor(TestCommand, async () => {
+            handling++
+            mostHandledAtOnce = Math.max(mostHandledAtOnce, handling)
+            if (handling === CONCURRENCY) {
+              isFullyUsed.resolve()
+            }
+            await isFullyUsed.promise
+            // Lets any other message of the batch that isn't held back reach its handler
+            await new Promise(resolve => setImmediate(resolve))
+            handling--
+            handled++
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.receive(
+        Array.from({ length: BATCH_SIZE }, () => new TestCommand())
+      )
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should handle as many messages at once as its concurrency, and no more', () => {
+      expect(mostHandledAtOnce).toEqual(CONCURRENCY)
+    })
+
+    it('should handle the whole batch', () => {
+      expect(handled).toEqual(BATCH_SIZE)
+    })
+  })
+
+  describe('when configuring Bus with a Receiver and a message is retried', () => {
+    let bus: BusInstance
+    const logger = Mock.ofType<Logger>()
+
+    beforeAll(async () => {
+      bus = await buildBus(
+        new PassthroughReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        Mock.ofType<InMemoryQueue>().object,
+        undefined,
+        logger.object
+      )
+      await bus.receive(new TestEvent()).catch(() => undefined)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should log the error of the handler once, and not as a failure of the bus too', () => {
+      logger.verify(l => l.error(It.isAny(), It.isAny()), Times.once())
+      logger.verify(
+        l => l.error('Message was unsuccessfully handled', It.isAny()),
+        Times.once()
+      )
+    })
+  })
+
+  describe('when configuring Bus with a Receiver and a transport that fails to return a message', () => {
+    let bus: BusInstance
+    let error: unknown
+    const logger = Mock.ofType<Logger>()
+    const queue = Mock.ofType<InMemoryQueue>()
+
+    beforeAll(async () => {
+      queue
+        .setup(q => q.returnMessage(It.isAny(), It.isAny()))
+        .returns(async () => {
+          throw new Error('Broker unavailable')
+        })
+      bus = await buildBus(
+        new PassthroughReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        queue.object,
+        undefined,
+        logger.object
+      )
+      error = await bus.receive(new TestEvent()).catch((e: unknown) => e)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should still reject with the handling error, so the host retries the message', () => {
+      expect(error).toBeInstanceOf(HandlerDispatchRejected)
+    })
+
+    it('should log the error of the transport', () => {
+      logger.verify(
+        l =>
+          l.error(
+            'Failed to return received message to the queue',
+            It.is<{ error: Error }>(
+              ({ error: logged }) => logged.message === 'Broker unavailable'
+            )
+          ),
+        Times.once()
+      )
+    })
+
+    it('should try once, and not dead-letter the message', () => {
+      queue.verify(q => q.returnMessage(It.isAny(), It.isAny()), Times.once())
+      queue.verify(q => q.fail(It.isAny(), It.isAny()), Times.never())
+    })
+  })
+
+  describe('when configuring Bus with a Receiver and a transport that fails to dead-letter a message', () => {
+    let bus: BusInstance
+    let error: unknown
+    const queue = Mock.ofType<InMemoryQueue>()
+    const transportError = new Error('Broker unavailable')
+
+    beforeAll(async () => {
+      queue
+        .setup(q => q.fail(It.isAny(), It.isAny()))
+        .returns(async () => {
+          throw transportError
+        })
+      bus = await buildBus(
+        new PassthroughReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        queue.object,
+        () => deadLetter()
+      )
+      error = await bus.receive(new TestEvent()).catch((e: unknown) => e)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should reject with the error of the transport, so the host retries the message', () => {
+      expect(error).toBe(transportError)
+    })
+
+    it('should try once, and not return the message', () => {
+      queue.verify(q => q.fail(It.isAny(), It.isAny()), Times.once())
+      queue.verify(q => q.returnMessage(It.isAny(), It.isAny()), Times.never())
     })
   })
 })

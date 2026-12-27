@@ -566,4 +566,43 @@ describe('BusInstance inbox', () => {
       expect(persistences.dispatchOff.removedBefore).toEqual([])
     })
   })
+
+  describe('when a copy of a handled message is skipped', () => {
+    let bus: BusInstance
+    const logger = Mock.ofType<Logger>()
+
+    beforeAll(async () => {
+      const queue = new InMemoryQueue({
+        endpointName: 'inbox-endpoint',
+        receiveTimeoutMs: 100
+      })
+      bus = await startOutboxBus(
+        new InMemoryPersistence(),
+        queue,
+        () => undefined,
+        logger.object
+      )
+      await bus.send(new TestCommand(), { messageId: 'copied' })
+      await queue.idle()
+      await bus.send(new TestCommand(), { messageId: 'copied' })
+      await queue.idle()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should log that the endpoint already handled it, once', () => {
+      logger.verify(
+        l =>
+          l.info(
+            'Message was already handled by this endpoint, so its handlers are skipped and it is deleted',
+            It.isObjectWith({
+              messageName: TestCommand.NAME,
+              messageId: 'copied',
+              endpoint: 'inbox-endpoint'
+            })
+          ),
+        Times.once()
+      )
+    })
+  })
 })
