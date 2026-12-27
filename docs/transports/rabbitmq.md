@@ -52,16 +52,32 @@ When the bus stops, the transport cancels its consumer and returns the messages 
 
 If the service queue is deleted, or RabbitMQ refuses the consumer, the process keeps running and the transport keeps trying to consume, so you can delete and recreate a queue without restarting the service:
 
-- **Receiving** stops, and an error that names the queue is logged after each attempt. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
-- **Sending** still works, even if the connection is lost and comes back.
-- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, unless the connection or channel is lost too.
-- **Messages routed to the queue are lost** while it's missing, including retries that fall due.
+- **Receiving** stops, and an error that names the queue is logged, then at most once a minute while it lasts. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, start again when the connection comes back, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
+- **Sending** still works, even if the connection is lost and comes back. With `withAutoProvision()`, messages this service handles are [held back or rejected](#sending-while-the-topology-is-refused) instead of lost.
+- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, unless the connection is lost too.
+- **Messages in the queue** when it's deleted are lost, as are those routed to it while it's missing, including retries that fall due.
 
 Recreate the queue with [`bus provision`](/guide/provisioning), which also binds it to the exchanges of the messages it handles. A queue that's only declared, without its bindings, receives nothing that's sent or published.
 
-With `withAutoProvision()`, the transport declares the queue again itself. If RabbitMQ refuses that, such as when the queue was recreated with other arguments, the bus receives nothing until the queue is deleted or matches. It still sends, and logs an error if it had to reconnect without its topology.
+With `withAutoProvision()`, the transport declares the queue again itself. If RabbitMQ refuses that, such as when the queue was recreated with other arguments, the bus receives nothing until the queue is deleted or matches.
 
 Starting a bus while its queue is missing, after it was initialized, waits for the queue in the same way. With recovery disabled, a bus whose consumer is cancelled receives nothing more until it's restarted, and `start()` throws `ResourcesNotProvisioned` if the queue is missing, unless the bus uses `withAutoProvision()`.
+
+### Sending while the topology is refused
+
+RabbitMQ confirms a message even when no queue is bound to its exchange, and then drops it. So a bus that uses `withAutoProvision()` doesn't send a message that it handles itself until RabbitMQ has accepted its queues and bindings again. What happens to the send depends on why RabbitMQ refuses them:
+
+| RabbitMQ's reply                                                                     | A send or publish of a message this service handles                                                       |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `404`, such as while the node that has the queue is down                             | Waits until the queue is back, however long that takes. An error is logged at most once a minute          |
+| `403`, `405` or `406`: no permission, an exclusive queue, or one with other settings | Rejects with `RabbitMqTopologyRefused`, whose message names the queue and whose `help` says how to fix it |
+
+- Messages that only other services handle are still sent, as are replies to other queues. An event with no subscribers still resolves.
+- A stored message, with `withOutbox()`, `deliverAfter` or `deliverAt`, that isn't sent within 10 seconds is sent again later, as always.
+- A message being handled that's retried waits until the topology is accepted, since the retry comes back through the service queue. Dead letters don't wait.
+- The transport keeps trying, so sends work again within `connectionRecovery.maxDelay` of the fix, without a restart.
+
+A message sent in the moment between the queue being deleted and RabbitMQ telling the transport can still be lost. Without `withAutoProvision()`, the transport can't tell whether the queue is bound, so messages this service handles are sent, and lost while the queue is missing.
 
 ## Persistent messages
 
@@ -107,7 +123,7 @@ Each copy has the same `messageId`, so a receiver that uses `withOutbox()` skips
 
 A message can be lost:
 
-- When RabbitMQ routes it to a service queue that's missing, including a retry that falls due.
+- When it's in a queue that's deleted, or RabbitMQ routes it to a service queue that's [missing](#when-the-service-queue-is-missing), including a retry that falls due.
 - When the service queue is full and has `x-overflow` set to `reject-publish`, and a message in a retry queue falls due. RabbitMQ drops it without telling the transport, whether it's a retry or a [dead letter that waits](#when-a-message-can-t-be-retried-or-dead-lettered), so don't set that on a service queue.
 - Without `withOutbox()`, when the process is killed before a message is confirmed.
 
