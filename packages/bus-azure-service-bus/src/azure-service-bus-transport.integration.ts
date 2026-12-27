@@ -330,6 +330,10 @@ describe('AzureServiceBusTransport', () => {
       'with room for the failure': text(50_000),
       'with room for some of the failure': text(63_000),
       'with no room for the failure': text(65_250),
+      'with an earlier failure and no room for another': {
+        ...text(65_000),
+        [FAILURE_HEADER]: 'the earlier failure'
+      },
       // Each is far larger than the text it's read as
       'of a described type': many(1_330, amqpValue.dateTimeOffset(2n ** 60n)),
       // Read as text, so a copy is larger than the original
@@ -453,6 +457,12 @@ describe('AzureServiceBusTransport', () => {
       expect(message?.applicationProperties).not.toHaveProperty(FAILURE_HEADER)
     })
 
+    it('should not keep an earlier failure as if it were this one', () => {
+      const message = dead['with an earlier failure and no room for another']
+      expect(message?.deadLetterReason).toEqual('Error')
+      expect(message?.applicationProperties?.[FAILURE_HEADER]).toEqual('')
+    })
+
     it('should log the failure it left out, naming the message', () => {
       logger.verify(
         l =>
@@ -469,10 +479,10 @@ describe('AzureServiceBusTransport', () => {
     })
 
     it.each(['too large to retry at once', 'too large to retry later'])(
-      'should say one %s was',
+      'should say why the handler failed for one %s',
       name => {
         const failure = failureOf(dead[name])
-        expect(failure?.error.name).toEqual('AzureServiceBusMessageTooLarge')
+        expect(failure?.error.message).toEqual(error.message)
         expect(failure?.failedAttempts).toEqual(1)
       }
     )
@@ -493,6 +503,9 @@ describe('AzureServiceBusTransport', () => {
     }
     const small = Array.from({ length: 40 }, (_, i) => `small ${i}`)
     const handledAgain = [...small, 'nearly too large']
+    const error = new Error('The first attempt fails')
+    // Dead-lettering adds to a message that's as large as Service Bus allows
+    error.stack = 's'.repeat(4_000)
     const numHandled: Record<string, number> = {}
     const dead: Record<string, MessageFailure | undefined> = {}
     let bus: BusInstance
@@ -530,7 +543,7 @@ describe('AzureServiceBusTransport', () => {
             const name = nameOf(command)
             numHandled[name] = (numHandled[name] ?? 0) + 1
             if (numHandled[name] === 1 || isTooLarge(name)) {
-              throw new Error('The first attempt fails')
+              throw error
             }
           })
         )
@@ -577,14 +590,18 @@ describe('AzureServiceBusTransport', () => {
       await administrationClient.deleteQueue(`${queueName}-dead-letter`)
     })
 
-    it('should only dead-letter the ones that are too large, saying so', () => {
+    it('should only dead-letter the ones that are too large, with why the handler failed', () => {
       expect(Object.keys(dead).sort()).toEqual([
         'too large 1',
         'too large 2',
         'too large 3'
       ])
       Object.values(dead).forEach(failure =>
-        expect(failure?.error.name).toEqual('AzureServiceBusMessageTooLarge')
+        expect(failure?.error).toEqual({
+          name: 'Error',
+          message: error.message,
+          stack: error.stack
+        })
       )
     })
 

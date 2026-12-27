@@ -16,6 +16,7 @@ import {
   JsonValue,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   Milliseconds,
   ProvisionedResource,
   ProvisioningPlan,
@@ -359,9 +360,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     await Promise.all(
       unread.map(async message =>
         this.settle(message, 'abandoned', async () =>
-          this.disposeOf(message, 'abandon the message', async delivered =>
-            this.receiver!.abandonMessage(delivered)
-          )
+          this.abandon(message)
         ).catch(error =>
           this.logger.warn(
             "Couldn't abandon a message that wasn't handled before the transport stopped. It's delivered again once its lock expires.",
@@ -591,12 +590,15 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * `failedAttempts` property and its own native message id, then completes the original. The copy is scheduled
    * first, so if completing fails the message is handled again rather than lost. It's only scheduled once the
    * original's lock is renewed: Service Bus delivers a message whose lock is lost again, so a copy would add to it.
-   * If the copy is too large for Service Bus, the original is dead-lettered instead. Another sender's can be: the copy
-   * has `failedAttempts` too, and some types of property take more bytes as the text they're read as.
+   * The copy of another sender's message can be too large, since it has `failedAttempts` too, and some types of property
+   * take more bytes as the text they're read as.
    * @param message the message to return
    * @param delay how long until the copy can be received, in milliseconds
+   * @throws MessageNotSendable if the copy is too large for Service Bus. The original isn't settled or released, so the
+   * bus can dead-letter it with `fail()`.
    * @throws ServiceBusError if the lock can't be renewed, in which case there's no copy
-   * @throws AzureServiceBusOperationTimedOut if Service Bus doesn't answer in time
+   * @throws AzureServiceBusOperationTimedOut if Service Bus doesn't answer in time. If it was the copy it didn't accept,
+   * the original is abandoned, so it's delivered again at once.
    */
   async returnMessage(
     message: TransportMessage<unknown>,
@@ -605,37 +607,25 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     const raw = message.raw as ServiceBusReceivedMessage
     const failedAttempts = message.failedAttempts + 1
     const copy = toRetryCopy(raw, failedAttempts, delay)
+    assertRetryPropertiesFit(copy, message.domainMessage.$name)
     await this.settle(raw, 'returned', async () => {
+      await this.renewLock(raw)
       try {
-        assertRetryPropertiesFit(copy, message.domainMessage.$name)
-        await this.renewLock(raw)
         await this.sendRetryCopy(copy, message.domainMessage.$name)
       } catch (error) {
-        if (!(error instanceof AzureServiceBusMessageTooLarge)) {
-          throw error
+        if (error instanceof AzureServiceBusOperationTimedOut) {
+          // Service Bus is probably throttling. The client would renew the original's lock for 5 more minutes. An error
+          // that comes at once isn't abandoned, or the message would soon reach `maxDeliveryCount`.
+          await this.abandon(raw).catch(() => undefined)
         }
-        const { messageId } = message.attributes
-        this.logger.warn(
-          'Message is too large to retry. It will be sent to the dead letter queue',
-          {
-            messageName: message.domainMessage.$name,
-            messageId: messageId ?? message.id,
-            error: serializeError(error)
-          }
-        )
-        const endpoint = this.endpointName
-        await this.fail(
-          message,
-          createMessageFailure(error, { failedAttempts, endpoint, messageId })
-        )
-        return
+        throw error
       }
       await this.complete(raw)
-      this.logger.debug('Message returned to the queue', {
-        messageId: copy.messageId,
-        failedAttempts,
-        delay
-      })
+    })
+    this.logger.debug('Message returned to the queue', {
+      messageId: copy.messageId,
+      failedAttempts,
+      delay
     })
   }
 
@@ -659,7 +649,11 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       )
     } catch (error) {
       throw isMessageTooLarge(error)
-        ? retryTooLarge(copy, messageName, error)
+        ? new AzureServiceBusMessageTooLarge(
+            messageName,
+            (copy.body as Buffer).length,
+            error
+          )
         : error
     }
   }
@@ -697,19 +691,21 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
         { messageName: message.subject, messageId: message.messageId, failure }
       )
     }
+    // The rest of the message's properties are kept, so a failure from before it was replayed has to be replaced
+    const failureHeader: Record<string, string> =
+      limitedFailure || message.applicationProperties?.[FAILURE_HEADER]
+        ? {
+            [FAILURE_HEADER]: limitedFailure
+              ? toFailureHeader(limitedFailure)
+              : ''
+          }
+        : {}
     await this.settle(message, 'dead-lettered', async () =>
       this.disposeOf(message, 'dead-letter the message', async delivered =>
         this.receiver!.deadLetterMessage(delivered, {
-          ...(limitedFailure
-            ? {
-                deadLetterReason: limitedFailure.error.name,
-                deadLetterErrorDescription: limitedFailure.error.message,
-                [FAILURE_HEADER]: toFailureHeader(limitedFailure)
-              }
-            : {
-                deadLetterReason: failure.error.name,
-                deadLetterErrorDescription: ''
-              }),
+          deadLetterReason: (limitedFailure ?? failure).error.name,
+          deadLetterErrorDescription: limitedFailure?.error.message ?? '',
+          ...failureHeader,
           [FAILED_ATTEMPTS_PROPERTY]: 0
         })
       )
@@ -808,7 +804,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
-   * Settles a message, then releases its receiver callback, whether or not settling succeeded
+   * Settles a message, then releases its receiver callback, whether or not settling succeeded. A message that's too
+   * large to retry isn't released, since the bus dead-letters it next.
    */
   private async settle(
     message: ServiceBusReceivedMessage,
@@ -819,15 +816,18 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       await settlement()
     } catch (settlementError) {
       const error = lastError(settlementError)
+      if (error instanceof MessageNotSendable) {
+        throw error
+      }
       this.logger.warn('Could not settle message', {
         messageId: message.messageId,
         outcome,
         error: serializeError(error)
       })
-      throw error
-    } finally {
       this.release(message)
+      throw error
     }
+    this.release(message)
   }
 
   /**
@@ -852,6 +852,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   private async complete(message: ServiceBusReceivedMessage): Promise<void> {
     await this.disposeOf(message, 'complete the message', async delivered =>
       this.receiver!.completeMessage(delivered)
+    )
+  }
+
+  private async abandon(message: ServiceBusReceivedMessage): Promise<void> {
+    await this.disposeOf(message, 'abandon the message', async delivered =>
+      this.receiver!.abandonMessage(delivered)
     )
   }
 
@@ -1414,28 +1420,22 @@ const toRetryCopy = (
   }
 }
 
-const retryTooLarge = (
-  copy: ServiceBusMessage,
-  messageName: string,
-  error?: unknown
-) =>
-  new AzureServiceBusMessageTooLarge(
-    messageName,
-    (copy.body as Buffer).length,
-    error
-  )
-
 /**
  * Measures the properties of a retry copy. If they're only just too large, Service Bus accepts the scheduled copy, then
  * never delivers it, and keeps closing the queue's links.
- * @throws AzureServiceBusMessageTooLarge if Service Bus can't deliver a copy this large
+ * @throws MessageNotSendable if Service Bus can't deliver a copy this large
  */
 const assertRetryPropertiesFit = (
   copy: ServiceBusMessage,
   messageName: string
 ): void => {
-  if (sizeInAmqp({ ...copy, body: undefined }) > MAX_RETRY_PROPERTIES_BYTES) {
-    throw retryTooLarge(copy, messageName)
+  const size = sizeInAmqp({ ...copy, body: undefined })
+  if (size > MAX_RETRY_PROPERTIES_BYTES) {
+    throw new MessageNotSendable(
+      messageName,
+      TRANSPORT_NAME,
+      `the properties of its retry take up to ${size} bytes, and the most is ${MAX_RETRY_PROPERTIES_BYTES}`
+    )
   }
 }
 
@@ -1544,4 +1544,5 @@ const isEntityMissing = (error: unknown): boolean =>
  * Whether Service Bus rejected a message as larger than it allows
  */
 const isMessageTooLarge = (error: unknown): boolean =>
-  (error as { code?: string } | undefined)?.code === 'MessageSizeExceeded'
+  (lastError(error) as { code?: string } | undefined)?.code ===
+  'MessageSizeExceeded'
