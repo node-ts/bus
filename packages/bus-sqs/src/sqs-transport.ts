@@ -7,7 +7,6 @@ import {
   ListSubscriptionsByTopicResponse,
   ListSubscriptionsCommand,
   ListSubscriptionsResponse,
-  MessageAttributeValue,
   PublishCommand,
   SNSClient,
   SubscribeCommand,
@@ -21,7 +20,6 @@ import {
   GetQueueAttributesCommand,
   GetQueueUrlCommand,
   QueueAttributeName,
-  QueueDoesNotExist,
   ReceiveMessageCommand,
   SendMessageCommand,
   SendMessageCommandInput,
@@ -47,8 +45,6 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
-  TransportHeaderReserved,
-  TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
@@ -60,7 +56,6 @@ import {
   Command,
   Event,
   Message,
-  MessageAttributeMap,
   MessageAttributes
 } from '@node-ts/bus-messages'
 import {
@@ -70,7 +65,12 @@ import {
   isRefusedBySns,
   toNotSendable
 } from './assert-sendable'
-import { SnsEnvelopeMissing } from './error'
+import {
+  isAccessDenied,
+  isMessageInvalid,
+  isQueueMissing,
+  isTopicMissing
+} from './aws-error'
 import { generatePolicy } from './generate-policy'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import {
@@ -81,9 +81,23 @@ import {
   resolveQueueArn,
   resolveQueueUrl
 } from './queue-resolvers'
+import {
+  fromMessageAttributeMap,
+  parseSnsEnvelope,
+  SnsMessageAttributeMap,
+  SQSMessageBody,
+  toAttributeMap,
+  toEnvelopeAttributes
+} from './sqs-message-attributes'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
+import {
+  mapWithConcurrency,
+  settleWithConcurrency,
+  VERIFY_CONCURRENCY
+} from './with-concurrency'
 
-export type SnsMessageAttributeMap = Record<string, MessageAttributeValue>
+// How messages are written to SNS and read back, which the transport's callers use with it
+export * from './sqs-message-attributes'
 
 /**
  * The largest visibility timeout SQS accepts. Retry delays above this are capped to it.
@@ -157,12 +171,6 @@ interface SqsResources {
 }
 
 /**
- * The most SNS and SQS calls `initialize()` makes at once when it checks resources exist, and `prune()` when it
- * unsubscribes, to stay clear of throttling
- */
-const VERIFY_CONCURRENCY = 10
-
-/**
  * The most clients for other regions kept between replies. The sender of a request chooses the region of its return
  * address, so without a limit made-up regions would add clients until the transport is disposed.
  */
@@ -174,65 +182,6 @@ const MAX_REGIONAL_CLIENTS = 10
 interface RegionalClient {
   client: SQSClient
   requestsInFlight: number
-}
-
-/**
- * Maps items with an async function, running at most `concurrency` at once, keeping their order. On the first
- * failure no more items are started, and it rejects with that error once those already running have settled.
- */
-const mapWithConcurrency = async <TItem, TResult>(
-  items: TItem[],
-  concurrency: number,
-  map: (item: TItem) => Promise<TResult>
-): Promise<TResult[]> => {
-  let failure: { error: unknown } | undefined
-  const settled = await settleWithConcurrency(
-    items,
-    concurrency,
-    async item => {
-      try {
-        return await map(item)
-      } catch (error) {
-        failure ??= { error }
-        throw error
-      }
-    },
-    () => !!failure
-  )
-  if (failure) {
-    throw failure.error
-  }
-  return settled.map(
-    result => (result as PromiseFulfilledResult<TResult>).value
-  )
-}
-
-/**
- * Maps items with an async function, running at most `concurrency` at once, and settles every one, keeping their
- * order. Items aren't started once `stop` returns true.
- */
-const settleWithConcurrency = async <TItem, TResult>(
-  items: TItem[],
-  concurrency: number,
-  map: (item: TItem) => Promise<TResult>,
-  stop: () => boolean = () => false
-): Promise<PromiseSettledResult<TResult>[]> => {
-  const results: PromiseSettledResult<TResult>[] = new Array(items.length)
-  let next = 0
-  const worker = async () => {
-    while (next < items.length && !stop()) {
-      const index = next++
-      try {
-        results[index] = { status: 'fulfilled', value: await map(items[index]) }
-      } catch (reason) {
-        results[index] = { status: 'rejected', reason }
-      }
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, worker)
-  )
-  return results
 }
 
 /**
@@ -274,29 +223,6 @@ enum SubscriptionCheck {
    * The transport isn't allowed to read the topic's subscriptions, such as a topic in another account
    */
   Unknown = 'unknown'
-}
-
-/**
- * This is the actual message attribute structure returned by SQS. It doesn't exist in the aws-sdk
- */
-export interface SqsMessageAttributes {
-  [key: string]: { Type: string; Value: string }
-}
-
-/**
- * The shape of an SNS message has when it's in the body of an SQS message that spawned from that subscription
- */
-export interface SQSMessageBody {
-  /**
-   * `Notification` for a message published to SNS, or sent straight to a queue by `sendToAddress`
-   */
-  Type?: string
-  /**
-   * The `$name` of the message
-   */
-  Subject?: string
-  Message: string
-  MessageAttributes: SqsMessageAttributes
 }
 
 export class SqsTransport implements Transport<SQSMessage> {
@@ -1983,126 +1909,6 @@ export class SqsTransport implements Transport<SQSMessage> {
 }
 
 /**
- * The SNS DataType used for boolean attribute values. SNS has no boolean type, so booleans are sent as a String
- * with a custom type suffix, which SNS allows and passes through to subscribers unchanged.
- */
-const BOOLEAN_DATA_TYPE = 'String.boolean'
-
-const toAttributeValue = (
-  value: string | number | boolean
-): MessageAttributeValue => ({
-  DataType:
-    typeof value === 'number'
-      ? 'Number'
-      : typeof value === 'boolean'
-        ? BOOLEAN_DATA_TYPE
-        : 'String',
-  StringValue: value.toString()
-})
-
-/**
- * Converts message attributes to SNS message attributes, named `attributes.<key>`, `stickyAttributes.<key>`,
- * `correlationId`, `messageId`, `sentAt` and `replyTo`. Strings, numbers and booleans keep their type, including `false` and `0`. Empty strings,
- * `undefined` and `null` are left out because SNS rejects empty attribute values.
- * @param messageOptions The attributes of the message being sent
- * @returns The SNS message attributes to publish with the message
- */
-export function toMessageAttributeMap(
-  messageOptions: MessageAttributes
-): SnsMessageAttributeMap {
-  const map: SnsMessageAttributeMap = {}
-
-  const addAttributes = (
-    prefix: string,
-    attributes: MessageAttributeMap | undefined
-  ) =>
-    Object.entries(attributes ?? {}).forEach(([key, value]) => {
-      if (value !== undefined && value !== null && value !== '') {
-        map[`${prefix}.${key}`] = toAttributeValue(value)
-      }
-    })
-
-  addAttributes('attributes', messageOptions.attributes)
-  addAttributes('stickyAttributes', messageOptions.stickyAttributes)
-
-  const topLevelAttributes = {
-    correlationId: messageOptions.correlationId,
-    messageId: messageOptions.messageId,
-    sentAt: messageOptions.sentAt,
-    replyTo: messageOptions.replyTo
-  }
-  Object.entries(topLevelAttributes).forEach(([name, value]) => {
-    if (value) {
-      // The attributes of a received message are whatever JSON its sender wrote in the envelope
-      map[name] = { DataType: 'String', StringValue: String(value) }
-    }
-  })
-  return map
-}
-
-/**
- * The SNS message attribute names the transport writes itself, which outgoing middleware can't set as headers.
- * `bus-failure` is written as an SQS message attribute on dead-lettered messages, and is reserved so it can't be
- * confused with one.
- */
-const RESERVED_HEADERS = new Set([
-  'correlationId',
-  'messageId',
-  'sentAt',
-  'replyTo',
-  FAILURE_HEADER
-])
-
-/**
- * Checks that no header set by outgoing middleware has a name the transport writes message attributes under
- * @throws TransportHeaderReserved if one does
- */
-const assertHeadersNotReserved = (headers: TransportHeaders): void => {
-  const reservedHeader = Object.keys(headers).find(
-    name =>
-      RESERVED_HEADERS.has(name) ||
-      name.startsWith('attributes.') ||
-      name.startsWith('stickyAttributes.')
-  )
-  if (reservedHeader) {
-    throw new TransportHeaderReserved(reservedHeader, 'SqsTransport')
-  }
-}
-
-/**
- * Converts the native headers set by outgoing middleware to SNS message attributes, each under its own name, with
- * types mapped as for message attributes. Empty strings are left out because SNS rejects empty attribute values.
- * @param headers The headers set by outgoing middleware
- * @returns The SNS message attributes to publish with the message
- * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt` or `replyTo`, or starts with
- * `attributes.` or `stickyAttributes.`, which are the names message attributes are written under
- */
-export function toHeaderAttributeMap(
-  headers: TransportHeaders
-): SnsMessageAttributeMap {
-  assertHeadersNotReserved(headers)
-  const map: SnsMessageAttributeMap = {}
-  Object.entries(headers).forEach(([name, value]) => {
-    if (value !== '') {
-      map[name] = toAttributeValue(value)
-    }
-  })
-  return map
-}
-
-/**
- * Converts the attributes and headers of a message being sent to SNS message attributes
- * @throws TransportHeaderReserved if a header has a name message attributes are written under
- */
-const toAttributeMap = (
-  attributes: MessageAttributes,
-  headers: TransportHeaders = {}
-): SnsMessageAttributeMap => ({
-  ...toHeaderAttributeMap(headers),
-  ...toMessageAttributeMap(attributes)
-})
-
-/**
  * Works out how many times handling an SQS message has failed from how many times it has been received
  * @param approximateReceiveCount the message's `ApproximateReceiveCount` system attribute
  * @returns one less than the receive count, or 0 if it's missing
@@ -2112,65 +1918,6 @@ export const toFailedAttempts = (
 ): number => {
   const receiveCount = parseInt(approximateReceiveCount ?? '', 10)
   return Number.isNaN(receiveCount) ? 0 : Math.max(receiveCount - 1, 0)
-}
-
-/**
- * Reads the SNS envelope that a bus message is wrapped in from the body of an SQS message
- * @param body the body of the SQS message
- * @returns the envelope, whose `Message` is the serialized bus message
- * @throws SyntaxError if the body isn't JSON
- * @throws SnsEnvelopeMissing if the body is JSON but not an envelope, such as an S3 or EventBridge notification sent
- * straight to the queue
- */
-export const parseSnsEnvelope = (body: string | undefined): SQSMessageBody => {
-  const envelope = JSON.parse(body ?? '') as SQSMessageBody | null
-  if (!envelope?.Message || typeof envelope.Message !== 'string') {
-    throw new SnsEnvelopeMissing()
-  }
-  return envelope
-}
-
-export function fromMessageAttributeMap(
-  sqsAttributes: SqsMessageAttributes | undefined
-): MessageAttributes {
-  const messageOptions: MessageAttributes = {
-    attributes: {},
-    stickyAttributes: {}
-  }
-
-  if (sqsAttributes) {
-    messageOptions.correlationId = sqsAttributes.correlationId?.Value
-    if (sqsAttributes.messageId) {
-      messageOptions.messageId = sqsAttributes.messageId.Value
-    }
-    if (sqsAttributes.sentAt) {
-      messageOptions.sentAt = sqsAttributes.sentAt.Value
-    }
-    if (sqsAttributes.replyTo) {
-      messageOptions.replyTo = sqsAttributes.replyTo.Value
-    }
-
-    const attributes: MessageAttributeMap = {}
-    const stickyAttributes: MessageAttributeMap = {}
-
-    Object.keys(sqsAttributes).forEach(key => {
-      let cleansedKey: string | undefined
-      if (key.startsWith('attributes.')) {
-        cleansedKey = key.substring('attributes.'.length)
-        attributes[cleansedKey] = getAttributeValue(sqsAttributes, key)
-      } else if (key.startsWith('stickyAttributes.')) {
-        cleansedKey = key.substring('stickyAttributes.'.length)
-        stickyAttributes[cleansedKey] = getAttributeValue(sqsAttributes, key)
-      }
-    })
-
-    messageOptions.attributes = Object.keys(attributes).length ? attributes : {}
-    messageOptions.stickyAttributes = Object.keys(stickyAttributes).length
-      ? stickyAttributes
-      : {}
-  }
-
-  return messageOptions
 }
 
 /**
@@ -2219,35 +1966,6 @@ const parseJsonObject = (
 }
 
 /**
- * Whether SQS rejected a request because its queue doesn't exist, whichever protocol reported it
- */
-const isQueueMissing = (error: unknown): boolean =>
-  error instanceof QueueDoesNotExist ||
-  ['QueueDoesNotExist', 'AWS.SimpleQueueService.NonExistentQueue'].includes(
-    (error as { name?: string } | undefined)?.name ?? ''
-  )
-
-/**
- * Whether SQS rejected a message for what's in it, such as its size, the number of its attributes or a character that
- * isn't allowed, whichever protocol reported it
- */
-const isMessageInvalid = (error: unknown): boolean =>
-  /^Invalid(ParameterValue|MessageContents)/.test(
-    (error as { name?: string } | undefined)?.name ?? ''
-  )
-
-/**
- * Whether SNS refused a request because the caller isn't allowed to make it
- */
-const isAccessDenied = (error: unknown): boolean =>
-  [
-    'AuthorizationErrorException',
-    'AuthorizationError',
-    'AccessDenied',
-    'AccessDeniedException'
-  ].includes((error as { name?: string } | undefined)?.name ?? '')
-
-/**
  * The region and account a topic is in
  */
 const toTopicLocation = (topicArn: string): string => {
@@ -2273,39 +1991,3 @@ const toApprovedSubscriptionArns = (
       .map(({ properties }) => properties?.subscriptionArn)
       .filter((arn): arn is string => typeof arn === 'string')
   )
-
-/**
- * Whether SNS rejected a request because its topic doesn't exist
- */
-const isTopicMissing = (error: unknown): boolean =>
-  ['NotFoundException', 'NotFound'].includes(
-    (error as { name?: string } | undefined)?.name ?? ''
-  )
-
-/**
- * Converts SNS message attributes to the `{ Type, Value }` form SNS writes them in when it delivers a message to a
- * subscribed queue
- */
-const toEnvelopeAttributes = (
-  attributeMap: SnsMessageAttributeMap
-): SqsMessageAttributes =>
-  Object.fromEntries(
-    Object.entries(attributeMap).map(([name, value]) => [
-      name,
-      { Type: value.DataType!, Value: value.StringValue! }
-    ])
-  )
-
-function getAttributeValue(
-  attributes: SqsMessageAttributes,
-  key: string
-): string | number | boolean {
-  const attribute = attributes[key]
-  if (attribute.Type === 'Number') {
-    return Number(attribute.Value)
-  }
-  if (attribute.Type === BOOLEAN_DATA_TYPE) {
-    return attribute.Value === 'true'
-  }
-  return attribute.Value
-}
