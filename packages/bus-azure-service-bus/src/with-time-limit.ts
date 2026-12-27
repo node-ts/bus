@@ -1,5 +1,11 @@
-import { Milliseconds } from '@node-ts/bus-core'
+import { Logger, Milliseconds, serializeError } from '@node-ts/bus-core'
 import { AzureServiceBusOperationTimedOut } from './error'
+
+/**
+ * The longest to wait for each call that settles a message or stops receiving. The client's own timeouts and retries
+ * add up to over 5 minutes, which would hold up a worker, and stopping, while the connection is down.
+ */
+export const OPERATION_TIMEOUT_MS: Milliseconds = 10 * 1000
 
 /**
  * Runs an operation for up to a time limit. One that takes longer is aborted if it supports it, and its outcome is
@@ -26,5 +32,25 @@ export const withTimeLimit = async <TResult>(
     return await Promise.race([run(abortController.signal), timeout])
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/**
+ * Closes something of the client's. The transport is shutting down, so a failure is only logged.
+ */
+export const closeWithinLimit = async (
+  operation: string,
+  closeable: { close(): Promise<void> } | undefined,
+  logger: Logger
+): Promise<void> => {
+  try {
+    await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
+      closeable?.close()
+    )
+  } catch (error) {
+    logger.warn("Couldn't shut down cleanly", {
+      operation,
+      error: serializeError(error)
+    })
   }
 }

@@ -1,5 +1,4 @@
 import {
-  isServiceBusError,
   ServiceBusAdministrationClient,
   ServiceBusClient,
   ServiceBusMessage,
@@ -10,15 +9,12 @@ import {
 import {
   CoreDependencies,
   createMessageFailure,
-  DEFAULT_DEAD_LETTER_QUEUE_NAME,
   EndpointNotFound,
   FAILURE_HEADER,
-  JsonValue,
   Logger,
   MessageFailure,
   MessageNotSendable,
   Milliseconds,
-  ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   serializeError,
@@ -41,23 +37,23 @@ import {
 import { EventEmitter } from 'node:events'
 import { assertPropertiesSendable } from './assert-sendable'
 import { attemptsWithin } from './attempts-within'
+import { AzureServiceBusClients } from './azure-service-bus-clients'
+import { AzureServiceBusProvisioner } from './azure-service-bus-provisioner'
+import {
+  AzureServiceBusTopology,
+  TRANSPORT_NAME
+} from './azure-service-bus-topology'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
+import { isEntityMissing, isMessageTooLarge, lastError } from './client-error'
 import {
-  resolveTopicName as defaultResolveTopicName,
-  resolveSubscriptionName
-} from './entity-names'
-import {
-  AzureServiceBusConnectionNotConfigured,
   AzureServiceBusMessageTooLarge,
-  AzureServiceBusOperationTimedOut,
-  AzureServiceBusTierNotSupported
+  AzureServiceBusOperationTimedOut
 } from './error'
 import {
   limitFailure,
   MAX_FAILURE_BYTES,
   roomForFailure
 } from './limit-failure'
-import { mapWithConcurrency } from './map-with-concurrency'
 import {
   convertProperties,
   FAILED_ATTEMPTS_PROPERTY,
@@ -67,22 +63,14 @@ import {
   toMessageAttributes
 } from './message-properties'
 import { MAX_PROPERTIES_BYTES, sizeInAmqp } from './size-in-amqp'
-import { withTimeLimit } from './with-time-limit'
+import {
+  closeWithinLimit,
+  OPERATION_TIMEOUT_MS,
+  withTimeLimit
+} from './with-time-limit'
 
-const DEFAULT_LOCK_DURATION = 'PT1M'
 const DEFAULT_MAX_AUTO_LOCK_RENEWAL_DURATION_MS: Milliseconds = 5 * 60 * 1000
-const DEFAULT_MAX_DELIVERY_COUNT = 10
-/**
- * The most administration calls `provision()` and `initialize()` make at once, to stay clear of throttling
- */
-const ADMINISTRATION_CONCURRENCY = 10
-/**
- * The longest to wait for each call that settles a message or stops receiving. The client's own timeouts and retries
- * add up to over 5 minutes, which would hold up a worker, and stopping, while the connection is down.
- */
-const OPERATION_TIMEOUT_MS: Milliseconds = 10 * 1000
 const CONTENT_TYPE = 'application/json'
-const TRANSPORT_NAME = 'AzureServiceBusTransport'
 
 /**
  * What a retry copy's native message id ends with: the sequence number of the message it copies, and the attempt
@@ -99,70 +87,9 @@ const MAX_MESSAGE_ID_LENGTH = 128
  */
 const MAX_RETRY_PROPERTIES_BYTES = MAX_PROPERTIES_BYTES - 256
 
-/**
- * Azure's built-in Service Bus roles
- */
-const ROLES = {
-  owner: {
-    role: 'Azure Service Bus Data Owner',
-    roleDefinitionId: '090c5cfd-751d-490a-894a-3ce6f1109419'
-  },
-  receiver: {
-    role: 'Azure Service Bus Data Receiver',
-    roleDefinitionId: '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0'
-  },
-  sender: {
-    role: 'Azure Service Bus Data Sender',
-    roleDefinitionId: '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
-  }
-} as const
-
 enum ReceivedEvent {
   Received = 'received',
   Stopped = 'stopped'
-}
-
-interface ServiceBusQueue {
-  name: string
-  /**
-   * The settings the queue is created with and kept in step with
-   */
-  properties: {
-    lockDuration?: string
-    maxDeliveryCount?: number
-    forwardDeadLetteredMessagesTo?: string
-  }
-}
-
-interface ServiceBusSubscription {
-  topicName: string
-  subscriptionName: string
-  forwardTo: string
-  forwardDeadLetteredMessagesTo: string
-  /**
-   * Whether the topic is managed outside the bus, as the topic of a custom handler is, so it isn't created
-   */
-  external: boolean
-}
-
-/**
- * Everything the transport provisions
- */
-interface ServiceBusResources {
-  /**
-   * The bus' own topics: one for each message it handles or has message types for
-   */
-  topics: string[]
-  /**
-   * The dead letter queue then the service queue, unless the transport only sends
-   */
-  queues: ServiceBusQueue[]
-  /**
-   * A subscription on each topic the service handles, forwarding into the service queue
-   */
-  subscriptions: ServiceBusSubscription[]
-  sendOnly: boolean
-  sendsAnyMessage: boolean
 }
 
 /**
@@ -210,14 +137,9 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
 
   private coreDependencies: CoreDependencies
   private logger: Logger
-  private client: ServiceBusClient | undefined
-  private administrationClient: ServiceBusAdministrationClient | undefined
-  /**
-   * Whether the transport created its client, and so closes it on `dispose()`
-   */
-  private ownsClient = false
-  private readonly deadLetterQueueName: string
-  private readonly resolveTopicName: (messageName: string) => string
+  private readonly clients: AzureServiceBusClients
+  private readonly topology: AzureServiceBusTopology
+  private provisioner: AzureServiceBusProvisioner
   private concurrency = 1
   private receiver: ServiceBusReceiver | undefined
   private subscription: { close(): Promise<void> } | undefined
@@ -247,10 +169,6 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * Whether the bus provisioned at startup, so the topic of a message that wasn't provisioned is created as it's sent
    */
   private autoProvision = false
-  /**
-   * Topics that are known to exist, so an auto-provisioned send doesn't create them again
-   */
-  private readonly knownTopics = new Set<string>()
 
   /**
    * An Azure Service Bus transport adapter for @node-ts/bus
@@ -266,12 +184,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     administrationClient?: ServiceBusAdministrationClient
   ) {
     this.endpointName = configuration.queueName
-    this.deadLetterQueueName =
-      configuration.deadLetterQueueName || DEFAULT_DEAD_LETTER_QUEUE_NAME
-    this.resolveTopicName =
-      configuration.resolveTopicName ?? defaultResolveTopicName
-    this.client = client
-    this.administrationClient = administrationClient
+    this.clients = new AzureServiceBusClients(
+      configuration,
+      client,
+      administrationClient
+    )
+    this.topology = new AzureServiceBusTopology(configuration)
     // Each waiting read listens for both events, and the bus reads `concurrency` messages at once
     this.receivedEvents.setMaxListeners(0)
   }
@@ -280,6 +198,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     this.coreDependencies = coreDependencies
     this.logger = coreDependencies.loggerFactory(
       '@node-ts/bus-azure-service-bus:azure-service-bus-transport'
+    )
+    this.provisioner = new AzureServiceBusProvisioner(
+      this.clients,
+      this.topology,
+      this.configuration,
+      this.logger
     )
   }
 
@@ -290,7 +214,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    */
   async connect(options: TransportConnectionOptions): Promise<void> {
     this.concurrency = options.concurrency
-    this.getClient()
+    this.clients.getClient()
   }
 
   /**
@@ -302,17 +226,13 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     this.releaseAll()
     await Promise.all(
       [this.receiver, ...this.senders.values()].map(async link =>
-        this.close('close the link', link)
+        closeWithinLimit('close the link', link, this.logger)
       )
     )
     this.receiver = undefined
     this.subscription = undefined
     this.senders.clear()
-    if (this.ownsClient) {
-      await this.close('close the client', this.client)
-      this.client = undefined
-      this.ownsClient = false
-    }
+    await this.clients.close(this.logger)
   }
 
   /**
@@ -326,7 +246,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     this.releaseAll()
     await this.receiver?.close()
     this.isStarted = true
-    this.receiver = this.getClient().createReceiver(this.endpointName, {
+    this.receiver = this.clients.getClient().createReceiver(this.endpointName, {
       receiveMode: 'peekLock',
       maxAutoLockRenewalDurationInMs:
         this.configuration.maxAutoLockRenewalDurationInMs ??
@@ -361,7 +281,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   async stop(): Promise<void> {
     this.isStarted = false
     this.receivedEvents.emit(ReceivedEvent.Stopped)
-    await this.close('stop receiving', this.subscription)
+    await closeWithinLimit('stop receiving', this.subscription, this.logger)
     const unread = this.receivedMessages.splice(0)
     await Promise.all(
       unread.map(async message =>
@@ -389,22 +309,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     if (!options.verifyResources || options.sendOnly) {
       return
     }
-    this.logger.info('Checking Service Bus resources exist', {
-      queueName: this.endpointName,
-      verifySubscriptions: !!this.configuration.verifySubscriptions
-    })
-    const missingResources: string[] = []
-    if (!(await this.queueExists(this.endpointName))) {
-      missingResources.push(`Service Bus queue ${this.endpointName}`)
-    }
-    if (this.configuration.verifySubscriptions) {
-      missingResources.push(
-        ...(await this.findMissingSubscriptions(this.planResources(options)))
-      )
-    }
-    if (missingResources.length) {
-      throw new ResourcesNotProvisioned(TRANSPORT_NAME, missingResources)
-    }
+    await this.provisioner.check(options)
   }
 
   /**
@@ -421,46 +326,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   async provision(
     options: TransportProvisionOptions
   ): Promise<ProvisioningPlan> {
-    const resources = this.planResources(options)
-    const plan: ProvisioningPlan = {
-      adapter: TRANSPORT_NAME,
-      resources: describeResources(resources),
-      runtimePermissions: {
-        format: 'azure-rbac',
-        document: this.runtimeRoleAssignments(resources)
-      }
-    }
-    if (options.dryRun) {
-      return plan
-    }
-
-    const administrationClient = this.getAdministrationClient()
-    this.logger.info('Provisioning Service Bus resources', {
-      resources: plan.resources.length
-    })
-    const namespace = await administrationClient.getNamespaceProperties()
-    if (namespace.messagingSku === 'Basic') {
-      throw new AzureServiceBusTierNotSupported(
-        namespace.name,
-        namespace.messagingSku
-      )
-    }
-    await mapWithConcurrency(
-      resources.topics,
-      ADMINISTRATION_CONCURRENCY,
-      async topicName => this.createTopic(topicName)
-    )
-    resources.topics.forEach(topicName => this.knownTopics.add(topicName))
-    // A queue that forwards must be created after the queue it forwards to
-    for (const queue of resources.queues) {
-      await this.createOrUpdateQueue(queue)
-    }
-    await mapWithConcurrency(
-      resources.subscriptions,
-      ADMINISTRATION_CONCURRENCY,
-      async subscription => this.createOrUpdateSubscription(subscription)
-    )
-    return plan
+    return this.provisioner.provision(options)
   }
 
   /**
@@ -718,7 +584,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     )
     this.logger.debug('Message dead-lettered', {
       messageId: message.messageId,
-      deadLetterQueue: this.deadLetterQueueName
+      deadLetterQueue: this.topology.deadLetterQueueName
     })
   }
 
@@ -836,25 +702,6 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     this.release(message)
   }
 
-  /**
-   * Closes something of the client's. The transport is shutting down, so a failure is only logged.
-   */
-  private async close(
-    operation: string,
-    closeable: { close(): Promise<void> } | undefined
-  ): Promise<void> {
-    try {
-      await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
-        closeable?.close()
-      )
-    } catch (error) {
-      this.logger.warn("Couldn't shut down cleanly", {
-        operation,
-        error: serializeError(error)
-      })
-    }
-  }
-
   private async complete(message: ServiceBusReceivedMessage): Promise<void> {
     await this.disposeOf(message, 'complete the message', async delivered =>
       this.receiver!.completeMessage(delivered)
@@ -965,12 +812,11 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     messageAttributes?: MessageAttributes,
     sendOptions?: TransportSendOptions
   ): Promise<void> {
-    const topicName = this.resolveTopicName(message.$name)
+    const topicName = this.topology.resolveTopicName(message.$name)
     // Creating the topic counts towards the time limit too
     const abortSignal = attemptsWithin(sendOptions?.timeoutMs)
-    if (this.autoProvision && !this.knownTopics.has(topicName)) {
-      await this.createTopic(topicName)
-      this.knownTopics.add(topicName)
+    if (this.autoProvision) {
+      await this.provisioner.createTopicOnce(topicName)
     }
     try {
       await this.sendTo(
@@ -1049,7 +895,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   private senderFor(entityName: string): ServiceBusSender {
     let sender = this.senders.get(entityName)
     if (!sender) {
-      sender = this.getClient().createSender(entityName)
+      sender = this.clients.getClient().createSender(entityName)
       this.senders.set(entityName, sender)
     }
     return sender
@@ -1067,337 +913,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       })
     }
   }
-
-  /**
-   * Checks a queue exists with a peek, which only needs the Listen right
-   * @returns false if Service Bus reports that it doesn't
-   */
-  private async queueExists(queueName: string): Promise<boolean> {
-    const receiver = this.getClient().createReceiver(queueName)
-    try {
-      await receiver.peekMessages(1)
-      return true
-    } catch (error) {
-      if (isEntityMissing(error)) {
-        return false
-      }
-      throw error
-    } finally {
-      await receiver.close().catch(() => undefined)
-    }
-  }
-
-  /**
-   * Checks the dead letter queue, and the topic and subscription of each topic the service handles, through the
-   * administration client, and that each subscription forwards where the transport needs it to
-   * @returns the description of each one that's missing
-   */
-  private async findMissingSubscriptions(
-    resources: ServiceBusResources
-  ): Promise<string[]> {
-    const administrationClient = this.getAdministrationClient()
-    const missingResources: string[] = []
-    if (!(await administrationClient.queueExists(this.deadLetterQueueName))) {
-      missingResources.push(`Service Bus queue ${this.deadLetterQueueName}`)
-    }
-    const subscriptionChecks = await mapWithConcurrency(
-      resources.subscriptions,
-      ADMINISTRATION_CONCURRENCY,
-      async ({
-        topicName,
-        subscriptionName,
-        forwardTo,
-        forwardDeadLetteredMessagesTo
-      }) => {
-        const subscription = `Service Bus subscription ${subscriptionName} on topic ${topicName}`
-        if (!(await administrationClient.topicExists(topicName))) {
-          return [`Service Bus topic ${topicName}`, subscription]
-        }
-        if (
-          !(await administrationClient.subscriptionExists(
-            topicName,
-            subscriptionName
-          ))
-        ) {
-          return [subscription]
-        }
-        const existing = await administrationClient.getSubscription(
-          topicName,
-          subscriptionName
-        )
-        return settingsDiffer(existing, {
-          forwardTo,
-          forwardDeadLetteredMessagesTo
-        })
-          ? [
-              `${subscription}, forwarding to ${forwardTo} and its dead letters to ${forwardDeadLetteredMessagesTo}`
-            ]
-          : []
-      }
-    )
-    return [...missingResources, ...subscriptionChecks.flat()]
-  }
-
-  /**
-   * Works out every topic, queue and subscription the bus needs
-   */
-  private planResources({
-    handledMessageNames,
-    topicIdentifiers,
-    messageNames = [],
-    sendOnly = false,
-    sendsAnyMessage = false
-  }: Pick<
-    TransportProvisionOptions,
-    'handledMessageNames' | 'topicIdentifiers'
-  > &
-    Partial<
-      Pick<
-        TransportProvisionOptions,
-        'messageNames' | 'sendOnly' | 'sendsAnyMessage'
-      >
-    >): ServiceBusResources {
-    const topics = new Set(
-      messageNames.map(name => this.resolveTopicName(name))
-    )
-    if (sendOnly) {
-      return {
-        topics: [...topics],
-        queues: [],
-        subscriptions: [],
-        sendOnly,
-        sendsAnyMessage
-      }
-    }
-    const handledTopics = new Set(
-      handledMessageNames.map(name => this.resolveTopicName(name))
-    )
-    handledTopics.forEach(topicName => topics.add(topicName))
-    // The topics of custom handlers are managed outside the bus, so they're only subscribed to
-    const externalTopics = new Set(
-      topicIdentifiers.filter(topicName => !handledTopics.has(topicName))
-    )
-    const subscriptionName = resolveSubscriptionName(this.endpointName)
-    const toSubscription = (
-      topicName: string,
-      external: boolean
-    ): ServiceBusSubscription => ({
-      topicName,
-      subscriptionName,
-      forwardTo: this.endpointName,
-      forwardDeadLetteredMessagesTo: this.deadLetterQueueName,
-      external
-    })
-    return {
-      topics: [...topics],
-      queues: [
-        { name: this.deadLetterQueueName, properties: {} },
-        {
-          name: this.endpointName,
-          properties: {
-            lockDuration:
-              this.configuration.lockDuration ?? DEFAULT_LOCK_DURATION,
-            maxDeliveryCount:
-              this.configuration.maxDeliveryCount ?? DEFAULT_MAX_DELIVERY_COUNT,
-            forwardDeadLetteredMessagesTo: this.deadLetterQueueName
-          }
-        }
-      ],
-      subscriptions: [
-        ...[...handledTopics].map(topicName =>
-          toSubscription(topicName, false)
-        ),
-        ...[...externalTopics].map(topicName => toSubscription(topicName, true))
-      ],
-      sendOnly,
-      sendsAnyMessage
-    }
-  }
-
-  /**
-   * The Azure role assignments of the least the transport needs at runtime, once its resources are provisioned. Each
-   * scope is relative to the namespace's resource ID, and `''` is the namespace itself.
-   */
-  private runtimeRoleAssignments(resources: ServiceBusResources): JsonValue {
-    const roleAssignments: JsonValue[] = []
-    const assign = (role: (typeof ROLES)[keyof typeof ROLES], scope: string) =>
-      roleAssignments.push({ ...role, scope })
-    if (!resources.sendOnly) {
-      // Receiving and checking the queue exists, and scheduling retries on it
-      assign(ROLES.receiver, `/queues/${this.endpointName}`)
-      assign(ROLES.sender, `/queues/${this.endpointName}`)
-    }
-    if (resources.sendsAnyMessage) {
-      // Role assignments can't be scoped to a pattern of topic names
-      assign(ROLES.sender, '')
-    } else {
-      resources.topics.forEach(topicName =>
-        assign(ROLES.sender, `/topics/${topicName}`)
-      )
-    }
-    if (this.configuration.verifySubscriptions && !resources.sendOnly) {
-      // Reading entities through the administration client needs the Data Owner role
-      assign(ROLES.owner, `/queues/${this.deadLetterQueueName}`)
-      new Set(
-        resources.subscriptions.map(({ topicName }) => topicName)
-      ).forEach(topicName => assign(ROLES.owner, `/topics/${topicName}`))
-    }
-    return { roleAssignments }
-  }
-
-  /**
-   * Creates a topic, or leaves it as it is if it exists
-   */
-  private async createTopic(topicName: string): Promise<void> {
-    this.logger.debug("Creating Service Bus topic if it doesn't exist", {
-      topicName
-    })
-    await ignoreAlreadyExists(
-      this.getAdministrationClient().createTopic(topicName)
-    )
-  }
-
-  /**
-   * Creates a queue, or updates the settings the transport relies on if it exists with others
-   */
-  private async createOrUpdateQueue({
-    name,
-    properties
-  }: ServiceBusQueue): Promise<void> {
-    const administrationClient = this.getAdministrationClient()
-    this.logger.info('Creating Service Bus queue', {
-      queueName: name,
-      properties
-    })
-    const created = await ignoreAlreadyExists(
-      administrationClient.createQueue(name, properties)
-    )
-    if (created || !Object.keys(properties).length) {
-      return
-    }
-    const existing = await administrationClient.getQueue(name)
-    if (!settingsDiffer(existing, properties)) {
-      return
-    }
-    this.logger.info('Updating Service Bus queue settings', {
-      queueName: name,
-      properties
-    })
-    await administrationClient.updateQueue({ ...existing, ...properties })
-  }
-
-  /**
-   * Creates a subscription, or updates where it forwards to if it exists and forwards elsewhere
-   */
-  private async createOrUpdateSubscription({
-    topicName,
-    subscriptionName,
-    forwardTo,
-    forwardDeadLetteredMessagesTo
-  }: ServiceBusSubscription): Promise<void> {
-    const administrationClient = this.getAdministrationClient()
-    const properties = { forwardTo, forwardDeadLetteredMessagesTo }
-    this.logger.info('Creating Service Bus subscription', {
-      topicName,
-      subscriptionName,
-      properties
-    })
-    const created = await ignoreAlreadyExists(
-      administrationClient.createSubscription(
-        topicName,
-        subscriptionName,
-        properties
-      )
-    )
-    if (created) {
-      return
-    }
-    const existing = await administrationClient.getSubscription(
-      topicName,
-      subscriptionName
-    )
-    if (!settingsDiffer(existing, properties)) {
-      return
-    }
-    this.logger.info('Updating Service Bus subscription settings', {
-      topicName,
-      subscriptionName,
-      properties
-    })
-    await administrationClient.updateSubscription({
-      ...existing,
-      ...properties
-    })
-  }
-
-  private getClient(): ServiceBusClient {
-    if (!this.client) {
-      const { connectionString, fullyQualifiedNamespace, credential } =
-        this.configuration
-      if (connectionString) {
-        this.client = new ServiceBusClient(connectionString)
-      } else if (fullyQualifiedNamespace && credential) {
-        this.client = new ServiceBusClient(fullyQualifiedNamespace, credential)
-      } else {
-        throw new AzureServiceBusConnectionNotConfigured('ServiceBusClient')
-      }
-      this.ownsClient = true
-    }
-    return this.client
-  }
-
-  private getAdministrationClient(): ServiceBusAdministrationClient {
-    if (!this.administrationClient) {
-      const { connectionString, fullyQualifiedNamespace, credential } =
-        this.configuration
-      if (connectionString) {
-        this.administrationClient = new ServiceBusAdministrationClient(
-          connectionString
-        )
-      } else if (fullyQualifiedNamespace && credential) {
-        this.administrationClient = new ServiceBusAdministrationClient(
-          fullyQualifiedNamespace,
-          credential
-        )
-      } else {
-        throw new AzureServiceBusConnectionNotConfigured(
-          'ServiceBusAdministrationClient'
-        )
-      }
-    }
-    return this.administrationClient
-  }
 }
-
-/**
- * Lists the plan's resources, as `provision()` creates them
- */
-const describeResources = (
-  resources: ServiceBusResources
-): ProvisionedResource[] => [
-  ...resources.topics.map(topicName => ({
-    type: 'azure-service-bus-topic',
-    name: topicName
-  })),
-  ...resources.queues.map(({ name, properties }) => ({
-    type: 'azure-service-bus-queue',
-    name,
-    properties: { ...properties }
-  })),
-  ...resources.subscriptions.map(
-    ({ topicName, subscriptionName, forwardTo, external, ...rest }) => ({
-      type: 'azure-service-bus-subscription',
-      name: `${topicName}/subscriptions/${subscriptionName}`,
-      properties: {
-        topicName,
-        subscriptionName,
-        forwardTo,
-        forwardDeadLetteredMessagesTo: rest.forwardDeadLetteredMessagesTo,
-        ...(external ? { externalTopic: true } : {})
-      }
-    })
-  )
-]
 
 /**
  * Builds the copy of a message that `returnMessage` schedules: the same body, native fields and application
@@ -1501,65 +1017,3 @@ const withoutLink = (
   Object.create(message, {
     delivery: { value: {}, enumerable: true }
   }) as ServiceBusReceivedMessage
-
-/**
- * The error of the last attempt, when the client tried several times and gives an `AggregateError`, whose own message
- * is empty and whose `errors` aren't logged
- */
-const lastError = (error: unknown): unknown => {
-  const errors = (error as Partial<AggregateError> | undefined)?.errors
-  return Array.isArray(errors) && errors.length ? errors.at(-1) : error
-}
-
-/**
- * Compares the settings the transport relies on with what an entity has. Entity names are compared without case,
- * and by their last segment, since Service Bus may report a forwarding target as a full URL.
- */
-const settingsDiffer = (
-  existing: object,
-  expected: Record<string, string | number | undefined>
-): boolean =>
-  Object.entries(expected).some(([key, value]) => {
-    const actual = (existing as Record<string, unknown>)[key]
-    if (typeof value === 'string' && key.startsWith('forward')) {
-      return toEntityName(actual) !== toEntityName(value)
-    }
-    return actual !== value
-  })
-
-const toEntityName = (value: unknown): string =>
-  typeof value === 'string'
-    ? (value.split('/').filter(Boolean).pop() ?? '').toLowerCase()
-    : ''
-
-/**
- * Runs an administration call that creates an entity, treating a conflict because it exists as success
- * @returns whether the entity was created
- */
-const ignoreAlreadyExists = async (
-  create: Promise<unknown>
-): Promise<boolean> => {
-  try {
-    await create
-    return true
-  } catch (error) {
-    const { statusCode, code } = error as { statusCode?: number; code?: string }
-    if (statusCode === 409 || code === 'MessageEntityAlreadyExistsError') {
-      return false
-    }
-    throw error
-  }
-}
-
-/**
- * Whether Service Bus rejected a call because its queue, topic or subscription doesn't exist
- */
-const isEntityMissing = (error: unknown): boolean =>
-  isServiceBusError(error) && error.code === 'MessagingEntityNotFound'
-
-/**
- * Whether Service Bus rejected a message as larger than it allows
- */
-const isMessageTooLarge = (error: unknown): boolean =>
-  (lastError(error) as { code?: string } | undefined)?.code ===
-  'MessageSizeExceeded'
