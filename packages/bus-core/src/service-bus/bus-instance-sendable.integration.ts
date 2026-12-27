@@ -5,11 +5,16 @@ import { HandlerContext, handlerFor } from '../handler'
 import { Logger } from '../logger'
 import {
   BusMiddleware,
+  Next,
   OutgoingMessageDropped,
   OutgoingMessageDropReason
 } from '../middleware'
 import { OutgoingMessage } from '../outgoing-message'
-import { defaultRecoverability, fromFailureHeader } from '../recoverability'
+import {
+  defaultRecoverability,
+  FAILURE_HEADER,
+  fromFailureHeader
+} from '../recoverability'
 import {
   RecordingInMemoryQueue,
   TestCommand,
@@ -763,6 +768,119 @@ describe('BusInstance sendable messages', () => {
       }
     )
 
+    describe('when a send is refused while its outgoing middleware does other work before awaiting next()', () => {
+      const seen: unknown[] = []
+
+      beforeEach(async () => {
+        seen.length = 0
+        handling = async ctx => ctx.send(new TestCommand2())
+        await startBus(configure, {
+          outgoing: async (_context, next) => {
+            const sent = next()
+            await sleep(5)
+            await sent.catch(error => {
+              seen.push(error)
+              throw error
+            })
+          }
+        })
+        await queue.receive()
+        await queue.idle()
+      })
+
+      it('should fail the message, and leave no unhandled rejection', () => {
+        expect(unhandledRejections).toEqual([])
+        verifyDeadLettered()
+        verifyNothingSent()
+      })
+
+      it('should still reject next()', () => {
+        expect(seen).toHaveLength(MAX_ATTEMPTS)
+        expect(seen[0]).toBeInstanceOf(MessageNotSendable)
+      })
+    })
+
+    describe.each<[string, () => Promise<void>]>([
+      ['finishes straight away', async () => undefined],
+      ['finishes after next() has rejected', async () => sleep(20)]
+    ])('when middleware never awaits next(), and %s', (_when, finish) => {
+      const skipAwait = async (_context: unknown, next: Next) => {
+        void next()
+        await finish()
+      }
+
+      describe.each<[string, BusMiddleware]>([
+        ['incoming', { incoming: skipAwait }],
+        ['handler', { handler: skipAwait }]
+      ])('in the %s stage of a handler that throws', (_stage, middleware) => {
+        beforeEach(async () => {
+          handling = async () => {
+            await sleep(5)
+            throw new RangeError('Handler failed')
+          }
+          await startBus(configure, middleware)
+          await queue.receive()
+          await queue.idle()
+        })
+
+        it('should fail the message with the error', () => {
+          expect(unhandledRejections).toEqual([])
+          expect(attempts).toEqual(MAX_ATTEMPTS)
+          expect(queue.deadLetterQueue).toHaveLength(1)
+          expect(failureOf().name).toEqual(RangeError.name)
+        })
+      })
+
+      describe('in the outgoing stage of a refused send', () => {
+        beforeEach(async () => {
+          handling = async ctx => ctx.send(new TestCommand2())
+          await startBus(configure, { outgoing: skipAwait })
+        })
+
+        it('should fail the message being handled with the error', async () => {
+          await queue.receive()
+          await queue.idle()
+          expect(unhandledRejections).toEqual([])
+          verifyDeadLettered()
+        })
+
+        it('should reject a send outside a handler with the error', async () => {
+          await expect(
+            bus.send(new TestCommand2(), {
+              stickyAttributes: { [BAD_ATTRIBUTE]: 'x' }
+            })
+          ).rejects.toBeInstanceOf(MessageNotSendable)
+          expect(unhandledRejections).toEqual([])
+        })
+      })
+    })
+
+    describe('when outgoing middleware sets the bus-failure header, and swallows the error', () => {
+      let dropped: unknown
+
+      beforeEach(async () => {
+        dropped = undefined
+        await startBus(configure, {
+          outgoing: async (context, next) => {
+            context.dispatched.catch(error => (dropped = error))
+            context.headers[FAILURE_HEADER] = 'forged'
+            await next().catch(() => undefined)
+          }
+        })
+        await bus.send(new TestCommand2())
+        await sleep(5)
+      })
+
+      it('should reject dispatched as a rejected send, with the error as its cause', () => {
+        expect(dropped).toBeInstanceOf(OutgoingMessageDropped)
+        expect(dropped).toMatchObject({
+          reason: OutgoingMessageDropReason.Rejected,
+          cause: expect.any(TransportHeaderReserved)
+        })
+        verifyNothingSent()
+      })
+    })
+
     describe('when incoming middleware sends a refused message', () => {
       const errors: unknown[] = []
 
@@ -912,6 +1030,41 @@ describe('BusInstance sendable messages', () => {
       verifyNothingSent()
       expect(unhandledRejections).toEqual([])
     })
+
+    describe.each<[string, boolean]>([
+      ['catches', false],
+      ['rethrows', true]
+    ])(
+      'and work that joined the transaction of a message throws, which its handler %s',
+      (_does, rethrows) => {
+        beforeEach(async () => {
+          handling = async () => {
+            try {
+              await bus.transaction(async ctx => {
+                sendUnawaited(ctx)
+                throw new RangeError('Work failed')
+              })
+            } catch (error) {
+              if (rethrows) {
+                throw error
+              }
+            }
+          }
+          await queue.receive({ stickyAttributes: {} })
+          await queue.idle()
+        })
+
+        it('should fail the message with both errors, each once', () => {
+          expect(queue.deadLetterQueue).toHaveLength(1)
+          expect(failureOf().message).toContain('failed with 2 errors')
+          expect(failureOf().message).toMatch(
+            /RangeError: Work failed.*MessageNotSendable/s
+          )
+          verifyNothingSent()
+          expect(unhandledRejections).toEqual([])
+        })
+      }
+    )
 
     it('should reject the transaction it joined', async () => {
       await expect(

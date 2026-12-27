@@ -132,7 +132,7 @@ export class MyTransport implements Transport<BrokerMessage> {
     }
   }
 
-  // Called by the bus before it buffers, stores or sends a message, so the send itself rejects
+  // Called by the bus before it buffers, stores or sends a message, so a message that can't be sent is refused first
   assertSendable({
     message,
     attributes,

@@ -1762,12 +1762,18 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
           this.dispatchMessageToHandler(transportMessage, handler)
         )
       )
-      const reasons = [
-        ...handlerResults
-          .filter(result => result.status === 'rejected')
-          .map(({ reason }) => reason as Error),
-        ...(finishWork(outbox) as Error[])
-      ]
+      const reasons = handlerResults
+        .filter(result => result.status === 'rejected')
+        .map(({ reason }) => reason as Error)
+      const refusals = finishWork(outbox) as Error[]
+      // Without a refusal, flushing the outbox reports what joined work threw when a handler caught it
+      if (refusals.length && outbox.joinedWorkError) {
+        const joinedWorkError = outbox.joinedWorkError.error as Error
+        if (!reasons.includes(joinedWorkError)) {
+          reasons.push(joinedWorkError)
+        }
+      }
+      reasons.push(...refusals)
       if (reasons.length) {
         throw new HandlerDispatchRejected(reasons)
       }
@@ -2089,13 +2095,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         dispatched = true
         const outgoingMessage = snapshotOutgoing(context, settle)
         // Checked before buffering, so a message the broker always refuses is never stored
-        if (Object.hasOwn(outgoingMessage.headers, FAILURE_HEADER)) {
-          // The bus writes it on dead-lettered messages, whatever the transport
-          throw new TransportHeaderReserved(
-            FAILURE_HEADER,
-            this.transport.constructor.name
-          )
-        }
         // A discarded outbox drops the message, so it needn't be one the broker accepts
         if (outbox?.state !== OutboxState.Discarded) {
           try {
@@ -2161,11 +2160,19 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   /**
-   * Asks the transport whether its broker would take a message
+   * Checks that a message doesn't set the bus' own header, and asks the transport whether its broker would take it
+   * @throws TransportHeaderReserved if the message has a `bus-failure` header
    * @throws the error of the transport's check
    */
   private assertSendable(outgoingMessage: OutgoingDraft): void {
     const { message, attributes, headers } = outgoingMessage
+    if (Object.hasOwn(headers, FAILURE_HEADER)) {
+      // The bus writes it on dead-lettered messages, whatever the transport
+      throw new TransportHeaderReserved(
+        FAILURE_HEADER,
+        this.transport.constructor.name
+      )
+    }
     this.transport.assertSendable?.({
       message,
       attributes,
