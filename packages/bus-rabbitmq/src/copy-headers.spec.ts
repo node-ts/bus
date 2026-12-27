@@ -208,4 +208,52 @@ describe('copy headers', () => {
       ).toBeUndefined()
     })
   })
+
+  describe('when headers cannot be sent again', () => {
+    let deep: unknown = 'leaf'
+    for (let depth = 0; depth < 20_000; depth++) {
+      deep = { nested: deep }
+    }
+    const unencodable = {
+      'x-deep': deep,
+      'x-nan': NaN,
+      'x-typed': { '!': 'bogus' },
+      'x-list': [{ '!': 'timestamp', value: 'now' }]
+    }
+    const encodable = {
+      'x-time': { '!': 'timestamp', value: 1_700_000_000 },
+      'x-price': { '!': 'decimal', value: { places: 2, digits: 100 } },
+      'x-huge': 1e300
+    }
+    const headers = { ...kept, ...encodable, ...unencodable }
+    const expected = {
+      ...kept,
+      ...encodable,
+      droppedHeaders: Object.keys(unencodable)
+    }
+
+    it('should leave them out of a retry, and name them', () => {
+      expect(fitRetryHeaders(headers)).toEqual(expected)
+    })
+
+    it('should leave them out of a dead letter, and name them', () => {
+      const result = fitDeadLetterHeaders(headers, failure)!
+      expect(result.dropped).toEqual(Object.keys(unencodable))
+      expect(result.headers).toMatchObject(expected)
+    })
+  })
+
+  describe('when droppedHeaders lists something other than names', () => {
+    it('should leave it out of the list', () => {
+      const result = fitDeadLetterHeaders(
+        fill(
+          { ...kept, droppedHeaders: [{ toString: 'x' }, 'x-old'] },
+          'x-large',
+          10
+        ),
+        failure
+      )!
+      expect(result.headers.droppedHeaders).toEqual(['x-old', 'x-large'])
+    })
+  })
 })

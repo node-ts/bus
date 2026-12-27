@@ -1121,14 +1121,17 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private getFailedAttempts(message: RabbitMqMessage): number {
     const headers = message.properties.headers
     const failedAttempts: unknown = headers?.[FAILED_ATTEMPTS_HEADER]
-    // Messages returned by earlier versions were counted by the broker as they passed through the retry exchange
-    const legacyFailedAttempts =
-      headers?.['x-death']?.find(
-        death => death.exchange === this.retryQueueExchange
-      )?.count || 0
+    // Messages returned by earlier versions were counted by the broker as they passed through the retry exchange.
+    // A sender can set either header to anything.
+    const deaths: unknown = headers?.['x-death']
+    const legacyFailedAttempts: unknown = Array.isArray(deaths)
+      ? deaths.find(death => death?.exchange === this.retryQueueExchange)?.count
+      : undefined
     return Math.max(
-      typeof failedAttempts === 'number' ? failedAttempts : 0,
-      legacyFailedAttempts
+      0,
+      ...[failedAttempts, legacyFailedAttempts].filter(
+        (count): count is number => Number.isFinite(count)
+      )
     )
   }
 

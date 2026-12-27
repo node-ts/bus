@@ -137,6 +137,8 @@ A retried or dead-lettered message gets a few more headers, such as its failure.
 
 The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead. If its attributes alone leave no room for the failure, it waits in a retry queue and its handler runs again every 30 seconds, with an error logged each time.
 
+Another client can also send a header that can't be sent again, such as `NaN`, or tables nested more than 100 levels deep. Retries and dead letters leave it out, and name it in `droppedHeaders`.
+
 ## Topology
 
 For a service queue called `<queue>`, the transport declares:
