@@ -31,6 +31,10 @@ class FakeBroker {
    */
   isQueueMissing = false
   /**
+   * Has no service queue until that's declared again, as when the node that had it was removed from the cluster
+   */
+  isQueueGone = false
+  /**
    * What it says when it refuses the service queue
    */
   missingReason: string | undefined
@@ -149,6 +153,7 @@ class FakeChannel extends EventEmitter {
       if (this.broker.isQueueMissing) {
         throw refusal(404, this.broker.missingReason)
       }
+      this.broker.isQueueGone = false
     }
   }
 
@@ -163,6 +168,9 @@ class FakeChannel extends EventEmitter {
       this.broker.queueChecks++
       if (this.broker.isQueueMissing) {
         throw refusal(404, this.broker.missingReason)
+      }
+      if (this.broker.isQueueGone) {
+        throw refusal(404, "NOT_FOUND - no queue 'orders' in vhost '/'")
       }
     }
   }
@@ -346,11 +354,14 @@ describe('RabbitMqTransport', () => {
   ])(
     'when it stops with a message that was not read, %s',
     (_name, autoProvision) => {
-      const stopUnread = async (missingReason: string) => {
+      const loseQueueUnread = async (missingReason: string) => {
         await start({ autoProvision })
         broker.missingReason = missingReason
         deliver()
         await loseQueue()
+      }
+
+      const stopUnread = async () => {
         const stopping = sut.stop()
         await jest.advanceTimersByTimeAsync(10_000)
         await stopping
@@ -365,7 +376,8 @@ describe('RabbitMqTransport', () => {
       ])(
         'should leave it to its queue, which has it once its node is back: %s',
         async reason => {
-          await stopUnread(reason)
+          await loseQueueUnread(reason)
+          await stopUnread()
           expect(broker.sent).toEqual([])
           expect(broker.returned).toEqual(1)
         }
@@ -377,11 +389,36 @@ describe('RabbitMqTransport', () => {
       ])(
         'should dead-letter it, as its queue may have been deleted: %s',
         async reason => {
-          await stopUnread(reason)
+          await loseQueueUnread(reason)
+          await stopUnread()
           expect(broker.sent).toEqual(['dead-letter'])
           expect(broker.returned).toEqual(0)
         }
       )
+
+      const isDown =
+        "NOT_FOUND - queue 'orders' in vhost '/' process is stopped by supervisor"
+
+      it('should copy it when the node of its queue is down, and then removed from the cluster', async () => {
+        await loseQueueUnread(isDown)
+        broker.isQueueMissing = false
+        broker.isQueueGone = true
+        await jest.advanceTimersByTimeAsync(60_000)
+        await stopUnread()
+        expect(broker.sent).toEqual([
+          autoProvision ? 'orders-retry-1ms' : 'dead-letter'
+        ])
+        expect(broker.returned).toEqual(0)
+      })
+
+      it('should leave it to its queue once the node of that is back', async () => {
+        await loseQueueUnread(isDown)
+        broker.isQueueMissing = false
+        await jest.advanceTimersByTimeAsync(60_000)
+        await stopUnread()
+        expect(broker.sent).toEqual([])
+        expect(broker.returned).toEqual(1)
+      })
     }
   )
 

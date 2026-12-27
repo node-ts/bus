@@ -145,7 +145,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.definition.queueName,
       this.connection,
       {
-        serviceQueueExists: async () => this.topology.serviceQueueExists(),
+        serviceQueueError: async () => this.topology.serviceQueueError(),
         restoreServiceQueue: async () => this.topology.restoreServiceQueue(),
         queueMayBeMissing: () => this.topology.queueMayBeMissing(),
         // So a copy that's held for one of its messages is given up

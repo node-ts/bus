@@ -198,12 +198,10 @@ export class RabbitMqTopologyKeeper {
       return
     }
     const { queueName } = this.definition
-    const [missing] = await this.findMissingResources([
-      { kind: 'queue', name: queueName }
-    ])
-    if (missing) {
-      throw isQueueUnavailable(missing.error, queueName)
-        ? missing.error
+    const error = await this.serviceQueueError()
+    if (error) {
+      throw isQueueUnavailable(error, queueName)
+        ? error
         : new ResourcesNotProvisioned('RabbitMqTransport', [
             `RabbitMQ queue ${queueName}`
           ])
@@ -215,12 +213,13 @@ export class RabbitMqTopologyKeeper {
    * Checks the service queue exists. Consuming from a missing queue would make the broker close the transport's channel,
    * so it's checked on another first, even with `verifyResources` off. It needs no more permission than consuming
    * does.
+   * @returns why the broker says it can't be used, or undefined if it can
    */
-  async serviceQueueExists(): Promise<boolean> {
-    const missing = await this.findMissingResources([
+  async serviceQueueError(): Promise<unknown> {
+    const [missing] = await this.findMissingResources([
       { kind: 'queue', name: this.definition.queueName }
     ])
-    return missing.length === 0
+    return missing?.error
   }
 
   /**
