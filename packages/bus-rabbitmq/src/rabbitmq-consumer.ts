@@ -88,6 +88,11 @@ export class RabbitMqConsumer {
   private unread: ConsumeMessage[] = []
   private readonly unreadEvents = new EventEmitter()
   /**
+   * The tags of the consumers that the broker cancelled. The queue that it delivered their messages from was probably
+   * deleted, so it wouldn't take one back, even if there's a new queue with that name.
+   */
+  private readonly cancelledTags = new Set<string>()
+  /**
    * The copies being made of messages that weren't read, as their queue may be missing
    */
   private unreadCopies: Promise<void>[] = []
@@ -317,24 +322,23 @@ export class RabbitMqConsumer {
 
   /**
    * Returns the messages that were received but not read to the queue, other than those of the current consumer, which
-   * a start() during stop() makes. If the queue may be missing, they're copied elsewhere instead.
+   * there is if the transport started again before a slow broker confirmed the cancel. Those from a queue that may be gone
+   * are copied elsewhere instead, since RabbitMQ would drop them without an error.
    */
   private returnUnreadMessages(): void {
+    const isInDoubt = this.transport.isQueueInDoubt()
     const isCurrent = (message: ConsumeMessage) =>
       message.fields.consumerTag === this.current?.tag
     const unreadMessages = this.unread.filter(message => !isCurrent(message))
     this.unread = this.unread.filter(isCurrent)
-    if (this.transport.isQueueInDoubt()) {
-      this.unreadCopies.push(
-        ...unreadMessages.map(async message =>
-          this.transport.keepUnread(message)
-        )
-      )
-      return
-    }
     for (const message of unreadMessages) {
-      this.deliveries.returnUnread(message)
+      if (isInDoubt || this.cancelledTags.has(message.fields.consumerTag!)) {
+        this.unreadCopies.push(this.transport.keepUnread(message))
+      } else {
+        this.deliveries.returnUnread(message)
+      }
     }
+    this.cancelledTags.clear()
   }
 
   /**
@@ -467,7 +471,6 @@ export class RabbitMqConsumer {
     this.logger.warn('RabbitMQ cancelled the consumer, consuming again', {
       queueName
     })
-    this.transport.queueMayBeMissing()
     void this.recover()
   }
 
@@ -558,6 +561,8 @@ export class RabbitMqConsumer {
         this.queueName,
         (msg: ConsumeMessage | null) => {
           if (!msg) {
+            this.cancelledTags.add(consumer.tag)
+            this.transport.queueMayBeMissing()
             // stop() may have cancelled it already
             if (this.current === consumer) {
               this.cancelledByBroker()

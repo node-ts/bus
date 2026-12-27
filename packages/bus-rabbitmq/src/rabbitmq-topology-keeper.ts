@@ -90,7 +90,8 @@ export class RabbitMqTopologyKeeper {
 
   /**
    * Set while the topology's queues or bindings may be missing, so messages that need them mustn't be sent: from when the
-   * broker cancels the consumer or refuses to declare the topology again, until it accepts it
+   * broker cancels the consumer or refuses to declare the topology again, until it accepts it. When the bus didn't
+   * provision at startup, until the service queue exists.
    */
   get refusal(): TopologyRefusal | undefined {
     return this.currentRefusal
@@ -142,11 +143,11 @@ export class RabbitMqTopologyKeeper {
   }
 
   /**
-   * Called when the broker cancels the consumer, so the queue was probably deleted. Until it's declared again, RabbitMQ
-   * would confirm messages for it and drop them.
+   * Called when the broker cancels the consumer, so the queue was probably deleted. Until it's back, RabbitMQ would
+   * confirm messages for it, and retries that come back through it, and drop them.
    */
   queueMayBeMissing(): void {
-    if (!this.provisioned || this.currentRefusal) {
+    if (this.currentRefusal) {
       return
     }
     this.currentRefusal = {
@@ -176,15 +177,7 @@ export class RabbitMqTopologyKeeper {
       }
       throw error
     }
-    if (this.currentRefusal) {
-      this.currentRefusal = undefined
-      if (this.refusalLog.reset()) {
-        this.logger.info('RabbitMQ topology restored', {
-          queueName: this.definition.queueName
-        })
-      }
-      this.watcher.topologyChanged()
-    }
+    this.accepted()
   }
 
   /**
@@ -207,6 +200,7 @@ export class RabbitMqTopologyKeeper {
         `RabbitMQ queue ${this.definition.queueName}`
       ])
     }
+    this.accepted()
   }
 
   /**
@@ -333,6 +327,22 @@ export class RabbitMqTopologyKeeper {
       { kind: 'queue', name: definition.name },
       async channel => this.assertQueue(channel, definition)
     )
+  }
+
+  /**
+   * The service queue is there again, with the rest of the topology if the transport declares it
+   */
+  private accepted(): void {
+    if (!this.currentRefusal) {
+      return
+    }
+    this.currentRefusal = undefined
+    if (this.refusalLog.reset()) {
+      this.logger.info('RabbitMQ topology restored', {
+        queueName: this.definition.queueName
+      })
+    }
+    this.watcher.topologyChanged()
   }
 
   /**

@@ -658,7 +658,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       ? this.isQueueInDoubt() &&
         routingKey !== this.definition.deadLetterQueueName
       : exchange === DEFAULT_EXCHANGE
-        ? refusal.isTemporary && routingKey === refusal.queueName
+        ? this.topology.declaresAtRuntime &&
+          refusal.isTemporary &&
+          routingKey === refusal.queueName
         : this.topology.isHandled(exchange)
     if (!isAffected) {
       return undefined
