@@ -163,7 +163,7 @@ describe('defineWorkflow', () => {
       workflow.startedBy(OrderPlaced, placed)
 
       // A class workflow and a function workflow in one call
-      Bus.configure().withWorkflow(TestWorkflow, workflow)
+      Bus.configure().withMessageTypes().withWorkflow(TestWorkflow, workflow)
 
       expect(workflow.name).toEqual(OrderState.NAME)
     })

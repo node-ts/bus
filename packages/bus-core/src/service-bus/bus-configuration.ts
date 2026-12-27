@@ -1,6 +1,5 @@
 import {
   Message,
-  MessageAttributes,
   MessageDeclaration,
   MessageTypes,
   mergeMessageTypes
@@ -33,12 +32,7 @@ import {
 } from '../serialization'
 import { InMemoryQueue, Transport } from '../transport'
 import { ClassConstructor, CoreDependencies } from '../util'
-import {
-  FunctionWorkflow,
-  Persistence,
-  Workflow,
-  WorkflowState
-} from '../workflow'
+import { Persistence } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
 import { BusDependencies } from './bus-dependencies'
@@ -51,6 +45,14 @@ import {
   TransportAlreadyInUse,
   UnhandledMessagesOptionsInvalid
 } from './error'
+import {
+  HandlerRegistration,
+  NeedsMessageTypes,
+  UnrestoredCustomMessage,
+  UnrestoredHandled,
+  UnrestoredWorkflow,
+  WorkflowRegistration
+} from './needs-message-types'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
 /**
@@ -376,49 +378,40 @@ export class BusConfiguration {
   }
 
   /**
-   * Register a handler for a specific message type. When Bus is initialized it will configure
-   * the transport to subscribe to this type of message and upon receipt will forward the message
-   * through to the provided message handler
-   * @param messageType Which message will be subscribed to and routed to the handler
-   * @param messageHandler A callback that will be invoked when the message is received
-   * @param customResolver Subscribe to a topic that's created and maintained outside of the application
+   * Registers handlers, each for one type of message. The transport subscribes to these messages, and passes each one
+   * it receives to its handlers.
+   *
+   * Messages travel as JSON, so a message with a field that JSON can't restore, such as a `Date`, doesn't compile here.
+   * Call `withMessageTypes()` with its generated message types first, and register the handler on what that returns.
+   * @param handlers what `handlerFor` returns, or classes that implement `Handler`
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @throws HandlerNotRecognized if a handler is neither declared with `handlerFor` nor a class with a `handle`
    * method, such as a class that holds an arrow function in a `handle` property
    */
-  withHandler(...classHandler: ClassConstructor<Handler>[]): this
-  withHandler<
-    MessageType extends Message,
-    TMessageAttributes extends MessageAttributes = MessageAttributes
-  >(
-    ...functionHandler: {
-      messageType: MessageDeclaration<MessageType>
-      messageHandler: HandlerDefinition<MessageType, TMessageAttributes>
-    }[]
-  ): this
-  withHandler<MessageType extends Message>(
-    ...handler:
-      | ClassConstructor<Handler>[]
-      | {
-          messageType: MessageDeclaration<MessageType>
-          messageHandler: HandlerDefinition<MessageType>
-        }[]
+  withHandler<TMessages extends readonly unknown[]>(
+    ...handlers: {
+      [K in keyof TMessages]: HandlerRegistration<TMessages[K]> &
+        NeedsMessageTypes<UnrestoredHandled<TMessages[K]>>
+    }
   ): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    for (const handlerToAdd of handler) {
+    // The compiler has checked each one against its own message
+    for (const handlerToAdd of handlers as readonly unknown[] as readonly HandlerRegistration<any>[]) {
       assertRegistrationRecognized(handlerToAdd)
       if ('messageHandler' in handlerToAdd) {
         this.handlerRegistry.register(
           handlerToAdd.messageType,
-          handlerToAdd.messageHandler
+          handlerToAdd.messageHandler as HandlerDefinition
         )
       } else {
         this.handlerRegistry.register(
-          resolveClassHandlerMessageType(handlerToAdd),
-          handlerToAdd
+          resolveClassHandlerMessageType(
+            handlerToAdd as ClassConstructor<Handler>
+          ),
+          handlerToAdd as ClassConstructor<Handler>
         )
       }
     }
@@ -428,14 +421,21 @@ export class BusConfiguration {
 
   /**
    * Registers a custom handler that receives messages from external systems, or messages that don't implement the
-   * Message interface from @node-ts/bus-messages
+   * Message interface from @node-ts/bus-messages. As with `withHandler()`, a message with a field that JSON can't
+   * restore doesn't compile, unless it's typed `any` or `unknown`.
    * @param messageHandler A handler that receives the custom message
    * @param customResolver A discriminator that determines if an incoming message should be mapped to this handler.
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @throws HandlerNotRecognized if the handler is neither a function nor a class with a `handle` method
    */
   withCustomHandler<MessageType>(
-    messageHandler: HandlerDefinition<MessageType>,
+    // The indexed access stops MessageType being inferred from the check
+    messageHandler: HandlerDefinition<MessageType> &
+      NeedsMessageTypes<
+        UnrestoredCustomMessage<
+          [MessageType][MessageType extends any ? 0 : never]
+        >
+      >,
     customResolver: CustomResolver<MessageType>
   ): this {
     if (!!this.busInstance) {
@@ -449,7 +449,8 @@ export class BusConfiguration {
 
   /**
    * Register a workflow definition so that all of the messages it depends on will be subscribed to
-   * and forwarded to the handlers inside the workflow
+   * and forwarded to the handlers inside the workflow. As with `withHandler()`, a workflow whose state or messages have
+   * a field that JSON can't restore, such as a `Date`, needs `withMessageTypes()` first.
    * @param workflow Classes that extend `Workflow`, or workflows declared with `defineWorkflow`
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @throws WorkflowNotRecognized if a workflow is neither a class that extends `Workflow` nor declared with
@@ -457,17 +458,17 @@ export class BusConfiguration {
    * @example
    * Bus.configure().withWorkflow(OrderWorkflow, defineWorkflow(ShippingState).startedBy(OrderPaid, ...))
    */
-  withWorkflow(
-    ...workflow: (
-      | ClassConstructor<Workflow<WorkflowState>>
-      | FunctionWorkflow<WorkflowState>
-    )[]
+  withWorkflow<const TWorkflows extends readonly WorkflowRegistration[]>(
+    ...workflow: {
+      [K in keyof TWorkflows]: TWorkflows[K] &
+        NeedsMessageTypes<UnrestoredWorkflow<TWorkflows[K]>>
+    }
   ): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    workflow.forEach(workflowToRegister =>
+    ;(workflow as readonly WorkflowRegistration[]).forEach(workflowToRegister =>
       this.workflowRegistry.register(workflowToRegister)
     )
     return this
@@ -523,9 +524,13 @@ export class BusConfiguration {
    * receives. Pass the `messageTypes` export of every generated file whose messages the bus handles. Calling
    * this again adds to the message types already passed.
    *
+   * **Call it before registering handlers and workflows, and register them on what it returns.** The compiler rejects
+   * messages with fields that JSON can't restore on a configuration that hasn't been given message types.
+   *
    * A bus that receives messages must have message types for every message it handles and every workflow state
    * it persists, or `initialize()` throws `MessageTypesMissing`. Send-only buses don't need them.
    * @param messageTypes the message types of one or more generated files
+   * @returns the same configuration, typed so that handlers and workflows of any message can be registered on it
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @example
    * import { messageTypes as orderMessageTypes } from '@my-org/order-messages'
@@ -536,13 +541,16 @@ export class BusConfiguration {
    *   .withHandler(orderPlacedHandler)
    *   .build()
    */
-  withMessageTypes(...messageTypes: MessageTypes[]): this {
+  withMessageTypes(
+    ...messageTypes: MessageTypes[]
+  ): BusConfigurationWithMessageTypes & SubclassOf<BusConfiguration, this> {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
     this.messageTypes.push(...messageTypes)
-    return this
+    return this as unknown as BusConfigurationWithMessageTypes &
+      SubclassOf<BusConfiguration, this>
   }
 
   /**
@@ -793,4 +801,55 @@ export class BusConfiguration {
     this.receiver = receiver
     return this
   }
+}
+
+/** A subclass, to keep its own methods, or `unknown` for the base class, which would only repeat its signatures */
+type SubclassOf<TBase, TSubclass> = [TBase] extends [TSubclass]
+  ? unknown
+  : TSubclass
+
+declare const messageTypesGiven: unique symbol
+
+/**
+ * A configuration that was given message types with `withMessageTypes()`. The compiler doesn't check what's registered
+ * on it: `initialize()` checks that every handled message and workflow state has message types instead.
+ *
+ * Take it as a parameter in a helper that registers any message. A configuration without message types isn't
+ * assignable to it.
+ * @example
+ * const registerHandlers = (bus: BusConfigurationWithMessageTypes) => bus.withHandler(paymentTakenHandler)
+ *
+ * registerHandlers(Bus.configure().withMessageTypes(messageTypes))
+ */
+export interface BusConfigurationWithMessageTypes extends BusConfiguration {
+  /**
+   * Only exists in the types, so a configuration without message types isn't mistaken for one with them
+   */
+  readonly [messageTypesGiven]: true
+
+  /**
+   * Registers handlers, as `BusConfiguration.withHandler()` does, of messages with any fields
+   * @param handlers what `handlerFor` returns, or classes that implement `Handler`
+   */
+  withHandler<TMessages extends readonly unknown[]>(
+    ...handlers: { [K in keyof TMessages]: HandlerRegistration<TMessages[K]> }
+  ): this
+
+  /**
+   * Registers a custom handler, as `BusConfiguration.withCustomHandler()` does, of a message with any fields
+   * @param messageHandler A handler that receives the custom message
+   * @param customResolver A discriminator that determines if an incoming message should be mapped to this handler.
+   */
+  withCustomHandler<MessageType>(
+    messageHandler: HandlerDefinition<MessageType>,
+    customResolver: CustomResolver<MessageType>
+  ): this
+
+  /**
+   * Registers workflows, as `BusConfiguration.withWorkflow()` does, with any fields in their state and messages
+   * @param workflow Classes that extend `Workflow`, or workflows declared with `defineWorkflow`
+   */
+  withWorkflow<const TWorkflows extends readonly WorkflowRegistration[]>(
+    ...workflow: { [K in keyof TWorkflows]: TWorkflows[K] }
+  ): this
 }

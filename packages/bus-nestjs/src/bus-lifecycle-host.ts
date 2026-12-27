@@ -8,6 +8,7 @@ import {
 import { DiscoveryService, ModuleRef } from '@nestjs/core'
 import {
   BusConfiguration,
+  BusConfigurationWithMessageTypes,
   BusInstance,
   BusState,
   ClassConstructor,
@@ -130,14 +131,16 @@ export class BusLifecycleHost
   onModuleInit(): void {
     const registrations = this.findRegistrations()
     const own = registrations.get(this.name)
+    // These were found at runtime, so the compiler can't check that JSON restores them
+    const configuration = this.configuration as BusConfigurationWithMessageTypes
 
     const classes: ClassConstructor<unknown>[] = []
     for (const handler of own?.handlers ?? []) {
       if (typeof handler === 'function') {
-        this.configuration.withHandler(handler)
+        configuration.withHandler(handler)
         classes.push(handler)
       } else {
-        this.configuration.withHandler(handler)
+        configuration.withHandler(handler)
         if (isClassHandler(handler.messageHandler)) {
           classes.push(handler.messageHandler as ClassConstructor<Handler>)
         }
@@ -145,7 +148,7 @@ export class BusLifecycleHost
     }
     const workflows = [...(own?.workflows ?? [])]
     if (workflows.length) {
-      this.configuration.withWorkflow(...workflows)
+      configuration.withWorkflow(...workflows)
     }
     classes.push(
       ...workflows.filter(
@@ -155,7 +158,7 @@ export class BusLifecycleHost
     )
     this.assertProvided(classes)
 
-    const bus = this.configuration
+    const bus = configuration
       .withContainer(nestContainer(this.moduleRef))
       .build()
     if (typeof (bus as Partial<BusInstance>).canStart !== 'boolean') {

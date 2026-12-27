@@ -1,4 +1,8 @@
-import { BusConfiguration, BusInstance, handlerFor } from '@node-ts/bus-core'
+import {
+  BusConfigurationWithMessageTypes,
+  BusInstance,
+  handlerFor
+} from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -86,10 +90,12 @@ export class RoundTripReceiver {
 
   /**
    * Registers the handlers that `messageRoundTripCases` needs with the bus under test
-   * @param configuration the configuration of the bus under test
+   * @param configuration the configuration of the bus under test, once it's given its message types
    * @returns the configuration, for chaining
    */
-  withHandlers(configuration: BusConfiguration): BusConfiguration {
+  withHandlers(
+    configuration: BusConfigurationWithMessageTypes
+  ): BusConfigurationWithMessageTypes {
     return configuration
       .withHandler(
         handlerFor(TestRoundTripCommand, (message, attributes) => {

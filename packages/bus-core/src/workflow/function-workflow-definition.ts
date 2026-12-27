@@ -40,8 +40,9 @@ export interface FunctionWorkflowHandler<TWorkflowState extends WorkflowState> {
  * exported from the package.
  */
 export interface FunctionWorkflowDefinition<
-  TWorkflowState extends WorkflowState
-> extends FunctionWorkflow<TWorkflowState> {
+  TWorkflowState extends WorkflowState,
+  TMessages extends Message = any
+> extends FunctionWorkflow<TWorkflowState, TMessages> {
   /**
    * The handlers of messages that start the workflow
    */

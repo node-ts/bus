@@ -21,8 +21,7 @@ export const messageRoundTripTests = (transport: Transport): void => {
   describe('when messages make a round trip through the transport', () => {
     beforeAll(async () => {
       bus = receiver
-        .withHandlers(Bus.configure())
-        .withMessageTypes(messageTypes)
+        .withHandlers(Bus.configure().withMessageTypes(messageTypes))
         .withTransport(transport)
         .withLogger(() => Mock.ofType<Logger>().object)
         .build()
