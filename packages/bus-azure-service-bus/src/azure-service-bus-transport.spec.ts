@@ -571,6 +571,8 @@ describe('AzureServiceBusTransport', () => {
         void started.deliver(message).then(() => (isReleased = true))
         const read = (await started.sut.readNextMessage())!
         error = await started.sut.returnMessage(read, 5_000).catch(e => e)
+        // Its callback returns a few promises after it's released
+        await new Promise(resolve => setImmediate(resolve))
         wasReleasedByReturning = isReleased
         await started.sut.fail(read, {
           error: { name: 'Error', message: 'The handler failed' },
