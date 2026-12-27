@@ -18,8 +18,9 @@ import {
   UnitOfWorkContext,
   WorkflowStateStore
 } from '../../outbox/unit-of-work-context'
+import { BusDependencies } from '../../service-bus/bus-dependencies'
 import { TransportMessage } from '../../transport'
-import { ClassConstructor, CoreDependencies } from '../../util'
+import { ClassConstructor } from '../../util'
 import { applyWorkflowStateChange } from '../apply-workflow-state-change'
 import { configureClassWorkflow } from '../configure-class-workflow'
 import { FunctionWorkflow } from '../define-workflow'
@@ -132,13 +133,13 @@ export class WorkflowRegistry {
   private isInitializing = false
   private logger: Logger
   private persistence: Persistence
-  private coreDependencies: CoreDependencies
+  private dependencies: BusDependencies
   private messageHandlingContext: MessageHandlingContext
   private messageLifecycleContext: MessageLifecycleContext
   private unitOfWorkContext: UnitOfWorkContext
 
   /**
-   * @param coreDependencies the dependencies of the bus the registry belongs to
+   * @param dependencies what the parts of the bus the registry belongs to share
    * @param persistence where workflow state is stored, which may be shared with other buses
    * @param messageHandlingContext the handling context of the bus the registry belongs to
    * @param messageLifecycleContext the lifecycle context of the bus, which says if a handler failed or returned the
@@ -147,16 +148,16 @@ export class WorkflowRegistry {
    * and saves its workflow state
    */
   prepare(
-    coreDependencies: CoreDependencies,
+    dependencies: BusDependencies,
     persistence: Persistence,
     messageHandlingContext: MessageHandlingContext,
     messageLifecycleContext: MessageLifecycleContext,
     unitOfWorkContext: UnitOfWorkContext
   ): void {
-    this.logger = coreDependencies.loggerFactory(
+    this.logger = dependencies.loggerFactory(
       '@node-ts/bus-core:workflow-registry'
     )
-    this.coreDependencies = coreDependencies
+    this.dependencies = dependencies
     this.persistence = persistence
     this.messageHandlingContext = messageHandlingContext
     this.messageLifecycleContext = messageLifecycleContext
@@ -753,10 +754,10 @@ export class WorkflowRegistry {
     storedWorkflowState: WorkflowState,
     workflowStateConstructor: ClassConstructor<WorkflowState>
   ): WorkflowState {
-    return this.coreDependencies.serializer.toClass(
+    return this.dependencies.serializer.toClass(
       storedWorkflowState,
       workflowStateConstructor,
-      this.coreDependencies.messageTypes
+      this.dependencies.messageTypes
     )
   }
 
@@ -773,7 +774,7 @@ export class WorkflowRegistry {
     try {
       // The persistence stores plain JSON values, so it doesn't need this bus' serializer
       await this.workflowStateStore().saveWorkflowState(
-        this.coreDependencies.serializer.toPlain(data) as WorkflowState
+        this.dependencies.serializer.toPlain(data) as WorkflowState
       )
       this.logger.debug('Workflow state saved', { data })
     } catch (err) {

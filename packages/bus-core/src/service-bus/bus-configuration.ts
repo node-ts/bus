@@ -37,6 +37,7 @@ import {
 } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
+import { BusDependencies } from './bus-dependencies'
 import { BusInstance } from './bus-instance'
 import { discardUnhandledMessages } from './discard-unhandled-messages'
 import {
@@ -142,16 +143,19 @@ export class BusConfiguration {
     const unitOfWorkContext = new UnitOfWorkContext()
 
     const coreDependencies: CoreDependencies = {
-      container: this.container,
-      handlerRegistry: this.handlerRegistry,
       // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
       loggerFactory: createNonThrowingLoggerFactory(this.loggerFactory),
-      serializer,
       messageSerializer: new MessageSerializer(
         serializer,
         this.handlerRegistry,
         messageTypes
-      ),
+      )
+    }
+    const busDependencies: BusDependencies = {
+      ...coreDependencies,
+      container: this.container,
+      handlerRegistry: this.handlerRegistry,
+      serializer,
       messageTypes,
       interruptSignals: this.interruptSignals
     }
@@ -160,7 +164,7 @@ export class BusConfiguration {
     this.persistence.prepare(coreDependencies)
     if (!this.sendOnly) {
       this.workflowRegistry.prepare(
-        coreDependencies,
+        busDependencies,
         this.persistence,
         messageHandlingContext,
         messageLifecycleContext,
@@ -175,7 +179,7 @@ export class BusConfiguration {
       transport,
       this.concurrency,
       this.workflowRegistry,
-      coreDependencies,
+      busDependencies,
       new MiddlewarePipeline(
         this.buildMiddleware(coreDependencies.loggerFactory)
       ),

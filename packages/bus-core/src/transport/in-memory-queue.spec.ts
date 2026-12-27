@@ -3,9 +3,8 @@ import EventEmitter from 'events'
 import { randomUUID } from 'node:crypto'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { TransportMessage } from '.'
-import { sleep } from '../../dist'
-import { DefaultHandlerRegistry, handlerFor, HandlerRegistry } from '../handler'
-import { Logger, LoggerFactory } from '../logger'
+import { DefaultHandlerRegistry, handlerFor } from '../handler'
+import { Logger } from '../logger'
 import {
   FAILURE_HEADER,
   fromFailureHeader,
@@ -20,6 +19,7 @@ import {
   TestEvent2,
   testMessageTypes
 } from '../test'
+import { CoreDependencies, sleep } from '../util'
 import {
   EndpointNotFound,
   InMemoryQueueDisposed,
@@ -39,34 +39,20 @@ describe('InMemoryQueue', () => {
     stickyAttributes: {}
   }
 
-  const handlerRegistry: HandlerRegistry = new DefaultHandlerRegistry()
-  let logger: IMock<Logger>
-  let loggerFactory: LoggerFactory
-
-  const serializer = new JsonSerializer()
-  const messageTypes = { messages: {}, types: {} }
   const messageSerializer = new MessageSerializer(
-    serializer,
-    handlerRegistry,
-    messageTypes
+    new JsonSerializer(),
+    new DefaultHandlerRegistry(),
+    { messages: {}, types: {} }
   )
-
-  const buildCoreDependencies = (registry: HandlerRegistry) => ({
-    handlerRegistry: registry,
-    container: undefined,
-    loggerFactory,
-    messageSerializer,
-    messageTypes,
-    serializer,
-    interruptSignals: []
-  })
+  let logger: IMock<Logger>
+  let coreDependencies: CoreDependencies
 
   beforeEach(async () => {
     logger = Mock.ofType<Logger>()
-    loggerFactory = () => logger.object
+    coreDependencies = { loggerFactory: () => logger.object, messageSerializer }
 
     sut = new InMemoryQueue({ receiveTimeoutMs: 1000 })
-    sut.prepare(buildCoreDependencies(handlerRegistry))
+    sut.prepare(coreDependencies)
 
     await sut.initialize({
       handledMessageNames: [TestEvent.NAME, TestCommand.NAME, TestEvent2.NAME],
@@ -582,7 +568,7 @@ describe('InMemoryQueue', () => {
 
     beforeEach(async () => {
       sut = new InMemoryQueue()
-      sut.prepare(buildCoreDependencies(handlerRegistry))
+      sut.prepare(coreDependencies)
       try {
         await sut.send(command, messageOptions)
       } catch (error) {

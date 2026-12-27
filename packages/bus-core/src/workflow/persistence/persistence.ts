@@ -80,10 +80,9 @@ export interface PersistenceProvisionOptions {
  */
 export interface Persistence {
   /**
-   * An optional function that is called before startup that will provide core dependencies
-   * to the persistence. This can be used to fetch loggers etc that are used
-   * in initialization steps. A persistence shared by several buses is prepared by each of them.
-   * @param coreDependencies the dependencies of the bus that's preparing the persistence
+   * Gives the persistence the logger factory of a bus that uses it. The bus calls it once, from `build()`, before
+   * anything else. A persistence shared by several buses is prepared by each of them.
+   * @param coreDependencies what the persistence needs from the bus that's preparing it
    */
   prepare(coreDependencies: CoreDependencies): void
 

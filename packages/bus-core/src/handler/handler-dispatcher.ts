@@ -13,8 +13,9 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { SendOptions } from '../outgoing-message'
 import { MessageSender } from '../outgoing-message/message-sender'
 import { MessageSettler } from '../recoverability/message-settler'
+import { BusDependencies } from '../service-bus/bus-dependencies'
 import { Transport, TransportMessage } from '../transport'
-import { ClassConstructor, CoreDependencies } from '../util'
+import { ClassConstructor } from '../util'
 import { PersistenceTransaction } from '../workflow/persistence'
 import { HandlerDispatchRejected, HandlerNotRegistered } from './error'
 import {
@@ -47,8 +48,8 @@ const handlerNameOf = (handler: HandlerDefinition): string =>
  */
 export class HandlerDispatcher {
   constructor(
-    private readonly coreDependencies: Pick<
-      CoreDependencies,
+    private readonly dependencies: Pick<
+      BusDependencies,
       'handlerRegistry' | 'loggerFactory' | 'container'
     >,
     private readonly transport: Pick<Transport, 'endpointName'>,
@@ -95,8 +96,8 @@ export class HandlerDispatcher {
     transportMessage: TransportMessage<unknown>
   ): Promise<void> {
     const message = transportMessage.domainMessage
-    const handlers = this.coreDependencies.handlerRegistry.get(
-      this.coreDependencies.loggerFactory,
+    const handlers = this.dependencies.handlerRegistry.get(
+      this.dependencies.loggerFactory,
       message
     )
     if (handlers.length === 0) {
@@ -271,7 +272,7 @@ export class HandlerDispatcher {
     }
 
     const classHandler = handler as ClassConstructor<Handler<Message>>
-    const container = this.coreDependencies.container
+    const container = this.dependencies.container
     let handlerInstance: Handler<Message> | undefined
     if (!container) {
       // Without a container, class handlers are constructed like class workflows are

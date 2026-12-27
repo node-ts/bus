@@ -17,9 +17,10 @@ import { MessageLifecycleContext } from '../../message-lifecycle-context'
 import { UnitOfWorkContext } from '../../outbox/unit-of-work-context'
 import { deadLetter } from '../../recoverability'
 import { Bus, BusInstance } from '../../service-bus'
+import { BusDependencies } from '../../service-bus/bus-dependencies'
 import { testMessageTypes } from '../../test'
 import { InMemoryQueue } from '../../transport'
-import { CoreDependencies, sleep } from '../../util'
+import { sleep } from '../../util'
 import { FunctionWorkflow } from '../define-workflow'
 import {
   WorkflowAlreadyStartedByMessage,
@@ -91,9 +92,9 @@ const catchError = async (fn: () => unknown): Promise<unknown> => {
 describe('WorkflowRegistry', () => {
   let sut: WorkflowRegistry
   const persistence = Mock.ofType(InMemoryPersistence)
-  const coreDependencies = {
+  const dependencies = {
     loggerFactory: (name: string) => new DebugLogger(name)
-  } as unknown as CoreDependencies
+  } as unknown as BusDependencies
 
   describe('when registering a workflow after initializing', () => {
     let error: unknown
@@ -101,7 +102,7 @@ describe('WorkflowRegistry', () => {
     beforeAll(async () => {
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -146,7 +147,7 @@ describe('WorkflowRegistry', () => {
     beforeAll(async () => {
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -184,7 +185,7 @@ describe('WorkflowRegistry', () => {
       container = Mock.ofType<ContainerAdapter>()
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -228,7 +229,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -271,7 +272,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -317,7 +318,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -367,7 +368,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -409,7 +410,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -495,7 +496,7 @@ describe('WorkflowRegistry', () => {
       sut.prepare(
         {
           loggerFactory: (name: string) => new DebugLogger(name)
-        } as unknown as CoreDependencies,
+        } as unknown as BusDependencies,
         functionPersistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -638,7 +639,7 @@ describe('WorkflowRegistry', () => {
       sut.prepare(
         {
           loggerFactory: () => logger.object
-        } as unknown as CoreDependencies,
+        } as unknown as BusDependencies,
         timeoutPersistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),

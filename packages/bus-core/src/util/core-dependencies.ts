@@ -1,24 +1,20 @@
-import { MessageTypes } from '@node-ts/bus-messages'
-import { ContainerAdapter } from '../container'
-import { HandlerRegistry } from '../handler'
 import { LoggerFactory } from '../logger'
-import { MessageSerializer, Serializer } from '../serialization'
+import { MessageSerializer } from '../serialization'
 
 /**
- * A core set of dependencies of one bus.
- * This is used to provide dependencies to internal and external
- * implementations (eg: transports, persistences) without having
- * them to provide what they need.
+ * What a bus gives its transport and persistence through `prepare()`
  */
 export interface CoreDependencies {
-  handlerRegistry: HandlerRegistry
-  serializer: Serializer
-  messageSerializer: MessageSerializer
   /**
-   * The message types the bus was configured with using `withMessageTypes()`, merged
+   * Creates the adapter's logger, named after the package and component that logs
+   * @example
+   * coreDependencies.loggerFactory('@node-ts/bus-sqs:sqs-transport')
    */
-  messageTypes: MessageTypes
   loggerFactory: LoggerFactory
-  container: ContainerAdapter | undefined
-  interruptSignals: NodeJS.Signals[]
+
+  /**
+   * Writes and reads messages with the serializer and message types of the bus, so that dates and classes in them are
+   * restored
+   */
+  messageSerializer: MessageSerializer
 }

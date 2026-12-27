@@ -35,7 +35,7 @@ import { RecoverabilityPolicy } from '../recoverability'
 import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import { Transport, TransportMessage } from '../transport'
-import { CoreDependencies, serializeError, sleep } from '../util'
+import { serializeError, sleep } from '../util'
 import {
   Persistence,
   PersistenceNotConfigured,
@@ -46,6 +46,7 @@ import {
   removePersistenceUser
 } from '../workflow/persistence/persistence-users'
 import { WorkflowRegistry } from '../workflow/registry'
+import { BusDependencies } from './bus-dependencies'
 import { BusState } from './bus-state'
 import { InvalidBusState, InvalidOperation } from './error'
 import { MessageProcessor } from './message-processor'
@@ -68,7 +69,7 @@ type BusInstanceArguments<TTransportMessage> = [
   transport: Transport<TTransportMessage>,
   concurrency: number,
   workflowRegistry: WorkflowRegistry,
-  coreDependencies: CoreDependencies,
+  dependencies: BusDependencies,
   middlewarePipeline: MiddlewarePipeline,
   handlerRegistry: HandlerRegistry,
   container: ContainerAdapter | undefined,
@@ -114,7 +115,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly transport: Transport<TTransportMessage>,
     private readonly concurrency: number,
     private readonly workflowRegistry: WorkflowRegistry,
-    private readonly coreDependencies: CoreDependencies,
+    private readonly dependencies: BusDependencies,
     middlewarePipeline: MiddlewarePipeline,
     private readonly handlerRegistry: HandlerRegistry,
     private readonly container: ContainerAdapter | undefined,
@@ -133,9 +134,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       verifyResources: boolean
     } = { autoProvision: false, verifyResources: true }
   ) {
-    this.logger = coreDependencies.loggerFactory(
-      '@node-ts/bus-core:service-bus'
-    )
+    this.logger = dependencies.loggerFactory('@node-ts/bus-core:service-bus')
     // build() has checked the persistence supports the outbox
     this.outboxPersistence =
       outbox && isOutboxPersistence(persistence) ? persistence : undefined
@@ -146,7 +145,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       workflowRegistry,
       handlerRegistry,
       container,
-      coreDependencies.messageTypes,
+      dependencies.messageTypes,
       {
         sendOnly,
         scheduler,
@@ -158,12 +157,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     )
     const transportSender = new TransportSender(
       transport,
-      coreDependencies.messageSerializer
+      dependencies.messageSerializer
     )
     this.delayedDelivery = new DelayedDelivery(
       persistence,
       transportSender,
-      coreDependencies,
+      dependencies,
       {
         dispatch: delayedDelivery.dispatch,
         canStart: this.canStart,
@@ -175,7 +174,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.outboxRunner = new OutboxRunner(
       persistence,
       this.outboxPersistence,
-      coreDependencies.serializer,
+      dependencies.serializer,
       transportSender,
       this.delayedDelivery,
       messageLifecycleContext,
@@ -203,7 +202,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.logger
     )
     const handlerDispatcher = new HandlerDispatcher(
-      coreDependencies,
+      dependencies,
       transport,
       middlewarePipeline,
       this.messageSender,
@@ -226,7 +225,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       receiver &&
       new BatchReceiver(
         receiver,
-        coreDependencies.messageSerializer,
+        dependencies.messageSerializer,
         transport,
         this.messageProcessor,
         concurrency,
@@ -298,7 +297,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     await this.provisioner.registerWorkflows()
     if (!this.sendOnly) {
       assertMessageTypesConfigured(
-        this.coreDependencies.messageTypes,
+        this.dependencies.messageTypes,
         this.handlerRegistry,
         this.workflowRegistry
       )
@@ -315,7 +314,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     await this.provisioner.initializeResources()
 
     this.delayedDelivery.warnIfOutboxIsNeverDispatched()
-    this.subscribeToInterruptSignals(this.coreDependencies.interruptSignals)
+    this.subscribeToInterruptSignals(this.dependencies.interruptSignals)
     this.isInitialized = true
     this.logger.debug('Bus initialized', {
       sendOnly: this.sendOnly,
@@ -649,7 +648,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       await this.transport.dispose()
     }
     await this.disposePersistence()
-    this.coreDependencies.handlerRegistry.reset()
+    this.dependencies.handlerRegistry.reset()
     this.logger.info('Bus instance disposed')
   }
 
