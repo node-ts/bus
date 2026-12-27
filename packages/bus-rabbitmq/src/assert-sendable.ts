@@ -1,12 +1,12 @@
 import { MessageNotSendable, TransportHeaders } from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
 import { Options } from 'amqplib'
-import { MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
-
-/**
- * The most bytes AMQP allows for the name of a header, or a property such as `correlationId`
- */
-const MAX_SHORT_STRING_BYTES = 255
+import {
+  isShortString,
+  MAX_SENT_HEADERS,
+  MAX_SHORT_STRING_BYTES,
+  sizeOfHeaders
+} from './headers-size'
 
 /**
  * The lowest whole number AMQP has a type for. amqplib writes one that's too high as a double, but throws for one
@@ -26,9 +26,6 @@ const quote = (name: string): string =>
       ? `${name.slice(0, MAX_QUOTED_LENGTH)}…`
       : name
   )
-
-const isShortString = (value: string): boolean =>
-  Buffer.byteLength(value) <= MAX_SHORT_STRING_BYTES
 
 /**
  * Describes the attribute or header that takes the most room, which is usually the one to fix

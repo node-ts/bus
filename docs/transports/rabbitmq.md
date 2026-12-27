@@ -92,7 +92,9 @@ The setting applies to each message as it's sent, so changing it needs no change
 
 A `send()`, `publish()` or `reply()` resolves once RabbitMQ confirms it has the message, which takes a round trip to the broker. When you send many messages from outside a handler, send them together with `Promise.all()` rather than awaiting one at a time. The bus already does that with the messages a handler sends.
 
-If the connection is lost before the confirm, the transport sends the message again once it reconnects, with the same `messageId`. If RabbitMQ closes the channel or connection with an error, any message it hadn't confirmed may be the cause, so the transport sends those one at a time to find the one it refuses, and rejects only that one.
+If the connection is lost before the confirm, the transport sends the message again once it reconnects, with the same `messageId`. This never rejects a message, however often the connection is lost.
+
+If RabbitMQ closes the channel or connection with an error, any message it hadn't confirmed may be the cause. The transport sends those again first, in small groups and then one at a time, to find the one RabbitMQ refuses. Other sends wait until it's found, which takes at most 32 round trips and a few reconnects. A message is rejected with the reason `refused` once RabbitMQ closes the channel for it alone, or closes the connection for it alone twice.
 
 **A send waits for as long as it takes** while the broker can't be reached, or while it has a [memory or disk alarm](https://www.rabbitmq.com/docs/alarms) and stops reading from connections that publish. The transport logs a warning when an alarm starts. Code that can't wait, such as an API request, should use [`withOutbox()`](/guide/outbox) with `bus.transaction()`, which stores the message and sends it later, or stop waiting itself, knowing that the message may still arrive.
 
@@ -117,6 +119,12 @@ A message whose attributes or headers can't be sent is [refused](/guide/message-
 
 Its content can be up to the broker's `max_message_size`, 16 MiB by default on RabbitMQ 4 and 128 MiB on 3.13. After refusing one, the transport rejects larger messages without sending them, so restart the service after raising the limit.
 
+### When a quorum queue has no majority
+
+RabbitMQ handles what's sent on a channel in order, and the first message a channel sends to a quorum queue has to wait for the queue's leader. If the queue has lost its majority, that message holds up every message sent after it, to any queue. RabbitMQ rejects it after about a minute, with the reason `nacked`, and the next message to that queue holds up the rest again.
+
+A channel that has already sent to the queue isn't held up, so this usually starts when the transport reconnects during the outage. It ends when the queue has a majority again. The transport can't avoid it, because its messages share a channel.
+
 ### Duplicates and losses
 
 A message can be delivered more than once:
@@ -132,6 +140,15 @@ A message can be lost:
 - When it's in a queue that's deleted, or RabbitMQ routes it to a service queue that's [missing](#when-the-service-queue-is-missing), including a retry that falls due.
 - When the service queue is full and has `x-overflow` set to `reject-publish`, and a message in a retry queue falls due. RabbitMQ drops it without telling the transport, whether it's a retry or a [dead letter that waits](#when-a-message-can-t-be-retried-or-dead-lettered), so don't set that on a service queue.
 - Without `withOutbox()`, when the process is killed before a message is confirmed.
+- When the broker crashes soon after a retry falls due, even with `withOutbox()`. See [below](#retries-and-broker-crashes).
+
+#### Retries and broker crashes
+
+When a retry's delay ends, RabbitMQ moves it from its retry queue to the service queue. It can remove it from the first before the second is written to disk, and it doesn't tell the transport. If the broker is killed or its machine fails in between, **the retry is lost**, whether it was waiting in the service queue or already being handled. Restarting the broker cleanly doesn't lose any.
+
+RabbitMQ writes the service queue to disk when it confirms a message that was sent to it, so the gap is usually well under a second on a queue that keeps getting new messages. On one that gets little but retries, it can be several seconds. A dead letter that [waits for its queue](#when-a-message-can-t-be-retried-or-dead-lettered) is moved the same way, so it can be lost too.
+
+A retry whose delay hasn't ended is safe, and so is a message that hasn't been retried.
 
 ### Stopping while messages are being sent
 
@@ -180,7 +197,7 @@ A retried or dead-lettered message gets a few more headers, such as its failure.
 
 The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead. If its attributes alone leave no room for the failure, it waits in a retry queue and its handler runs again every 30 seconds, with an error logged each time.
 
-Another client can also send a header that can't be sent again, such as `NaN`, or tables nested more than 100 levels deep. Retries and dead letters leave it out, and name it in `droppedHeaders`.
+Another client can also send a header that can't be sent again, such as `NaN`, or tables nested more than 100 levels deep. Retries and dead letters leave it out, and name it in `droppedHeaders`. A property such as `messageId`, or the name of a header, can also be too long to send again if it isn't valid UTF-8. Copies leave that out too, and a warning names the property.
 
 ## Topology
 

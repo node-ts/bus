@@ -12,6 +12,7 @@ import { Channel, Message as RabbitMqMessage } from 'amqplib'
 import {
   DEAD_LETTER_PENDING_HEADER,
   FAILED_ATTEMPTS_HEADER,
+  findLongProperties,
   fitDeadLetterHeaders,
   fitRetryHeaders,
   pendingFailureOf,
@@ -512,6 +513,13 @@ export class RabbitMqMessageCopier {
     const canBeAcked = () => this.transport.canSettle(message)
     // The broker refuses another user's `userId`
     const { userId: _userId, ...properties } = message.properties
+    const longProperties = findLongProperties(properties)
+    if (longProperties.length) {
+      this.logger.warn(
+        "Left out properties of a message that are over 255 bytes, which can't be sent again",
+        { properties: longProperties, action }
+      )
+    }
     let refusal: { error: unknown } | undefined
 
     for (const copy of copies) {
@@ -538,6 +546,9 @@ export class RabbitMqMessageCopier {
               content: message.content,
               options: {
                 ...properties,
+                ...Object.fromEntries(
+                  longProperties.map(name => [name, undefined])
+                ),
                 headers,
                 // Replaces the original's, which would remove a dead letter from its queue
                 expiration,
