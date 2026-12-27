@@ -15,6 +15,7 @@ import {
   JsonSerializer,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   TransportMessage,
@@ -450,7 +451,6 @@ describe('AzureServiceBusTransport', () => {
   describe('when returning a message', () => {
     const raw = receivedMessage()
     let scheduled: ServiceBusMessage
-    let scheduledFor: Date
     let receiver: IMock<ServiceBusReceiver>
     const returnedAt = Date.now()
 
@@ -458,17 +458,18 @@ describe('AzureServiceBusTransport', () => {
       const started = await startedTransport()
       receiver = started.receiver
       started.sender
-        .setup(s => s.scheduleMessages(It.isAny(), It.isAny(), It.isAny()))
-        .callback((message: ServiceBusMessage, at: Date) => {
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+        .callback((message: ServiceBusMessage) => {
           scheduled = message
-          scheduledFor = at
         })
-        .returns(async () => [])
+        .returns(async () => undefined)
       await started.sut.returnMessage(toTransportMessage(raw, 2), 5_000)
     })
 
     it('should schedule a copy for the delay from now', () => {
-      expect(scheduledFor.getTime()).toBeGreaterThanOrEqual(returnedAt + 5_000)
+      expect(
+        scheduled.scheduledEnqueueTimeUtc!.getTime()
+      ).toBeGreaterThanOrEqual(returnedAt + 5_000)
       expect(scheduled.body).toEqual(raw.body)
     })
 
@@ -516,13 +517,92 @@ describe('AzureServiceBusTransport', () => {
     })
 
     it('should not schedule a copy, since the original is delivered again', () => {
-      sender.verify(
-        s => s.scheduleMessages(It.isAny(), It.isAny(), It.isAny()),
-        Times.never()
-      )
+      sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
     })
 
     it('should not complete the original', () => {
+      receiver.verify(r => r.completeMessage(It.isAny()), Times.never())
+    })
+  })
+
+  describe('when returning a message that is too large to retry', () => {
+    // The copy is refused by Service Bus, or by the transport, which measures its properties
+    const messages: [string, ServiceBusReceivedMessage][] = [
+      ['in all', receivedMessage()],
+      [
+        'in its properties',
+        receivedMessage({
+          applicationProperties: { a: 'x'.repeat(65_300) }
+        })
+      ]
+    ]
+
+    describe.each(messages)('with a copy too large %s', (_, message) => {
+      let receiver: IMock<ServiceBusReceiver>
+      let error: unknown
+      let isReleased = false
+      let wasReleasedByReturning: boolean
+
+      beforeAll(async () => {
+        const started = await startedTransport()
+        receiver = started.receiver
+        started.sender
+          .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+          .returns(async () =>
+            Promise.reject(serviceBusError('MessageSizeExceeded'))
+          )
+        // The client asks for another message when the callback is released
+        void started.deliver(message).then(() => (isReleased = true))
+        const read = (await started.sut.readNextMessage())!
+        error = await started.sut.returnMessage(read, 5_000).catch(e => e)
+        wasReleasedByReturning = isReleased
+        await started.sut.fail(read, {
+          error: { name: 'Error', message: 'The handler failed' },
+          failedAttempts: 1,
+          endpoint: 'orders',
+          messageId: undefined,
+          failedAt: new Date().toISOString()
+        })
+      })
+
+      it('should throw MessageNotSendable, which has the bus dead-letter it', () => {
+        expect(error).toBeInstanceOf(MessageNotSendable)
+        receiver.verify(
+          r => r.deadLetterMessage(It.isAny(), It.isAny()),
+          Times.once()
+        )
+      })
+
+      it('should hold the message until it is dead-lettered', () => {
+        receiver.verify(r => r.completeMessage(It.isAny()), Times.never())
+        receiver.verify(r => r.abandonMessage(It.isAny()), Times.never())
+        expect(wasReleasedByReturning).toEqual(false)
+        expect(isReleased).toEqual(true)
+      })
+    })
+  })
+
+  describe('when Service Bus refuses the copy of a message being returned at once', () => {
+    let receiver: IMock<ServiceBusReceiver>
+    let error: unknown
+
+    beforeAll(async () => {
+      const started = await startedTransport()
+      receiver = started.receiver
+      started.sender
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+        .returns(async () => Promise.reject(serviceBusError('QuotaExceeded')))
+      error = await started.sut
+        .returnMessage(toTransportMessage(receivedMessage()), 5_000)
+        .catch(e => e)
+    })
+
+    it('should throw the error from Service Bus', () => {
+      expect(error).toMatchObject({ code: 'QuotaExceeded' })
+    })
+
+    it('should not settle the original, which would use up its deliveries in moments', () => {
+      receiver.verify(r => r.abandonMessage(It.isAny()), Times.never())
       receiver.verify(r => r.completeMessage(It.isAny()), Times.never())
     })
   })
@@ -739,6 +819,18 @@ describe('AzureServiceBusTransport', () => {
       const error = sut.deleteMessage(toTransportMessage(raw)).catch(e => e)
       await jest.advanceTimersByTimeAsync(20_000)
       expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
+    })
+
+    it('should abandon a message whose retry copy is not accepted in 10 seconds, so it is delivered again at once', async () => {
+      const { sut, receiver, sender } = await startedTransport()
+      sender
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+        .returns(async () => unanswered())
+      const error = sut.returnMessage(toTransportMessage(raw), 0).catch(e => e)
+      await jest.advanceTimersByTimeAsync(10_001) // It's abandoned in the next turn
+      expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
+      receiver.verify(r => r.abandonMessage(It.isAny()), Times.once())
+      receiver.verify(r => r.completeMessage(It.isAny()), Times.never())
     })
 
     it('should make no retry copy if the lock is not renewed in 10 seconds', async () => {
