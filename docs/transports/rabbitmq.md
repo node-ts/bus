@@ -42,7 +42,7 @@ Configure a `RabbitMqTransport` and pass it to the bus configuration:
 | `managementUrl`       |               | The URL of the management API, such as `http://rabbitmq:15672`. Only [pruning](#pruning) uses it.                   |
 | `connectionRecovery`  | enabled       | How to reconnect when the connection or channel is lost: exponential backoff from 100 ms to 30 s, retrying forever. |
 
-When the connection is lost, the transport reconnects and carries on consuming. With `withAutoProvision()`, it declares its topology again first. Messages that were being handled are redelivered by the broker. The first connection, at `initialize()`, isn't retried: it fails straight away if the broker can't be reached. Once recovery gives up after `connectionRecovery.maxRetries` attempts, sending and publishing throw `RabbitMqConnectionRecoveryFailed`.
+When the connection is lost, the transport reconnects and carries on consuming. With `withAutoProvision()`, it declares its topology again first. Messages that were being handled are redelivered by the broker. The first connection, at `initialize()`, isn't retried: it fails straight away if the broker can't be reached, and you can call `initialize()` again. Once recovery gives up after `connectionRecovery.maxRetries` attempts, sending and publishing throw `RabbitMqConnectionRecoveryFailed`.
 
 Messages are sent on a channel of their own, so one that RabbitMQ refuses doesn't disturb the messages being handled. [Publisher confirms](#publisher-confirms) covers what happens to messages being sent when the connection is lost.
 
@@ -54,7 +54,7 @@ If the service queue is deleted, or RabbitMQ refuses the consumer, the process k
 
 - **Receiving** stops, and an error that names the queue is logged, then at most once a minute while it lasts. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, start again when the connection comes back, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
 - **Sending** still works, even if the connection is lost and comes back. With `withAutoProvision()`, messages this service handles are [held back or rejected](#sending-while-the-topology-is-refused) instead of lost.
-- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, unless the connection is lost too.
+- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, unless the connection is lost too. If the bus stops, those it had received but not started handling are put back on the queue if it's there again, or else go to the dead letter queue.
 - **Messages in the queue** when it's deleted are lost, as are those routed to it while it's missing, including retries that fall due.
 
 Recreate the queue with [`bus provision`](/guide/provisioning), which also binds it to the exchanges of the messages it handles. A queue that's only declared, without its bindings, receives nothing that's sent or published.

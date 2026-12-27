@@ -1,7 +1,9 @@
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
+  DisposeOptions,
   EndpointNotFound,
   FAILURE_HEADER,
   Logger,
@@ -74,9 +76,13 @@ export class MyTransport implements Transport<BrokerMessage> {
     await this.client.connect()
   }
 
-  // Close what connect() opened
-  async dispose(): Promise<void> {
-    await this.client.close()
+  // Close what connect() opened, or destroy it once the bus' time to close is up
+  async dispose({ signal }: DisposeOptions): Promise<void> {
+    await closeOrDestroy(
+      async () => this.client.close(),
+      () => this.client.destroy(),
+      signal
+    )
   }
 
   // Create a topic for every message the bus handles or sends, and the service queue, subscribed to those it handles.

@@ -20,6 +20,19 @@ To close the transport and persistence connections too, so the process exits, li
 
 <<< @/snippets/shutting-down.ts#dispose
 
+`dispose()` can be called at any time, including while the bus is connecting, starting or stopping. It waits for:
+
+- **Handlers**, for as long as they take. So that they finish in time, give the process longer to end than your slowest handler takes.
+- **The broker and database**, for 25 seconds from when it's called or the last handler ends. If they don't answer by then, the bus closes its connections anyway, so that the process can exit. It logs an error with the ids of the messages it was still settling, which are delivered again.
+
+Kubernetes ends a pod after 30 seconds by default. Raise `terminationGracePeriodSeconds` if a handler can take more than a few seconds.
+
+::: warning
+A handler that itself waits for a database or API that never answers holds up `dispose()`, so give those calls a timeout. The bus also can't close a connection pool or client that you made and passed to a transport or persistence.
+:::
+
+A bus can't be used again once it's disposed. To pause it instead, call `bus.stop()` and later `bus.start()`. You don't have to wait for one before calling the other: the bus finishes stopping before it starts.
+
 To stop on other signals as well, pass all the signals the bus should listen for. They replace the defaults:
 
 <<< @/snippets/shutting-down.ts#signals

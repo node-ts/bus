@@ -43,7 +43,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-opentelemetry`: tracing and metrics middleware.
 - `bus-nestjs`: `BusModule` for NestJS.
 - `bus-cli`: `bus provision`, `bus prune` and `bus generate-message-types`.
-- `bus-test`: the conformance suites every adapter runs: `transportTests`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests` and `inboxTests`.
+- `bus-test`: the conformance suites every adapter runs: `transportTests` and `transportConnectionTests`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests` and `inboxTests`.
 
 The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold an adapter.
 
@@ -98,7 +98,7 @@ They apply to every API and change; [CONTRIBUTING.md](./CONTRIBUTING.md#design-p
 - The top-level `describe` is the class name. Nested blocks read `'when …'`, then `'and …'`, `'with …'` or `'without …'`, and every `it` starts with `'should …'`. Arrange and act in `beforeAll`/`beforeEach` inside the `when` block; `it` blocks only assert.
 - Call the object under test `sut`. Mock with typemoq, not `jest.fn`. Assert handler calls through a checker mock (`bus-test/src/helpers/handle-checker.ts`). Silence the bus with `.withLogger(() => Mock.ofType<Logger>().object)`.
 - `beforeAll` builds, initializes and starts the bus, and `afterAll` disposes it. On real infra it uses `.withAutoProvision()`. Wait with `await queue.idle()` on an `InMemoryQueue`, or else for a `'received'` event the handler emits. Don't `sleep`. Raise slow timeouts with `jest.setTimeout` at the top of the file.
-- A new transport must pass `transportTests`. A new persistence mirrors `bus-postgres/src/postgres-persistence.integration.ts`.
+- A new transport must pass both transport suites. A new persistence mirrors `bus-postgres/src/postgres-persistence.integration.ts`.
 
 ### Docs
 
