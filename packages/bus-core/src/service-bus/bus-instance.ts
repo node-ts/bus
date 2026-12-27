@@ -2660,7 +2660,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Sends messages committed to the store, a few at a time, and deletes them once they're sent. Once one fails or
    * times out, or the lease is nearly over, the rest are left in the store and released, so that the dispatcher of a
    * started bus that uses the persistence sends them on its next check. One that timed out keeps its lease, since it
-   * may still be sent, and is sent again once the lease ends if it isn't deleted. It never throws, since the
+   * may still be sent: it's deleted if it is, and otherwise sent again once the lease ends. It never throws, since the
    * messages are already committed.
    * @param sendBefore when, by this process' clock, no more sends start
    */
@@ -2672,66 +2672,60 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (!store || committed.length === 0) {
       return
     }
-    // Replies go last, so one to an address that fails or hangs doesn't hold back the other messages. Any that are
-    // left by then go to the same address.
     const isReply = ({ outgoingMessage }: CommittedMessage) =>
       outgoingMessage.kind === 'reply'
-    const toSend = [
-      ...committed.filter(message => !isReply(message)),
-      ...committed.filter(isReply)
-    ]
-    const sentIds: string[] = []
     const timedOutIds: string[] = []
     const notSent: OutgoingMessageClaim[] = []
     let sendError: unknown
-    // A pool of workers, so that a large number of messages doesn't blow out heap usage
-    const workers = new Array(Math.min(toSend.length, OUTBOX_SEND_CONCURRENCY))
-      .fill(undefined)
-      .map(async () => {
-        while (true) {
-          const next = toSend.shift()
-          if (next === undefined) {
-            break
-          }
-          const { outboxedMessage, outgoingMessage } = next
-          if (sendError !== undefined || Date.now() > sendBefore) {
-            notSent.push({ id: outgoingMessage.id, attempts: 0 })
-            continue
-          }
-          try {
-            // The outgoing middleware already ran when the message was sent, so it isn't run again. It's sent in the
-            // async context it was sent in, so tracing spans started around next() are active. Its dispatched promise
-            // settled at the commit, since the dispatcher sends it if this fails.
-            const sent = await outboxedMessage.runInSendContext(async () =>
-              this.dispatchWithTimeout(outboxedMessage)
-            )
-            if (sent) {
-              sentIds.push(outgoingMessage.id)
-            } else {
-              timedOutIds.push(outgoingMessage.id)
-              // Only logged, so it doesn't need an error class
-              sendError ??= {
-                message: `Sending the message took longer than ${DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.sendTimeoutMs}ms`
-              }
+    const sendAndDelete = async (toSend: CommittedMessage[]) => {
+      const sentIds: string[] = []
+      // A pool of workers, so that a large number of messages doesn't blow out heap usage
+      const workers = new Array(
+        Math.min(toSend.length, OUTBOX_SEND_CONCURRENCY)
+      )
+        .fill(undefined)
+        .map(async () => {
+          while (true) {
+            const next = toSend.shift()
+            if (next === undefined) {
+              break
             }
-          } catch (error) {
-            sendError ??= error
-            notSent.push({ id: outgoingMessage.id, attempts: 0 })
+            const { outboxedMessage, outgoingMessage } = next
+            if (sendError !== undefined || Date.now() > sendBefore) {
+              notSent.push({ id: outgoingMessage.id, attempts: 0 })
+              continue
+            }
+            try {
+              // The outgoing middleware already ran when the message was sent, so it isn't run again. It's sent in the
+              // async context it was sent in, so tracing spans started around next() are active. Its dispatched promise
+              // settled at the commit, since the dispatcher sends it if this fails.
+              const sent = await outboxedMessage.runInSendContext(async () =>
+                this.dispatchWithTimeout(outboxedMessage, async () =>
+                  this.deleteSentFromOutbox(store, [outgoingMessage.id])
+                )
+              )
+              if (sent) {
+                sentIds.push(outgoingMessage.id)
+              } else {
+                timedOutIds.push(outgoingMessage.id)
+                // Only logged, so it doesn't need an error class
+                sendError ??= {
+                  message: `Sending the message took longer than ${DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.sendTimeoutMs}ms`
+                }
+              }
+            } catch (error) {
+              sendError ??= error
+              notSent.push({ id: outgoingMessage.id, attempts: 0 })
+            }
           }
-        }
-      })
-    await Promise.all(workers)
-
-    if (sentIds.length > 0) {
-      try {
-        await store.deleteOutgoingMessages(sentIds)
-      } catch (error) {
-        this.logger.error(
-          'Failed to delete messages from the outbox once they were sent. They will be sent again when their lease ends.',
-          { numMessages: sentIds.length, error: serializeError(error) }
-        )
-      }
+        })
+      await Promise.all(workers)
+      await this.deleteSentFromOutbox(store, sentIds)
     }
+    // Replies go last, so one to an address that fails or hangs doesn't hold back the other messages. Those are deleted
+    // first, so they aren't sent again if the process stops while a reply hangs.
+    await sendAndDelete(committed.filter(message => !isReply(message)))
+    await sendAndDelete(committed.filter(isReply))
     if (notSent.length === 0 && timedOutIds.length === 0) {
       return
     }
@@ -2761,12 +2755,34 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   /**
+   * Deletes messages committed to the store that were sent. It never throws.
+   */
+  private async deleteSentFromOutbox(
+    store: OutboxPersistence,
+    ids: string[]
+  ): Promise<void> {
+    if (ids.length === 0) {
+      return
+    }
+    try {
+      await store.deleteOutgoingMessages(ids)
+    } catch (error) {
+      this.logger.error(
+        'Failed to delete messages from the outbox once they were sent. They will be sent again when their lease ends.',
+        { numMessages: ids.length, error: serializeError(error) }
+      )
+    }
+  }
+
+  /**
    * Sends a message to the transport, giving up waiting after the dispatcher's `sendTimeoutMs`
+   * @param onSentLate called if it's sent after that. It must not throw.
    * @returns true if it was sent, or false if it took too long, in which case it may still be sent
    * @throws the transport's error if it failed in time
    */
   private async dispatchWithTimeout(
-    outboxedMessage: OutboxedMessage
+    outboxedMessage: OutboxedMessage,
+    onSentLate: () => Promise<void>
   ): Promise<boolean> {
     const { sendTimeoutMs } = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
     let timeout: NodeJS.Timeout | undefined
@@ -2778,7 +2794,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       () => true
     )
     try {
-      return await Promise.race([sent, timedOut])
+      const isSentInTime = await Promise.race([sent, timedOut])
+      if (!isSentInTime) {
+        // Not awaited, since the message being handled doesn't wait for it. If the bus is disposed first, the message
+        // may stay stored, and is sent again. A failure was already handled as a timeout.
+        void sent.then(onSentLate, () => undefined)
+      }
+      return isSentInTime
     } finally {
       clearTimeout(timeout)
     }

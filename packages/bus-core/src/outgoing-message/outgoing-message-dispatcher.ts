@@ -125,6 +125,14 @@ const toClaim = ({ id, attempts }: OutgoingMessage): OutgoingMessageClaim => ({
 type SendResult = { sent: true } | { sent: false; error: unknown }
 
 /**
+ * When a kind of failure was last logged, and how many there have been since
+ */
+interface FailureLog {
+  lastLoggedAt: number
+  failuresSinceLastLog: number
+}
+
+/**
  * Upkeep of the store that the dispatcher runs on a timer of its own, such as removing old inbox records, so it never
  * delays sending
  */
@@ -153,26 +161,28 @@ export interface PeriodicTask {
 /**
  * Sends the messages in a store once they're due. Each started bus runs two on the same store: one for sends and
  * publishes, and one for replies (`replies`). Each only claims its own kind, so replies to addresses that don't work
- * never hold up, or pause, anything else. It checks the store every
- * `pollIntervalMs`, and sooner when this process stores a message that's due before then.
+ * never hold up, or pause, anything else. It checks the store every `pollIntervalMs`, and sooner when this process
+ * stores a message that's due before then.
  *
  * Messages are claimed with a lease, so several processes that share a store send each message once. A message is
- * only ever deleted once it's sent, so delivery is at least once and nothing is dropped.
+ * only ever deleted once it's sent, even if that's after its send timed out, so delivery is at least once and nothing
+ * is dropped.
  *
- * **Sends and publishes** are claimed in batches. When one message fails to send, or times out, the next message sent tells a message the broker rejects, such as
- * one that's too large, from a broker that's down. If the next one is sent, only the failed message is held back: it
- * keeps its lease and is retried when the lease ends, and the rest carry on. If two messages fail in a row, or the
- * store can't be read, it's a circuit breaker and sending pauses: no more sends start, the claimed messages that
- * weren't tried are released, and nothing more is claimed. After `pauseMs`, doubling up to `maxPauseMs` while the
- * broker keeps failing, it claims and sends one due message as a probe, and resumes once one is sent. A broker that's
- * down or refusing credentials pauses scheduled sends until it's fixed.
+ * **Sends and publishes** are claimed in batches. When one message fails to send, or times out, the next message sent
+ * tells a message the broker rejects, such as one that's too large, from a broker that's down. If the next one is
+ * sent, only the failed message is held back: it keeps its lease and is retried when the lease ends, and the rest
+ * carry on. If two messages fail in a row, or the store can't be read, it's a circuit breaker and sending pauses: no
+ * more sends start, the claimed messages that weren't tried are released, and nothing more is claimed. After
+ * `pauseMs`, doubling up to `maxPauseMs` while the broker keeps failing, it claims and sends one due message as a
+ * probe, and resumes once one is sent. A broker that's down or refusing credentials pauses scheduled sends until it's
+ * fixed.
  *
  * **Replies** go to an address chosen by whoever sent the request, so a failure can't be told from an outage and never
  * pauses them. One is only claimed when it can be sent at once: each send that finishes has the store checked for
  * more, so replies that hang don't hold leases on others that wait behind them. A reply that fails keeps its lease and
- * is retried when the lease ends. Failures are logged together, at most once per `errorLogIntervalMs`, except for an
- * address the transport doesn't send to (`ReturnAddressInvalid`), which is logged as an error each time. Only a failed
- * claim pauses replies, and the first claim that works resumes them.
+ * is retried when the lease ends. Failures are logged together, at most once per `errorLogIntervalMs`, as a warning, or
+ * separately as an error for addresses the transport doesn't send to (`ReturnAddressInvalid`). Only a failed claim
+ * pauses replies, and the first claim that works resumes them.
  *
  * It can also run a periodic task on a timer of its own while it runs, such as removing the inbox records a bus
  * configured with `withOutbox()` no longer needs.
@@ -201,8 +211,17 @@ export class OutgoingMessageDispatcher {
    * The replies being sent, up to `SEND_CONCURRENCY`, which `stop()` waits for
    */
   private readonly repliesBeingSent = new Set<Promise<void>>()
-  private lastReplyFailureLoggedAt = -Infinity
-  private replyFailuresSinceLastLog = 0
+  private readonly replyFailures: FailureLog = {
+    lastLoggedAt: -Infinity,
+    failuresSinceLastLog: 0
+  }
+  /**
+   * Kept apart from the other failures, so neither kind stops the other from being logged
+   */
+  private readonly invalidAddresses: FailureLog = {
+    lastLoggedAt: -Infinity,
+    failuresSinceLastLog: 0
+  }
   /**
    * What it sends, as its logs name them
    */
@@ -498,49 +517,38 @@ export class OutgoingMessageDispatcher {
 
   /**
    * Handles a reply that failed to send, which is retried when its lease ends. Anyone who sends requests can make
-   * their replies fail, so failures are logged at most once per `errorLogIntervalMs`, with how many there were.
+   * their replies fail, so failures are logged at most once per `errorLogIntervalMs`, with how many there were. One
+   * whose address the transport doesn't send to is kept too, since another bus that shares the store, or this one
+   * once its transport is configured differently, may send to that address.
    */
   private replyFailed(error: unknown, outgoingMessage: OutgoingMessage): void {
-    if (isInstanceOf(error, ReturnAddressInvalid)) {
-      this.logInvalidAddress(error, outgoingMessage)
-      return
-    }
-    this.replyFailuresSinceLastLog++
+    const isInvalidAddress = isInstanceOf(error, ReturnAddressInvalid)
+    const log = isInvalidAddress ? this.invalidAddresses : this.replyFailures
+    log.failuresSinceLastLog++
     const now = Date.now()
-    if (now - this.lastReplyFailureLoggedAt < this.options.errorLogIntervalMs) {
+    if (now - log.lastLoggedAt < this.options.errorLogIntervalMs) {
       return
     }
-    this.logger.warn(
-      "Failed to send stored replies. They're kept, and each is retried when its lease ends. This is the latest one.",
-      {
-        failuresSinceLastLog: this.replyFailuresSinceLastLog,
-        messageId: outgoingMessage.id,
-        messageName: (outgoingMessage.message as Message).$name,
-        attempts: outgoingMessage.attempts,
-        error: serializeError(error)
-      }
-    )
-    this.lastReplyFailureLoggedAt = now
-    this.replyFailuresSinceLastLog = 0
-  }
-
-  /**
-   * Logs a stored reply whose address the transport doesn't send to. It's kept, since another bus that shares the
-   * store, or this one once its transport is configured differently, may send to that address.
-   */
-  private logInvalidAddress(
-    error: ReturnAddressInvalid,
-    outgoingMessage: OutgoingMessage
-  ): void {
-    this.logger.error(
-      "Failed to send a stored reply, because this bus' transport doesn't send to its address. It's kept, and will be retried when its lease ends. Fix the configuration of this bus' transport, or delete the reply from the store.",
-      {
-        messageId: outgoingMessage.id,
-        messageName: (outgoingMessage.message as Message).$name,
-        attempts: outgoingMessage.attempts,
-        error: serializeError(error)
-      }
-    )
+    const context = {
+      failuresSinceLastLog: log.failuresSinceLastLog,
+      messageId: outgoingMessage.id,
+      messageName: (outgoingMessage.message as Message).$name,
+      attempts: outgoingMessage.attempts,
+      error: serializeError(error)
+    }
+    if (isInvalidAddress) {
+      this.logger.error(
+        "Failed to send stored replies, because this bus' transport doesn't send to their addresses. They're kept, and each is retried when its lease ends. Fix the configuration of this bus' transport, or delete the replies from the store. This is the latest one.",
+        context
+      )
+    } else {
+      this.logger.warn(
+        "Failed to send stored replies. They're kept, and each is retried when its lease ends. This is the latest one.",
+        context
+      )
+    }
+    log.lastLoggedAt = now
+    log.failuresSinceLastLog = 0
   }
 
   /**
@@ -565,9 +573,16 @@ export class OutgoingMessageDispatcher {
    */
   private async send(outgoingMessage: OutgoingMessage): Promise<SendResult> {
     const result = await this.sendWithTimeout(outgoingMessage)
-    if (!result.sent) {
-      return result
+    if (result.sent) {
+      await this.deleteSent(outgoingMessage)
     }
+    return result
+  }
+
+  /**
+   * Deletes a message that was sent. It never throws.
+   */
+  private async deleteSent(outgoingMessage: OutgoingMessage): Promise<void> {
     try {
       await this.store.deleteOutgoingMessages([outgoingMessage.id])
     } catch (error) {
@@ -576,7 +591,6 @@ export class OutgoingMessageDispatcher {
         { messageId: outgoingMessage.id, error: serializeError(error) }
       )
     }
-    return result
   }
 
   private async sendWithTimeout(
@@ -604,7 +618,7 @@ export class OutgoingMessageDispatcher {
     try {
       const result = await Promise.race([sent, timedOut])
       if (didTimeOut) {
-        this.trackAbandonedSend(sent)
+        this.trackAbandonedSend(outgoingMessage, sent)
       }
       return result
     } finally {
@@ -613,15 +627,26 @@ export class OutgoingMessageDispatcher {
   }
 
   /**
-   * Keeps a send that timed out until it finishes, so `stop()` can wait for it
+   * Keeps a send that timed out until it finishes, so `stop()` can wait for it. If the message is sent after all, it's
+   * deleted, or one that always takes too long would be sent again each time its lease ends. That's right even if
+   * another process has claimed it by then, and if the store was disposed first, the failed delete is only logged.
    */
-  private trackAbandonedSend(sent: Promise<SendResult>): void {
-    const tracked = sent.finally(() => this.abandonedSends.delete(tracked))
+  private trackAbandonedSend(
+    outgoingMessage: OutgoingMessage,
+    sending: Promise<SendResult>
+  ): void {
+    const tracked = sending.then(async ({ sent }) => {
+      if (sent) {
+        await this.deleteSent(outgoingMessage)
+      }
+      this.abandonedSends.delete(tracked)
+    })
     this.abandonedSends.add(tracked)
   }
 
   /**
-   * Waits up to `sendTimeoutMs` for sends that timed out to finish, so the transport isn't closed under them
+   * Waits up to `sendTimeoutMs` for sends that timed out to finish, and those sent to be deleted, so the transport and
+   * store aren't closed under them
    */
   private async waitForAbandonedSends(): Promise<void> {
     if (this.abandonedSends.size === 0) {

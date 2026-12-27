@@ -42,7 +42,7 @@ A scheduled message is stored in the bus' [persistence](/persistence) until it's
 
 Nothing scheduled is ever dropped: a message is only deleted from the persistence once it's sent.
 
-When one message fails to send, or takes longer than 10 seconds, the bus logs a warning and carries on. The next message it sends shows whether the broker rejected only that one, such as a message that's too large or sent to a topic that doesn't exist. If the next message is sent, the rest carry on as normal, and the rejected message is tried again each time its lease ends, waiting 30 seconds longer each time, up to 5 minutes. It's sent once the cause is fixed, or you can delete it from the persistence.
+When one message fails to send, or takes longer than 10 seconds, the bus logs a warning and carries on. The next message it sends shows whether the broker rejected only that one, such as a message that's too large or sent to a topic that doesn't exist. If the next message is sent, the rest carry on as normal, and the rejected message is tried again each time its lease ends, waiting 30 seconds longer each time, up to 5 minutes. It's sent once the cause is fixed, or you can delete it from the persistence. A message that takes longer than 10 seconds but is sent in the end is deleted then, and isn't sent again unless its lease ended first or the bus stopped.
 
 A message that has failed before never pauses sending, however often it fails. When a different message fails for the first time too, or the persistence can't be read, the broker is probably down or refusing the bus' credentials, so the bus pauses its scheduled sends and logs a warning with the error. Messages it had claimed but not tried are released for the next try. While it's paused, it tries up to three due messages, one at a time, after a second, then waits twice as long after each try that fails, up to a minute, and logs a warning at most once a minute. Stopping the bus stops these tries straight away. Once a message is sent, it logs that it resumed and sends the rest.
 
@@ -52,7 +52,7 @@ So a broker outage pauses scheduled sends until the broker is back, and they're 
 
 A [reply](/guide/workflows/request-reply) stored by the [outbox](/guide/outbox) goes to an address set by whoever sent the request, which may not exist or may not be reachable. So the bus sends stored replies separately, up to 10 at a time, and however many of them fail or hang, they never pause or hold up scheduled messages.
 
-A reply that fails to send is kept, and tried again each time its lease ends, waiting 30 seconds longer each time, up to 5 minutes. Replies aren't paused in a broker outage, so one can arrive up to 5 minutes after the broker is back. The bus logs a warning at most once a minute, with the number of replies that failed since the last one and the error of the latest. A reply whose address the transport doesn't send to (`ReturnAddressInvalid`) is logged as an error each time it's tried instead: fix the configuration of the bus that sends it, such as its region or endpoint.
+A reply that fails to send is kept, and tried again each time its lease ends, waiting 30 seconds longer each time, up to 5 minutes. Replies aren't paused in a broker outage, so one can arrive up to 5 minutes after the broker is back. The bus logs a warning at most once a minute, with the number of replies that failed since the last one and the error of the latest. A reply whose address the transport doesn't send to (`ReturnAddressInvalid`) is logged as an error instead, at most once a minute too: fix the configuration of the bus that sends it, such as its region or endpoint.
 
 Replies that can never be delivered stay in the persistence until you delete them. Many of them make other stored replies wait longer for their turn. To find them, look for replies that have been tried often, such as on Postgres:
 
@@ -69,7 +69,7 @@ or on MongoDB:
 db.outgoingmessages.find({ kind: 'reply', attempts: { $gt: 5 } })
 ```
 
-A good reply is tried this often too during an outage of about 10 minutes, so check that the broker is up and the `destination` is wrong, then delete them by `id`.
+A good reply is tried this often too during an outage of about 8 minutes, so check that the broker is up and the `destination` is wrong, then delete them by `id`.
 
 ## Why transports don't delay messages
 
