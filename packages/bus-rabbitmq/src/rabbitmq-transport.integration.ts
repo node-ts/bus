@@ -187,7 +187,9 @@ describe('RabbitMqTransport', () => {
         { 'a b/é': '😀', 'x\n': '\u0001' }
       ],
       refused: [{ large: 'x'.repeat(MAX_SENT_HEADERS) }]
-    }
+    },
+    // AMQP has no way to ask for a queue's bindings
+    { checksSubscriptions: false }
   )
 
   describe('when a request on the queue has a sticky attribute too large to send', () => {

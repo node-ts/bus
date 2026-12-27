@@ -634,6 +634,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     const sqsMessage = result.Messages[0]
     this.logger.debug('Received message from SQS', { sqsMessage })
 
+    let messageId: string | undefined
     try {
       /*
         When messages are sent via SNS and then published to an SQS, the content that was sent
@@ -647,6 +648,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         transportAttributes: snsMessage.MessageAttributes,
         messageAttributes: attributes
       })
+      messageId = attributes.messageId
 
       const domainMessage = this.coreDependencies.messageSerializer.deserialize(
         snsMessage.Message
@@ -675,7 +677,7 @@ export class SqsTransport implements Transport<SQSMessage> {
             toFailedAttempts(sqsMessage.Attributes?.ApproximateReceiveCount) +
             1,
           endpoint: this.endpointName,
-          messageId: undefined
+          messageId
         })
       )
       return undefined

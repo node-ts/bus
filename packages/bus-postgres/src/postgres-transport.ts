@@ -170,6 +170,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   readonly endpointName: string
 
   private coreDependencies: CoreDependencies
+  private poolEnded: Promise<void> | undefined
   private logger: Logger
   private readonly postgres: Pool
   /**
@@ -572,7 +573,9 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   async dispose(): Promise<void> {
     await this.stop()
     if (this.ownsPool) {
-      await this.postgres.end()
+      // A pool throws if it's ended twice, as it would be when the bus is disposed twice
+      this.poolEnded ??= this.postgres.end()
+      await this.poolEnded
     }
   }
 

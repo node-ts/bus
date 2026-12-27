@@ -21,11 +21,13 @@ import { TestOutboxWorkflowState } from './test-outbox-workflow-state.js'
 import { TestPoisonedMessage } from './test-poisoned-message.js'
 import { TestReplyRequest } from './test-reply-request.js'
 import { TestReply } from './test-reply.js'
+import { TestRetryLaterMessage } from './test-retry-later-message.js'
 import { TestRoundTripCommand } from './test-round-trip-command.js'
 import { TestRoundTripWorkflowState } from './test-round-trip-workflow-state.js'
 import { TestStartLookupWorkflow } from './test-start-lookup-workflow.js'
 import { TestStartRoundTripWorkflow } from './test-start-round-trip-workflow.js'
 import { TestUnhandledMessage } from './test-unhandled-message.js'
+import { TestUnparseableMessage } from './test-unparseable-message.js'
 import { TestUnrecoverableMessage } from './test-unrecoverable-message.js'
 
 // Pass to the bus with Bus.configure().withMessageTypes(messageTypes)
@@ -66,6 +68,8 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-test/src/helpers/test-reply#TestReply',
     '@node-ts/bus-test/test-reply-request':
       '@node-ts/bus-test/src/helpers/test-reply-request#TestReplyRequest',
+    '@node-ts/bus-test/test-retry-later-message':
+      '@node-ts/bus-test/src/helpers/test-retry-later-message#TestRetryLaterMessage',
     '@node-ts/bus-test/test-round-trip-command':
       '@node-ts/bus-test/src/helpers/test-round-trip-command#TestRoundTripCommand',
     '@node-ts/bus-test/test-round-trip-workflow-state':
@@ -76,6 +80,8 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-test/src/helpers/test-start-round-trip-workflow#TestStartRoundTripWorkflow',
     '@node-ts/bus-test/test-unhandled-message':
       '@node-ts/bus-test/src/helpers/test-unhandled-message#TestUnhandledMessage',
+    '@node-ts/bus-test/test-unparseable-message':
+      '@node-ts/bus-test/src/helpers/test-unparseable-message#TestUnparseableMessage',
     '@node-ts/bus-test/test-unrecoverable-message':
       '@node-ts/bus-test/src/helpers/test-unrecoverable-message#TestUnrecoverableMessage'
   },
@@ -198,6 +204,11 @@ export const messageTypes: MessageTypes = {
       class: TestReplyRequest,
       fields: {}
     },
+    '@node-ts/bus-test/src/helpers/test-retry-later-message#TestRetryLaterMessage':
+      {
+        class: TestRetryLaterMessage,
+        fields: {}
+      },
     '@node-ts/bus-test/src/helpers/test-round-trip-command#TestRoundTripCommand':
       {
         class: TestRoundTripCommand,
@@ -259,6 +270,11 @@ export const messageTypes: MessageTypes = {
     '@node-ts/bus-test/src/helpers/test-unhandled-message#TestUnhandledMessage':
       {
         class: TestUnhandledMessage,
+        fields: {}
+      },
+    '@node-ts/bus-test/src/helpers/test-unparseable-message#TestUnparseableMessage':
+      {
+        class: TestUnparseableMessage,
         fields: {}
       },
     '@node-ts/bus-test/src/helpers/test-unrecoverable-message#TestUnrecoverableMessage':

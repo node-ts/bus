@@ -13,7 +13,9 @@ describe('InMemoryQueue', () => {
     queue.publishSystemMessage,
     undefined,
     queue.readAllFromDeadLetterQueue,
-    { accepted: [{ 'a-b': 'x' }], refused: [{ 'a b': 'x' }] }
+    { accepted: [{ 'a-b': 'x' }], refused: [{ 'a b': 'x' }] },
+    // It parses a message when it's sent, not when it's read
+    { parsesMessages: false }
   )
 })
 

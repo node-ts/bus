@@ -78,7 +78,12 @@ describe('AzureServiceBusTransport', () => {
   const administrationClient = createEmulatorAdministrationClient()
   const deadLetterQueueName = `${resourcePrefix}-test-dead-letter`
   const transport = new AzureServiceBusTransport(
-    { queueName: `${resourcePrefix}-test`, deadLetterQueueName },
+    {
+      queueName: `${resourcePrefix}-test`,
+      deadLetterQueueName,
+      // So that the suite can check it finds a missing subscription
+      verifySubscriptions: true
+    },
     client,
     administrationClient
   )
