@@ -8,14 +8,13 @@ import {
   ServiceBusSender
 } from '@azure/service-bus'
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   FAILURE_HEADER,
   fromFailureHeader,
   JsonSerializer,
   Logger,
   MessageFailure,
-  MessageSerializer,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   TransportMessage,
@@ -44,17 +43,17 @@ const configuration: AzureServiceBusTransportConfiguration = {
 }
 
 /**
- * The handler registry of a bus that handles `TestEvent`, and a custom handler's topic
+ * What a bus with a handler for `TestEvent` and a custom handler passes the transport
  */
-const handlerRegistry = {
-  getMessageNames: () => [TestEvent.NAME],
-  getExternallyManagedTopicIdentifiers: () => ['system-topic']
-} as unknown as TransportProvisionOptions['handlerRegistry']
+const handledMessages = {
+  handledMessageNames: [TestEvent.NAME],
+  topicIdentifiers: ['system-topic']
+}
 
 const provisionOptions = (
   options: Partial<TransportProvisionOptions> = {}
 ): TransportProvisionOptions => ({
-  handlerRegistry,
+  ...handledMessages,
   sendOnly: false,
   messageNames: ['@node-ts/bus-azure-service-bus/sent-command'],
   sendsAnyMessage: false,
@@ -65,12 +64,12 @@ const provisionOptions = (
 const prepare = (sut: AzureServiceBusTransport) =>
   sut.prepare({
     loggerFactory: () => Mock.ofType<Logger>().object,
-    messageSerializer: new MessageSerializer(
+    messageSerializer: new DefaultMessageSerializer(
       new JsonSerializer(),
       new DefaultHandlerRegistry(),
       { messages: {}, types: {} }
     )
-  } as unknown as CoreDependencies)
+  })
 
 const serviceBusError = (code: ServiceBusError['code']) =>
   new ServiceBusError('rejected', code)
@@ -665,7 +664,7 @@ describe('AzureServiceBusTransport', () => {
       })
       await sut.deleteMessage(toTransportMessage(messages[0]))
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
     })
 
     it('should release every callback, so the client is not left waiting for one', () => {
@@ -766,7 +765,7 @@ describe('AzureServiceBusTransport', () => {
       await sut.start()
       await sut.stop()
       const outcome = Promise.race([
-        sut.disconnect().then(() => 'disconnected'),
+        sut.dispose().then(() => 'disconnected'),
         new Promise(resolve => setTimeout(resolve, 30_000, 'waiting'))
       ])
       await jest.advanceTimersByTimeAsync(30_000)
@@ -912,9 +911,9 @@ describe('AzureServiceBusTransport', () => {
       prepare(sut)
       error = await sut
         .initialize({
-          handlerRegistry,
+          ...handledMessages,
           sendOnly: false,
-          messageNames: [],
+          isHandled: () => false,
           verifyResources: true,
           autoProvision: false
         })
@@ -1040,7 +1039,7 @@ describe('AzureServiceBusTransport', () => {
       await sut.stop()
       await sut.start()
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
     })
 
     it('should close the first receiver', () => {

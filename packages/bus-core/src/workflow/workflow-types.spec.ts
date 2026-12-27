@@ -375,6 +375,10 @@ describe('Workflow', () => {
         mapsTo: 'orderId'
       })
       mapper().when(OrderCancelled, 'cancelled')
+      mapper().when(CardCharged, 'charged', {
+        lookup: message => message.amount,
+        mapsTo: 'total'
+      })
 
       const sut = mapper()
       new OrderWorkflow().configureWorkflow(sut)
@@ -431,6 +435,12 @@ describe('Workflow', () => {
         lookup: message => message.orderId,
         // @ts-expect-error mapsTo must be a field of the workflow state
         mapsTo: 'orderNumber'
+      })
+
+      mapper().when(CardCharged, 'charged', {
+        // @ts-expect-error orderId is a string, which a number never matches
+        lookup: message => message.amount,
+        mapsTo: 'orderId'
       })
 
       expect(new UntypedWorkflow()).toBeInstanceOf(Workflow)

@@ -1,11 +1,9 @@
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   FAILURE_HEADER,
-  HandlerRegistry,
   JsonSerializer,
   Logger,
-  MessageSerializer,
   ProvisioningPlan,
   TransportHeaderReserved,
   TransportOutgoingMessage
@@ -39,30 +37,18 @@ const outgoing: TransportOutgoingMessage = {
   headers: {}
 }
 
-const handlerRegistryFor = (
-  messageNames: string[],
-  externalTopics: string[] = []
-): HandlerRegistry => {
-  const registry = Mock.ofType<HandlerRegistry>()
-  registry.setup(r => r.getMessageNames()).returns(() => messageNames)
-  registry
-    .setup(r => r.getExternallyManagedTopicIdentifiers())
-    .returns(() => externalTopics)
-  return registry.object
-}
-
 describe('RedisTransport', () => {
   let sut: RedisTransport
 
   const prepare = () => {
     sut.prepare({
       loggerFactory: () => Mock.ofType<Logger>().object,
-      messageSerializer: new MessageSerializer(
+      messageSerializer: new DefaultMessageSerializer(
         new JsonSerializer(),
         new DefaultHandlerRegistry(),
         { messages: {}, types: {} }
       )
-    } as unknown as CoreDependencies)
+    })
   }
 
   describe('when a receiving bus provisions as a dry run', () => {
@@ -73,10 +59,8 @@ describe('RedisTransport', () => {
       prepare()
       // Not connected, so it would throw RedisTransportNotConnected if it called Redis
       plan = await sut.provision({
-        handlerRegistry: handlerRegistryFor(
-          [TestTransportCommand.NAME],
-          ['external-topic']
-        ),
+        handledMessageNames: [TestTransportCommand.NAME],
+        topicIdentifiers: ['external-topic'],
         sendOnly: false,
         messageNames: [TestTransportCommand.NAME],
         sendsAnyMessage: false,
@@ -139,7 +123,8 @@ describe('RedisTransport', () => {
       prepare()
       // Not a dry run, but a send-only bus has nothing to create, so it doesn't call Redis
       plan = await sut.provision({
-        handlerRegistry: handlerRegistryFor([]),
+        handledMessageNames: [],
+        topicIdentifiers: [],
         sendOnly: true,
         messageNames: [TestTransportCommand.NAME],
         sendsAnyMessage: true,

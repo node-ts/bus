@@ -4,7 +4,6 @@ import { HandlerContext } from '../handler'
 import { ClassConstructor } from '../util'
 import {
   FunctionWorkflow,
-  hasLookupValue,
   MessageWorkflowMapping,
   Workflow,
   WorkflowHandlerResult,
@@ -17,6 +16,7 @@ import {
   FunctionWorkflowDefinition,
   isFunctionWorkflow
 } from '../workflow/function-workflow-definition'
+import { toPersistedLookupValue } from '../workflow/to-persisted-lookup-value'
 import {
   createRecordingHandlerContext,
   withTypedAccess
@@ -200,17 +200,19 @@ const mapsToInstance = (
   attributes: MessageAttributes,
   workflowState: WorkflowState
 ): boolean => {
-  if (!mapping) {
-    const workflowId: unknown = attributes.stickyAttributes.workflowId
-    return (
-      hasLookupValue(workflowId) && workflowId === workflowState.$workflowId
-    )
-  }
-  const lookupValue = mapping.lookup(message, attributes)
+  const lookupValue = toPersistedLookupValue(
+    mapping
+      ? mapping.lookup(message, attributes)
+      : attributes.stickyAttributes.workflowId
+  )
+  const field = mapping?.mapsTo ?? '$workflowId'
   return (
-    hasLookupValue(lookupValue) &&
-    (workflowState as unknown as Record<string, unknown>)[mapping.mapsTo] ===
-      lookupValue
+    lookupValue !== undefined &&
+    // The scenario's state isn't serialized, so its field is converted as a persistence would have stored it
+    lookupValue ===
+      toPersistedLookupValue(
+        (workflowState as unknown as Record<string, unknown>)[field]
+      )
   )
 }
 

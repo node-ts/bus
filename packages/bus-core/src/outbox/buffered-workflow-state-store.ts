@@ -42,8 +42,8 @@ export class BufferedWorkflowStateStore<
     private readonly currentHandlerCall: () => TSavedBy | undefined
   ) {}
 
-  getWorkflowState: Persistence['getWorkflowState'] = async (...args) =>
-    this.persistence.getWorkflowState(...args)
+  getWorkflowState: Persistence['getWorkflowState'] = async query =>
+    this.persistence.getWorkflowState(query)
 
   async saveWorkflowState<TWorkflowState extends WorkflowState>(
     workflowState: TWorkflowState

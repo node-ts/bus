@@ -1,7 +1,5 @@
 import {
-  CoreDependencies,
   Logger,
-  MessageWorkflowMapping,
   ProvisioningPlan,
   ResourcesNotProvisioned
 } from '@node-ts/bus-core'
@@ -14,16 +12,11 @@ import { PostgresPersistence } from './postgres-persistence'
 
 const coreDependencies = {
   loggerFactory: () => Mock.ofType<Logger>().object
-} as unknown as CoreDependencies
+}
 
 const testWorkflow = {
   workflowStateType: TestWorkflowState,
-  messageWorkflowMappings: [
-    {
-      lookup: () => undefined,
-      mapsTo: 'property1'
-    } as unknown as MessageWorkflowMapping
-  ]
+  lookupFields: ['property1']
 }
 
 describe('PostgresPersistence', () => {
@@ -408,7 +401,7 @@ describe('PostgresPersistence', () => {
       beforeAll(async () => {
         sut.prepare({
           loggerFactory: () => logger.object
-        } as unknown as CoreDependencies)
+        })
         await sut.dispose()
         // As pg-pool does, it carries the client, which holds the connection settings
         const error = Object.assign(new Error('lost'), {
@@ -494,7 +487,7 @@ describe('PostgresPersistence', () => {
       )
       sut.prepare({
         loggerFactory: () => logger.object
-      } as unknown as CoreDependencies)
+      })
       const transaction = await sut.beginTransaction()
       await transaction.rollback()
     })

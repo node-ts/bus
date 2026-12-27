@@ -4,6 +4,7 @@ import {
   FAILURE_HEADER,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   Milliseconds,
   serializeError
 } from '@node-ts/bus-core'
@@ -174,11 +175,11 @@ export class RabbitMqMessageCopier {
   ) {}
 
   /**
-   * Copies a message to the retry queue for its delay, then acks it. If its headers leave no room to count another
-   * attempt, it's dead-lettered instead.
+   * Copies a message to the retry queue for its delay, then acks it
    * @param message the message to retry
    * @param retryDelay how long until it's redelivered, in milliseconds
    * @param attempt how many times handling it has failed, with this one
+   * @throws MessageNotSendable if its headers leave no room to count another attempt, without settling it
    */
   async retry(
     message: RabbitMqMessage,
@@ -204,30 +205,11 @@ export class RabbitMqMessageCopier {
       [FAILED_ATTEMPTS_HEADER]: attempt
     })
     if (!headers) {
-      this.logger.warn(
-        'The headers of a message leave no room to retry it. It will be sent to the dead letter queue',
-        meta
+      throw new MessageNotSendable(
+        messageNameOf(message) ?? 'a message',
+        'RabbitMqTransport',
+        'its headers leave no room to count another attempt'
       )
-      await this.deadLetter(
-        message,
-        createMessageFailure(
-          new RabbitMqMessageNotConfirmed(
-            messageNameOf(message),
-            message.properties.messageId as string | undefined,
-            retryQueue,
-            RabbitMqNotConfirmedReason.Refused,
-            false,
-            new RangeError('Its headers leave no room to retry it'),
-            true
-          ),
-          {
-            failedAttempts: attempt,
-            endpoint: this.queues.serviceQueue,
-            messageId: message.properties.messageId as string | undefined
-          }
-        )
-      )
-      return
     }
     this.logger.debug('Returning message', { ...meta, delay, retryQueue })
     try {

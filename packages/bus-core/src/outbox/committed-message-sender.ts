@@ -1,7 +1,7 @@
 import { Logger } from '../logger'
 import { OutgoingMessage, OutgoingMessageClaim } from '../outgoing-message'
 import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
-import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher'
+import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher-options'
 import { TransportSender } from '../outgoing-message/transport-sender'
 import { serializeError } from '../util'
 import { settleWithin } from '../util/settle-within'

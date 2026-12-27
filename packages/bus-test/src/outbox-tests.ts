@@ -6,7 +6,6 @@ import {
   handlerFor,
   InMemoryQueue,
   Logger,
-  MessageWorkflowMapping,
   OutgoingMessage,
   Persistence,
   retry,
@@ -35,14 +34,6 @@ const MAX_ATTEMPTS = 3
 const STORED_LEASE_MS = 60_000
 
 const ATTRIBUTES: MessageAttributes = { attributes: {}, stickyAttributes: {} }
-
-const runIdMapping: MessageWorkflowMapping<
-  TestOutboxCommand,
-  TestOutboxWorkflowState
-> = {
-  lookup: message => message.runId,
-  mapsTo: 'runId'
-}
 
 /**
  * An in-memory queue that can fail the next publish or reply of a run's events, like a broker that's briefly
@@ -140,13 +131,12 @@ export const outboxTests = (persistence: Persistence): void => {
   const workflowStateOf = async (
     runId: string
   ): Promise<TestOutboxWorkflowState[]> =>
-    persistence.getWorkflowState(
-      TestOutboxWorkflowState,
-      runIdMapping,
-      new TestOutboxCommand(runId, 'lookup'),
-      ATTRIBUTES,
-      true
-    )
+    persistence.getWorkflowState({
+      workflowStateType: TestOutboxWorkflowState,
+      field: 'runId',
+      value: runId,
+      includeCompleted: true
+    })
 
   describe('when messages are handled with withOutbox()', () => {
     beforeAll(async () => {

@@ -1,20 +1,24 @@
 import { Mock } from 'typemoq'
 import { Logger } from '../../logger'
-import { PeriodicTask, PeriodicTaskRunner } from '../../util/periodic-task'
+import { OutgoingMessageDispatcher } from '../outgoing-message-dispatcher'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-  OutgoingMessageDispatcher,
-  OutgoingMessageDispatcherOptions,
-  OutgoingMessageSender,
-  OutgoingMessageStore
-} from '../outgoing-message-dispatcher'
+  OutgoingMessageDispatcherOptions
+} from '../outgoing-message-dispatcher-options'
+import { OutgoingMessageStore } from '../outgoing-message-store'
 import { ReplyDispatcher } from '../reply-dispatcher'
 import { ScheduledMessageDispatcher } from '../scheduled-message-dispatcher'
+import { OutgoingMessageSender } from '../stored-message-sender'
 
 /**
  * What tests use of a dispatcher
  */
-export type TestDispatcher = OutgoingMessageDispatcher
+export interface TestDispatcher extends OutgoingMessageDispatcher {
+  /**
+   * Whether sending is paused, going by what it logged
+   */
+  readonly paused: boolean
+}
 
 export interface TestDispatcherOptions {
   store: OutgoingMessageStore
@@ -32,10 +36,6 @@ export interface TestDispatcherOptions {
    * Options that differ from the defaults
    */
   options?: Partial<OutgoingMessageDispatcherOptions>
-  /**
-   * Upkeep of the store to run while the dispatcher does
-   */
-  periodicTask?: PeriodicTask
 }
 
 /**
@@ -46,30 +46,39 @@ export const createDispatcher = ({
   send,
   logger = Mock.ofType<Logger>().object,
   replies = false,
-  options,
-  periodicTask
+  options
 }: TestDispatcherOptions): TestDispatcher => {
+  let paused = false
+  const observedLogger: Logger = {
+    debug: (message, meta) => logger.debug(message, meta),
+    trace: (message, meta) => logger.trace(message, meta),
+    info: (message, meta) => {
+      if (message.startsWith('Resumed sending')) {
+        paused = false
+      }
+      logger.info(message, meta)
+    },
+    warn: (message, meta) => {
+      if (message.startsWith('Paused sending')) {
+        paused = true
+      }
+      logger.warn(message, meta)
+    },
+    error: (message, meta) => logger.error(message, meta),
+    fatal: (message, meta) => logger.fatal(message, meta)
+  }
   const Dispatcher = replies ? ReplyDispatcher : ScheduledMessageDispatcher
-  const dispatcher = new Dispatcher(store, send, logger, {
+  const dispatcher = new Dispatcher(store, send, observedLogger, {
     ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
     ...options
   })
-  if (!periodicTask) {
-    return dispatcher
-  }
-  const runner = new PeriodicTaskRunner(periodicTask, logger)
   return {
-    start: () => {
-      dispatcher.start()
-      runner.start()
-    },
-    stop: async () => {
-      await Promise.all([dispatcher.stop(), runner.stop()])
-    },
+    start: () => dispatcher.start(),
+    stop: async () => dispatcher.stop(),
     scheduled: dueAt => dispatcher.scheduled(dueAt),
     dispatchDueMessages: async () => dispatcher.dispatchDueMessages(),
     get paused() {
-      return dispatcher.paused
+      return paused
     }
   }
 }

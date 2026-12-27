@@ -35,7 +35,7 @@ class PruningQueue extends InMemoryQueue {
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
     this.calls.push(`transport.prune${options.apply ? ' (apply)' : ''}`)
     this.pruneOptions = options
-    this.handledMessageNames = options.handlerRegistry.getMessageNames()
+    this.handledMessageNames = options.handledMessageNames
     const resources = [
       { type: 'subscription', name: 'orphaned-topic' },
       { type: 'subscription', name: 'other-orphaned-topic' }
@@ -82,8 +82,6 @@ describe('BusInstance pruning', () => {
       expect(transport.calls).toEqual(['transport.connect', 'transport.prune'])
       expect(transport.pruneOptions).toMatchObject({
         apply: false,
-        sendOnly: false,
-        sendsAnyMessage: false,
         keep: [],
         allowMissing: false
       })
@@ -331,9 +329,9 @@ describe('BusInstance pruning', () => {
     afterAll(async () => sut.dispose())
 
     it('should prune it, keeping the custom handler topic', () => {
-      expect(
-        transport.pruneOptions?.handlerRegistry.getExternallyManagedTopicIdentifiers()
-      ).toEqual(['external-topic'])
+      expect(transport.pruneOptions?.topicIdentifiers).toEqual([
+        'external-topic'
+      ])
     })
   })
 

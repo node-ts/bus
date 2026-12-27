@@ -2,7 +2,6 @@ import { ServiceBusClient, ServiceBusReceivedMessage } from '@azure/service-bus'
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   deadLetter,
   defaultRecoverability,
   EndpointNotFound,
@@ -79,7 +78,12 @@ describe('AzureServiceBusTransport', () => {
   const administrationClient = createEmulatorAdministrationClient()
   const deadLetterQueueName = `${resourcePrefix}-test-dead-letter`
   const transport = new AzureServiceBusTransport(
-    { queueName: `${resourcePrefix}-test`, deadLetterQueueName },
+    {
+      queueName: `${resourcePrefix}-test`,
+      deadLetterQueueName,
+      // So that the suite can check it finds a missing subscription
+      verifySubscriptions: true
+    },
     client,
     administrationClient
   )
@@ -608,7 +612,7 @@ describe('AzureServiceBusTransport', () => {
           serialize: (message: Message) => JSON.stringify(message),
           deserialize: (body: string) => JSON.parse(body) as Message
         }
-      } as unknown as CoreDependencies)
+      })
       await sut.connect({ concurrency: values.length })
       await sut.start()
       const received = []
@@ -631,7 +635,7 @@ describe('AzureServiceBusTransport', () => {
         })
       )
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
       const messages = await receiveAll(client, deadLetters)
       dead = messages.map(
         message =>
@@ -1310,9 +1314,10 @@ describe('AzureServiceBusTransport', () => {
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
         messageSerializer: {
-          deserialize: (body: string) => JSON.parse(body) as Message
+          serialize: message => JSON.stringify(message),
+          deserialize: body => JSON.parse(body) as Message
         }
-      } as unknown as CoreDependencies)
+      })
       await sut.connect({ concurrency: 1 })
       await sut.start()
       await deliver('held')
@@ -1320,7 +1325,7 @@ describe('AzureServiceBusTransport', () => {
 
     afterEach(async () => {
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
       await proxiedClient.close()
       await proxy.close()
       await administrationClient.deleteQueue(queueName)
@@ -1404,7 +1409,7 @@ describe('AzureServiceBusTransport', () => {
           serialize: (message: Message) => JSON.stringify(message),
           deserialize: (body: string) => JSON.parse(body) as Message
         }
-      } as unknown as CoreDependencies)
+      })
       await sut.connect({ concurrency: 1 })
       await sut.start()
       await sut.sendToAddress(queueName, new TestCommand('lost'))
@@ -1413,7 +1418,7 @@ describe('AzureServiceBusTransport', () => {
       await sut.deleteMessage(message!)
       error = await sut.returnMessage(message!, 0).catch((e: unknown) => e)
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
       copies = await receiveAll(client, queueName)
     })
 

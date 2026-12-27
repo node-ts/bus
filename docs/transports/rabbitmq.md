@@ -195,7 +195,7 @@ A retried or dead-lettered message gets a few more headers, such as its failure.
 2. the stack trace of the error, and all but the start of its name and message
 3. the sender's own headers, the largest first
 
-The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead. If its attributes alone leave no room for the failure, it waits in a retry queue and its handler runs again every 30 seconds, with an error logged each time.
+The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead, with the error of its handler. If its attributes alone leave no room for the failure, it waits in a retry queue and its handler runs again every 30 seconds, with an error logged each time.
 
 Another client can also send a header that can't be sent again, such as `NaN`, or tables nested more than 100 levels deep. Retries and dead letters leave it out, and name it in `droppedHeaders`. A property such as `messageId`, or the name of a header, can also be too long to send again if it isn't valid UTF-8. Copies leave that out too, and a warning names the property.
 

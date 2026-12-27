@@ -43,10 +43,6 @@ export class RabbitMqBindingPruner {
       failed: [],
       notFound: []
     }
-    // A send-only transport has no queue, so nothing is bound to anything
-    if (options.sendOnly) {
-      return plan
-    }
     const { queueName } = this.definition
     const management = this.createManagementClient()
     const handledExchanges = new Set(

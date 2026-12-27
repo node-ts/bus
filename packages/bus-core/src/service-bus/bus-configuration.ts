@@ -25,8 +25,11 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { DelayedDeliveryOptions } from '../outgoing-message'
 import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
-import { JsonSerializer, Serializer } from '../serialization'
-import { MessageSerializer } from '../serialization/message-serializer'
+import {
+  DefaultMessageSerializer,
+  JsonSerializer,
+  Serializer
+} from '../serialization'
 import { InMemoryQueue, Transport } from '../transport'
 import { ClassConstructor, CoreDependencies } from '../util'
 import {
@@ -37,6 +40,7 @@ import {
 } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
+import { BusDependencies } from './bus-dependencies'
 import { BusInstance } from './bus-instance'
 import { discardUnhandledMessages } from './discard-unhandled-messages'
 import {
@@ -141,26 +145,30 @@ export class BusConfiguration {
     const messageLifecycleContext = new MessageLifecycleContext()
     const unitOfWorkContext = new UnitOfWorkContext()
 
+    // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
+    const loggerFactory = createNonThrowingLoggerFactory(this.loggerFactory)
     const coreDependencies: CoreDependencies = {
-      container: this.container,
-      handlerRegistry: this.handlerRegistry,
-      // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
-      loggerFactory: createNonThrowingLoggerFactory(this.loggerFactory),
-      serializer,
-      messageSerializer: new MessageSerializer(
+      loggerFactory,
+      messageSerializer: new DefaultMessageSerializer(
         serializer,
         this.handlerRegistry,
         messageTypes
-      ),
+      )
+    }
+    const busDependencies: BusDependencies = {
+      ...coreDependencies,
+      container: this.container,
+      handlerRegistry: this.handlerRegistry,
+      serializer,
       messageTypes,
       interruptSignals: this.interruptSignals
     }
 
     // Send-only buses use the persistence too, to store messages sent with deliverAfter or deliverAt
-    this.persistence.prepare(coreDependencies)
+    this.persistence.prepare({ loggerFactory })
     if (!this.sendOnly) {
       this.workflowRegistry.prepare(
-        coreDependencies,
+        busDependencies,
         this.persistence,
         messageHandlingContext,
         messageLifecycleContext,
@@ -175,10 +183,8 @@ export class BusConfiguration {
       transport,
       this.concurrency,
       this.workflowRegistry,
-      coreDependencies,
-      new MiddlewarePipeline(
-        this.buildMiddleware(coreDependencies.loggerFactory)
-      ),
+      busDependencies,
+      new MiddlewarePipeline(this.buildMiddleware(loggerFactory)),
       this.handlerRegistry,
       this.container,
       this.sendOnly,

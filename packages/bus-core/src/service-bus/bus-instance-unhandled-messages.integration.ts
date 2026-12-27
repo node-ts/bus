@@ -44,20 +44,16 @@ class BrokerQueue extends RecordingInMemoryQueue {
     super(() => undefined, { receiveTimeoutMs: 50 })
   }
 
-  async initialize(options?: TransportInitializationOptions): Promise<void> {
-    const handlerRegistry = options!.handlerRegistry
+  async initialize(options: TransportInitializationOptions): Promise<void> {
     await super.initialize({
-      ...options!,
-      handlerRegistry: Object.create(handlerRegistry, {
-        getMessageNames: {
-          value: () => [
-            ...handlerRegistry.getMessageNames(),
-            TestCommand2.NAME,
-            ...INHERITED_NAMES,
-            undefined
-          ]
-        }
-      }) as typeof handlerRegistry
+      ...options,
+      handledMessageNames: [
+        ...options.handledMessageNames,
+        TestCommand2.NAME,
+        ...INHERITED_NAMES,
+        // A message without a $name
+        undefined as unknown as string
+      ]
     })
   }
 }

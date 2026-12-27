@@ -41,7 +41,9 @@ A message can also be mapped to a workflow instance by matching one of its field
 
 :::
 
-When `ItemShipped` arrives, `lookup` gets its `itemId`, and the bus finds the running workflows whose state has the same `itemId`. `mapsTo` must be a field of the state, which the compiler checks.
+When `ItemShipped` arrives, `lookup` gets its `itemId`, and the bus finds the running workflows whose state has the same `itemId`. `mapsTo` must be a field of the state, and `lookup` must return a value of the type that field has, which the compiler checks.
+
+`lookup` must return a string, number, bigint, boolean or Date, and the state's field must have the same value and type: the number `5` doesn't find `'5'`. If a message has something else there, such as an array or an object, it finds no workflow. The bus logs a warning and ignores the message for that workflow, since retrying it can't help. It does the same for a message with no value (`undefined`, `null` or an empty string).
 
 Mapping by fields suits messages that the workflow didn't cause, which don't carry its id.
 

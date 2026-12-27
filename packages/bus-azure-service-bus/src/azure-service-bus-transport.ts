@@ -206,7 +206,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   private client: ServiceBusClient | undefined
   private administrationClient: ServiceBusAdministrationClient | undefined
   /**
-   * Whether the transport created its client, and so closes it on `disconnect()`
+   * Whether the transport created its client, and so closes it on `dispose()`
    */
   private ownsClient = false
   private readonly deadLetterQueueName: string
@@ -290,7 +290,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * Closes the receiver and senders, and the client if the transport created it. If Service Bus can't be reached it
    * gives up after 20 seconds.
    */
-  async disconnect(): Promise<void> {
+  async dispose(): Promise<void> {
     // Settled messages have released their callbacks, so this only frees callbacks of messages that weren't settled
     this.releaseAll()
     await Promise.all(
@@ -348,7 +348,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   /**
    * Stops receiving, releases any reads still waiting, and abandons messages that were delivered but not read, so
    * Service Bus delivers them again straight away. Messages being handled are still settled, through the receiver,
-   * which stays open until `disconnect()`. If Service Bus can't be reached it gives up after 30 seconds, and the
+   * which stays open until `dispose()`. If Service Bus can't be reached it gives up after 30 seconds, and the
    * messages are delivered again once their locks expire.
    */
   async stop(): Promise<void> {
@@ -1119,16 +1119,20 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * Works out every topic, queue and subscription the bus needs
    */
   private planResources({
-    handlerRegistry,
-    sendOnly,
-    messageNames,
+    handledMessageNames,
+    topicIdentifiers,
+    messageNames = [],
+    sendOnly = false,
     sendsAnyMessage = false
   }: Pick<
     TransportProvisionOptions,
-    'handlerRegistry' | 'sendOnly' | 'messageNames'
+    'handledMessageNames' | 'topicIdentifiers'
   > &
     Partial<
-      Pick<TransportProvisionOptions, 'sendsAnyMessage'>
+      Pick<
+        TransportProvisionOptions,
+        'messageNames' | 'sendOnly' | 'sendsAnyMessage'
+      >
     >): ServiceBusResources {
     const topics = new Set(
       messageNames.map(name => this.resolveTopicName(name))
@@ -1143,14 +1147,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       }
     }
     const handledTopics = new Set(
-      handlerRegistry.getMessageNames().map(name => this.resolveTopicName(name))
+      handledMessageNames.map(name => this.resolveTopicName(name))
     )
     handledTopics.forEach(topicName => topics.add(topicName))
     // The topics of custom handlers are managed outside the bus, so they're only subscribed to
     const externalTopics = new Set(
-      handlerRegistry
-        .getExternallyManagedTopicIdentifiers()
-        .filter(topicName => !handledTopics.has(topicName))
+      topicIdentifiers.filter(topicName => !handledTopics.has(topicName))
     )
     const subscriptionName = resolveSubscriptionName(this.endpointName)
     const toSubscription = (

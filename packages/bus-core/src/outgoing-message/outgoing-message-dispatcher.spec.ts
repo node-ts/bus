@@ -6,22 +6,20 @@ import {
   MessageNotSendable,
   ReturnAddressInvalid
 } from '../transport/error'
-import { CoreDependencies, sleep } from '../util'
+import { sleep } from '../util'
 import { InMemoryPersistence, Persistence } from '../workflow/persistence'
 import { ClaimOutgoingMessagesOptions } from './claim-outgoing-messages-options'
 import { OutgoingMessage } from './outgoing-message'
 import { OutgoingMessageClaim } from './outgoing-message-claim'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-  isOutgoingMessageStore,
-  OutgoingMessageDispatcherOptions,
-  OutgoingMessageStore
-} from './outgoing-message-dispatcher'
+  OutgoingMessageDispatcherOptions
+} from './outgoing-message-dispatcher-options'
 import {
-  createDispatcher,
-  TestDispatcher,
-  TestDispatcherOptions
-} from './test/create-dispatcher'
+  isOutgoingMessageStore,
+  OutgoingMessageStore
+} from './outgoing-message-store'
+import { createDispatcher, TestDispatcher } from './test/create-dispatcher'
 
 interface Sender {
   send(outgoingMessage: OutgoingMessage): Promise<void>
@@ -54,7 +52,7 @@ class RecordingPersistence extends InMemoryPersistence {
     super()
     this.prepare({
       loggerFactory: () => Mock.ofType<Logger>().object
-    } as unknown as CoreDependencies)
+    })
   }
 
   async storeOutgoingMessages(messages: OutgoingMessage[]): Promise<string[]> {
@@ -116,7 +114,7 @@ const preparedInMemoryPersistence = () => {
   const persistence = new InMemoryPersistence()
   persistence.prepare({
     loggerFactory: () => Mock.ofType<Logger>().object
-  } as unknown as CoreDependencies)
+  })
   return persistence
 }
 
@@ -129,7 +127,6 @@ describe('OutgoingMessageDispatcher', () => {
 
   const createSut = (
     options: Partial<OutgoingMessageDispatcherOptions> = {},
-    periodicTask?: TestDispatcherOptions['periodicTask'],
     replies = false
   ) => {
     store = Mock.ofType<OutgoingMessageStore>()
@@ -140,8 +137,7 @@ describe('OutgoingMessageDispatcher', () => {
       send: async message => sender.object.send(message),
       logger: logger.object,
       replies,
-      options,
-      periodicTask
+      options
     })
   }
 
@@ -319,6 +315,39 @@ describe('OutgoingMessageDispatcher', () => {
             It.is<{ error: { message: string } }>(
               context => context.error.message === 'broker is unreachable'
             )
+          ),
+        Times.once()
+      )
+    })
+  })
+
+  describe('when sending pauses before it tries a message that failed before', () => {
+    const failing = [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
+    const slow = Array.from({ length: 8 }, (_, i) =>
+      outgoingMessage(`slow-${i}`)
+    )
+    const retried = { ...outgoingMessage('retried'), attempts: 3 }
+
+    beforeAll(async () => {
+      // Ten sends start at once, so the retried message is still waiting when the failing ones pause sending
+      createSut()
+      claims([...failing, ...slow, retried])
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          if (message.id.startsWith('failing')) {
+            throw new Error('broker is unreachable')
+          }
+          await sleep(50)
+        })
+      await sut.dispatchDueMessages()
+    })
+
+    it('should release it with the attempts its claim counted, since the store ignores any other', () => {
+      store.verify(
+        async s =>
+          s.releaseOutgoingMessages(
+            It.isValue([{ id: 'retried', attempts: 3 }])
           ),
         Times.once()
       )
@@ -606,6 +635,34 @@ describe('OutgoingMessageDispatcher', () => {
         DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.claimLimit
       )
       resumed.forEach(message => expect(wasSent(message)).toEqual(true))
+    })
+  })
+
+  describe('when one message fails to send after sending resumed', () => {
+    const failing = [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
+    const probe = outgoingMessage('probe')
+    const rejected = outgoingMessage('rejected')
+    let pausedByOutage: boolean
+
+    beforeAll(async () => {
+      createSut()
+      claims(failing, [probe], [rejected])
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async message => {
+          if (message.id !== 'probe') {
+            throw new Error('rejected')
+          }
+        })
+      await sut.dispatchDueMessages()
+      pausedByOutage = sut.paused
+      await sut.dispatchDueMessages()
+    })
+
+    it('should not pause again, since only one message has failed since', () => {
+      expect(pausedByOutage).toEqual(true)
+      expect(wasSent(rejected)).toEqual(true)
+      expect(sut.paused).toEqual(false)
     })
   })
 
@@ -993,150 +1050,6 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
-  describe('when it is started with a periodic task', () => {
-    const intervalMs = 100
-    const jitterMs = 50
-    let runsBeforeJitterPassed: number
-    let runsAfterJitterPassed: number
-    let runsBeforeIntervalPassed: number
-    let runsAfterIntervalPassed: number
-
-    beforeAll(async () => {
-      // Fake timers and a fixed jitter, so what's asserted doesn't depend on how fast the machine is
-      jest.useFakeTimers()
-      jest.spyOn(Math, 'random').mockReturnValue(0.5)
-      let taskRuns = 0
-      createSut(
-        { pollIntervalMs: 10 },
-        {
-          name: 'test task',
-          intervalMs,
-          jitterMs,
-          run: async () => {
-            taskRuns++
-          }
-        }
-      )
-      claims()
-      sut.start()
-      await jest.advanceTimersByTimeAsync(jitterMs / 2 - 1)
-      runsBeforeJitterPassed = taskRuns
-      await jest.advanceTimersByTimeAsync(1)
-      runsAfterJitterPassed = taskRuns
-      await jest.advanceTimersByTimeAsync(intervalMs - 1)
-      runsBeforeIntervalPassed = taskRuns
-      await jest.advanceTimersByTimeAsync(1 + jitterMs / 2)
-      runsAfterIntervalPassed = taskRuns
-      await sut.stop()
-    })
-
-    afterAll(() => {
-      jest.restoreAllMocks()
-      jest.useRealTimers()
-    })
-
-    it('should run it within its jitter of starting', () => {
-      expect(runsBeforeJitterPassed).toEqual(0)
-      expect(runsAfterJitterPassed).toEqual(1)
-    })
-
-    it('should run it again once its interval has passed', () => {
-      expect(runsBeforeIntervalPassed).toEqual(1)
-      expect(runsAfterIntervalPassed).toEqual(2)
-    })
-  })
-
-  describe('when a periodic task runs for a long time', () => {
-    let claimsWhileRunning: number
-    let taskSignal: AbortSignal | undefined
-    let stopTookMs: number
-
-    beforeAll(async () => {
-      let claimCount = 0
-      createSut(
-        { pollIntervalMs: 10 },
-        {
-          name: 'test task',
-          intervalMs: 60_000,
-          jitterMs: 0,
-          // Runs until the dispatcher stops, like a cleanup with a large backlog that stops between batches
-          run: async signal => {
-            taskSignal = signal
-            while (!signal.aborted) {
-              await sleep(5)
-            }
-          }
-        }
-      )
-      store
-        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
-        .returns(async () => {
-          claimCount++
-          return []
-        })
-      sut.start()
-      await until(() => taskSignal !== undefined)
-      const claimsAtTaskStart = claimCount
-      await until(() => claimCount >= claimsAtTaskStart + 3)
-      claimsWhileRunning = claimCount - claimsAtTaskStart
-      const stoppingAt = Date.now()
-      await sut.stop()
-      stopTookMs = Date.now() - stoppingAt
-    })
-
-    it('should keep checking the store while it runs', () => {
-      expect(claimsWhileRunning).toBeGreaterThanOrEqual(3)
-    })
-
-    it('should abort it when stopped', () => {
-      expect(taskSignal?.aborted).toEqual(true)
-    })
-
-    it('should stop without waiting for it to finish on its own', () => {
-      expect(stopTookMs).toBeLessThan(500)
-    })
-  })
-
-  describe('when a periodic task fails', () => {
-    const taskError = new Error('Task failed')
-    let taskRuns: number
-
-    beforeAll(async () => {
-      taskRuns = 0
-      createSut(
-        { pollIntervalMs: 10 },
-        {
-          name: 'test task',
-          intervalMs: 20,
-          jitterMs: 0,
-          run: async () => {
-            taskRuns++
-            throw taskError
-          }
-        }
-      )
-      claims()
-      sut.start()
-      await until(() => taskRuns >= 2)
-      await sut.stop()
-    })
-
-    it('should log a warning', () => {
-      logger.verify(
-        l =>
-          l.warn(
-            It.is<string>(message => message.includes('test task')),
-            It.isAny()
-          ),
-        Times.atLeastOnce()
-      )
-    })
-
-    it('should run it again', () => {
-      expect(taskRuns).toBeGreaterThanOrEqual(2)
-    })
-  })
-
   describe('when it is stopped while sending is paused', () => {
     let stopTookMs: number
 
@@ -1494,7 +1407,7 @@ describe('OutgoingMessageDispatcher', () => {
       const due = reply('due')
 
       beforeAll(async () => {
-        createSut({}, undefined, true)
+        createSut({}, true)
         claims([due])
         await sut.dispatchDueMessages()
       })
@@ -1695,7 +1608,7 @@ describe('OutgoingMessageDispatcher', () => {
       const pauseMs = 1_000
 
       beforeAll(async () => {
-        createSut({ pauseMs }, undefined, true)
+        createSut({ pauseMs }, true)
         store
           .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
           .returns(async () => {

@@ -70,15 +70,21 @@ export const planResources = (
   names: SqsResourceNames,
   configuration: SqsTransportConfiguration,
   {
-    handlerRegistry,
-    sendOnly,
-    messageNames,
+    handledMessageNames,
+    topicIdentifiers,
+    messageNames = [],
+    sendOnly = false,
     sendsAnyMessage = false
   }: Pick<
     TransportProvisionOptions,
-    'handlerRegistry' | 'sendOnly' | 'messageNames'
+    'handledMessageNames' | 'topicIdentifiers'
   > &
-    Partial<Pick<TransportProvisionOptions, 'sendsAnyMessage'>>
+    Partial<
+      Pick<
+        TransportProvisionOptions,
+        'messageNames' | 'sendOnly' | 'sendsAnyMessage'
+      >
+    >
 ): SqsResources => {
   const busManagedTopics = new Map<string, SqsTopic>()
   const addTopic = (messageName: string): string => {
@@ -97,13 +103,11 @@ export const planResources = (
     }
   }
 
-  const handledTopicArns = new Set(
-    handlerRegistry.getMessageNames().map(addTopic)
-  )
+  const handledTopicArns = new Set(handledMessageNames.map(addTopic))
   // The topics of custom handlers are managed outside the bus, so they're only subscribed to, by their ARN
-  const externalTopicArns = handlerRegistry
-    .getExternallyManagedTopicIdentifiers()
-    .filter(topicArn => !handledTopicArns.has(topicArn))
+  const externalTopicArns = topicIdentifiers.filter(
+    topicArn => !handledTopicArns.has(topicArn)
+  )
 
   return {
     topics: [...busManagedTopics.values()],

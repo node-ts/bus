@@ -23,9 +23,9 @@ import {
   SQSClient
 } from '@aws-sdk/client-sqs'
 import {
-  CoreDependencies,
   DebugLogger,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -67,12 +67,20 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 import { isolateAwsEnvironment, onFirstSend } from './test'
 
 /**
- * The handler registry of a bus that handles `test-message`
+ * Writes and reads messages as plain JSON
  */
-const testHandlerRegistry = {
-  getMessageNames: () => ['test-message'],
-  getExternallyManagedTopicIdentifiers: () => []
-} as any as TransportProvisionOptions['handlerRegistry']
+const messageSerializer: MessageSerializer = {
+  serialize: message => JSON.stringify(message),
+  deserialize: body => JSON.parse(body)
+}
+
+/**
+ * What a bus with a handler for `test-message` passes the transport
+ */
+const handledMessages = {
+  handledMessageNames: ['test-message'],
+  topicIdentifiers: []
+}
 
 class TestUnprovisionedEvent extends Event {
   static NAME = 'test-unprovisioned-event'
@@ -387,12 +395,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       sut.deadLetterQueueUrl = deadLetterQueueUrl
 
       let requestedAttributes: string[] | undefined
@@ -653,8 +661,9 @@ describe('sqs-transport', () => {
       )
 
       sut.prepare({
-        loggerFactory: (name: string) => new DebugLogger(name)
-      } as any as CoreDependencies)
+        loggerFactory: (name: string) => new DebugLogger(name),
+        messageSerializer
+      })
 
       sqs
         .setup(s =>
@@ -705,12 +714,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       let sent: SendMessageCommand | undefined
       sqs
         .setup(s => s.config)
@@ -860,12 +869,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
 
       await sut.sendToAddress(euQueueUrl, reply)
       await sut.sendToAddress(euQueueUrl, reply)
@@ -1009,12 +1018,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       return sut
     }
 
@@ -1148,12 +1157,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       await sut.sendToAddress(
         'https://sqs.eu-west-1.amazonaws.com/87654321/orders-service',
         { $name: 'my-app/reply', $version: 0 } as BusMessage
@@ -1238,12 +1247,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       const reply = { $name: 'my-app/reply', $version: 0 } as BusMessage
       try {
         for (const region of ['us-west-2', 'eu-west-1']) {
@@ -1350,12 +1359,12 @@ describe('sqs-transport', () => {
         )
         sut.prepare({
           loggerFactory: () => logger,
-          messageSerializer: new MessageSerializer(
+          messageSerializer: new DefaultMessageSerializer(
             new JsonSerializer(),
             new DefaultHandlerRegistry(),
             { messages: {}, types: {} }
           )
-        } as any as CoreDependencies)
+        })
         return {
           sut,
           logged,
@@ -1377,11 +1386,9 @@ describe('sqs-transport', () => {
       const initialize = async (sut: SqsTransport, verifyResources: boolean) =>
         sut.initialize({
           sendOnly: false,
-          handlerRegistry: {
-            getMessageNames: () => [],
-            getExternallyManagedTopicIdentifiers: () => []
-          } as any as TransportInitializationOptions['handlerRegistry'],
-          messageNames: [],
+          handledMessageNames: [],
+          topicIdentifiers: [],
+          isHandled: () => false,
           verifyResources,
           autoProvision: false
         })
@@ -1666,8 +1673,9 @@ describe('sqs-transport', () => {
         sqs.object
       )
       sut.prepare({
-        loggerFactory: () => Mock.ofType<Logger>().object
-      } as any as CoreDependencies)
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
       sut.deadLetterQueueUrl = 'dead-letter-queue-url'
       sqs.setup(s => s.send(It.isAny())).returns(async () => ({}) as any)
 
@@ -1842,15 +1850,15 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: (name: string) => logger ?? new DebugLogger(name),
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       const plan = await sut.provision({
         sendOnly: false,
-        handlerRegistry: testHandlerRegistry,
+        ...handledMessages,
         messageNames: ['test-message', 'sent-message'],
         sendsAnyMessage: false,
         dryRun: false,
@@ -2030,6 +2038,25 @@ describe('sqs-transport', () => {
               })
             ])
           }
+        })
+      })
+    })
+
+    describe('with verifyQueuePolicy', () => {
+      let plan: ProvisioningPlan
+
+      beforeAll(async () => {
+        ;({ plan } = await provisionTransport({ verifyQueuePolicy: true }))
+      })
+
+      it("should need permission to read the queues' attributes at runtime, to check the policy", () => {
+        expect(plan.runtimePermissions?.document).toMatchObject({
+          Statement: expect.arrayContaining([
+            expect.objectContaining({
+              Action: ['sqs:GetQueueUrl', 'sqs:GetQueueAttributes'],
+              Resource: [deadLetterQueueArn, queueArn]
+            })
+          ])
         })
       })
     })
@@ -2360,10 +2387,8 @@ describe('sqs-transport', () => {
 
       beforeAll(async () => {
         ;({ sns, plan } = await provisionTransport({}, undefined, {
-          handlerRegistry: {
-            getMessageNames: () => ['test-message'],
-            getExternallyManagedTopicIdentifiers: () => [externalTopicArn]
-          } as any as TransportProvisionOptions['handlerRegistry']
+          handledMessageNames: ['test-message'],
+          topicIdentifiers: [externalTopicArn]
         }))
       })
 
@@ -2433,8 +2458,8 @@ describe('sqs-transport', () => {
         ;({ sut, sns } = await provisionTransport({}))
         await sut.initialize({
           sendOnly: false,
-          handlerRegistry: testHandlerRegistry,
-          messageNames: ['test-message', 'sent-message'],
+          ...handledMessages,
+          isHandled: () => false,
           verifyResources: false,
           autoProvision: true
         })
@@ -2537,20 +2562,18 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: (name: string) => new DebugLogger(name),
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       const error = await sut
         .initialize({
           sendOnly: false,
-          handlerRegistry: {
-            getMessageNames: () => ['test-message'],
-            getExternallyManagedTopicIdentifiers: () => [externalTopicArn]
-          } as any as TransportInitializationOptions['handlerRegistry'],
-          messageNames: ['test-message', 'sent-message'],
+          handledMessageNames: ['test-message'],
+          topicIdentifiers: [externalTopicArn],
+          isHandled: () => false,
           verifyResources: true,
           autoProvision: false,
           ...options
@@ -2674,10 +2697,8 @@ describe('sqs-transport', () => {
       beforeAll(async () => {
         ;({ error } = await initializeTransport(
           {
-            handlerRegistry: {
-              getMessageNames: () => [],
-              getExternallyManagedTopicIdentifiers: () => topicArns
-            } as any as TransportInitializationOptions['handlerRegistry']
+            handledMessageNames: [],
+            topicIdentifiers: topicArns
           },
           [],
           {},
@@ -2842,6 +2863,47 @@ describe('sqs-transport', () => {
           )
         })
       })
+
+      describe('with auto provisioning, and creating its topic fails the first time', () => {
+        const creationError = new Error('Rate exceeded')
+        let firstPublish: Promise<void>
+        let sns: IMock<SNSClient>
+
+        beforeAll(async () => {
+          let sut: SqsTransport
+          ;({ sut, sns } = await initializeTransport({
+            verifyResources: false,
+            autoProvision: true
+          }))
+          let creations = 0
+          sns.reset()
+          sns
+            .setup(s => s.send(It.isAny()))
+            .returns(async (command: any): Promise<any> => {
+              if (command instanceof CreateTopicCommand && ++creations === 1) {
+                throw creationError
+              }
+              return {}
+            })
+          firstPublish = sut.publish(new TestUnprovisionedEvent())
+          await firstPublish.catch(() => undefined)
+          await sut.publish(new TestUnprovisionedEvent())
+        })
+
+        it('should reject the publish', async () => {
+          await expect(firstPublish).rejects.toBe(creationError)
+        })
+
+        it('should create it on the next publish', () => {
+          sns.verify(
+            s =>
+              s.send(
+                It.is((command: any) => command instanceof CreateTopicCommand)
+              ),
+            Times.exactly(2)
+          )
+        })
+      })
     })
   })
 
@@ -2856,8 +2918,9 @@ describe('sqs-transport', () => {
         sqs.object
       )
       sut.prepare({
-        loggerFactory: (name: string) => new DebugLogger(name)
-      } as any as CoreDependencies)
+        loggerFactory: (name: string) => new DebugLogger(name),
+        messageSerializer
+      })
 
       await sut.returnMessage(
         { raw: {} } as TransportMessage<Message>,
@@ -2896,10 +2959,10 @@ describe('sqs-transport', () => {
       Endpoint: endpoint,
       SubscriptionArn: subscriptionArn
     })
-    const handlerRegistry = {
-      getMessageNames: () => ['test-message'],
-      getExternallyManagedTopicIdentifiers: () => [topicArn('external-topic')]
-    } as any as TransportPruneOptions['handlerRegistry']
+    const handledMessages = {
+      handledMessageNames: ['test-message'],
+      topicIdentifiers: [topicArn('external-topic')]
+    }
 
     // The first page has the bus' own subscriptions and other queues'; the second the orphaned ones
     const pages = [
@@ -2990,13 +3053,12 @@ describe('sqs-transport', () => {
         sns.object
       )
       sut.prepare({
-        loggerFactory: () => Mock.ofType<Logger>().object
-      } as any as CoreDependencies)
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
       const plan = await sut.prune({
-        handlerRegistry,
-        sendOnly: false,
+        ...handledMessages,
         messageNames: ['test-message', 'sent-message'],
-        sendsAnyMessage: false,
         apply: false,
         keep: [],
         allowMissing: false,
@@ -3258,17 +3320,14 @@ describe('sqs-transport', () => {
           sns.object
         )
         sut.prepare({
-          loggerFactory: () => logger.object
-        } as any as CoreDependencies)
+          loggerFactory: () => logger.object,
+          messageSerializer
+        })
         const result = await sut
           .prune({
-            handlerRegistry: {
-              getMessageNames: () => handled,
-              getExternallyManagedTopicIdentifiers: () => external
-            } as any as TransportPruneOptions['handlerRegistry'],
-            sendOnly: false,
+            handledMessageNames: handled,
+            topicIdentifiers: external,
             messageNames: handled,
-            sendsAnyMessage: false,
             apply: true,
             keep: [],
             allowMissing: false,
@@ -3809,20 +3868,6 @@ describe('sqs-transport', () => {
             Times.once()
           )
         })
-      })
-    })
-
-    describe('a send-only transport', () => {
-      let sns: IMock<SNSClient>
-      let plan: PruningPlan
-
-      beforeAll(async () => {
-        ;({ sns, plan } = await pruneTransport({ sendOnly: true, apply: true }))
-      })
-
-      it('should find nothing, without calling SNS', () => {
-        expect(plan.resources).toEqual([])
-        sns.verify(s => s.send(It.isAny()), Times.never())
       })
     })
   })

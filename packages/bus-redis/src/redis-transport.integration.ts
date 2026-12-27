@@ -3,6 +3,7 @@ import {
   BusInstance,
   deadLetter,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -10,7 +11,6 @@ import {
   JsonSerializer,
   Logger,
   MessageFailure,
-  MessageSerializer,
   ProvisioningPlan,
   RecoverabilityPolicy,
   ResourcesNotProvisioned,
@@ -94,7 +94,7 @@ const toFields = (values: string[]): Record<string, string> => {
 describe('RedisTransport', () => {
   const redis = createClient({ ...connection, RESP: 2 })
   const transport = new RedisTransport(configuration)
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     new JsonSerializer(),
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }

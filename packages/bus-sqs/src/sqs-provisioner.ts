@@ -105,7 +105,7 @@ export class SqsProvisioner {
     resources: SqsResources,
     options: Pick<
       TransportProvisionOptions,
-      'handlerRegistry' | 'messageNames' | 'sendOnly'
+      'handledMessageNames' | 'messageNames' | 'sendOnly'
     >
   ): Promise<void> {
     await Promise.all(
@@ -116,7 +116,7 @@ export class SqsProvisioner {
     // Publishing these messages doesn't create their topics again when the bus provisions at startup
     for (const messageName of [
       ...options.messageNames,
-      ...options.handlerRegistry.getMessageNames()
+      ...options.handledMessageNames
     ]) {
       this.registeredMessages[messageName] = this.names.topicArn(
         this.names.topicName(messageName)
