@@ -1,6 +1,7 @@
 ---
 '@node-ts/bus-azure-service-bus': patch
 '@node-ts/bus-core': patch
+'@node-ts/bus-nestjs': patch
 '@node-ts/bus-postgres': patch
 '@node-ts/bus-rabbitmq': patch
 '@node-ts/bus-sqs': patch

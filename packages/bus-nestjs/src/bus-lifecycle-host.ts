@@ -12,9 +12,9 @@ import {
   BusState,
   ClassConstructor,
   Handler,
-  isClassHandler
+  isClassHandler,
+  serializeError
 } from '@node-ts/bus-core'
-import { serializeError } from 'serialize-error'
 import {
   BUS_HANDLER_METADATA,
   BUS_WORKFLOW_METADATA
