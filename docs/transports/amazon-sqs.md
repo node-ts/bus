@@ -163,11 +163,14 @@ Attributes are sent as SNS message attributes named `attributes.<key>`, `stickyA
 
 ### Limits
 
-`send()` and `publish()` reject with `MessageNotSendable`, before anything is sent or stored, for a message that SNS would refuse:
+The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message that SNS would, with `MessageNotSendable`, before anything is sent or stored:
 
 - One over **256 KiB**, which is its body and the name, type and value of each attribute. SNS topics accept up to 1 MiB if you raise their `MaximumMessageSize`. Once you've raised it for every topic the service sends to, set `maxMessageSize` to the same number of bytes. Give services that share a persistence the same value, since each sends the messages the others store.
 - One with an attribute or [header](/guide/middleware#transport-headers) whose **name**, with its prefix, is over 256 characters, or has anything but letters, digits, `_`, `-` and single periods between them.
 - One with an attribute whose **value** is a number that's `NaN` or infinite, or text with a character over `#xFFFF`, such as an emoji. The message itself can have them.
+- One whose **`$name`** is 100 characters or more, since it's published as the subject.
+
+SNS also reserves header names that start with `AWS.` or `Amazon.`, in any case. The transport doesn't check for those, since SNS defines some of its own.
 
 The attributes include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. A [reply](#replies) goes straight to an SQS queue with its attributes in its body, so only two limits apply: 1 MiB in all, and no `#xFFFE` or `#xFFFF` characters.
 
@@ -183,7 +186,7 @@ Whoever sends the request chooses its return address, so the transport only acce
 - the `https` or `http` URL of a standard queue on an AWS host in any partition, including FIPS, dual-stack, legacy (`us-east-1.queue.amazonaws.com`) and VPC endpoint hosts
 - the URL of a queue on the endpoint its client sends requests to, such as LocalStack (see [Custom endpoints](#custom-endpoints))
 
-It takes the region, account and queue name from the address, and nothing else. The request goes to the client's own endpoint, or the public one of the queue's region, and never to the host in the address. Any other address, including one of a FIFO queue, makes `ctx.reply()` throw `ReturnAddressInvalid`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away. The error doesn't include the address. Read it from the `replyTo` attribute of the dead-lettered request.
+It takes the region, account and queue name from the address, and nothing else. The request goes to the client's own endpoint, or the public one of the queue's region, and never to the host in the address. Any other address, including one of a FIFO queue, fails the request with `ReturnAddressInvalid`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away. The error doesn't include the address. Read it from the `replyTo` attribute of the dead-lettered request.
 
 The replying service needs the `sqs:SendMessage` permission on the requester's queue. In another account, the requester's queue policy must also allow it: the [policy provisioning sets](#the-queue-policy) only allows SNS topics in its own account, so pass a `queuePolicy` that allows the replier too. A `queuePolicy` replaces the default policy rather than adding to it, so it must also keep the statement that lets the SNS topics send to the queue.
 

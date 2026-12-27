@@ -53,7 +53,7 @@ Export the configuration and the transport, plus any attribute helpers other pac
 
 ## 5. Tests
 
-- `src/<name>-transport.integration.ts`: `describe('<Name>Transport', () => { … transportTests(transport, publishSystemMessage, systemMessageTopicIdentifier, readAllFromDeadLetterQueue, { accepted, refused }) })`, importing `transportTests` and `TestSystemMessage` from `@node-ts/bus-test`. The last argument is optional: sticky attributes just within and just over each of the broker's limits.
+- `src/<name>-transport.integration.ts`: `describe('<Name>Transport', () => { … transportTests(transport, publishSystemMessage, systemMessageTopicIdentifier, readAllFromDeadLetterQueue, { accepted, refused }) })`, importing `transportTests` and `TestSystemMessage` from `@node-ts/bus-test`. The last argument is optional: sticky attributes just within and just over each of the broker's limits, with `replies: { accepted, refused }` if replies have others.
   - `publishSystemMessage(value)` publishes a raw `TestSystemMessage` with the attribute `systemMessage = value` onto `systemMessageTopicIdentifier`.
   - `readAllFromDeadLetterQueue()` waits for a message to arrive, then reads, deletes and returns `DeadLetteredMessage[]` (`{ message, attributes, failure }`, with `failure` from `fromFailureHeader()`).
   - The suite provisions its bus with `bus.provision()` and then initializes it without provisioning. Create anything else, such as the system message topic, in `beforeAll`, and purge or delete what's created in `afterAll`. Put any env vars in the root `test.env`.

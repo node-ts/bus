@@ -138,10 +138,10 @@ The native message id and correlation id are always read as strings, and a binar
 
 A message, with its application properties, can be at most 256 KB on the Standard tier, or 1 MB by default on Premium. Service Bus rejects a larger one, and the transport throws `AzureServiceBusMessageTooLarge`, naming the message. Keep large payloads elsewhere, such as in blob storage, and send a reference to them.
 
-Its attributes and headers have limits of their own. `send()`, `publish()` and `ctx.reply()` reject with `MessageNotSendable`, before anything is sent or stored, for a message with:
+Its attributes and headers have limits of their own. The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message with any of these, with `MessageNotSendable`, before anything is sent or stored:
 
-- Attributes and headers over **56 KB** in all. Service Bus allows 64 KB, and the rest is room for the failure if the message is dead-lettered.
-- An attribute or header that's text over **32,767 bytes**.
+- Attributes and headers over **56 KB** in all. Service Bus allows 64 KB, and the rest is room for the failure if the message is dead-lettered. A failure over 7,000 bytes, such as one with a long error in Chinese, is shortened to fit.
+- An attribute or header that's text over **32,767 bytes**, or whose name is, with its prefix.
 - One that isn't a string, number or boolean, or is a whole number that doesn't fit in 64 bits.
 - A `messageId` over **128 characters**.
 

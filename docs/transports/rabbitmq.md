@@ -79,7 +79,7 @@ A send rejects with `RabbitMqMessageNotConfirmed` when RabbitMQ doesn't accept t
 
 `mayArrive` says whether a queue may have the message anyway, or get it later. If it's `true`, sending the message again could deliver it twice, unless you give both the same `messageId` and the receiver uses the [inbox](/guide/outbox#the-inbox).
 
-A message whose attributes or headers can't be sent is refused before that. `send()`, `publish()` and `ctx.reply()` reject with `MessageNotSendable`, and nothing is stored, for one with:
+A message whose attributes or headers can't be sent is [refused](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) before that, with `MessageNotSendable`, and nothing is sent or stored. That's one with:
 
 - **Over 56 KB of headers**, which include its attributes, and the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) of the message being handled. Put large data in the message itself.
 - **A `correlationId`, `messageId`, `replyTo` or header name over 255 bytes.**

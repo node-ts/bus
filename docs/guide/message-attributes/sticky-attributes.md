@@ -21,7 +21,13 @@ Handlers receive them in the `stickyAttributes` of their second argument. Type t
 
 A message's sticky attributes are set by whoever sent it, or sent a message before it, so a service passes on attributes it didn't choose. They count towards the broker's limits on every message, along with the attributes of that message, and a request can arrive with some that the service can't send on. Another platform can put a request straight on an SQS queue with a name SNS doesn't allow, for example.
 
-The [Amazon SQS](/transports/amazon-sqs#limits), [RabbitMQ](/transports/rabbitmq#when-a-message-is-refused) and [Azure Service Bus](/transports/azure-service-bus#size) transports check each message before it's sent or stored. If the broker would refuse it, `send()`, `publish()` or `ctx.reply()` rejects with `MessageNotSendable`, which names the message and the attribute. In a handler, that fails the message being handled, and the [recoverability policy](/guide/recoverability) retries it and then moves it to the dead letter queue. Nothing the handler sent goes out.
+The [Amazon SQS](/transports/amazon-sqs#limits), [RabbitMQ](/transports/rabbitmq#when-a-message-is-refused) and [Azure Service Bus](/transports/azure-service-bus#size) transports check each message before it's sent or stored. If the broker would refuse it, the error is `MessageNotSendable`, which names the message and the attribute:
+
+- **In a handler**, `send()`, `publish()` and `ctx.reply()` don't reject. The rest of the handler runs, and then the message being handled fails with the error. The [recoverability policy](/guide/recoverability) retries it and then moves it to the dead letter queue. Nothing the handlers sent goes out, and no workflow state is saved. The sender of a message can cause this error, and it can't end the process, even if a send isn't awaited.
+- **In the work of [`bus.transaction()`](/guide/outbox)**, `bus.transaction()` rejects with the error once the work has finished, and rolls back.
+- **Anywhere else**, `send()` and `publish()` reject with it.
+
+So a handler can't catch the error and send something else instead. It can't catch the broker's own errors either, since its messages are sent once it has finished. If a handler sends attributes or data that may be too large, check them before sending.
 
 To fix it, change the attribute where it's set, which is often in the service that sent the first message. A handler can also override one for a single send, by passing its own value, or `undefined` to leave it out, in `stickyAttributes`.
 
