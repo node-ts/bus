@@ -6,14 +6,16 @@
 '@node-ts/bus-sqs': minor
 '@node-ts/bus-mongodb': minor
 '@node-ts/bus-test': minor
+'@node-ts/bus-nestjs': patch
 ---
 
 A bus can connect again after a failure, be started while it's stopping, and be disposed when its broker or database doesn't answer (#430).
 
 - After `initialize()`, `provision()` or `prune()` rejects because the broker can't be reached, calling it again connects again. Each attempt rejects with its own error, and a failed one leaves no connection open. Before, the RabbitMQ transport never settled and the Redis transport refused to connect a second time.
 - The bus runs `initialize()`, `provision()`, `prune()`, `start()` and `stop()` one at a time, so calling two at once is safe. A `start()` during a `stop()` starts once the bus has stopped. Before, a RabbitMQ bus then received nothing, and the others never stopped.
-- `dispose()` can be called in any state. It waits for handlers for as long as they take, and gives the broker and database 25 seconds to answer. After that it closes the connections anyway, so the process can exit, and logs the messages it was still settling, which are delivered again. Before, a process whose broker stopped answering often never ended.
+- `dispose()` can be called in any state. It waits for your code (handlers, middleware and the work of a `transaction()`) for as long as it takes, and then gives the broker and database 25 seconds to answer. After that it closes the connections anyway, so the process can exit, and logs the messages it was still settling, which are delivered again. Before, a process whose broker stopped answering often never ended.
 - `@node-ts/bus-rabbitmq`: messages that were received but not yet handled when the service queue was deleted are no longer lost when the bus stops. They're put back on the queue if it's there again, or else dead-lettered.
+- `@node-ts/bus-nestjs`: when the bus hasn't stopped after 25 seconds of the application shutting down, it's disposed, so a broker that doesn't answer no longer keeps the application open.
 - `@node-ts/bus-test`: the new `transportConnectionTests` checks all of this for a transport, through a TCP proxy that it takes down and freezes. `UnreliableServer` is that proxy.
 - `@node-ts/bus-core` exports `closeOrDestroy()`, for the `dispose()` of a transport or persistence.
 
