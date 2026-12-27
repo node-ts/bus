@@ -276,7 +276,14 @@ describe('RabbitMqPublisher', () => {
         new Set(copies.map(({ properties }) => properties.messageId)).size
       ).toEqual(1)
       if (persistence) {
-        expect(await persistence.claimDueOutgoingMessages(10, 1, 1)).toEqual([])
+        expect(
+          await persistence.claimDueOutgoingMessages({
+            replies: false,
+            limit: 10,
+            leaseMs: 1,
+            maxLeaseMs: 1
+          })
+        ).toEqual([])
         expect(persistence['outgoingMessages'].size).toEqual(0)
       }
     }

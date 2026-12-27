@@ -44,7 +44,7 @@ To share a client with the rest of your application, pass your `MongoClient` as 
 
 Each workflow state has a collection, named after its `$name` with invalid characters removed, with an `{ id, version }` index and an index on each field that messages look it up by.
 
-An `outgoingmessages` collection, indexed on when each message is next available, holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent.
+An `outgoingmessages` collection, indexed on the kind of each message and when it's next available, since [replies are claimed separately](/guide/delayed-delivery#replies-that-can-t-be-delivered), holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent.
 
 An `inbox` collection records the messages each endpoint has handled with `withOutbox()`, so the [inbox](/guide/outbox#the-inbox) skips a copy of one. It has a unique index on the endpoint and message id, and a [TTL index](https://www.mongodb.com/docs/manual/core/index-ttl/) on when each was recorded, so MongoDB removes records itself once they're 7 days old. It's provisioned whether or not the bus uses `withOutbox()`, so turning the outbox on later needs no new resources.
 

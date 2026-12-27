@@ -363,12 +363,13 @@ export const outboxTests = (persistence: Persistence): void => {
       const claimAt = async (
         now: Date
       ): Promise<OutgoingMessage | undefined> => {
-        const claimed = await persistence.claimDueOutgoingMessages!(
-          100,
-          STORED_LEASE_MS,
-          STORED_LEASE_MS,
+        const claimed = await persistence.claimDueOutgoingMessages!({
+          replies: false,
+          limit: 100,
+          leaseMs: STORED_LEASE_MS,
+          maxLeaseMs: STORED_LEASE_MS,
           now
-        )
+        })
         return claimed.find(message => message.id === id)
       }
 

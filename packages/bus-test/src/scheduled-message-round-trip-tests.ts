@@ -73,6 +73,11 @@ const createOutgoingMessage = (
   }
 }
 
+const createReply = (dueAt: Date): OutgoingMessage => ({
+  ...createOutgoingMessage(dueAt, 'reply'),
+  destination: 'requester-queue'
+})
+
 interface ReceivedRoundTrip {
   message: TestRoundTripCommand
   attributes: MessageAttributes
@@ -124,8 +129,14 @@ export const scheduledMessageRoundTripTests = (
     }
   }
 
-  const claimAt = async (now: Date) =>
-    store().claimDueOutgoingMessages(100, LEASE_MS, MAX_LEASE_MS, now)
+  const claimAt = async (now: Date, replies = false) =>
+    store().claimDueOutgoingMessages({
+      replies,
+      limit: 100,
+      leaseMs: LEASE_MS,
+      maxLeaseMs: MAX_LEASE_MS,
+      now
+    })
 
   const configureBus = () =>
     Bus.configure()
@@ -213,16 +224,14 @@ export const scheduledMessageRoundTripTests = (
     })
 
     describe('and a stored reply is due', () => {
-      const outgoingMessage: OutgoingMessage = {
-        ...createOutgoingMessage(at(0)),
-        kind: 'reply',
-        destination: 'requester-queue'
-      }
+      const outgoingMessage = createReply(at(0))
       let claimed: OutgoingMessage | undefined
 
       beforeAll(async () => {
         await store().storeOutgoingMessages([outgoingMessage])
-        claimed = (await claimAt(at(0))).find(m => m.id === outgoingMessage.id)
+        claimed = (await claimAt(at(0), true)).find(
+          m => m.id === outgoingMessage.id
+        )
       })
 
       afterAll(async () => store().deleteOutgoingMessages([outgoingMessage.id]))
@@ -485,12 +494,13 @@ export const scheduledMessageRoundTripTests = (
 
       beforeAll(async () => {
         await store().storeOutgoingMessages(outgoingMessages)
-        claimed = await store().claimDueOutgoingMessages(
-          2,
-          LEASE_MS,
-          MAX_LEASE_MS,
-          at(10)
-        )
+        claimed = await store().claimDueOutgoingMessages({
+          replies: false,
+          limit: 2,
+          leaseMs: LEASE_MS,
+          maxLeaseMs: MAX_LEASE_MS,
+          now: at(10)
+        })
       })
 
       afterAll(async () =>
@@ -505,9 +515,83 @@ export const scheduledMessageRoundTripTests = (
       })
     })
 
-    describe('and several claims run at once', () => {
+    describe('and more replies than the claim limit are due before other messages', () => {
+      const replies = [0, 1, 2].map(offset => createReply(at(offset)))
+      const others = [
+        createOutgoingMessage(at(3), 'send'),
+        createOutgoingMessage(at(4), 'publish')
+      ]
+      let claimedOthers: OutgoingMessage[]
+      let claimedReplies: OutgoingMessage[]
+      let claimedAgain: OutgoingMessage[]
+
+      beforeAll(async () => {
+        const claim = async (replies: boolean) =>
+          store().claimDueOutgoingMessages({
+            replies,
+            limit: 2,
+            leaseMs: LEASE_MS,
+            maxLeaseMs: MAX_LEASE_MS,
+            now: at(10)
+          })
+        await store().storeOutgoingMessages([...replies, ...others])
+        claimedOthers = await claim(false)
+        claimedReplies = await claim(true)
+        claimedAgain = await claim(false)
+      })
+
+      afterAll(async () =>
+        store().deleteOutgoingMessages([...replies, ...others].map(m => m.id))
+      )
+
+      it('should claim only the other messages when it claims those', () => {
+        expect(claimedOthers).toEqual(
+          others.map(message => ({ ...message, attempts: 1 }))
+        )
+      })
+
+      it('should claim only the replies when it claims those, up to the limit', () => {
+        expect(claimedReplies).toEqual(
+          replies.slice(0, 2).map(reply => ({ ...reply, attempts: 1 }))
+        )
+      })
+
+      it('should not claim a reply when no other messages are left', () => {
+        expect(claimedAgain).toEqual([])
+      })
+    })
+
+    describe('and more other messages than the claim limit are due before a reply', () => {
+      const others = [0, 1, 2].map(offset => createOutgoingMessage(at(offset)))
+      const reply = createReply(at(3))
+      let claimed: OutgoingMessage[]
+
+      beforeAll(async () => {
+        await store().storeOutgoingMessages([...others, reply])
+        claimed = await store().claimDueOutgoingMessages({
+          replies: true,
+          limit: 2,
+          leaseMs: LEASE_MS,
+          maxLeaseMs: MAX_LEASE_MS,
+          now: at(10)
+        })
+      })
+
+      afterAll(async () =>
+        store().deleteOutgoingMessages([...others, reply].map(m => m.id))
+      )
+
+      it('should claim only the reply', () => {
+        expect(claimed).toEqual([{ ...reply, attempts: 1 }])
+      })
+    })
+
+    describe.each([
+      ['sends', false],
+      ['replies', true]
+    ])('and several claims of %s run at once', (_name, replies) => {
       const outgoingMessages = Array.from({ length: 20 }, (_, i) =>
-        createOutgoingMessage(at(i))
+        replies ? createReply(at(i)) : createOutgoingMessage(at(i))
       )
       let claimedIds: string[]
 
@@ -515,12 +599,13 @@ export const scheduledMessageRoundTripTests = (
         await store().storeOutgoingMessages(outgoingMessages)
         const claims = await Promise.all(
           [1, 2, 3, 4].map(async () =>
-            store().claimDueOutgoingMessages(
-              10,
-              LEASE_MS,
-              MAX_LEASE_MS,
-              at(100)
-            )
+            store().claimDueOutgoingMessages({
+              replies,
+              limit: 10,
+              leaseMs: LEASE_MS,
+              maxLeaseMs: MAX_LEASE_MS,
+              now: at(100)
+            })
           )
         )
         const storedIds = new Set(outgoingMessages.map(m => m.id))

@@ -48,7 +48,7 @@ When an idle connection of the pool that the persistence makes is lost, it logs 
 
 Each workflow state has a table in the schema, named after its `$name` with invalid characters removed and lowercased. It has the state's id, its version for optimistic concurrency, and the state itself as `jsonb`, with an `(id, version)` index and a partial index on each field that messages look it up by.
 
-An `outgoing_messages` table in the schema holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent, with an index on when each is next available. Buses claim them with `for update skip locked`, which needs Postgres 9.5 or later.
+An `outgoing_messages` table in the schema holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent, with one partial index on when each reply is next available, and another for the rest, since [replies are claimed separately](/guide/delayed-delivery#replies-that-can-t-be-delivered). Buses claim them with `for update skip locked`, which needs Postgres 9.5 or later.
 
 An `inbox` table in the schema records the messages each endpoint has handled with `withOutbox()`, keyed by endpoint and message id, so the [inbox](/guide/outbox#the-inbox) skips a copy of one, with an index on when each was recorded, which old records are removed by after 7 days. It's provisioned whether or not the bus uses `withOutbox()`, so turning the outbox on later needs no new resources.
 
