@@ -16,17 +16,11 @@ import {
   Logger,
   MessageFailure
 } from '@node-ts/bus-core'
-import {
-  messageTypes,
-  TestCommand,
-  TestEvent,
-  TestReply,
-  TestReplyRequest
-} from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { It, Mock, Times } from 'typemoq'
 import { SqsMessageAttributes, SqsTransport } from './sqs-transport'
+import { messageTypes, TestSendableAnswer, TestSendableRequest } from './test'
 
 jest.setTimeout(60_000)
 
@@ -73,16 +67,16 @@ describe('SqsTransport requests with attributes SNS refuses', () => {
   const events = new EventEmitter()
   const logger = Mock.ofType<Logger>()
   const failures: MessageFailure[] = []
-  const replies: string[] = []
+  const answers: string[] = []
+  const isScheduled = (id: string) => id.startsWith('scheduled')
   let transport: SqsTransport
   let bus: BusInstance
-  let numScheduled = 0
 
   /**
    * Puts a request straight on the queue, since a bus can't send it
    */
   const sendRequest = async (
-    message: TestCommand | TestReplyRequest,
+    message: TestSendableRequest,
     attributes: SqsMessageAttributes
   ) =>
     sqs.send(
@@ -147,24 +141,19 @@ describe('SqsTransport requests with attributes SNS refuses', () => {
         defaultRecoverability({ maxAttempts: MAX_ATTEMPTS, delay: 1 })
       )
       .withHandler(
-        handlerFor(TestCommand, async (_message, _attributes, ctx) =>
-          ctx.publish(new TestEvent())
+        handlerFor(
+          TestSendableRequest,
+          async ({ id, isReplied }, _attributes, ctx) =>
+            isReplied
+              ? ctx.reply(new TestSendableAnswer(id))
+              : ctx.publish(new TestSendableAnswer(id))
         )
       )
       .withHandler(
-        handlerFor(TestReplyRequest, async ({ id }, _attributes, ctx) =>
-          ctx.reply(new TestReply(id))
-        )
-      )
-      .withHandler(
-        handlerFor(TestReply, ({ id }) => {
-          replies.push(id)
+        handlerFor(TestSendableAnswer, ({ id }) => {
+          answers.push(id)
           events.emit(id)
-        })
-      )
-      .withHandler(
-        handlerFor(TestEvent, () => {
-          if (++numScheduled === NUM_SCHEDULED) {
+          if (answers.filter(isScheduled).length === NUM_SCHEDULED) {
             events.emit('scheduled')
           }
         })
@@ -176,9 +165,14 @@ describe('SqsTransport requests with attributes SNS refuses', () => {
     const allScheduled = once(events, 'scheduled')
     for (let i = 0; i < NUM_REQUESTS; i++) {
       for (const [, attributes] of requests) {
-        await sendRequest(new TestCommand(randomUUID(), new Date()), attributes)
+        await sendRequest(
+          new TestSendableRequest(randomUUID(), false),
+          attributes
+        )
       }
-      await bus.publish(new TestEvent(), { deliverAfter: 1_000 })
+      await bus.publish(new TestSendableAnswer(`scheduled-${i}`), {
+        deliverAfter: 1_000
+      })
     }
     failures.push(...(await readDeadLetters(NUM_REQUESTS * requests.length)))
     await allScheduled
@@ -208,7 +202,8 @@ describe('SqsTransport requests with attributes SNS refuses', () => {
   )
 
   it('should never pause scheduled messages, and send only those', () => {
-    expect(numScheduled).toEqual(NUM_SCHEDULED)
+    expect(answers).toHaveLength(NUM_SCHEDULED)
+    expect(answers.every(isScheduled)).toEqual(true)
     logger.verify(
       l =>
         l.warn(
@@ -222,8 +217,8 @@ describe('SqsTransport requests with attributes SNS refuses', () => {
   it('should still send a reply that inherits a sticky attribute named a b', async () => {
     const id = randomUUID()
     const replied = once(events, id)
-    await sendRequest(new TestReplyRequest(id), requests[0][1])
+    await sendRequest(new TestSendableRequest(id, true), requests[0][1])
     await replied
-    expect(replies).toEqual([id])
+    expect(answers.filter(answer => answer === id)).toHaveLength(1)
   })
 })
