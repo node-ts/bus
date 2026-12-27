@@ -35,11 +35,7 @@ import {
   HandlerInvocationContext,
   IncomingContext,
   OutgoingContext,
-  OutgoingMessageDropped,
   OutgoingMessageDropReason,
-  OutgoingPublishContext,
-  OutgoingReplyContext,
-  OutgoingSendContext,
   RequestedSettlement
 } from '../middleware'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
@@ -50,16 +46,22 @@ import {
   TransactionRolledBack
 } from '../outbox'
 import { BufferedWorkflowStateStore } from '../outbox/buffered-workflow-state-store'
-import {
-  INBOX_CLEANUP_BATCH_SIZE,
-  INBOX_CLEANUP_INTERVAL_MS,
-  INBOX_CLEANUP_JITTER_MS
-} from '../outbox/inbox-cleanup'
-import { INBOX_RETENTION_MS } from '../outbox/inbox-retention'
+import { inboxCleanupFor } from '../outbox/inbox-cleanup'
 import {
   isOutboxPersistence,
   OutboxPersistence
 } from '../outbox/outbox-persistence'
+import {
+  DelayedMessage,
+  dropOutgoing,
+  isDelayed,
+  OutboxedMessage,
+  OutgoingDraft,
+  settleDispatched,
+  snapshotOutgoing,
+  splitRepeatedIds,
+  toOutgoingMessage
+} from '../outbox/outboxed-message'
 import {
   UnitOfWorkContext,
   UnitOfWorkScope
@@ -104,7 +106,7 @@ import {
   RecoverabilityPolicy,
   ReturnMessageRequested
 } from '../recoverability'
-import { MessageTypesMissing } from '../serialization'
+import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import {
   Transport,
   TransportHeaderReserved,
@@ -125,6 +127,11 @@ import {
   PersistenceNotConfigured,
   PersistenceTransaction
 } from '../workflow/persistence'
+import {
+  addPersistenceUser,
+  isPersistenceShared,
+  removePersistenceUser
+} from '../workflow/persistence/persistence-users'
 import { WorkflowRegistry } from '../workflow/registry'
 import { WorkflowState } from '../workflow/workflow-state'
 import { BusState } from './bus-state'
@@ -162,12 +169,6 @@ const isWorkflowStateClass = (
   return false
 }
 
-/**
- * How many buses use each persistence instance, so a persistence shared by several buses is only disposed by the
- * last of them. This holds no message or workflow state, and drops persistences that are garbage collected.
- */
-const PERSISTENCE_USERS = new WeakMap<Persistence, number>()
-
 interface InterruptSignalListener {
   signal: NodeJS.Signals
   listener: () => void
@@ -200,41 +201,6 @@ type Settlement =
        */
       error: unknown
     }
-
-/**
- * A message buffered in a handler's outbox, as the outgoing middleware left it, with what settles its `dispatched`
- * promise, the async context it was sent in, and when it's due if it's sent later
- */
-type OutboxedMessage = OutgoingContext & {
-  settle: PromiseWithResolvers<void>
-  runInSendContext: <T>(fn: () => T) => T
-  dueAt?: Date
-  /**
-   * The handler call or workflow instance that sent it, if one did
-   */
-  sentBy?: UnitOfWorkScope
-}
-
-/**
- * An outgoing message that's stored in the persistence until it's due
- */
-type DelayedMessage = Exclude<OutboxedMessage, { kind: 'reply' }> & {
-  dueAt: Date
-}
-
-// Replies are never delayed, since reply() rejects deliverAfter and deliverAt
-const isDelayed = (
-  outgoingMessage: OutboxedMessage
-): outgoingMessage is DelayedMessage =>
-  outgoingMessage.dueAt !== undefined && outgoingMessage.kind !== 'reply'
-
-/**
- * An outgoing context before the bus adds its `dispatched` promise, which is also what the transport is called with
- */
-type OutgoingDraft =
-  | Omit<OutgoingSendContext, 'dispatched'>
-  | Omit<OutgoingPublishContext, 'dispatched'>
-  | Omit<OutgoingReplyContext, 'dispatched'>
 
 /**
  * Buffers the messages sent while a received message is handled, which all of its handlers share, or while the work
@@ -334,25 +300,6 @@ const handlerNameOf = (handler: HandlerDefinition): string =>
   handler.name || 'anonymous'
 
 /**
- * Copies an outgoing message as the outgoing middleware left it when it called `next()`, so changes a middleware
- * makes after `next()` never reach the transport, whether the message is sent straight away or buffered
- */
-const snapshotOutgoing = (
-  context: OutgoingContext,
-  settle: OutboxedMessage['settle']
-): OutboxedMessage => ({
-  ...context,
-  settle,
-  runInSendContext: AsyncLocalStorage.snapshot(),
-  attributes: {
-    ...context.attributes,
-    attributes: { ...context.attributes.attributes },
-    stickyAttributes: { ...context.attributes.stickyAttributes }
-  },
-  headers: { ...context.headers }
-})
-
-/**
  * Creates `requestedSettlement()` for one message, reading its own lifecycle context however late it's called
  * @param readLifecycle reads the lifecycle context of that message
  */
@@ -372,59 +319,6 @@ const requestedSettlementOf =
   }
 
 /**
- * Resolves the `dispatched` promises of messages once `handOff` has sent or stored them, or rejects them with its
- * error, which is rethrown
- */
-const settleDispatched = async (
-  outgoingMessages: Pick<OutboxedMessage, 'settle'>[],
-  handOff: Promise<void>
-): Promise<void> => {
-  try {
-    await handOff
-  } catch (error) {
-    outgoingMessages.forEach(m => m.settle.reject(error))
-    throw error
-  }
-  outgoingMessages.forEach(m => m.settle.resolve())
-}
-
-/**
- * Splits messages to store into the first with each `messageId` and the later copies, which a store would skip
- * @returns the messages to store, and the copies to drop as duplicates
- */
-const splitRepeatedIds = <TMessage extends OutboxedMessage>(
-  outgoingMessages: TMessage[]
-): { unique: TMessage[]; repeated: TMessage[] } => {
-  const seen = new Set<string>()
-  const unique: TMessage[] = []
-  const repeated: TMessage[] = []
-  outgoingMessages.forEach(m => {
-    const id = m.attributes.messageId
-    if (id !== undefined && seen.has(id)) {
-      repeated.push(m)
-    } else {
-      if (id !== undefined) {
-        seen.add(id)
-      }
-      unique.push(m)
-    }
-  })
-  return { unique, repeated }
-}
-
-/**
- * Rejects the `dispatched` promise of a message that won't be sent
- */
-const dropOutgoing = (
-  outgoingMessage: Pick<OutboxedMessage, 'message' | 'settle'>,
-  reason: OutgoingMessageDropReason,
-  cause?: unknown
-): void =>
-  outgoingMessage.settle.reject(
-    new OutgoingMessageDropped(outgoingMessage.message.$name, reason, cause)
-  )
-
-/**
  * What recording a received message in the inbox found
  */
 enum InboxResult {
@@ -432,28 +326,6 @@ enum InboxResult {
   AlreadyHandled = 'already-handled',
   NoMessageId = 'no-message-id'
 }
-
-/**
- * Removes the inbox records older than `INBOX_RETENTION_MS`, a batch at a time until none are left or the dispatcher
- * stops. The dispatcher of a started bus configured with `withOutbox()`, or of a scheduler, runs it.
- */
-const inboxCleanup = (persistence: OutboxPersistence): PeriodicTask => ({
-  name: 'the removal of old inbox records',
-  intervalMs: INBOX_CLEANUP_INTERVAL_MS,
-  jitterMs: INBOX_CLEANUP_JITTER_MS,
-  run: async signal => {
-    const before = new Date(Date.now() - INBOX_RETENTION_MS)
-    while (!signal.aborted) {
-      const removed = await persistence.removeIncomingMessagesBefore(
-        before,
-        INBOX_CLEANUP_BATCH_SIZE
-      )
-      if (removed < INBOX_CLEANUP_BATCH_SIZE) {
-        return
-      }
-    }
-  }
-})
 
 /**
  * What a bus is constructed with, in the order of its constructor's parameters
@@ -543,10 +415,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     // build() has checked the persistence supports the outbox
     this.outboxPersistence =
       outbox && isOutboxPersistence(persistence) ? persistence : undefined
-    PERSISTENCE_USERS.set(
-      persistence,
-      (PERSISTENCE_USERS.get(persistence) ?? 0) + 1
-    )
+    addPersistenceUser(persistence)
     if (isOutgoingMessageStore(persistence) && delayedDelivery.dispatch) {
       const createDispatcher = (
         replies: boolean,
@@ -565,7 +434,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         )
       this.outgoingMessageDispatcher = createDispatcher(
         false,
-        this.inboxCleanupFor(persistence, scheduler)
+        inboxCleanupFor(persistence, outbox, scheduler)
       )
       this.replyDispatcher = createDispatcher(true)
     }
@@ -579,22 +448,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     ...args: BusInstanceArguments<TTransportMessage>
   ): BusInstance<TTransportMessage> {
     return new BusInstance(...args)
-  }
-
-  /**
-   * The inbox cleanup this bus' dispatcher runs: on a bus configured with `withOutbox()`, and on a scheduler, which
-   * cleans up for buses that record messages but don't dispatch, such as those a receiver passes messages to
-   */
-  private inboxCleanupFor(
-    persistence: Persistence,
-    scheduler: boolean
-  ): PeriodicTask | undefined {
-    if (this.outboxPersistence) {
-      return inboxCleanup(this.outboxPersistence)
-    }
-    return scheduler && isOutboxPersistence(persistence)
-      ? inboxCleanup(persistence)
-      : undefined
   }
 
   /**
@@ -697,7 +550,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
     await this.registerWorkflows()
     if (!this.sendOnly) {
-      this.assertMessageTypesConfigured()
+      assertMessageTypesConfigured(
+        this.coreDependencies.messageTypes,
+        this.handlerRegistry,
+        this.workflowRegistry
+      )
       await assertContainerResolvesClasses(
         this.container,
         this.handlerRegistry,
@@ -1333,8 +1190,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       return
     }
     this.hasReleasedPersistence = true
-    const remainingUsers = (PERSISTENCE_USERS.get(this.persistence) ?? 1) - 1
-    PERSISTENCE_USERS.set(this.persistence, remainingUsers)
+    const remainingUsers = removePersistenceUser(this.persistence)
     if (remainingUsers > 0) {
       this.logger.debug(
         'Persistence is still used by another bus, so it will not be disposed',
@@ -2248,8 +2104,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
     const neverDispatches =
       this.sendOnly || !!this.receiver || !this.delayedDelivery.dispatch
-    const isSharedWithAnotherBus =
-      (PERSISTENCE_USERS.get(this.persistence) ?? 0) > 1
+    const isSharedWithAnotherBus = isPersistenceShared(this.persistence)
     if (
       neverDispatches &&
       this.persistence.durable === false &&
@@ -2326,7 +2181,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
     }
     const toStore = outgoingMessages.map(outgoingMessage =>
-      this.toOutgoingMessage(outgoingMessage, outgoingMessage.dueAt)
+      toOutgoingMessage(
+        outgoingMessage,
+        this.coreDependencies.serializer,
+        outgoingMessage.dueAt
+      )
     )
     const duplicateIds = await this.persistence.storeOutgoingMessages(toStore)
     if (duplicateIds.length > 0) {
@@ -2344,32 +2203,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     )
     const skipped = new Set(duplicateIds)
     return toStore.map(({ id }) => !skipped.has(id))
-  }
-
-  /**
-   * Converts a buffered message to the plain JSON the persistence stores
-   * @param dueAt when it can be sent
-   * @param leaseMs how long only this process may send it, for a message it sends straight away
-   */
-  private toOutgoingMessage(
-    outboxedMessage: OutboxedMessage,
-    dueAt: Date,
-    leaseMs?: number
-  ): OutgoingMessage {
-    const { kind, message, attributes, headers } = outboxedMessage
-    const { serializer } = this.coreDependencies
-    return {
-      id: attributes.messageId || randomUUID(),
-      kind,
-      message: serializer.toPlain(message),
-      attributes: serializer.toPlain(attributes) as MessageAttributes,
-      headers: { ...headers },
-      dueAt,
-      ...(outboxedMessage.kind === 'reply'
-        ? { destination: outboxedMessage.destination }
-        : {}),
-      ...(leaseMs === undefined ? {} : { leaseMs })
-    }
   }
 
   /**
@@ -2730,6 +2563,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   ): Promise<void> {
     const { leaseMs, sendTimeoutMs } =
       DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
+    const { serializer } = this.coreDependencies
     const storedAt = Date.now()
     // Stores don't agree on how they report an id repeated within one batch, so only the first is given to the store
     const { unique, repeated } = splitRepeatedIds(outboxedMessages)
@@ -2739,9 +2573,18 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       const toStore = unique.map((outboxedMessage): CommittedMessage => ({
         outboxedMessage,
         outgoingMessage: isDelayed(outboxedMessage)
-          ? this.toOutgoingMessage(outboxedMessage, outboxedMessage.dueAt)
+          ? toOutgoingMessage(
+              outboxedMessage,
+              serializer,
+              outboxedMessage.dueAt
+            )
           : // Only this process sends it until the lease ends, so the dispatcher doesn't send it at the same time
-            this.toOutgoingMessage(outboxedMessage, new Date(storedAt), leaseMs)
+            toOutgoingMessage(
+              outboxedMessage,
+              serializer,
+              new Date(storedAt),
+              leaseMs
+            )
       }))
       duplicateIds =
         toStore.length > 0
@@ -2968,8 +2811,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private warnIfOutboxIsNeverDispatched(): void {
     const neverDispatches =
       this.sendOnly || !!this.receiver || !this.delayedDelivery.dispatch
-    const isSharedWithAnotherBus =
-      (PERSISTENCE_USERS.get(this.persistence) ?? 0) > 1
+    const isSharedWithAnotherBus = isPersistenceShared(this.persistence)
     if (
       this.outboxPersistence &&
       neverDispatches &&
@@ -3064,23 +2906,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Subscribes to the interrupt signals to gracefully stop the bus. Listeners are
    * registered once per instance and removed when the bus is disposed.
    */
-  /**
-   * Checks every handled message and workflow state has an entry in the bus' message types, so a generated file
-   * that's out of date or wasn't passed to `withMessageTypes()` is caught at startup. Send-only buses and buses
-   * with no handlers or workflows only serialize, which doesn't need message types, so they aren't checked.
-   * @throws MessageTypesMissing if any of them has no entry
-   */
-  private assertMessageTypesConfigured(): void {
-    const { messageTypes } = this.coreDependencies
-    const missingNames = [
-      ...this.handlerRegistry.getMessageNames(),
-      ...this.workflowRegistry.getWorkflowStateNames()
-    ].filter(name => !Object.hasOwn(messageTypes.messages, name))
-    if (missingNames.length) {
-      throw new MessageTypesMissing(missingNames)
-    }
-  }
-
   private subscribeToInterruptSignals(signals: NodeJS.Signals[]): void {
     if (this.sendOnly) {
       // Only applies to message handling buses
