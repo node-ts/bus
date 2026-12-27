@@ -24,6 +24,7 @@ import {
   toFailureHeader,
   Transport,
   TransportConnectionOptions,
+  TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
@@ -37,6 +38,7 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { EventEmitter } from 'node:events'
+import { assertPropertiesSendable } from './assert-sendable'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
 import {
   resolveTopicName as defaultResolveTopicName,
@@ -50,7 +52,6 @@ import {
 } from './error'
 import { mapWithConcurrency } from './map-with-concurrency'
 import {
-  assertHeadersNotReserved,
   convertProperties,
   FAILED_ATTEMPTS_PROPERTY,
   MESSAGE_ID_PROPERTY,
@@ -149,6 +150,27 @@ interface ServiceBusResources {
   subscriptions: ServiceBusSubscription[]
   sendOnly: boolean
   sendsAnyMessage: boolean
+}
+
+/**
+ * Writes the attributes and native headers of a message being sent as application properties and native fields
+ * @throws TransportHeaderReserved if a header has a name the transport writes itself
+ * @throws MessageNotSendable if Service Bus would refuse them
+ */
+const toSendableProperties = (
+  messageName: string,
+  messageAttributes: MessageAttributes,
+  headers: TransportHeaders
+): Omit<ServiceBusMessage, 'body'> => {
+  const { messageId, correlationId, replyTo } = messageAttributes
+  const properties = {
+    applicationProperties: toApplicationProperties(messageAttributes, headers),
+    ...(messageId ? { messageId } : {}),
+    ...(correlationId ? { correlationId } : {}),
+    ...(replyTo ? { replyTo } : {})
+  }
+  assertPropertiesSendable(messageName, properties)
+  return properties
 }
 
 /**
@@ -422,13 +444,19 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
-   * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param outgoing the message that will be sent, with its headers
+   * Checks Service Bus accepts a message's attributes and headers before the bus buffers, stores or sends it
+   * @param outgoing the message that will be sent, with its attributes and headers
    * @throws TransportHeaderReserved if a header is named `messageId`, `sentAt`, `failedAttempts`, `bus-failure`,
    * `DeadLetterReason` or `DeadLetterErrorDescription`, or starts with `attributes.` or `stickyAttributes.`
+   * @throws MessageNotSendable if an attribute or header is text over 32,767 bytes, a whole number that doesn't fit in
+   * 64 bits, or an object or array, all of them are over 57,344 bytes, or the `messageId` is over 128 characters
    */
-  assertSendable({ headers }: TransportOutgoingMessage): void {
-    assertHeadersNotReserved(headers)
+  assertSendable({
+    message,
+    attributes,
+    headers
+  }: TransportOutgoingMessage): void {
+    toSendableProperties(message.$name, attributes, headers)
   }
 
   /**
@@ -439,6 +467,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @param sendOptions native headers from outgoing middleware, each written as an application property under its own
    * name
    * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
+   * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
    * @throws ResourcesNotProvisioned if the topic doesn't exist
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
@@ -456,6 +485,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @param messageAttributes the attributes to send it with, written as for `publish`
    * @param sendOptions native headers from outgoing middleware, written as for `publish`
    * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
+   * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
    * @throws ResourcesNotProvisioned if the topic doesn't exist
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
@@ -475,7 +505,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @param message the command or event to send
    * @param messageAttributes the attributes to send it with, written as for `send`
    * @param sendOptions native headers from outgoing middleware, written as for `send`
-   * @throws TransportHeaderReserved if a header has a name the transport writes itself
+   * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
+   * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
    * @throws EndpointNotFound if Service Bus reports that the queue doesn't exist
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
@@ -864,7 +895,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     },
     sendOptions: TransportSendOptions = {}
   ): Promise<void> {
-    const applicationProperties = toApplicationProperties(
+    const properties = toSendableProperties(
+      message.$name,
       messageAttributes,
       sendOptions.headers ?? {}
     )
@@ -876,16 +908,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       body,
       contentType: CONTENT_TYPE,
       subject: message.$name,
-      applicationProperties,
-      ...(messageAttributes.messageId
-        ? { messageId: messageAttributes.messageId }
-        : {}),
-      ...(messageAttributes.correlationId
-        ? { correlationId: messageAttributes.correlationId }
-        : {}),
-      ...(messageAttributes.replyTo
-        ? { replyTo: messageAttributes.replyTo }
-        : {})
+      ...properties
     }
     this.logger.debug('Sending message to Service Bus', {
       entityName,
