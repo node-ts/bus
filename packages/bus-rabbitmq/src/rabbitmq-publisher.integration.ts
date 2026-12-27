@@ -276,15 +276,16 @@ describe('RabbitMqPublisher', () => {
         new Set(copies.map(({ properties }) => properties.messageId)).size
       ).toEqual(1)
       if (persistence) {
+        // After any lease, so it finds everything that's stored
         expect(
           await persistence.claimDueOutgoingMessages({
             replies: false,
             limit: 10,
             leaseMs: 1,
-            maxLeaseMs: 1
+            maxLeaseMs: 1,
+            now: new Date(Date.now() + 3_600_000)
           })
         ).toEqual([])
-        expect(persistence['outgoingMessages'].size).toEqual(0)
       }
     }
 
@@ -466,31 +467,22 @@ describe('RabbitMqPublisher', () => {
   describe('when a message is larger than the broker accepts', () => {
     it('should reject it, and the next without sending it', async () => {
       await startBus(c => c.withHandler(handleNothing))
-      const limit = 1_000
-      const publisher = sut['publisher']
-      const realChannel = publisher['channel']!
-      // The real limit is 16 or 128 MiB, so this stands in for the broker's answer
-      realChannel.emit(
-        'error',
-        Object.assign(
-          new Error(
-            `message size 2000 is larger than configured max size ${limit}`
-          ),
-          { code: 406 }
-        )
-      )
-      await realChannel.close()
-      const { receivedBytes } = proxy
-
-      const error = await bus
-        .send(new TestTask('x'.repeat(limit)))
-        .catch((e: unknown) => e)
-      expect(error).toMatchObject({
+      const { version } = connection.connection.serverProperties
+      // The default max_message_size
+      const limit = (version.startsWith('3.') ? 128 : 16) * 1024 * 1024
+      const refused = {
         reason: RabbitMqNotConfirmedReason.Refused,
         mayArrive: false,
         error: { code: 406 }
-      })
+      }
+      const send = async (value: string) =>
+        bus.send(new TestTask(value)).catch((e: unknown) => e)
+
+      expect(await send('x'.repeat(limit))).toMatchObject(refused)
+      const { receivedBytes } = proxy
+      expect(await send('y'.repeat(limit))).toMatchObject(refused)
       expect(proxy.receivedBytes - receivedBytes).toBeLessThan(limit)
+
       await bus.send(new TestTask('small'))
       await tasksReceived('small')
     })
@@ -978,7 +970,12 @@ describe('RabbitMqPublisher', () => {
           )
       )
       await channel.unbindQueue(queueName, TestJob.NAME, '')
-      await sut['publisher']['channel']!.close()
+      // RabbitMQ closes the channel, since CC has to be a list
+      await expect(
+        sut.send(new TestTask('refused'), attributesOf(0), {
+          headers: { CC: 'not-a-list' }
+        })
+      ).rejects.toMatchObject({ reason: RabbitMqNotConfirmedReason.Refused })
       const handled = once(handling, 'job')
       await bus.send(new TestJob('job'))
       await handled
