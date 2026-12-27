@@ -4,8 +4,8 @@ import { Command, Event } from '@node-ts/bus-messages'
  * A file was uploaded to the document store
  */
 export class DocumentUploaded extends Event {
-  static NAME = 'my-app/documents/document-uploaded'
-  $name = DocumentUploaded.NAME
+  static readonly NAME = 'my-app/documents/document-uploaded'
+  readonly $name = DocumentUploaded.NAME
   $version = 0
 
   constructor(readonly key: string) {
@@ -17,8 +17,8 @@ export class DocumentUploaded extends Event {
  * Read the contents of an uploaded document
  */
 export class ReadDocument extends Command {
-  static NAME = 'my-app/documents/read-document'
-  $name = ReadDocument.NAME
+  static readonly NAME = 'my-app/documents/read-document'
+  readonly $name = ReadDocument.NAME
   $version = 0
 
   constructor(readonly key: string) {
@@ -30,8 +30,8 @@ export class ReadDocument extends Command {
  * The contents of an uploaded document were read
  */
 export class DocumentRead extends Event {
-  static NAME = 'my-app/documents/document-read'
-  $name = DocumentRead.NAME
+  static readonly NAME = 'my-app/documents/document-read'
+  readonly $name = DocumentRead.NAME
   $version = 0
 
   constructor(readonly key: string) {

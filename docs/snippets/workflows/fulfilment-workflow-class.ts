@@ -6,8 +6,8 @@ import {
   ItemShipped,
   ReceiptEmailed,
   ShipItem
-} from '../messages'
-import { FulfilmentWorkflowState } from './fulfilment-workflow-state'
+} from '../messages/index.js'
+import { FulfilmentWorkflowState } from './fulfilment-workflow-state.js'
 
 export class FulfilmentWorkflow extends Workflow<FulfilmentWorkflowState> {
   configureWorkflow(

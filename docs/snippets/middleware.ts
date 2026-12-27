@@ -7,10 +7,10 @@ import {
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
 import { deepStrictEqual } from 'node:assert'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
-import { ReserveRoom, RoomReserved } from './messages'
-import { auditLog } from './services'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { messageTypes } from './message-types.generated.js'
+import { ReserveRoom, RoomReserved } from './messages/index.js'
+import { auditLog } from './services/index.js'
 
 // #region register
 const bus = Bus.configure()

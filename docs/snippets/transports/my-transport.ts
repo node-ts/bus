@@ -30,7 +30,7 @@ import {
   BrokerClient,
   BrokerMessage,
   QueueNotFoundError
-} from './broker-client'
+} from './broker-client.js'
 
 // The largest header the broker accepts
 const MAX_HEADER_BYTES = 32_768
@@ -51,6 +51,9 @@ export interface MyTransportConfiguration extends TransportConfiguration {
 }
 
 export class MyTransport implements Transport<BrokerMessage> {
+  // Each message goes through a topic of its own, which provision() creates
+  readonly hasMessageTopics = true
+
   private coreDependencies: CoreDependencies
   private logger: Logger
 

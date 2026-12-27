@@ -14,9 +14,9 @@ import {
 } from '@node-ts/bus-core'
 import { messageAttributes } from '@node-ts/bus-messages'
 import { deepStrictEqual } from 'node:assert'
-import { messageTypes } from './message-types.generated'
-import { ReserveRoom } from './messages'
-import { reservationService } from './services'
+import { messageTypes } from './message-types.generated.js'
+import { ReserveRoom } from './messages/index.js'
+import { reservationService } from './services/index.js'
 
 // #region default
 /**

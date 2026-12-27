@@ -6,9 +6,10 @@ import {
 } from '@node-ts/bus-core'
 import { PostgresPersistence } from '@node-ts/bus-postgres'
 import { SqsTransport } from '@node-ts/bus-sqs'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { messageTypes } from './message-types.generated.js'
+import { ReserveRoom, RoomReserved } from './messages/index.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 // #region module
 // src/bus-configuration.ts: the bus the service runs, and what `bus provision` provisions
@@ -31,6 +32,35 @@ export const busConfiguration = (): BusConfiguration =>
     .withHandler(reserveRoomHandler)
     .withWorkflow(fulfilmentWorkflow)
 // #endregion module
+
+export const configurationWithSentMessages = (): BusConfiguration =>
+  // #region sent-messages
+  Bus.configure()
+    .withTransport(
+      new SqsTransport({
+        awsRegion: process.env.AWS_REGION,
+        awsAccountId: process.env.AWS_ACCOUNT_ID,
+        queueName: 'reservations-service'
+      })
+    )
+    .withHandler(reserveRoomHandler)
+    // The handler publishes it, so it needs a topic
+    .withSentMessages(RoomReserved)
+// #endregion sent-messages
+
+export const sendOnlyConfiguration = (): BusConfiguration =>
+  // #region send-only
+  // An API that sends commands and handles nothing, so it has no queue
+  Bus.configure()
+    .withTransport(
+      new SqsTransport({
+        awsRegion: process.env.AWS_REGION,
+        awsAccountId: process.env.AWS_ACCOUNT_ID
+      })
+    )
+    .withSentMessages(ReserveRoom)
+    .asSendOnly()
+// #endregion send-only
 
 const start = async () => {
   // #region start

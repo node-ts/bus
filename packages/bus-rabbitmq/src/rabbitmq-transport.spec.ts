@@ -1,5 +1,8 @@
 import {
+  Bus,
+  BusInstance,
   createMessageFailure,
+  handlerFor,
   Logger,
   MessageSerializer,
   ProvisioningPlan,
@@ -9,7 +12,7 @@ import {
   TransportOutgoingMessage,
   TransportPruneOptions
 } from '@node-ts/bus-core'
-import { Message } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent, Message } from '@node-ts/bus-messages'
 import { connect, ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { IMock, It, Mock, Times } from 'typemoq'
@@ -2076,6 +2079,50 @@ describe('RabbitMqTransport', () => {
           'managementUrl'
         )
       })
+    })
+  })
+
+  describe('when a bus without message types lists what it sends', () => {
+    const Handled = defineCommand('handled-command')()
+    const Sent = defineEvent('sent-event')<{ at: Date }>()
+    let bus: BusInstance
+    let logger: IMock<Logger>
+    let plan: ProvisioningPlan
+
+    // A dry run doesn't connect to anything
+    beforeAll(async () => {
+      logger = Mock.ofType<Logger>()
+      bus = Bus.configure()
+        .withLogger(() => logger.object)
+        .withTransport(
+          new RabbitMqTransport({
+            queueName: 'orders',
+            connectionString: 'amqp://guest:guest@0.0.0.0'
+          })
+        )
+        .withHandler(handlerFor(Handled, () => undefined))
+        .withSentMessages(Sent)
+        .build()
+      ;[plan] = await bus.provision({ dryRun: true })
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should plan an exchange for a message it only sends', () => {
+      expect(
+        plan.resources
+          .filter(({ type }) => type === 'rabbitmq-exchange')
+          .map(({ name }) => name)
+      ).toEqual(expect.arrayContaining(['handled-command', 'sent-event']))
+    })
+
+    it('should allow the service to send it', () => {
+      expect(JSON.stringify(plan.runtimePermissions)).toContain('sent-event')
+    })
+
+    it('should not warn about messages it does not know', () => {
+      logger.verify(l => l.warn(It.isAny(), It.isAny()), Times.never())
+      logger.verify(l => l.warn(It.isAny()), Times.never())
     })
   })
 })

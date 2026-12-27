@@ -8,9 +8,9 @@ import { DefinedMessage, MessageDefinition } from './message-declaration'
  * `startedBy` and `when`. The commands it creates are plain objects, with `$name` and `$version`
  * added.
  *
- * The name comes first and the fields second, so the name's literal type is inferred. Run
- * `bus generate-message-types` (in `@node-ts/bus-cli`) to have Dates, Maps, Sets, bigints and classes
- * in the fields restored when the command is received.
+ * The name comes first and the fields second, so the name's literal type is inferred. If
+ * the fields have Dates, Maps, Sets, bigints or classes, run `bus generate-message-types` (in
+ * `@node-ts/bus-cli`) to have them restored when the command is received. Other fields need nothing.
  * @param name the `$name` of the command, which routes it, so make it unique
  * @param options the `$version` of the command's contract
  * @returns a function that takes the type of the command's fields as its type argument, and returns

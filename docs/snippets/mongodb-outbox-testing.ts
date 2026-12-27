@@ -3,8 +3,8 @@ import { messageAttributes } from '@node-ts/bus-messages'
 import { mongoTestSession } from '@node-ts/bus-mongodb'
 import { Collection } from 'mongodb'
 import { deepStrictEqual } from 'node:assert'
-import { ItemShipped, ShipItem } from './messages'
-import { shipItemHandler } from './mongodb-outbox'
+import { ItemShipped, ShipItem } from './messages/index.js'
+import { shipItemHandler } from './mongodb-outbox.js'
 
 // In a test, with any test runner
 const session = {}

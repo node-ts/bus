@@ -36,7 +36,7 @@ features:
     link: /guide/recoverability
     linkText: Recoverability
   - title: If it compiles, it works
-    details: Message names, workflow handlers, state fields and attributes are type checked, and Dates and classes in messages are restored from generated message types.
+    details: Message names, workflow handlers, state fields and attributes are type checked. A Date or class in a message that JSON would lose is an error, until generated message types restore it.
     link: /guide/serializers
     linkText: Serializers
 ---

@@ -98,6 +98,11 @@ interface RegionalClient {
  * Sends messages through SNS topics, and receives them from an SQS queue that's subscribed to them
  */
 export class SqsTransport implements Transport<SQSMessage> {
+  /**
+   * Each message goes through an SNS topic of its own
+   */
+  readonly hasMessageTopics = true
+
   private coreDependencies: CoreDependencies
   private logger: Logger
   queueUrl: string

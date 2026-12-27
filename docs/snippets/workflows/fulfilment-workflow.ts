@@ -5,8 +5,8 @@ import {
   ItemShipped,
   ReceiptEmailed,
   ShipItem
-} from '../messages'
-import { FulfilmentWorkflowState } from './fulfilment-workflow-state'
+} from '../messages/index.js'
+import { FulfilmentWorkflowState } from './fulfilment-workflow-state.js'
 
 export const fulfilmentWorkflow = defineWorkflow(FulfilmentWorkflowState)
   // A purchase starts a new workflow, which ships the item

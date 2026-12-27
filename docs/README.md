@@ -70,9 +70,10 @@ Write in plain, short sentences. Link to other pages with root-relative paths wi
 
 Every TypeScript code block comes from a file in `snippets/`, so that `pnpm docs:typecheck` checks it compiles against the packages. Don't write TypeScript inline in a page. Shell commands, JSON and other languages can stay inline.
 
-- Write snippets the way an app would: import from the package roots, and import messages from `snippets/messages`. `snippets/services` and the `*-client.ts`/`*-store.ts` files are stand-ins that pages don't show.
+- Write snippets the way an app would: import from the package roots, and import messages from `snippets/messages`. Give relative imports their `.js` extension, which Node.js needs. `snippets/services` (other than `reservation-service.ts`) and the `*-client.ts`/`*-store.ts` files are stand-ins that pages don't show.
+- The getting started pages are pasted into an empty project in order, so say which file each snippet goes in, and import only from files the pages show.
 - Show a whole file with `<<< @/snippets/file.ts`, or part of one with `<<< @/snippets/file.ts#region`, marking the part with `// #region name` and `// #endregion name`. Add `[Label]` after it to title it in a code group.
-- A bus that receives messages needs `.withMessageTypes(messageTypes)`. After adding or changing a message or workflow state in `snippets/`, run `pnpm --filter bus-docs run generate:message-types` and commit `snippets/message-types.generated.ts`.
+- A bus that receives messages with Dates or classes needs `.withMessageTypes(messageTypes)` before its handlers. After adding or changing a message or workflow state in `snippets/`, run `pnpm --filter bus-docs run generate:message-types` and commit `snippets/message-types.generated.ts`.
 - Snippets are linted and formatted like the rest of the repo.
 
 ## Package READMEs

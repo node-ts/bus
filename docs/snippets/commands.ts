@@ -1,8 +1,8 @@
 import { Bus, Handler, HandlerContext, handlerFor } from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
-import { messageTypes } from './message-types.generated'
-import { ChargeCreditCard, CreditCardCharged } from './messages'
-import { paymentService } from './services'
+import { messageTypes } from './message-types.generated.js'
+import { ChargeCreditCard, CreditCardCharged } from './messages/index.js'
+import { paymentService } from './services/index.js'
 
 const bus = Bus.configure().build()
 

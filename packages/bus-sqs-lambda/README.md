@@ -26,8 +26,8 @@ import { Bus } from '@node-ts/bus-core'
 import { SqsTransport } from '@node-ts/bus-sqs'
 import { BusSqsLambdaReceiver } from '@node-ts/bus-sqs-lambda'
 import type { SQSHandler } from 'aws-lambda'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { RoomReserved } from './messages/reserve-room.js'
 
 const sqsTransport = new SqsTransport({
   awsRegion: process.env.AWS_REGION,
@@ -37,9 +37,10 @@ const sqsTransport = new SqsTransport({
 })
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(sqsTransport)
   .withHandler(reserveRoomHandler)
+  // The handler publishes it, so it needs a topic
+  .withSentMessages(RoomReserved)
   // Lambda reads the queue and passes each batch to the bus
   .withReceiver(new BusSqsLambdaReceiver())
   // Lambda owns the process, so don't listen for shutdown signals

@@ -10,10 +10,10 @@ The `bus` command line for [@node-ts/bus](https://node-ts.github.io/bus). Its `b
 
 Requires Node.js 24 or later.
 
-Add it as a dev dependency of the package that declares your messages. `typescript` (5.0 or later) is a peer dependency: the generator reads your source with your project's own copy.
+Add it as a dev dependency of the package that declares your messages. The generator reads your source with your project's own TypeScript when that's version 5 or 6, and with the TypeScript 6 it comes with otherwise, since TypeScript 7 has no API for it.
 
 ```sh
-npm i -D @node-ts/bus-cli typescript
+npm i -D @node-ts/bus-cli
 ```
 
 ## Usage
@@ -26,13 +26,21 @@ npx bus generate-message-types --entry 'src/messages/**/*.ts'
 
 This writes `src/message-types.generated.ts`, a plain TypeScript file that exports `messageTypes`. Pass it to every bus that receives these messages:
 
-<!-- <<< @/snippets/serializers.ts#message-types -->
+<!-- <<< @/snippets/message-types.ts -->
 
 ```ts
+import { Bus } from '@node-ts/bus-core'
+import { creditCardChargedHandler } from './handlers/credit-card-charged-handler.js'
+import { messageTypes } from './message-types.generated.js'
+
 const bus = Bus.configure()
   // Restores the Dates, Maps, Sets, bigints and classes in received messages
   .withMessageTypes(messageTypes)
+  .withHandler(creditCardChargedHandler)
   .build()
+
+await bus.initialize()
+await bus.start()
 ```
 
 In a message library that several services share, re-export the generated file from the library's entry, so the services can pass its `messageTypes` to their buses.

@@ -1,7 +1,7 @@
 // What `bus generate-message-types` writes for a project with one message,
 // CreditCardCharged, that has a Date field
 import type { MessageTypes } from '@node-ts/bus-messages'
-import { CreditCardCharged } from './messages/credit-card-charged'
+import { CreditCardCharged } from './messages/credit-card-charged.js'
 
 // Pass to the bus with Bus.configure().withMessageTypes(messageTypes)
 export const messageTypes: MessageTypes = {

@@ -11,8 +11,8 @@ import {
 } from '@node-ts/bus-core'
 import { MessageAttributes, messageAttributes } from '@node-ts/bus-messages'
 import { deepStrictEqual, strictEqual } from 'node:assert'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { messageTypes } from './message-types.generated.js'
 import {
   CancelOrder,
   ChargeCreditCard,
@@ -24,13 +24,13 @@ import {
   ReserveRoom,
   RoomReserved,
   ShipOrder
-} from './messages'
+} from './messages/index.js'
 import {
   orderPaymentWorkflow,
   OrderPaymentWorkflow,
   TIME_TO_PAY_MS
-} from './timeouts'
-import { OrderPaymentState } from './workflows/order-payment-state'
+} from './timeouts.js'
+import { OrderPaymentState } from './workflows/order-payment-state.js'
 
 // #region function-handler
 const ctx = handlerContext()

@@ -2,15 +2,15 @@ import { Test } from '@nestjs/testing'
 import { BusInstance, InMemoryQueue } from '@node-ts/bus-core'
 import { BusModule } from '@node-ts/bus-nestjs'
 import 'reflect-metadata'
-import { messageTypes } from './message-types.generated'
-import { ChargeCreditCard, CreditCardCharged } from './messages'
+import { messageTypes } from './message-types.generated.js'
+import { ChargeCreditCard, CreditCardCharged } from './messages/index.js'
 import {
   ChargeCreditCardHandler,
   PaymentGateway,
   PaymentsModule,
   Receipts,
   creditCardChargedHandler
-} from './nestjs'
+} from './nestjs.js'
 
 // #region unit
 // Handlers are plain functions and classes, so call them with fakes of what they're given

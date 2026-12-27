@@ -25,8 +25,7 @@ Configure a `RedisTransport` and pass it to the bus configuration:
 ```ts
 import { Bus } from '@node-ts/bus-core'
 import { RedisTransport, RedisTransportConfiguration } from '@node-ts/bus-redis'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 
 const redisConfiguration: RedisTransportConfiguration = {
   queueName: 'reservations-service',
@@ -37,7 +36,6 @@ const redisConfiguration: RedisTransportConfiguration = {
 const redisTransport = new RedisTransport(redisConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(redisTransport)
   .withHandler(reserveRoomHandler)
   // For local development: creates the queue's stream, its consumer group and its subscriptions when the bus

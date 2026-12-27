@@ -16,6 +16,7 @@ import {
 import {
   Bus,
   BusConfiguration,
+  BusConfigurationWithMessageTypes,
   handlerFor,
   Logger,
   PruneOptions,
@@ -80,7 +81,7 @@ describe('SqsTransport pruning', () => {
     region: AWS_REGION
   })
 
-  const configure = (queueName: string): BusConfiguration =>
+  const configure = (queueName: string): BusConfigurationWithMessageTypes =>
     Bus.configure()
       .withLogger(() => Mock.ofType<Logger>().object)
       .withMessageTypes(messageTypes)

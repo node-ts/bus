@@ -1,10 +1,8 @@
 import { Bus } from '@node-ts/bus-core'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 
 // #region dispose
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withHandler(reserveRoomHandler)
   // Don't stop on signals, since the app handles them below
   .withInterruptSignals([])
