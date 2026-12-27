@@ -81,6 +81,19 @@ class ResolvingQueue extends RecordingInMemoryQueue {
 }
 
 /**
+ * An in-memory queue that learns its return address when it's connected, as SQS does its queue URL
+ */
+class ConnectedAddressQueue extends RecordingInMemoryQueue {
+  static readonly ADDRESS = 'https://queues.example.com/reply-test-endpoint'
+
+  returnAddress: string | undefined
+
+  async connect(): Promise<void> {
+    this.returnAddress = ConnectedAddressQueue.ADDRESS
+  }
+}
+
+/**
  * A message dispatched to a `RecordingInMemoryQueue`
  */
 interface Dispatched {
@@ -515,6 +528,50 @@ describe('BusInstance reply', () => {
     })
   })
 
+  describe('when incoming middleware replies after its message was settled', () => {
+    const { dispatched, onDispatched } = recordDispatched()
+    let bus: BusInstance
+    let replyError: unknown
+
+    beforeAll(async () => {
+      const queue = new RecordingInMemoryQueue(onDispatched)
+      const finished = Promise.withResolvers<void>()
+      const replied = new EventEmitter()
+      ;({ bus } = await startReplyingBus(async () => undefined, queue, [
+        {
+          incoming: async (ctx, next) => {
+            // Still in the message's async context, but once the bus has finished with it
+            void finished.promise
+              .then(async () => ctx.reply(new TestEvent()))
+              .then(
+                () => replied.emit('replied', undefined),
+                (error: unknown) => replied.emit('replied', error)
+              )
+            await next()
+          }
+        }
+      ]))
+      const deleted = once(queue.settled, 'deleted')
+      await bus.send(new TestCommand())
+      await deleted
+      // Waits for the worker to finish with the message
+      await bus.stop()
+      const wasReplied = once(replied, 'replied')
+      finished.resolve()
+      ;[replyError] = await wasReplied
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should throw ReplyOutsideHandlingContext', () => {
+      expect(replyError).toBeInstanceOf(ReplyOutsideHandlingContext)
+    })
+
+    it('should not send a reply', () => {
+      expect(dispatched.filter(d => d.address !== undefined)).toHaveLength(0)
+    })
+  })
+
   describe('when a handler sends a delayed command', () => {
     /**
      * Records the messages it stores to send later
@@ -805,6 +862,28 @@ describe('BusInstance reply', () => {
 
     it('should leave out the return address when the caller passes undefined', () => {
       expect(dispatched[3].attributes).not.toHaveProperty('replyTo')
+    })
+  })
+
+  describe('when the transport only knows its return address once connected', () => {
+    const { dispatched, onDispatched } = recordDispatched()
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withTransport(new ConnectedAddressQueue(onDispatched))
+        .build()
+      await bus.initialize()
+      await bus.send(new TestCommand())
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should stamp that address on what the bus sends', () => {
+      expect(dispatched[0].attributes?.replyTo).toEqual(
+        ConnectedAddressQueue.ADDRESS
+      )
     })
   })
 

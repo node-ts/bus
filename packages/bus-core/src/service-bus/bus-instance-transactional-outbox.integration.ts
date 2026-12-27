@@ -1249,6 +1249,53 @@ describe('BusInstance transactional outbox', () => {
     })
   })
 
+  describe('when a delayed message committed in a transaction is due before the next check of the store', () => {
+    let sentBeforeDue: number
+    let sentBeforeNextPoll: number
+
+    // On the fake clock, which never reaches the dispatchers' next check of the store a second after they start
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      const sent: Message[] = []
+      const bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(
+          new RecordingInMemoryQueue(message => sent.push(message))
+        )
+        .withPersistence(new InMemoryPersistence())
+        .withOutbox()
+        .withHandler(handlerFor(TestCommand, () => undefined))
+        .build()
+      await bus.initialize()
+      await bus.start()
+      // The first check of the store finds nothing
+      await jest.advanceTimersByTimeAsync(100)
+      await bus.transaction(async ctx =>
+        ctx.publish(new TestEvent(), { deliverAfter: 500 })
+      )
+      await jest.advanceTimersByTimeAsync(400)
+      sentBeforeDue = sent.length
+      await jest.advanceTimersByTimeAsync(400)
+      sentBeforeNextPoll = sent.length
+      const disposed = bus.dispose()
+      await jest.advanceTimersByTimeAsync(30_000)
+      await disposed
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    it('should not send it before it is due', () => {
+      expect(sentBeforeDue).toEqual(0)
+    })
+
+    it('should send it once it is due, without waiting for the next check', () => {
+      expect(sentBeforeNextPoll).toEqual(1)
+    })
+  })
+
   describe('when a bus is disposed while a stored reply and another stored message are being sent', () => {
     const persistence = new CountingPersistence()
     const finished: string[] = []

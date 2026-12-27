@@ -236,6 +236,7 @@ export class MessageSender {
     const isRequest =
       this.messageHandlingContext.getReceived() === request &&
       this.messagesBeingHandled.has(request)
+    // There's none in incoming middleware, which may reply for as long as the message is being handled
     const outbox = this.outboxRunner.current()
     return isRequest && (!outbox || outbox.state === OutboxState.Open)
   }
@@ -253,6 +254,7 @@ export class MessageSender {
     dueAt: Date | undefined
   ): Promise<void> {
     assertMessageName(draft.message)
+    // Read before the middleware runs, since a refusal belongs to the outbox that was current when the message was sent
     const outbox = this.outboxRunner.current()
     // Slow middleware may finish after the outbox has closed, and its send mustn't reject then either
     const openOutbox = outbox?.state === OutboxState.Open ? outbox : undefined
@@ -297,6 +299,7 @@ export class MessageSender {
         if (delayedUntil) {
           outgoingMessage.dueAt = delayedUntil
         }
+        // Read again rather than using `outbox`, since middleware may call next() in another async context
         if (this.outboxRunner.addToCurrent(outgoingMessage)) {
           outboxed = outgoingMessage
           return
