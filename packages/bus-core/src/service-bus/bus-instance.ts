@@ -2648,7 +2648,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (!store || committed.length === 0) {
       return
     }
-    const toSend = [...committed]
+    // Replies go last, so one to an address that fails or hangs doesn't hold back the other messages. Any that are
+    // left by then go to the same address.
+    const isReply = ({ outgoingMessage }: CommittedMessage) =>
+      outgoingMessage.kind === 'reply'
+    const toSend = [
+      ...committed.filter(message => !isReply(message)),
+      ...committed.filter(isReply)
+    ]
     const sentIds: string[] = []
     const timedOutIds: string[] = []
     const notSent: OutgoingMessageClaim[] = []
