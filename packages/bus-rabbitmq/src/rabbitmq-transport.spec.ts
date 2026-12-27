@@ -1,5 +1,6 @@
 import {
   CoreDependencies,
+  createMessageFailure,
   Logger,
   ProvisioningPlan,
   PruneResourcesMissing,
@@ -9,7 +10,7 @@ import {
   TransportProvisionOptions,
   TransportPruneOptions
 } from '@node-ts/bus-core'
-import { ConsumeMessage } from 'amqplib'
+import { connect, ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
@@ -19,6 +20,7 @@ import {
   RabbitMqTopologyRefused
 } from './error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
+import { withLimits } from './rabbitmq-limits'
 import {
   RabbitMqManagementBinding,
   RabbitMqManagementClient
@@ -26,6 +28,30 @@ import {
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import { TestCommand } from './test'
+
+jest.mock('amqplib', () => ({
+  ...jest.requireActual<object>('amqplib'),
+  connect: jest.fn()
+}))
+
+/**
+ * Has the next transport that connects get this connection
+ */
+const connectTo = <TConnection extends object>(connection: TConnection) => {
+  const connected = Object.assign(
+    new EventEmitter(),
+    { close: async () => undefined },
+    connection
+  )
+  jest.mocked(connect).mockResolvedValue(connected as any)
+  return connected
+}
+
+const handling = (...messageNames: string[]) =>
+  ({
+    getMessageNames: () => messageNames,
+    getExternallyManagedTopicIdentifiers: () => []
+  }) as any as TransportProvisionOptions['handlerRegistry']
 
 const reservedHeaderNames = [
   'attributes',
@@ -253,18 +279,36 @@ describe('RabbitMqTransport', () => {
     /**
      * A transport whose check channels refuse every passive declare
      */
-    const refusingTransport = () => {
-      const transport = new RabbitMqTransport({
-        queueName: 'orders',
-        connectionString: 'amqp://guest:guest@0.0.0.0'
-      })
+    const refusingTransport = async () => {
+      const logger = Mock.ofType<Logger>()
+      const sent: string[] = []
+      const transport = new RabbitMqTransport(
+        withLimits(
+          {
+            queueName: 'orders',
+            connectionString: 'amqp://guest:guest@0.0.0.0'
+          },
+          { copyRefusedPauseMs: 1 }
+        )
+      )
       transport.prepare({
-        loggerFactory: () => Mock.ofType<Logger>().object
+        loggerFactory: () => logger.object
       } as any as CoreDependencies)
       let checks = 0
-      const channel = {
-        on: () => undefined,
+      const channel = Object.assign(new EventEmitter(), {
         close: async () => undefined,
+        prefetch: async () => undefined,
+        ack: () => undefined,
+        publish: (
+          _exchange: string,
+          routingKey: string,
+          _content: Buffer,
+          _options: object,
+          confirm: () => void
+        ) => {
+          sent.push(routingKey)
+          setImmediate(confirm)
+        },
         checkQueue: async () => {
           checks++
           throw accessRefused
@@ -273,18 +317,25 @@ describe('RabbitMqTransport', () => {
           checks++
           throw accessRefused
         }
-      }
-      transport['connection'] = {
-        createChannel: async () => channel
-      } as any
-      return { transport, checks: () => checks }
+      })
+      connectTo({
+        createChannel: async () => channel,
+        createConfirmChannel: async () => channel
+      })
+      await transport.connect({ concurrency: 1 })
+      return { transport, logger, sent, checks: () => checks }
     }
 
+    const received = {
+      raw: {
+        content: Buffer.from('{}'),
+        fields: {},
+        properties: { headers: {} }
+      }
+    } as any
+
     const initializationOptions = (verifyResources: boolean) => ({
-      handlerRegistry: {
-        getMessageNames: () => [],
-        getExternallyManagedTopicIdentifiers: () => []
-      } as any as TransportProvisionOptions['handlerRegistry'],
+      handlerRegistry: handling(),
       sendOnly: false,
       messageNames: [],
       verifyResources,
@@ -295,7 +346,7 @@ describe('RabbitMqTransport', () => {
       let error: unknown
 
       beforeAll(async () => {
-        const { transport } = refusingTransport()
+        const { transport } = await refusingTransport()
         error = await transport
           .initialize(initializationOptions(true))
           .catch((e: unknown) => e)
@@ -308,40 +359,41 @@ describe('RabbitMqTransport', () => {
     })
 
     describe('before a retry queue is first used', () => {
-      let error: unknown
+      let refusing: Awaited<ReturnType<typeof refusingTransport>>
 
       beforeAll(async () => {
-        const { transport } = refusingTransport()
-        transport['verifyResources'] = true
-        error = await transport['ensureRetryQueue']('orders-retry-8ms').catch(
-          (e: unknown) => e
-        )
+        refusing = await refusingTransport()
+        await refusing.transport.returnMessage(received, 8)
       })
 
-      it('should throw RabbitMqResourceCheckRefused naming the queue', () => {
-        expect(error).toBeInstanceOf(RabbitMqResourceCheckRefused)
-        expect(error).toMatchObject({ kind: 'queue', name: 'orders-retry-8ms' })
+      it('should retry from the service queue instead, saying which queue it could not check', () => {
+        expect(refusing.sent).toEqual(['orders'])
+        refusing.logger.verify(
+          l =>
+            l.error(
+              It.is<string>(m => m.includes('The retry queue refused')),
+              It.is<any>(
+                ({ error }) =>
+                  error.kind === 'queue' && error.name === 'orders-retry-8ms'
+              )
+            ),
+          Times.once()
+        )
       })
     })
 
     describe('and resources are not verified', () => {
-      let checks: number
-      let error: unknown
+      let refusing: Awaited<ReturnType<typeof refusingTransport>>
 
       beforeAll(async () => {
-        const refusing = refusingTransport()
-        error = await refusing.transport
-          .initialize(initializationOptions(false))
-          .then(async () =>
-            refusing.transport['ensureRetryQueue']('orders-retry-8ms')
-          )
-          .catch((e: unknown) => e)
-        checks = refusing.checks()
+        refusing = await refusingTransport()
+        await refusing.transport.initialize(initializationOptions(false))
+        await refusing.transport.returnMessage(received, 8)
       })
 
       it('should check nothing, at startup or before first use', () => {
-        expect(error).toBeUndefined()
-        expect(checks).toEqual(0)
+        expect(refusing.checks()).toEqual(0)
+        expect(refusing.sent).toEqual(['orders-retry-8ms'])
       })
     })
   })
@@ -440,6 +492,13 @@ describe('RabbitMqTransport', () => {
         }
       }
       ack: (message: unknown) => void = () => undefined
+      publish: (
+        exchange: string,
+        routingKey: string,
+        content: Buffer,
+        options: object,
+        confirm: (error?: Error) => void
+      ) => void = () => undefined
       isClosed = false
       close = async () => {
         this.isClosed = true
@@ -503,24 +562,24 @@ describe('RabbitMqTransport', () => {
       })
       sut.prepare({
         loggerFactory: () => logger.object,
-        messageSerializer: { serialize: () => '{}' }
+        messageSerializer: { serialize: () => '{}', deserialize: () => ({}) }
       } as any as CoreDependencies)
       // The second is the one start() checks the queue on
       const channels = [channel, new FakeChannel(), ...nextChannels]
       const opened: FakeChannel[] = []
-      sut['openConnection'] = async () =>
-        ({
-          createChannel: async () => {
-            const next = channels.shift() ?? new FakeChannel()
-            opened.push(next)
-            return next
-          },
-          close: async () => undefined
-        }) as any
+      const connection = connectTo({
+        createChannel: async () => {
+          const next = channels.shift() ?? new FakeChannel()
+          opened.push(next)
+          return next
+        },
+        createConfirmChannel: async () => new FakeChannel()
+      })
       await sut.connect({ concurrency: 1 })
       await sut.start()
       return {
         sut,
+        connection,
         channel,
         logger,
         /**
@@ -535,17 +594,15 @@ describe('RabbitMqTransport', () => {
       let error: unknown
 
       beforeAll(async () => {
-        const { sut } = await startedTransport([], {
+        const { sut, connection } = await startedTransport([], {
           initialDelay: 1,
           maxRetries: 2
         })
         attempts = 0
-        sut['connection'] = {
-          createConfirmChannel: async () => {
-            attempts++
-            throw new Error('No channels left to allocate')
-          }
-        } as any
+        connection.createConfirmChannel = async () => {
+          attempts++
+          throw new Error('No channels left to allocate')
+        }
         error = await sut
           .sendToAddress('billing', new TestCommand('unsent'))
           .catch((e: unknown) => e)
@@ -566,25 +623,21 @@ describe('RabbitMqTransport', () => {
         const started = await startedTransport()
         sut = started.sut
         const refused = deferred()
-        sut['publisher'] = {
-          limitSends: () => undefined,
-          publishCopy: async ({ routingKey }: { routingKey: string }) => {
-            queues.push(routingKey)
-            if (queues.length === 1) {
-              refused.resolve()
-              throw new Error('Refused')
-            }
-          }
-        } as any
+        const confirmChannel = new FakeChannel()
+        confirmChannel.publish = (_exchange, queue, _content, _, confirm) => {
+          queues.push(queue)
+          const isFirst = queues.length === 1
+          setImmediate(() => {
+            confirm(isFirst ? new Error('Refused') : undefined)
+            refused.resolve()
+          })
+        }
+        started.connection.createConfirmChannel = async () => confirmChannel
         started.channel.ack = message => acked.push(message)
-        const raw = {
-          content: Buffer.from('{}'),
-          fields: {},
-          properties: { headers: {} }
-        } as any as ConsumeMessage
-        sut['messageChannels'].set(raw, started.channel as any)
+        started.channel.deliver(0, '{}')
+        const message = await sut.readNextMessage()
         jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
-        settled = sut.returnMessage({ raw } as any, 1)
+        settled = sut.returnMessage(message!, 1)
         await refused.promise
         await settle()
       })
@@ -725,12 +778,12 @@ describe('RabbitMqTransport', () => {
         const started = await startedTransport()
         ;({ sut, channel } = started)
         channel.deliver(0, '{}')
-        const message = await sut['receiveMessage']()
+        const message = await sut.readNextMessage()
         channel.cancelledByBroker(0)
         await settle()
         current = started.consumedOn()[1]
         wasClosedWhileHandling = channel.isClosed
-        sut['settleMessage'](message!, 'deleted', () => undefined)
+        await sut.deleteMessage(message!)
         await settle()
       })
 
@@ -810,7 +863,7 @@ describe('RabbitMqTransport', () => {
       })
 
       it('should keep the channel open without consuming on it', () => {
-        expect(sut['channel']).toBe(reopenedChannel)
+        expect(reopenedChannel.isClosed).toEqual(false)
         expect(reopenedChannel.consumers).toHaveLength(0)
       })
     })
@@ -820,21 +873,18 @@ describe('RabbitMqTransport', () => {
 
       beforeAll(async () => {
         jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
-        const { sut, channel } = await startedTransport([], {
+        const { sut, channel, connection } = await startedTransport([], {
           initialDelay: 100
         })
-        sut['connection'] = {
-          createChannel: async () => {
-            const refusingChannel = new FakeChannel()
-            refusingChannel.consume = async () => {
-              attempts++
-              refusingChannel.emit('close')
-              throw Object.assign(new Error('ACCESS_REFUSED'), { code: 403 })
-            }
-            return refusingChannel
-          },
-          close: async () => undefined
-        } as any
+        connection.createChannel = async () => {
+          const refusingChannel = new FakeChannel()
+          refusingChannel.consume = async () => {
+            attempts++
+            refusingChannel.emit('close')
+            throw Object.assign(new Error('ACCESS_REFUSED'), { code: 403 })
+          }
+          return refusingChannel
+        }
         channel.emit('close')
         await settle()
         for (let elapsed = 0; elapsed < 1_000; elapsed += 50) {
@@ -1164,7 +1214,7 @@ describe('RabbitMqTransport', () => {
       }
     }
 
-    const cluster = { isNodeDown: true, sent: [] as string[] }
+    const cluster = { isNodeDown: false, sent: [] as string[] }
     let logger: IMock<Logger>
     let sut: RabbitMqTransport
     let settled: string[]
@@ -1185,19 +1235,16 @@ describe('RabbitMqTransport', () => {
         messageSerializer: { serialize: () => '{}' }
       } as any as CoreDependencies)
       const open = async () => new ClusterChannel(cluster)
-      sut['openConnection'] = async () =>
-        ({
-          createChannel: open,
-          createConfirmChannel: open,
-          close: async () => undefined
-        }) as any
+      connectTo({ createChannel: open, createConfirmChannel: open })
       await sut.connect({ concurrency: 1 })
-      sut['provisionedTopology'] = {
-        messageExchanges: [TestCommand.NAME, 'not-handled'],
-        handledExchanges: [TestCommand.NAME],
+      await sut.provision({
+        handlerRegistry: handling(TestCommand.NAME),
         sendOnly: false,
-        sendsAnyMessage: false
-      }
+        messageNames: ['not-handled'],
+        sendsAnyMessage: false,
+        dryRun: false
+      })
+      cluster.isNodeDown = true
       settled = []
       const track = (name: string, send: Promise<void>) =>
         send.then(() => settled.push(name))
@@ -1340,19 +1387,15 @@ describe('RabbitMqTransport', () => {
         }
       } as any as CoreDependencies)
       const open = async () => new StoppingChannel(broker)
-      sut['openConnection'] = async () =>
-        ({
-          createChannel: open,
-          createConfirmChannel: open,
-          close: async () => undefined
-        }) as any
+      connectTo({ createChannel: open, createConfirmChannel: open })
       await sut.connect({ concurrency: 1 })
-      sut['provisionedTopology'] = {
-        messageExchanges: [TestCommand.NAME],
-        handledExchanges: [TestCommand.NAME],
+      await sut.provision({
+        handlerRegistry: handling(TestCommand.NAME),
         sendOnly: false,
-        sendsAnyMessage: false
-      }
+        messageNames: [],
+        sendsAnyMessage: false,
+        dryRun: false
+      })
       await sut.start()
       broker.deliver!({
         content: Buffer.from('{}'),
@@ -1361,7 +1404,9 @@ describe('RabbitMqTransport', () => {
       } as any as ConsumeMessage)
       broker.isNodeDown = true
       if (isConsuming) {
-        sut['topologyRefused'](queueNotFound())
+        // Opens the channel for sends, which declares the topology first
+        await sut.sendToAddress('billing', new TestCommand('sent'))
+        broker.sent = []
       } else {
         broker.deliver!(null)
       }
@@ -1440,9 +1485,11 @@ describe('RabbitMqTransport', () => {
 
       it('should wait again once it is started', async () => {
         await sut.start()
-        void sut.send(new TestCommand('waits')).catch(() => undefined)
+        const sent = sut.send(new TestCommand('waits')).catch((e: unknown) => e)
         await passStopDeadline()
-        expect(sut['publisher'].heldCount).toEqual(1)
+        expect(
+          await Promise.race([sent, Promise.resolve('still waiting')])
+        ).toEqual('still waiting')
         await sut.stop()
       })
     })
@@ -1512,9 +1559,31 @@ describe('RabbitMqTransport', () => {
   describe('when waiting dead letters keep being refused', () => {
     let logger: IMock<Logger>
 
-    beforeAll(() => {
-      jest.useFakeTimers()
+    beforeAll(async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
       logger = Mock.ofType<Logger>()
+      let deliver: (message: ConsumeMessage) => void = () => undefined
+      const open = async () =>
+        Object.assign(new EventEmitter(), {
+          prefetch: async () => undefined,
+          checkQueue: async () => undefined,
+          close: async () => undefined,
+          ack: () => undefined,
+          consume: async (_queue: string, consume: typeof deliver) => {
+            deliver = consume
+          },
+          publish: (
+            _exchange: string,
+            queue: string,
+            _content: Buffer,
+            _options: object,
+            confirm: (error?: Error) => void
+          ) =>
+            setImmediate(() =>
+              confirm(queue === 'dead-letter' ? new Error('nack') : undefined)
+            )
+        })
+      connectTo({ createChannel: open, createConfirmChannel: open })
       const transport = new RabbitMqTransport({
         queueName: 'orders',
         connectionString: 'amqp://guest:guest@0.0.0.0'
@@ -1522,11 +1591,33 @@ describe('RabbitMqTransport', () => {
       transport.prepare({
         loggerFactory: () => logger.object
       } as any as CoreDependencies)
+      await transport.connect({ concurrency: 1 })
+      await transport.start()
+      const read = transport.readNextMessage()
+      const failure = createMessageFailure(new Error('Failed'), {
+        failedAttempts: 1,
+        endpoint: 'orders',
+        messageId: undefined
+      })
       // One every 10 s, for 2 minutes
       for (let i = 0; i <= 12; i++) {
-        transport['copier']['logStillRefused'](new Error('Refused'))
-        jest.advanceTimersByTime(10_000)
+        deliver({
+          content: Buffer.from('{}'),
+          fields: {},
+          properties: {
+            headers: {
+              deadLetterPending: failure.failedAt,
+              'bus-failure': JSON.stringify(failure)
+            }
+          }
+        } as any as ConsumeMessage)
+        for (let j = 0; j < 20; j++) {
+          await new Promise(resolve => setImmediate(resolve))
+        }
+        await jest.advanceTimersByTimeAsync(10_000)
       }
+      await transport.stop()
+      await read
     })
 
     afterAll(() => {
@@ -1637,7 +1728,7 @@ describe('RabbitMqTransport', () => {
     const pruneTransport = async (
       configuration: Partial<RabbitMqTransportConfiguration>,
       options: Partial<TransportPruneOptions> = {},
-      connection?: unknown,
+      connection?: { createChannel: () => Promise<object> },
       bindings: RabbitMqManagementBinding[] | null = queueBindings
     ) => {
       const management = Mock.ofType<RabbitMqManagementClient>()
@@ -1661,7 +1752,16 @@ describe('RabbitMqTransport', () => {
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
       } as any as CoreDependencies)
-      ;(sut as any).connection = connection
+      if (connection) {
+        connectTo({
+          ...connection,
+          createChannel: async () => ({
+            prefetch: async () => undefined,
+            ...(await connection.createChannel())
+          })
+        })
+        await sut.connect({ concurrency: 1 })
+      }
       const result = await sut
         .prune({
           handlerRegistry,
@@ -1803,7 +1903,8 @@ describe('RabbitMqTransport', () => {
 
       it('should still unbind the others, on channels of their own', () => {
         expect(fake.unbound).toEqual(['removed-external-topic'])
-        expect(fake.channelCount()).toEqual(2)
+        // One to consume on, and one for each unbind
+        expect(fake.channelCount()).toEqual(3)
         expect(plan?.removed.map(({ name }) => name)).toEqual([
           'removed-external-topic -> orders'
         ])
