@@ -1,5 +1,4 @@
 import { Command, Event } from '@node-ts/bus-messages'
-import throat from 'throat'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import { BusSender, HandlerRegistry } from '../handler'
@@ -32,7 +31,8 @@ import {
   PruneRefused,
   PruningPlan
 } from '../provisioning'
-import { ReceivedMessageFailure, Receiver } from '../receiver'
+import { Receiver } from '../receiver'
+import { BatchReceiver } from '../receiver/batch-receiver'
 import { RecoverabilityPolicy } from '../recoverability'
 import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
@@ -91,11 +91,6 @@ interface InterruptSignalListener {
 }
 
 /**
- * How many handled messages are deleted from the transport at once when a receiver asks for it
- */
-const MAX_CONCURRENT_DELETES = 10
-
-/**
  * What a bus is constructed with, in the order of its constructor's parameters
  */
 type BusInstanceArguments<TTransportMessage> = [
@@ -135,6 +130,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly messageSender: MessageSender
   private readonly messageSettler: MessageSettler<TTransportMessage>
   private readonly messageProcessor: MessageProcessor<TTransportMessage>
+  private readonly batchReceiver: BatchReceiver<TTransportMessage> | undefined
   /**
    * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
    */
@@ -243,6 +239,16 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       !!receiver,
       this.logger
     )
+    this.batchReceiver =
+      receiver &&
+      new BatchReceiver(
+        receiver,
+        coreDependencies.messageSerializer,
+        transport,
+        this.messageProcessor,
+        concurrency,
+        this.logger
+      )
   }
 
   /**
@@ -277,59 +283,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   async receive<TReceiveResult = void>(
     message: unknown
   ): Promise<TReceiveResult> {
-    if (!this.receiver) {
+    if (!this.batchReceiver) {
       throw new InvalidOperation(
         'Cannot use handler when a Receiver is not set. Use Bus.configure().withReceiver() to set a Receiver.'
       )
     }
-    this.logger.info('Received messages to process')
-    const messagesReceived = await this.receiver.receive(
-      message,
-      this.coreDependencies.messageSerializer
-    )
-    const messagesToDispatch = (
-      Array.isArray(messagesReceived) ? messagesReceived : [messagesReceived]
-    ) as TransportMessage<TTransportMessage>[]
-
-    this.logger.debug('Parsed messages from receiver', {
-      numMessages: messagesToDispatch.length
-    })
-
-    // Throttle back to concurrency, since batch sizes can be far beyond this limit.
-    const throttle = throat(this.concurrency)
-    const handleMessage = (message: TransportMessage<TTransportMessage>) =>
-      throttle(() => this.messageProcessor.handleReceivedMessage(message))
-
-    if (!this.receiver.toReceiveResult) {
-      await Promise.all(messagesToDispatch.map(handleMessage))
-      this.logger.debug('All received messages dispatched to handlers')
-      return undefined as TReceiveResult
-    }
-
-    const results = await Promise.allSettled(
-      messagesToDispatch.map(handleMessage)
-    )
-    const failures: ReceivedMessageFailure[] = []
-    const handled: TransportMessage<TTransportMessage>[] = []
-    results.forEach((result, index) => {
-      const message = messagesToDispatch[index]
-      if (result.status === 'rejected') {
-        failures.push({ message, error: result.reason as Error })
-      } else if (result.value?.outcome === 'handled') {
-        handled.push(message)
-      }
-    })
-
-    this.logger.debug('All received messages dispatched to handlers', {
-      numFailed: failures.length
-    })
-    // A copy, since the receiver gets the list itself
-    const deletable = new Set(handled)
-    return (await this.receiver.toReceiveResult(failures, {
-      handled,
-      deleteMessages: async messages =>
-        this.deleteHandledMessages(messages, deletable)
-    })) as TReceiveResult
+    return this.batchReceiver.receive<TReceiveResult>(message)
   }
 
   /**
@@ -975,7 +934,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    */
   private async applicationLoop(): Promise<void> {
     try {
-      // Run the loop in a cls-hooked namespace to provide the message handling context to all async operations
       while (this.internalState === BusState.Started) {
         const readStartedAt = Date.now()
         const messageRead = await this.handleNextMessage()
@@ -1013,51 +971,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
     }
     return false
-  }
-
-  /**
-   * Deletes messages that a receiver's host won't delete, because it's about to retry the batch they came in. One
-   * that can't be deleted is only logged, so it doesn't hide why the batch failed. So is one that wasn't handled, which
-   * is kept, since deleting a message that's waiting to be retried would lose it.
-   * @param messages the messages the receiver asked to delete
-   * @param handled the messages of the batch that were handled, which are the only ones deleted
-   */
-  private async deleteHandledMessages(
-    messages: TransportMessage<unknown>[],
-    handled: Set<TransportMessage<TTransportMessage>>
-  ): Promise<void> {
-    const toDelete: TransportMessage<TTransportMessage>[] = []
-    messages.forEach(message => {
-      const handledMessage = message as TransportMessage<TTransportMessage>
-      if (handled.has(handledMessage)) {
-        toDelete.push(handledMessage)
-        return
-      }
-      this.logger.error(
-        "Receiver asked to delete a message that wasn't handled, so it was kept. Only pass messages from batch.handled to deleteMessages().",
-        { id: message.id, messageName: message.domainMessage.$name }
-      )
-    })
-
-    const throttle = throat(MAX_CONCURRENT_DELETES)
-    await Promise.all(
-      toDelete.map(message =>
-        throttle(async () => {
-          try {
-            await this.transport.deleteMessage(message)
-          } catch (error) {
-            this.logger.error(
-              'Failed to delete handled message, so it may be handled again',
-              {
-                id: message.id,
-                messageName: message.domainMessage.$name,
-                error: serializeError(error)
-              }
-            )
-          }
-        })
-      )
-    )
   }
 
   /**
