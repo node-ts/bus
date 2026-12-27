@@ -355,8 +355,9 @@ export class AzureServiceBusReceiver {
 
   /**
    * Waits for a turn of the event loop that no other message is settled in. The client sends the settlements of a turn
-   * together, and gives two messages that were delivered one after the other the outcome of the first. So a message
-   * that failed was completed, and lost, with the one before it, or one that was handled was dead-lettered with it.
+   * together, and gives two messages that were delivered one after the other the outcome of the first. In the same turn,
+   * a message that failed would be completed, and lost, with the one before it, or one that was handled would be
+   * dead-lettered with it.
    */
   private async settlementTurn(): Promise<void> {
     this.lastSettlementTurn = this.lastSettlementTurn.then(
