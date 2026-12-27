@@ -46,11 +46,22 @@ When the connection is lost, the transport reconnects and carries on consuming. 
 
 Messages are sent on a channel of their own, so one that RabbitMQ refuses doesn't disturb the messages being handled. [Publisher confirms](#publisher-confirms) covers what happens to messages being sent when the connection is lost.
 
-RabbitMQ can also cancel the consumer while the connection stays open, such as when the service queue is deleted. The transport logs a warning and consumes again, with the same backoff. With `withAutoProvision()` it declares the queue again first. Otherwise it waits for the queue to exist, logging an error that names it after each attempt. Meanwhile the bus can still send, even if the connection is lost and comes back, and settle the messages it was handling. RabbitMQ drops messages routed to the queue while it's missing, including retries that fall due.
-
-If recovery is disabled or gives up, the bus receives nothing more until it's restarted, and an error is logged. Restarting a bus while its queue is missing waits for the queue in the same way. With recovery disabled, `start()` throws `ResourcesNotProvisioned` instead, unless the bus uses `withAutoProvision()`, which declares the queue again.
-
 When the bus stops, the transport cancels its consumer and returns the messages it had received but not started handling to the queue, so another instance can take them straight away. [Stopping while messages are being sent](#stopping-while-messages-are-being-sent) covers how long that can take.
+
+### When the service queue is missing
+
+If the service queue is deleted, or RabbitMQ refuses the consumer, the process keeps running and the transport keeps trying to consume, so you can delete and recreate a queue without restarting the service:
+
+- **Receiving** stops, and an error that names the queue is logged after each attempt. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
+- **Sending** still works, even if the connection is lost and comes back.
+- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, unless the connection or channel is lost too.
+- **Messages routed to the queue are lost** while it's missing, including retries that fall due.
+
+Recreate the queue with [`bus provision`](/guide/provisioning), which also binds it to the exchanges of the messages it handles. A queue that's only declared, without its bindings, receives nothing that's sent or published.
+
+With `withAutoProvision()`, the transport declares the queue again itself. If RabbitMQ refuses that, such as when the queue was recreated with other arguments, the bus receives nothing until the queue is deleted or matches. It still sends, and logs an error if it had to reconnect without its topology.
+
+Starting a bus while its queue is missing, after it was initialized, waits for the queue in the same way. With recovery disabled, a bus whose consumer is cancelled receives nothing more until it's restarted, and `start()` throws `ResourcesNotProvisioned` if the queue is missing, unless the bus uses `withAutoProvision()`.
 
 ## Persistent messages
 
