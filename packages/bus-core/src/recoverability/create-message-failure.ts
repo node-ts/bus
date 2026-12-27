@@ -1,5 +1,5 @@
 import { HandlerDispatchRejected } from '../handler/error'
-import { errorTextOf } from '../util/error-text'
+import { errorTextOf, isInstanceOf } from '../util/error-text'
 import { MessageFailure, MessageFailureError } from './message-failure'
 
 const MAX_ERROR_NAME_LENGTH = 200
@@ -13,17 +13,10 @@ const truncate = (value: string, maxLength: number): string =>
  * The error of the one handler that failed, whose stack points at the handler rather than the bus, or else the error
  * itself
  */
-const handlerErrorOf = (error: unknown): unknown => {
-  try {
-    return error instanceof HandlerDispatchRejected &&
-      error.rejections.length === 1
-      ? handlerErrorOf(error.rejections[0])
-      : error
-  } catch {
-    // A proxy can throw when it's checked
-    return error
-  }
-}
+const handlerErrorOf = (error: unknown): unknown =>
+  isInstanceOf(error, HandlerDispatchRejected) && error.rejections.length === 1
+    ? handlerErrorOf(error.rejections[0])
+    : error
 
 /**
  * Describes an error for failure metadata. A `HandlerDispatchRejected` with one handler's error is described by that

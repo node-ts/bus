@@ -47,7 +47,7 @@ Configure a `PostgresTransport` and pass it to the bus configuration:
 | `connection`          |         | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                                                                |
 | `schemaName`          |         | The schema of the transport's tables, such as `bus`. Provisioning creates it if it doesn't exist. It can be the schema of `PostgresPersistence`. The name is quoted, so it's case-sensitive.        |
 | `visibilityTimeoutMs` | `30000` | How long a handler has, in milliseconds, before the message is received again. Set it above how long your slowest handler takes.                                                                    |
-| `pollIntervalMs`      | `1000`  | How often the queue is checked for messages when no notification arrives, in milliseconds.                                                                                                          |
+| `pollIntervalMs`      | `1000`  | How often the queue is checked for messages when no notification arrives, in milliseconds. Each wait varies randomly by up to half of it.                                                           |
 | `listen`              | `true`  | Whether to listen for notifications of new messages, on a connection of its own outside the pool. Turn it off behind a pooler that doesn't support `LISTEN`, such as PgBouncer in transaction mode. |
 
 To share a pool with the rest of your application, pass your `Pool` as the second constructor argument. The transport doesn't end a pool it's given, and listens on a connection made with the pool's settings. Give the pool more connections than the bus' concurrency. Also give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`: `pg` emits `error` when an idle connection is lost, as in a restart or failover, and without a listener that ends the process. The transport logs a warning when an idle connection of a pool it made is lost, and the pool connects again when a connection is needed. `visibilityTimeoutMs` and `pollIntervalMs` must be above 0, or the constructor throws `InvalidTransportDuration`.
@@ -62,7 +62,7 @@ Messages are received roughly in the order they became visible, but a retried or
 
 ### Notifications and polling
 
-Sending a message also sends a Postgres notification for each queue it reaches, which the receiving service listens for, so it receives the message straight away. Postgres sends notifications when the transaction commits. The queue is also checked every `pollIntervalMs`, which receives messages whose delay has passed, and any sent while the listening connection was down. If that connection is lost, the transport keeps polling and reconnects with a backoff of up to 30 seconds.
+Sending a message also sends a Postgres notification for each queue it reaches, which the receiving service listens for, so it receives the message straight away. Postgres sends notifications when the transaction commits. The queue is also checked about every `pollIntervalMs`, which receives messages whose delay has passed, and any sent while the listening connection was down. If that connection is lost, the transport keeps polling and reconnects with a backoff of up to 30 seconds.
 
 An idle process checks its queue once each poll, however many workers it has, and a worker that receives a message wakes another, so a backlog is worked through at full concurrency. A notification that arrives while every worker is busy, or checking the queue, makes the next one that finds the queue empty check again, so the message isn't left for the next poll. The listening connection uses TCP keepalive, and if it keeps dropping, its reconnects back off rather than restarting at a second each time.
 
@@ -147,7 +147,7 @@ The transport creates nothing when the service starts. Create its tables at depl
 | `postgres-transport-queue`        | The service's row in `transport_queues`                                                                                                                |
 | `postgres-transport-subscription` | A row in `transport_subscriptions` for each message the bus handles, and each `topicIdentifier` of a [custom handler](/guide/messages/system-messages) |
 
-A send-only bus only provisions the schema and tables. Provisioning never removes anything, so a subscription for a message the service no longer handles stays until you delete its row. Its messages are then discarded by the service, as it has no handler for them. Deploy credentials need permission to create the schema, or to create in it if it exists.
+A send-only bus only provisions the schema and tables. Provisioning never removes anything, so a subscription for a message the service no longer handles stays until you delete its row. Until then its messages are [retried and then dead-lettered](/guide/recoverability#leftover-subscriptions), as the service has no handler for them. Deploy credentials need permission to create the schema, or to create in it if it exists.
 
 ### Runtime permissions
 

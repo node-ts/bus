@@ -10,7 +10,8 @@ import { TestEventClassHandler } from '../test/test-event-class-handler'
 import { ClassConstructor } from '../util'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
-import { ConcurrencyInvalid } from './error'
+import { ConcurrencyInvalid, UnhandledMessagesOptionsInvalid } from './error'
+import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
 let numConstructed = 0
 
@@ -318,6 +319,44 @@ describe('BusConfiguration', () => {
   describe('when withConcurrency() is given a positive integer', () => {
     it.each([1, 10])('should accept %p', concurrency => {
       expect(() => sut.withConcurrency(concurrency)).not.toThrow()
+    })
+  })
+
+  describe('when withUnhandledMessages() is given anything but a boolean or a function', () => {
+    it.each<[string, unknown, string]>([
+      ['a string', { discard: 'true' }, "'true'"],
+      ['a list', { discard: ['my-app/a'] }, "[ 'my-app/a' ]"],
+      ['null', { discard: null }, 'null'],
+      ['a misspelt key', { discrad: true }, 'undefined'],
+      ['no options', undefined, 'undefined']
+    ])(
+      'should throw UnhandledMessagesOptionsInvalid for %s',
+      (_, options, shown) => {
+        const error = errorOf(() =>
+          sut.withUnhandledMessages(options as UnhandledMessagesOptions)
+        ) as UnhandledMessagesOptionsInvalid
+        expect(error).toBeInstanceOf(UnhandledMessagesOptionsInvalid)
+        expect(error.message).toEqual(
+          `withUnhandledMessages() takes a discard of true, false or a function, but was given ${shown}`
+        )
+        expect(error.help).toContain('withUnhandledMessages({ discard:')
+      }
+    )
+  })
+
+  describe('when withUnhandledMessages() is given a boolean or a function', () => {
+    it.each([true, false, () => true])('should accept %p', discard => {
+      expect(() => sut.withUnhandledMessages({ discard })).not.toThrow()
+    })
+
+    it('should make the function allow for a message with no $name', () => {
+      sut.withUnhandledMessages({
+        // @ts-expect-error $name may be missing
+        discard: ({ $name }) => $name.startsWith('my-app/')
+      })
+      sut.withUnhandledMessages({
+        discard: ({ $name }) => !!$name?.startsWith('my-app/')
+      })
     })
   })
 })

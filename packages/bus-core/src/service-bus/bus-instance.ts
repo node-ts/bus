@@ -24,6 +24,7 @@ import {
   HandlerContext,
   HandlerDefinition,
   HandlerDispatchRejected,
+  HandlerNotRegistered,
   HandlerRegistry,
   isClassHandler
 } from '../handler'
@@ -116,6 +117,7 @@ import {
   serializeError,
   sleep
 } from '../util'
+import { isInstanceOf } from '../util/error-text'
 import {
   Persistence,
   PersistenceNotConfigured,
@@ -296,6 +298,12 @@ const OUTBOX_SEND_CONCURRENCY = 10
  * How many handled messages are deleted from the transport at once when a receiver asks for it
  */
 const MAX_CONCURRENT_DELETES = 10
+
+/**
+ * How many failed attempts at a message with no handler there are between warnings, so a policy that never
+ * dead-letters it is noticed. The default policy stops well before the first.
+ */
+const UNHANDLED_WARNING_INTERVAL_ATTEMPTS = 100
 
 /**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
@@ -1471,7 +1479,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.messageLifecycleContext.get()
     const messageName = message.domainMessage.$name
 
-    if (handlingFailure) {
+    // The handler registry warns once about each unhandled message, as rolling deployments cause many of them
+    const isUnhandled = isInstanceOf(
+      handlingFailure?.error,
+      HandlerNotRegistered
+    )
+    if (handlingFailure && !isUnhandled) {
       this.logger.error('Message was unsuccessfully handled', {
         busMessage: message,
         error: serializeError(handlingFailure.error)
@@ -1505,10 +1518,23 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       return { outcome: 'deadLettered' }
     }
 
+    const failedAttempts = this.failedAttemptsOf(message)
+    if (
+      isUnhandled &&
+      failedAttempts % UNHANDLED_WARNING_INTERVAL_ATTEMPTS === 0
+    ) {
+      this.logger.warn('Message still has no handler and is being retried', {
+        messageName,
+        messageId: message.attributes.messageId,
+        failedAttempts,
+        help: "It's retried until the recoverability policy returns deadLetter(), so check that the policy stops at some point."
+      })
+    }
+
     this.logger.debug('Returning message to the queue for retry', {
       messageName,
       messageId: message.attributes.messageId,
-      failedAttempts: this.failedAttemptsOf(message),
+      failedAttempts,
       delay: action.delay
     })
     try {
@@ -1610,11 +1636,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       message
     )
     if (handlers.length === 0) {
-      this.logger.error(
-        `No handlers registered for message. Message will be discarded`,
-        { messageName: message.$name }
-      )
-      return
+      throw new HandlerNotRegistered(message.$name)
     }
 
     // The handlers share one outbox, so a handler that fails drops what the others sent too, rather than leaving it

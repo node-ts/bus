@@ -25,8 +25,15 @@ const readString = (read: () => unknown): string | undefined => {
   return typeof value === 'string' && value ? value : undefined
 }
 
-const isError = (error: unknown): error is Error =>
-  readOr(() => error instanceof Error, false)
+/**
+ * Checks what an error is an instance of. Unlike `instanceof`, it doesn't throw on a revoked proxy.
+ */
+export const isInstanceOf = <T>(
+  error: unknown,
+  type: abstract new (...args: never[]) => T
+): error is T => readOr(() => error instanceof type, false)
+
+const isError = (error: unknown): error is Error => isInstanceOf(error, Error)
 
 const classNameOf = (error: Error): string =>
   readString(() => error.constructor.name) ?? 'Error'

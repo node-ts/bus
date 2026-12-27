@@ -23,7 +23,7 @@ The bus, not the transport, counts the attempts and decides when a message is ou
 
 ## The default policy
 
-By default the bus uses `defaultRecoverability()`. It handles a message up to 10 times, waiting an exponentially growing delay between attempts, from 5 ms to 2.5 hours. Each delay varies randomly by up to 10%, so messages that fail together, such as on a deadlock, don't keep retrying at the same moment.
+By default the bus uses `defaultRecoverability()`. It handles a message up to 10 times, waiting an exponentially growing delay between attempts, from 5 ms to about 33 minutes, so the last attempt is about 41 minutes after the first. Each delay varies randomly by up to 10%, so messages that fail together, such as on a deadlock, don't keep retrying at the same moment.
 
 Pass options to change the number of attempts, the delay, and the errors that are never worth retrying:
 
@@ -39,7 +39,7 @@ An unrecoverable error is found wherever it is in the error the bus caught: thro
 
 ## Custom policies
 
-A policy is a plain function. It gets the `error`, the `message`, its `attributes`, and `failedAttempts`, which counts this failure, so it's `1` the first time a message fails. It returns `retry(delay)` or `deadLetter()`. Use `causedBy()` to look for a type of error, since the error from handlers is a `HandlerDispatchRejected` that lists each handler's error:
+A policy is a plain function. It gets the `error`, the `message`, its `attributes`, and `failedAttempts`, which counts this failure, so it's `1` the first time a message fails. It returns `retry(delay)` or `deadLetter()`. Use `causedBy()` to look for a type of error, since the error from handlers is a `HandlerDispatchRejected` that lists each handler's error. Always stop retrying at some point: the policy also gets [messages with no handler](#messages-with-no-handler), which may never succeed.
 
 <<< @/snippets/recoverability.ts#custom
 
@@ -63,6 +63,64 @@ Both act when handling finishes, not when they're called, and the handler keeps 
 The handlers of a message share one outbox, so when one of them throws or calls `failMessage()` or `returnMessage()`, the workflow state the others saved and the messages they sent are dropped too, and aren't saved or sent twice when the message is retried. What a handler writes to your own database is kept, though, unless it's written in the [transactional outbox](/guide/outbox)'s transaction.
 :::
 
+## Messages with no handler
+
+A message the bus has no handler for fails with a `HandlerNotRegistered` error, which the policy retries and then dead-letters like any other. This keeps messages during a rolling deployment: `bus provision` subscribes the queue to a new message before every instance handles it, so an old instance can read it first. It returns the message to the queue, for a new instance to take.
+
+A message counts as handled when any handler, workflow or [custom handler](/guide/messages/system-messages) takes it, so a workflow's `when` handler that finds no running instance still deletes it. The bus logs one warning for each message name it has no handler for, not one per attempt, and another each time a message reaches a multiple of 100 attempts, which means the policy may never stop retrying it. After 1,000 names, new ones are only logged at debug.
+
+### How long a deployment can take
+
+With the default policy, a message's last attempts are about 98 seconds, 8 minutes and 41 minutes after its first. So a deployment that replaces every old instance within about 36 minutes, which allows for the random variation, doesn't lose or dead-letter a message for want of a handler. Some limits to know about:
+
+- The time counts from when the message is first read, not from the start of the deployment.
+- Old and new instances share the attempts. If only the old ones read a message until its last attempt, that's the first time its handler runs, and if it fails there the message is dead-lettered without a retry.
+- A message can wait about 33 minutes between its last two attempts, even if the deployment finishes in the meantime.
+- If old and new instances run together for longer, such as in a slow canary release, some messages are only read by old instances and end up in the dead letter queue. Where any instance is as likely as another to read each attempt, as on Postgres, about 1 message in 1,000 uses all 10 attempts on old instances when half are old, 1 in 18 when three quarters are, and 1 in 3 when 9 in 10 are. It's rarer on RabbitMQ and Redis, which give messages to waiting instances in turn. [Replay them](#replaying-dead-lettered-messages) once the deployment is done.
+
+A policy with fewer attempts or shorter delays covers less: 5 attempts a second apart last 4 seconds. To give messages with no handler longer than other failures, wrap your policy:
+
+<<< @/snippets/recoverability.ts#unhandled-policy
+
+On Amazon SQS, make the delays longer rather than going past 14 attempts, since the queue's [redrive policy](#the-sqs-redrive-policy) moves a message after 15 receives. Messages waiting to be retried also count towards its [limit on messages in flight](/transports/amazon-sqs#messages-waiting-to-be-retried).
+
+### Leftover subscriptions
+
+Provisioning never removes a subscription, so a queue stays subscribed to a message after you delete its last handler. Each of those messages is now retried, then moved to the dead letter queue. To find them, use any of these:
+
+- On Amazon SQS and RabbitMQ, [`bus prune`](/guide/provisioning#pruning) lists them. It changes nothing without `--apply`.
+- On the other transports, compare the queue's subscriptions with those [`bus provision --dry-run`](/guide/provisioning) lists for the service. One it doesn't list is left over, unless you made it by hand.
+- The service logs a `No handlers were registered for message` warning with the `messageName`. Versions before 2.0 log the same text as an error, but their default logger only prints it when `DEBUG` is set.
+- Their dead letters have a `HandlerNotRegistered` error that names the message.
+
+::: warning Subscriptions made by hand
+A [custom handler](/guide/messages/system-messages) without a `topicIdentifier` may get its messages through a subscription you made yourself. `bus provision --dry-run` never lists it, so check your custom handlers before you remove anything. `bus prune` refuses to run for such a bus by default.
+
+For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/provisioning#pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
+:::
+
+Once no running version of the service handles the message, remove the subscription. On Amazon SQS and RabbitMQ, `bus prune --apply` does it. To do it by hand:
+
+| Transport                                          | How to remove it                                                                                                                                                                                                              |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Amazon SQS](/transports/amazon-sqs)               | List the queue's subscriptions with `aws sns list-subscriptions --query "Subscriptions[?Endpoint=='<queue ARN>']"`, then `aws sns unsubscribe --subscription-arn <ARN>`. If other tooling manages them, remove it there       |
+| [RabbitMQ](/transports/rabbitmq)                   | List the bindings with `rabbitmqctl list_bindings source_name destination_name`, then unbind the message's exchange from the queue on the queue's page of the management UI. Keep the binding to the exchange named `<queue>` |
+| [Azure Service Bus](/transports/azure-service-bus) | Delete the subscription named after the queue from the message's topic, in the Azure portal or with `az servicebus topic subscription delete`                                                                                 |
+| [Postgres](/transports/postgres)                   | `delete from "<schema>".transport_subscriptions where queue = '<queue>' and message_name = '<$name>'`                                                                                                                         |
+| [Redis](/transports/redis)                         | `SREM 'bus:subscriptions:<$name>' <queue>`                                                                                                                                                                                    |
+
+Messages already in the queue are still retried and dead-lettered.
+
+### Discarding them
+
+To delete messages with no handler instead, choose which with `withUnhandledMessages()`. Naming them, such as those of a subscription you can't remove yet, still protects every other message during a deployment:
+
+<<< @/snippets/recoverability.ts#discard-unhandled
+
+The function gets any message that has no handler, including those from other systems, so `$name` may be missing. Only returning `true` discards the message, and if the function throws, the message is kept. `discard: true` deletes them all, so a rolling deployment can lose messages. The function can't be async: if it returns a promise, the message is kept. The bus logs a warning the first time it deletes a message of each name, so look for names you didn't expect. After 1,000 names, new ones are only logged at debug. [Middleware](/guide/middleware) sees a discarded message as handled.
+
+To keep them without retrying, add `HandlerNotRegistered` to the policy's `unrecoverable` errors, which dead-letters them at once.
+
 ## Failure metadata
 
 Every message the bus dead-letters carries a `bus-failure` header with why and where it failed, as one JSON value:
@@ -75,7 +133,7 @@ Every message the bus dead-letters carries a `bus-failure` header with why and w
 | `messageId`      | The message's [`messageId`](/guide/message-attributes/message-id), if it's a string                                                     |
 | `failedAt`       | When it was dead-lettered, as an ISO 8601 timestamp                                                                                     |
 
-A message that was failed with `failMessage()` without anything throwing has a `FailMessageRequested` error. The message keeps its attributes and headers. Read the header with `fromFailureHeader()`:
+A message that was failed with `failMessage()` without anything throwing has a `FailMessageRequested` error, and one that no handler took has a `HandlerNotRegistered` error that names it. The message keeps its attributes and headers. Read the header with `fromFailureHeader()`:
 
 <<< @/snippets/recoverability.ts#read-failure
 
@@ -95,7 +153,7 @@ Once the cause is fixed, move the messages back to the service queue with the br
 
 ## Receivers
 
-A [receiver](/transports/sqs-lambda) such as AWS Lambda applies the same policy. A message that's retried is returned to the transport with the policy's delay (on SQS, its visibility timeout is changed) and reported to the host as failed. A message that's dead-lettered is moved to the dead letter queue and reported as handled, so the host deletes it.
+A [receiver](/transports/sqs-lambda) such as AWS Lambda applies the same policy. A message that's retried is returned to the transport with the policy's delay (on SQS, its visibility timeout is changed) and reported to the host as failed. That includes a message with no handler, unless it's [discarded](#discarding-them). A message that's dead-lettered is moved to the dead letter queue and reported as handled, so the host deletes it.
 
 ## The SQS redrive policy
 

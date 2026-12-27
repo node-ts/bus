@@ -5,6 +5,7 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { EventEmitter } from 'events'
+import { HandlerResolver } from '../handler'
 import { Logger } from '../logger'
 import {
   FAILURE_HEADER,
@@ -68,6 +69,14 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
    * everything sent before the queue is initialized.
    */
   private messagesWithHandlers = new Set<string>()
+  /**
+   * The resolvers of custom handlers, which match messages sent straight to this queue
+   */
+  private customResolvers: HandlerResolver[] = []
+  /**
+   * Names of the messages sent straight to this queue that were dropped, so each is only warned about once
+   */
+  private droppedMessages = new Set<string | undefined>()
   private retryTimeouts = new Set<NodeJS.Timeout>()
   private isDisposed = false
   private logger!: Logger
@@ -101,6 +110,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     const handlerRegistry =
       options?.handlerRegistry ?? this.coreDependencies.handlerRegistry
     this.messagesWithHandlers = new Set(handlerRegistry.getMessageNames())
+    this.customResolvers = handlerRegistry.getResolvers()
   }
 
   /**
@@ -138,8 +148,9 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
 
   /**
    * Adds a message to this queue, which is the only return address an in-memory queue can reach: its
-   * `endpointName`. Unlike `send` and `publish`, it's queued even if it has no handler, like a message sent to a
-   * broker's queue, and the bus discards it when it's read.
+   * `endpointName`. It's queued if a handler or custom handler handles it. Otherwise it's dropped, as `send` and
+   * `publish` do, since no other instance could take it from this queue. A broker keeps it, and the bus' recoverability
+   * policy decides what happens to it, so the first of each name is logged as a warning.
    * @param address the return address to send to, which must be this queue's `endpointName`
    * @param message the message to send
    * @param messageOptions the attributes to send it with
@@ -154,6 +165,13 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   ): Promise<void> {
     if (address !== this.endpointName) {
       throw new EndpointNotFound(address, 'InMemoryQueue')
+    }
+    const isHandled =
+      this.messagesWithHandlers.has(message.$name) ||
+      this.customResolvers.some(({ resolver }) => resolver(message))
+    if (!isHandled) {
+      this.logDropped(message)
+      return
     }
     this.enqueue(message, messageOptions, sendOptions)
   }
@@ -379,6 +397,23 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
       return
     }
     this.enqueue(message, messageOptions, sendOptions)
+  }
+
+  /**
+   * Logs a message sent straight to this queue that has no handler: a warning for the first of each name, as it would
+   * be retried and then dead-lettered on a broker
+   */
+  private logDropped(message: Message): void {
+    this.logger.debug('Message was not sent as it has no registered handlers', {
+      message
+    })
+    if (!this.droppedMessages.has(message.$name)) {
+      this.droppedMessages.add(message.$name)
+      this.logger.warn(
+        "A message sent straight to the in-memory queue, such as a reply, was dropped as it has no handler. On a broker it would be kept, and the bus' recoverability policy would retry it and then dead-letter it.",
+        { messageName: message.$name }
+      )
+    }
   }
 
   private enqueue(

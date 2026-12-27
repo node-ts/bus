@@ -62,6 +62,10 @@ describe('Bus', () => {
         config => config.withRecoverability(() => deadLetter())
       ],
       [
+        'withUnhandledMessages',
+        config => config.withUnhandledMessages({ discard: true })
+      ],
+      [
         'withInterruptSignals',
         config => config.withInterruptSignals(['SIGUSR2'])
       ],

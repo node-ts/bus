@@ -49,6 +49,18 @@ export const DEFAULT_VISIBILITY_TIMEOUT_MS: Milliseconds = 30_000
 export const DEFAULT_POLL_INTERVAL_MS: Milliseconds = 1_000
 
 /**
+ * How much the time until each poll is randomly varied by, as a fraction of `pollIntervalMs`. With a fixed interval,
+ * instances keep the same order for as long as they run, so one can take every retry of a message just before another
+ * would have.
+ */
+const POLL_JITTER = 0.5
+
+/**
+ * The longest timer Node.js supports. It runs a longer one straight away.
+ */
+const MAX_TIMER_MS: Milliseconds = 2 ** 31 - 1
+
+/**
  * The table that holds the messages of every queue until they're handled
  */
 const MESSAGES_TABLE_NAME = 'transport_messages'
@@ -431,7 +443,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Starts receiving: polls the queue every `pollIntervalMs`, and unless `listen` is off, listens for notifications
+   * Starts receiving: polls the queue about every `pollIntervalMs`, and unless `listen` is off, listens for notifications
    * that a message was sent to it on a connection of its own. If that connection can't be made, it's logged and tried
    * again with a backoff, and messages are received by polling until it's made.
    */
@@ -441,7 +453,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     }
     this.isStarted = true
     this.listenGeneration++
-    this.pollTimer = setInterval(() => this.wakeOne(), this.pollIntervalMs)
+    this.schedulePoll()
     if (this.configuration.listen ?? true) {
       await this.startListening()
     }
@@ -454,7 +466,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   async stop(): Promise<void> {
     this.isStarted = false
     this.listenGeneration++
-    clearInterval(this.pollTimer)
+    clearTimeout(this.pollTimer)
     clearTimeout(this.listenReconnectTimer)
     this.pollTimer = undefined
     this.listenReconnectTimer = undefined
@@ -732,6 +744,20 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         { id: raw.id, messageId: raw.attributes.messageId }
       )
     }
+  }
+
+  /**
+   * Polls after `pollIntervalMs`, varied by `POLL_JITTER`, and then schedules the next poll
+   */
+  private schedulePoll(): void {
+    const variation = (Math.random() * 2 - 1) * POLL_JITTER
+    this.pollTimer = setTimeout(
+      () => {
+        this.schedulePoll()
+        this.wakeOne()
+      },
+      Math.min(this.pollIntervalMs * (1 + variation), MAX_TIMER_MS)
+    )
   }
 
   /**

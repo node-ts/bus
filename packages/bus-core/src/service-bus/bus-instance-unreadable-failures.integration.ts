@@ -104,6 +104,42 @@ describe('BusInstance unreadable failures', () => {
     }
   )
 
+  describe.each(unreadableErrors)(
+    'when incoming middleware throws $name',
+    ({ create }) => {
+      const queue = new RecordingInMemoryQueue(() => undefined, {
+        receiveTimeoutMs: 50
+      })
+      let bus: BusInstance
+
+      beforeAll(async () => {
+        bus = Bus.configure()
+          .withMessageTypes(testMessageTypes)
+          .withLogger(jsonLogger)
+          .withTransport(queue)
+          .withRecoverability(() => deadLetter())
+          .withMiddleware({
+            incoming: async () => {
+              throw create()
+            }
+          })
+          .withHandler(handlerFor(TestCommand, async () => undefined))
+          .build()
+        await bus.initialize()
+        const failed = once(queue.settled, 'failed')
+        await bus.start()
+        await bus.send(new TestCommand())
+        await failed
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should dead-letter the message', () => {
+        expect(queue.deadLetterQueueDepth).toEqual(1)
+      })
+    }
+  )
+
   describe('when a message with a deeply nested messageId fails', () => {
     beforeAll(async () => {
       ;({ bus, queue, policyErrors, failure } = await failMessage(

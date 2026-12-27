@@ -27,7 +27,7 @@ An outgoing middleware that throws before `next()` sends nothing. One that throw
 
 ## Incoming middleware
 
-Incoming middleware runs for every message the bus receives, whether it polled the transport or a [receiver](/transports/sqs-lambda) passed it in. Its context has the `message`, its `attributes` and the `transportMessage` the transport read, which are read-only, and `send`, `publish`, `failMessage` and `returnMessage` like a [handler's context](/getting-started/handling-messages). No handler is running yet, so its sends go straight to the transport.
+Incoming middleware runs for every message the bus receives, whether it polled the transport or a [receiver](/transports/sqs-lambda) passed it in. For a message with no handler, `next()` rejects with a `HandlerNotRegistered` error, or resolves if the message is [discarded](/guide/recoverability#discarding-them). Its context has the `message`, its `attributes` and the `transportMessage` the transport read, which are read-only, and `send`, `publish`, `failMessage` and `returnMessage` like a [handler's context](/getting-started/handling-messages). No handler is running yet, so its sends go straight to the transport.
 
 After `await next()`, `context.requestedSettlement()` says whether a handler or middleware called `failMessage()` (`RequestedSettlement.Failed`) or `returnMessage()` (`RequestedSettlement.Returned`), so an attempt that didn't throw but won't be deleted can be told from a successful one. Whether a returned message is then retried or dead-lettered is decided after the middleware chain, so it can't be read there.
 

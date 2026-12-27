@@ -198,8 +198,9 @@ export interface Transport<TransportMessageType = {}> {
    * The bus calls it for `ctx.reply()`, with the return address (`replyTo` attribute) of the message being handled.
    *
    * Write the message and its attributes as `send()` does, including `replyTo`, so the receiving transport reads
-   * it like any other message. A transport that doesn't implement it can't be used with `ctx.reply()`, which throws
-   * `TransportReplyNotSupported`.
+   * it like any other message. It arrives even if the receiving bus has no handler for it, and that bus' recoverability
+   * policy then retries and dead-letters it. A transport that doesn't implement it can't be used with `ctx.reply()`,
+   * which throws `TransportReplyNotSupported`.
    * @param address the return address to send to, which is the `returnAddress` (or `endpointName`) of the
    * transport that reads the queue
    * @param message the command or event to send

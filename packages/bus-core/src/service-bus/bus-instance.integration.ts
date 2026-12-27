@@ -403,11 +403,13 @@ describe('BusInstance', () => {
   })
 
   describe('when there are no handlers for the incoming message', () => {
-    it('should log an error', async () => {
-      const logger = Mock.ofType<Logger>()
-      const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    const queue = Mock.ofType<InMemoryQueue>()
+    let bus: BusInstance
+
+    beforeAll(async () => {
       const events = new EventEmitter()
-      const bus = Bus.configure()
+      bus = Bus.configure()
         .withMessageTypes(testMessageTypes)
         .withTransport(queue.object)
         .withLogger(() => logger.object)
@@ -432,16 +434,25 @@ describe('BusInstance', () => {
         .returns(async () => undefined)
 
       await new Promise<void>(resolve => events.on('event', resolve))
+    })
 
-      logger.verify(
-        l =>
-          l.error(
-            `No handlers registered for message. Message will be discarded`,
-            It.isAny()
-          ),
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    it('should return the message to the queue', () => {
+      queue.verify(
+        q => q.returnMessage(It.isAny(), It.isAnyNumber()),
         Times.once()
       )
-      await bus.dispose()
+    })
+
+    it('should not delete the message', () => {
+      queue.verify(q => q.deleteMessage(It.isAny()), Times.never())
+    })
+
+    it('should not log an error', () => {
+      logger.verify(l => l.error(It.isAny(), It.isAny()), Times.never())
     })
   })
 

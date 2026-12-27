@@ -254,6 +254,48 @@ describe('PostgresTransport', () => {
     })
   })
 
+  describe('when polling an empty queue', () => {
+    const POLL_INTERVAL_MS = 1_000
+    const polledAt: number[] = []
+
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      // The shortest wait, the longest, then one in the middle
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      random.mockReturnValueOnce(0).mockReturnValueOnce(1)
+      const startedAt = Date.now()
+      pool = Mock.ofType<Pool>()
+      pool
+        .setup(p => p.query(It.isAnyString(), It.isAny()))
+        .callback(() => polledAt.push(Date.now() - startedAt))
+        .returns(async () => ({ rowCount: 0, rows: [] }) as unknown as never)
+      sut = new PostgresTransport(
+        { ...configuration, listen: false, pollIntervalMs: POLL_INTERVAL_MS },
+        pool.object
+      )
+      prepare()
+      await sut.start()
+      const read = sut.readNextMessage()
+      await jest.advanceTimersByTimeAsync(3 * POLL_INTERVAL_MS)
+      await sut.stop()
+      await read
+    })
+
+    afterAll(() => {
+      jest.restoreAllMocks()
+      jest.useRealTimers()
+    })
+
+    it('should vary each wait by up to half, so instances do not keep the same order', () => {
+      // The first is the read itself, before it waits
+      expect(polledAt).toEqual([0, 500, 2_000, 3_000])
+    })
+
+    it('should stop polling once stopped', () => {
+      expect(jest.getTimerCount()).toEqual(0)
+    })
+  })
+
   describe('when a pool it made emits an error', () => {
     let madePool: Pool
 
