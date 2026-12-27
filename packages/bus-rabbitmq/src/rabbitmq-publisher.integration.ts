@@ -22,6 +22,7 @@ import {
   RabbitMqNotConfirmedReason
 } from './error'
 import { MAX_HEADERS, MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
+import { withLimits } from './rabbitmq-limits'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import {
@@ -114,17 +115,27 @@ describe('RabbitMqPublisher', () => {
   const range = (prefix: string, length: number) =>
     Array.from({ length }, (_, i) => `${prefix}-${i}`)
 
+  /**
+   * How long the bus waits when it stops, which is 5 s by default
+   */
+  const stopTimeoutMs = 200
+
   const buildBus = (
     configuration: Partial<RabbitMqTransportConfiguration> = {},
     configure: (c: BusConfiguration) => BusConfiguration = c => c
   ) => {
-    const transport = new RabbitMqTransport({
-      queueName,
-      deadLetterQueueName,
-      connectionString: proxy.connectionString,
-      connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 },
-      ...configuration
-    })
+    const transport = new RabbitMqTransport(
+      withLimits(
+        {
+          queueName,
+          deadLetterQueueName,
+          connectionString: proxy.connectionString,
+          connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 },
+          ...configuration
+        },
+        { stopTimeoutMs }
+      )
+    )
     const instance = configure(
       Bus.configure()
         .withMessageTypes(messageTypes)
@@ -712,7 +723,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should keep dispose() waiting while it cannot be written, with a warning', async () => {
       await startWorkflow()
-      sut['stopTimeoutMs'] = 100
       proxy.refuseConnections = true
       const lost = logger.logged('Lost connection')
       proxy.drop()
@@ -730,7 +740,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should keep dispose() waiting if it was written before the connection was lost, then send it again', async () => {
       await startWorkflow()
-      sut['stopTimeoutMs'] = 100
       proxy.holdRequests = true
       const requested = proxy.nextRequest()
       release()
@@ -750,7 +759,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should keep dispose() waiting while the broker has blocked the connection', async () => {
       await startWorkflow()
-      sut['stopTimeoutMs'] = 100
       const blocked = logger.logged('stopped reading from the connection')
       proxy.block()
       await blocked
@@ -807,7 +815,6 @@ describe('RabbitMqPublisher', () => {
           )
       const { instance: second } = buildBus({ connectionString }, configure)
       await startBus(configure)
-      sut['stopTimeoutMs'] = 100
       const started = once(events, 'started')
       await bus.send(new TestJob('job'))
       await started
@@ -841,7 +848,6 @@ describe('RabbitMqPublisher', () => {
           })
         )
       )
-      sut['stopTimeoutMs'] = 100
       events.once('handling', () => (proxy.holdRequests = true))
       const handling = once(events, 'handling')
       await bus.send(new TestJob('job'))
@@ -860,7 +866,6 @@ describe('RabbitMqPublisher', () => {
   describe('when the bus is started again while a message waits to be sent', () => {
     it('should not limit it any more', async () => {
       await startBus(c => c.withHandler(handleNothing))
-      sut['stopTimeoutMs'] = 100
       proxy.refuseConnections = true
       const lost = logger.logged('Lost connection')
       proxy.drop()
@@ -905,7 +910,6 @@ describe('RabbitMqPublisher', () => {
 
     it('should return within its limits while the broker does not answer, and reject what was sent', async () => {
       await startBus(c => c.withHandler(handleNothing))
-      sut['stopTimeoutMs'] = 200
       proxy.holdRequests = true
       const sent = bus.send(new TestTask('unanswered')).catch((e: unknown) => e)
       const startedAt = Date.now()
@@ -920,7 +924,6 @@ describe('RabbitMqPublisher', () => {
     describe('and the broker has blocked the connection', () => {
       beforeEach(async () => {
         await startBus(c => c.withHandler(handleNothing))
-        sut['stopTimeoutMs'] = 200
         const blocked = logger.logged('stopped reading from the connection')
         proxy.block()
         await blocked

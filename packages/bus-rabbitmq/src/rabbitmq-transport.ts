@@ -57,6 +57,7 @@ import {
   RabbitMqResourceCheckRefused
 } from './error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
+import { limitsOf, RabbitMqLimits } from './rabbitmq-limits'
 import {
   RabbitMqManagementBinding,
   RabbitMqManagementClient
@@ -64,7 +65,6 @@ import {
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
 import {
   DEFAULT_EXCHANGE,
-  MAX_UNCONFIRMED,
   OutgoingRabbitMqMessage,
   RabbitMqPublisher,
   TopologyRefusal
@@ -272,13 +272,6 @@ export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryCon
   }
 
 /**
- * The longest `stop()` waits for the broker to confirm it cancelled the consumer, a stored message waits for its confirm
- * after that, and `disconnect()` waits for a broker that's reading. A broker that's low on memory or disk stops reading from connections
- * that publish, so it may not answer until that's cleared.
- */
-const STOP_TIMEOUT_MS: Milliseconds = 5_000
-
-/**
  * The least time a copy of a received message gets to be confirmed once the transport is stopping
  */
 const MIN_COPY_MS: Milliseconds = 1_000
@@ -386,9 +379,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Copies the messages that are retried or dead-lettered
    */
   private copier: RabbitMqMessageCopier
-  // Tests shorten these
-  private stopTimeoutMs = STOP_TIMEOUT_MS
-  private maxUnconfirmed = MAX_UNCONFIRMED
+  private readonly limits: RabbitMqLimits
   private concurrency = 1
   private isStarted = false
   private isDisconnecting = false
@@ -457,6 +448,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.retryQueueExchange = `${configuration.queueName}-retry`
     this.serviceQueueExchange = configuration.queueName
     this.persistentMessages = configuration.persistentMessages ?? true
+    this.limits = limitsOf(configuration)
     this.connectionRecovery = {
       ...DEFAULT_CONNECTION_RECOVERY,
       ...configuration.connectionRecovery
@@ -500,11 +492,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           this.topologyRefusal
             ? // A copy that waits for the topology is replaced by another at the deadline, which needs time too
               Math.max(
-                this.stoppedAt + 2 * this.stopTimeoutMs,
-                startedAt + this.stopTimeoutMs
+                this.stoppedAt + 2 * this.limits.stopTimeoutMs,
+                startedAt + this.limits.stopTimeoutMs
               )
             : Math.max(
-                this.stoppedAt + this.stopTimeoutMs,
+                this.stoppedAt + this.limits.stopTimeoutMs,
                 startedAt + MIN_COPY_MS
               ),
         mayLoseOriginals: () =>
@@ -515,7 +507,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         deadLetterQueue: this.deadLetterQueue,
         retryQueue: this.retryQueue
       },
-      this.logger
+      this.logger,
+      this.limits
     )
   }
 
@@ -529,7 +522,6 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       async () => this.openPublishChannel(),
       this.logger,
       {
-        maxUnconfirmed: this.maxUnconfirmed,
         topologyRefusal: message => this.topologyRefusalFor(message)
       }
     )
@@ -823,7 +815,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.isDisconnecting = true
     this.recoveryDelays.forEach(endDelay => endDelay())
     const deadline =
-      (await this.publisher?.close(this.stopTimeoutMs)) ?? Date.now()
+      (await this.publisher?.close(this.limits.stopTimeoutMs)) ?? Date.now()
     if (!this.publisher?.isBlocked) {
       const channels = [this.channel, ...this.retiredChannels].filter(
         channel => channel && this.isChannelOpen(channel)
@@ -1011,10 +1003,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.stopTimeout = setTimeout(() => {
       this.isStopOverdue = true
       this.publisher.topologyChanged()
-    }, this.stopTimeoutMs)
+    }, this.limits.stopTimeoutMs)
     // Whatever waits for it needs the connection, which keeps the process running
     this.stopTimeout.unref()
-    this.publisher.limitSends(this.stopTimeoutMs)
+    this.publisher.limitSends(this.limits.stopTimeoutMs)
     const consumer = this.consumer
     this.wasConsuming = !!consumer
     // Cleared before waiting, so a start() in the meantime makes a consumer of its own
@@ -1031,7 +1023,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           { queueName: this.configuration.queueName }
         )
         resolve()
-      }, this.stopTimeoutMs)
+      }, this.limits.stopTimeoutMs)
     })
     try {
       await Promise.race([stopped, timedOut])

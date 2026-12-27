@@ -12,6 +12,7 @@ import { Channel, ChannelModel, connect } from 'amqplib'
 import { EventEmitter, once } from 'events'
 import { It, Mock } from 'typemoq'
 import { RabbitMqTopologyRefused } from './error'
+import { withLimits } from './rabbitmq-limits'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import {
@@ -159,7 +160,9 @@ describe('RabbitMqTransport', () => {
       await provisioner.dispose()
     }
 
-    const transport = new RabbitMqTransport(configuration)
+    const transport = new RabbitMqTransport(
+      withLimits(configuration, { stopTimeoutMs: 500 })
+    )
     const configured = configure(transport, logger.object)
     const bus: BusInstance = (
       autoProvision ? configured.withAutoProvision() : configured
@@ -171,10 +174,6 @@ describe('RabbitMqTransport', () => {
       provision,
       queueName,
       deadLetterQueueName,
-      /**
-       * Has the bus stop waiting sooner once it's stopped
-       */
-      shortenStop: () => (transport['stopTimeoutMs'] = 500),
       start: async () => {
         await channel.deleteQueue(queueName)
         await provision()
@@ -450,7 +449,6 @@ describe('RabbitMqTransport', () => {
       sut: ReturnType<typeof createSut>,
       changeDeadLetterQueue: () => Promise<unknown>
     ) => {
-      sut.shortenStop()
       await sut.start()
       const handling = sut.handlingAll(HANDLING_COUNT)
       await Promise.all(
