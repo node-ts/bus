@@ -79,6 +79,16 @@ const LOCALSTACK_ENDPOINT =
 const manualTopicName = `${resourcePrefix}-test-system-message`
 const manualTopicIdentifier = `arn:aws:sns:${process.env.AWS_REGION}:${process.env.AWS_ACCOUNT_ID}:${manualTopicName}`
 
+/**
+ * What SNS accepts by default, attributes included
+ */
+const MAX_MESSAGE_SIZE = 262_144
+
+/**
+ * The longest name of a sticky attribute that SNS accepts, with the prefix the transport adds
+ */
+const LONGEST_NAME = 256 - 'stickyAttributes.'.length
+
 jest.setTimeout(15000)
 
 describe('SqsTransport', () => {
@@ -163,7 +173,22 @@ describe('SqsTransport', () => {
     sqsTransport,
     publishSystemMessage,
     manualTopicIdentifier,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    {
+      accepted: [
+        { 'a-b_c.D9': 'żółć', count: 1.5, flag: false },
+        { ['n'.repeat(LONGEST_NAME)]: 'x' },
+        // Leaves room for the envelope SNS adds, since LocalStack's queues only take 256 KiB with it
+        { large: 'x'.repeat(MAX_MESSAGE_SIZE - 5_000) }
+      ],
+      refused: [
+        { 'a b': 'x' },
+        { ['n'.repeat(LONGEST_NAME + 1)]: 'x' },
+        { large: 'x'.repeat(MAX_MESSAGE_SIZE) },
+        { emoji: '😀' },
+        { number: NaN }
+      ]
+    }
   )
 
   describe('when provisioning a queue that is already configured', () => {
