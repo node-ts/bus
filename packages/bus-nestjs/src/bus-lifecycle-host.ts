@@ -206,19 +206,14 @@ export class BusLifecycleHost
 
   /**
    * Stops the bus, if it's started, waiting for the messages it's handling. It runs after the `onModuleDestroy` of
-   * every module that isn't global, since `BusModule` is. If the broker doesn't answer, it disposes the bus.
+   * every module that isn't global, since `BusModule` is.
    */
   async onModuleDestroy(): Promise<void> {
     if (this.provisioning || !this.builtBus) {
       return
     }
-    const bus = this.builtBus
-    if (STARTED_STATES.includes(bus.state)) {
-      await bus.stop()
-      if (bus.state !== BusState.Stopped) {
-        // It gave up on the broker, which a send from another module's shutdown hook would wait for too
-        await this.dispose(bus)
-      }
+    if (STARTED_STATES.includes(this.builtBus.state)) {
+      await this.builtBus.stop()
     }
   }
 

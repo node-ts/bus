@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks'
 import { EventEmitter, once } from 'node:events'
 import { It, Mock, Times } from 'typemoq'
 import { handlerFor } from '../handler'
@@ -630,6 +631,31 @@ describe('BusInstance', () => {
       expect(queue.wasOutOfTime).toEqual(false)
     })
 
+    it('should wait for the handler of a message that it was still reading', async () => {
+      const reading = createGate()
+      const handler = createGate()
+      const { bus, queue } = createSut(configuration =>
+        configuration.withHandler(handlerFor(TestCommand, handler.wait))
+      )
+      const read = queue.readNextMessage.bind(queue)
+      queue.readNextMessage = async () => {
+        await reading.wait()
+        return read()
+      }
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await jest.advanceTimersByTimeAsync(100)
+      const disposing = bus.dispose()
+      reading.open()
+      await jest.advanceTimersByTimeAsync(4 * limitMs)
+      expect(queue.count('dispose')).toEqual(0)
+      handler.open()
+      await jest.advanceTimersByTimeAsync(1_000)
+      await disposing
+      expect(queue.wasOutOfTime).toEqual(false)
+    })
+
     it.each<[string, 'getWorkflowState' | 'saveWorkflowState']>([
       ['read', 'getWorkflowState'],
       ['save', 'saveWorkflowState']
@@ -787,20 +813,35 @@ describe('BusInstance', () => {
     })
 
     it('should not wait for a transaction() that begins after it is called', async () => {
+      let requests: NodeJS.Timeout | undefined
       const { bus, queue } = createSut(configuration =>
-        configuration.withPersistence(new InMemoryPersistence()).withOutbox()
+        configuration
+          .withPersistence(new InMemoryPersistence())
+          .withOutbox()
+          .withHandler(
+            // Even when a handler that has ended set up what calls it
+            handlerFor(TestCommand, () => {
+              requests = setInterval(
+                // Fake timers don't keep the async context, as real ones do
+                AsyncResource.bind(
+                  () =>
+                    void bus.transaction(
+                      async () =>
+                        new Promise(resolve => setTimeout(resolve, 5_000))
+                    )
+                ),
+                10_000
+              )
+            })
+          )
       )
       await bus.initialize()
       await bus.start()
+      await bus.send(new TestCommand())
+      await jest.advanceTimersByTimeAsync(100)
       queue.next.stop = never
-      const requests = setInterval(
-        () =>
-          void bus.transaction(
-            async () => new Promise(resolve => setTimeout(resolve, 5_000))
-          ),
-        10_000
-      )
       await expectDisposedAfter(bus, limitMs)
+      expect(requests).toBeDefined()
       clearInterval(requests)
     })
 

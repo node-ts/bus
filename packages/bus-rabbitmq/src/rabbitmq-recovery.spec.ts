@@ -411,6 +411,21 @@ describe('RabbitMqTransport', () => {
         expect(broker.returned).toEqual(0)
       })
 
+      it('should copy it when its queue goes missing after the node of an earlier one was down', async () => {
+        await loseQueueUnread(isDown)
+        await stopUnread()
+        broker.returned = 0
+        broker.isQueueMissing = false
+        await sut.start()
+        deliver()
+        broker.isQueueMissing = true
+        broker.consuming.deliver!(null)
+        // Before the broker says why
+        await stopUnread()
+        expect(broker.sent).toEqual(['dead-letter'])
+        expect(broker.returned).toEqual(0)
+      })
+
       it('should leave it to its queue once the node of that is back', async () => {
         await loseQueueUnread(isDown)
         broker.isQueueMissing = false
