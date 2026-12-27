@@ -1071,6 +1071,66 @@ describe('RabbitMqTransport', () => {
     })
   })
 
+  describe('when the channel is lost while a message is buffered', () => {
+    const lostConfiguration: RabbitMqTransportConfiguration = {
+      queueName: '@node-ts/bus-rabbitmq-lost-buffered-test',
+      connectionString: configuration.connectionString,
+      connectionRecovery: { initialDelay: 50, maxDelay: 500 }
+    }
+    const { queueName } = lostConfiguration
+    const sut = new RabbitMqTransport(lostConfiguration)
+    let next: TransportMessage<RabbitMqMessage>
+    let messageCountAfterClose: number
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      const logger = Mock.ofType<Logger>()
+      logger
+        .setup(l => l.info('RabbitMQ consumer restored', It.isAny()))
+        .callback(() => events.emit('restored'))
+      sut.prepare({
+        loggerFactory: () => logger.object,
+        messageSerializer
+      } as any as CoreDependencies)
+      await channel.assertQueue(queueName)
+      await channel.purgeQueue(queueName)
+      const payload = Buffer.from(JSON.stringify(new TestCommand('buffered')))
+      channel.sendToQueue(queueName, payload, { messageId: '1' })
+      channel.sendToQueue(queueName, payload, { messageId: '2' })
+
+      await sut.connect({ concurrency: 2 })
+      await sut.start()
+      const first = await sut.readNextMessage()
+      while ((await channel.checkQueue(queueName)).messageCount) {
+        await sleep(10)
+      }
+      // Acking a message twice makes the broker close the channel, after it has delivered the second message on it
+      const restored = once(events, 'restored')
+      await sut.deleteMessage(first!)
+      await sut.deleteMessage(first!)
+      await restored
+
+      next = (await sut.readNextMessage())!
+      await sut.deleteMessage(next)
+      await sut.disconnect()
+      messageCountAfterClose = (await channel.checkQueue(queueName))
+        .messageCount
+    })
+
+    afterAll(async () => {
+      await channel.deleteQueue(queueName)
+    })
+
+    it('should only return the message once the broker has delivered it again', () => {
+      expect(next.id).toEqual('2')
+      expect(next.raw.fields.redelivered).toEqual(true)
+    })
+
+    it('should be able to settle it', () => {
+      expect(messageCountAfterClose).toEqual(0)
+    })
+  })
+
   describe('with a message that cannot be parsed', () => {
     const poisonConfiguration: RabbitMqTransportConfiguration = {
       queueName: '@node-ts/bus-rabbitmq-poison-test',
