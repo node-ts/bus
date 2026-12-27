@@ -2,14 +2,25 @@ import { EventEmitter, once } from 'node:events'
 import { It, Mock, Times } from 'typemoq'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
-import { deadLetter, MessageFailure, retry } from '../recoverability'
+import {
+  deadLetter,
+  FAILURE_HEADER,
+  fromFailureHeader,
+  MessageFailure,
+  retry
+} from '../recoverability'
 import {
   RecordingInMemoryQueue,
   TestCommand,
   TestCommand2,
   testMessageTypes
 } from '../test'
-import { InMemoryMessage, InMemoryQueue, TransportMessage } from '../transport'
+import {
+  InMemoryMessage,
+  InMemoryQueue,
+  MessageNotSendable,
+  TransportMessage
+} from '../transport'
 import { Milliseconds } from '../util'
 import { Bus } from './bus'
 import { BusInstance } from './bus-instance'
@@ -123,6 +134,59 @@ describe('BusInstance settlement', () => {
                 failure.messageId === 'failing' &&
                 failure.failedAttempts === 2 &&
                 failure.error.message === 'Handler failed'
+            )
+          ),
+        Times.once()
+      )
+    })
+  })
+
+  describe('when the broker would refuse the retry of a message however often it is tried', () => {
+    const logger = Mock.ofType<Logger>()
+    const attempts: SettlementMethod[] = []
+    let queue: ObservedQueue
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      queue = new ObservedQueue(attempted => {
+        attempts.push(attempted)
+        if (attempted === 'returnMessage') {
+          throw new MessageNotSendable(
+            TestCommand2.NAME,
+            'ObservedQueue',
+            'its headers leave no room to count another attempt'
+          )
+        }
+      })
+      bus = buildBus(queue, logger.object, () => retry(0))
+      await bus.initialize()
+      await bus.start()
+      const failed = once(queue.settled, 'failed')
+      await bus.send(new TestCommand2(), { messageId: 'failing' })
+      await failed
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should dead-letter it with the error of its handler, not that of the transport', () => {
+      expect(attempts).toEqual(['returnMessage', 'fail'])
+      const [{ raw }] = queue.deadLetterQueue
+      expect(fromFailureHeader(raw.headers[FAILURE_HEADER])).toMatchObject({
+        error: { message: 'Handler failed' },
+        messageId: 'failing',
+        failedAttempts: 1
+      })
+    })
+
+    it('should log why it could not be retried', () => {
+      logger.verify(
+        l =>
+          l.warn(
+            "The broker would refuse the retry of a message however often it's tried, so the message will be moved to the dead letter queue",
+            It.is<{ messageId: string; error: { message: string } }>(
+              ({ messageId, error }) =>
+                messageId === 'failing' &&
+                error.message.includes('leave no room to count another attempt')
             )
           ),
         Times.once()

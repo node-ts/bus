@@ -12,6 +12,9 @@ const DEFAULT_HELP =
  * rolled out. A stored message that fails with it when it's sent is kept and tried again later, and never pauses
  * sending.
  *
+ * `Transport.returnMessage()` throws it when the broker would refuse the retry of a received message. The bus then
+ * dead-letters that message, with the error it was to be retried for.
+ *
  * It never holds the value of an attribute. Whoever sent the message being handled may have chosen it, and errors are
  * logged.
  * @example

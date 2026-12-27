@@ -1,7 +1,7 @@
 import { Logger } from '../logger'
 import { serializeError } from '../util'
 import { OutgoingMessage } from './outgoing-message'
-import type { OutgoingMessageDispatcherOptions } from './outgoing-message-dispatcher'
+import type { OutgoingMessageDispatcherOptions } from './outgoing-message-dispatcher-options'
 
 /**
  * Decides when a dispatcher checks its store: every `pollIntervalMs`, and sooner when this process stores a message

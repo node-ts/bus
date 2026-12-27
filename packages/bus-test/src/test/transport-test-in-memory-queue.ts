@@ -26,19 +26,14 @@ export class TransportTestInMemoryQueue extends SerializingInMemoryQueue {
   private readonly deadLetterEvents = new EventEmitter()
   private deadLettersRead = 0
 
-  async initialize(options?: TransportInitializationOptions): Promise<void> {
-    const handlerRegistry = options!.handlerRegistry
+  async initialize(options: TransportInitializationOptions): Promise<void> {
     await super.initialize({
-      ...options!,
-      handlerRegistry: Object.create(handlerRegistry, {
-        getMessageNames: {
-          value: () => [
-            ...handlerRegistry.getMessageNames(),
-            TestSystemMessage.NAME,
-            TestUnhandledMessage.NAME
-          ]
-        }
-      }) as typeof handlerRegistry
+      ...options,
+      handledMessageNames: [
+        ...options.handledMessageNames,
+        TestSystemMessage.NAME,
+        TestUnhandledMessage.NAME
+      ]
     })
   }
 

@@ -1,14 +1,43 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
   ClaimOutgoingMessagesOptions,
   OutgoingMessage,
   OutgoingMessageClaim
 } from '../../outgoing-message'
 import { ProvisioningPlan } from '../../provisioning'
-import { ClassConstructor, CoreDependencies } from '../../util'
-import { MessageWorkflowMapping } from '../message-workflow-mapping'
+import { ClassConstructor } from '../../util'
 import { WorkflowState } from '../workflow-state'
+import { PersistenceDependencies } from './persistence-dependencies'
 import { PersistenceTransaction } from './persistence-transaction'
+
+/**
+ * What a bus reads workflow state by
+ */
+export interface WorkflowStateQuery<
+  TWorkflowState extends WorkflowState = WorkflowState
+> {
+  /**
+   * The class of the workflow state to read. Only state with its `$name` matches.
+   */
+  workflowStateType: ClassConstructor<TWorkflowState>
+
+  /**
+   * The field of the workflow state to match, which is one of its `lookupFields`
+   */
+  field: keyof TWorkflowState & string
+
+  /**
+   * The value the field must have, as it's stored in the state: the bus passes a Date as its ISO string and a bigint
+   * as its digits. It only matches a field of the same type, so `5` doesn't match `'5'`, and a field that holds an
+   * array or object never matches. It's never empty, or anything but a string, a finite number or a boolean: the bus
+   * doesn't query for a message whose lookup has no such value.
+   */
+  value: string | number | boolean
+
+  /**
+   * Whether to return state whose `$status` is `complete` too, rather than only `running`
+   */
+  includeCompleted: boolean
+}
 
 /**
  * A workflow state a persistence stores, and the fields of it that messages look it up by
@@ -20,10 +49,10 @@ export interface PersistedWorkflow {
   workflowStateType: ClassConstructor<WorkflowState>
 
   /**
-   * How each message the workflow handles is mapped to its state. Each `mapsTo` field is looked up by
-   * `getWorkflowState`, so a database typically indexes it.
+   * The fields of the workflow state that `getWorkflowState` is called with, each once, so a database typically indexes
+   * them
    */
-  messageWorkflowMappings: MessageWorkflowMapping<Message, WorkflowState>[]
+  lookupFields: string[]
 }
 
 export interface PersistenceInitializationOptions {
@@ -80,12 +109,11 @@ export interface PersistenceProvisionOptions {
  */
 export interface Persistence {
   /**
-   * An optional function that is called before startup that will provide core dependencies
-   * to the persistence. This can be used to fetch loggers etc that are used
-   * in initialization steps. A persistence shared by several buses is prepared by each of them.
-   * @param coreDependencies the dependencies of the bus that's preparing the persistence
+   * Gives the persistence the logger factory of a bus that uses it. The bus calls it once, from `build()`, before
+   * anything else. A persistence shared by several buses is prepared by each of them.
+   * @param dependencies what the persistence needs from the bus that's preparing it
    */
-  prepare(coreDependencies: CoreDependencies): void
+  prepare(dependencies: PersistenceDependencies): void
 
   /**
    * If provided, initializes the persistence implementation. This is where database connections are started. It
@@ -117,32 +145,31 @@ export interface Persistence {
   dispose?(): Promise<void>
 
   /**
-   * Retrieves all workflow state models that match the given `messageMap` criteria. When the lookup returns no
-   * value (`undefined`, `null` or `''`, see `hasLookupValue`) nothing matches, so return an empty array without
-   * querying, rather than matching state whose mapped field is missing or empty.
-   * @param workflowStateConstructor The workflow model type to retrieve
-   * @param messageMap How the message is mapped to workflow state models
-   * @param message The message to map to workflow state
-   * @param includeCompleted If completed workflow state items should also be returned. False by default
+   * Reads every workflow state of a type whose field has a value
+   * @param query the type of workflow state, and the field and value to match
    * @returns the matching workflow state as it was saved. The bus restores its classes, so it doesn't need to be
    * converted.
+   * @example
+   * const [order] = await persistence.getWorkflowState({
+   *   workflowStateType: OrderWorkflowState,
+   *   field: 'orderId',
+   *   value: 'order-1',
+   *   includeCompleted: false
+   * })
    */
-  getWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    messageOptions: MessageAttributes,
-    includeCompleted?: boolean
-  ): Promise<WorkflowStateType[]>
+  getWorkflowState<TWorkflowState extends WorkflowState>(
+    query: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]>
 
   /**
-   * Saves a new workflow state model or updates an existing one. Persistence implementations should take care
-   * to observe the change in `$version` of the workflow state model when persisting to ensure race conditions
-   * don't occur.
+   * Saves a new workflow state, or updates one, if nothing else has saved it since it was read.
+   *
+   * A state whose `$version` is 0 is new, so insert it. Otherwise update the stored state with its `$workflowId`, only
+   * if that still has the same `$version`, in one atomic statement. Either way, store the state with `$version` one
+   * higher than it was given, and don't change the object it was given.
    * @param workflowState the workflow state as plain JSON values, ready to store as it is
+   * @throws an error such as `WorkflowStateVersionConflict` if no stored state has that `$workflowId` and `$version`, so
+   * that the message is retried with the latest state
    */
   saveWorkflowState<WorkflowStateType extends WorkflowState>(
     workflowState: WorkflowStateType

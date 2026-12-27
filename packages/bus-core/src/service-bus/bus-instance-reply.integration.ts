@@ -30,7 +30,6 @@ import {
 import { ClassConstructor } from '../util'
 import {
   InMemoryPersistence,
-  MessageWorkflowMapping,
   Workflow,
   WorkflowState,
   WorkflowStatus
@@ -158,10 +157,6 @@ describe('BusInstance reply', () => {
   ) => {
     const requests = ['first-request', 'second-request', 'third-request']
     const persistence = new InMemoryPersistence()
-    const byRequest: MessageWorkflowMapping<
-      TestWorkflowCommand,
-      TestRequestReplyWorkflowState
-    > = { lookup: message => message.property1, mapsTo: 'request' }
     let bus: BusInstance
     let states: TestRequestReplyWorkflowState[][]
 
@@ -199,13 +194,12 @@ describe('BusInstance reply', () => {
       await allRepliesHandled
       states = await Promise.all(
         requests.map(request =>
-          persistence.getWorkflowState(
-            TestRequestReplyWorkflowState,
-            byRequest,
-            new TestWorkflowCommand(request),
-            { attributes: {}, stickyAttributes: {} },
-            true
-          )
+          persistence.getWorkflowState({
+            workflowStateType: TestRequestReplyWorkflowState,
+            field: 'request',
+            value: request,
+            includeCompleted: true
+          })
         )
       )
     })
@@ -283,6 +277,42 @@ describe('BusInstance reply', () => {
         dispatched[0].attributes!.messageId
       )
       expect(replyAttributes.replyTo).toEqual(ENDPOINT_NAME)
+    })
+  })
+
+  describe('when only a custom handler handles the reply', () => {
+    let bus: BusInstance
+    let received: string[]
+
+    beforeAll(async () => {
+      received = []
+      const queue = new InMemoryQueue(QUEUE_CONFIGURATION)
+      bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(testMessageTypes)
+        .withTransport(queue)
+        .withHandler(
+          handlerFor(TestCommand, async (_message, _attributes, ctx) =>
+            ctx.reply(new TestEvent())
+          )
+        )
+        .withCustomHandler(
+          async (message: TestEvent) => {
+            received.push(message.$name)
+          },
+          { resolveWith: message => message.$name === TestEvent.NAME }
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await queue.idle()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should deliver it, since an in-memory queue asks the bus what it handles', () => {
+      expect(received).toEqual([TestEvent.NAME])
     })
   })
 

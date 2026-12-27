@@ -1,17 +1,18 @@
 export * from './define-workflow'
 export * from './error'
-export * from './has-lookup-value'
 export * from './message-workflow-mapping'
 export {
   InMemoryPersistence,
   OutgoingMessageStoredConcurrently,
   PersistedWorkflow,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceNotConfigured,
   PersistenceProvisionOptions,
   PersistenceTransaction,
   WorkflowStateNotInitialized,
+  WorkflowStateQuery,
   WorkflowStateVersionConflict
 } from './persistence'
 export * from './workflow'

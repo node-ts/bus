@@ -9,7 +9,7 @@ import {
   toOutgoingMessage
 } from '../outbox/outboxed-message'
 import { Serializer } from '../serialization'
-import { CoreDependencies } from '../util'
+import { BusDependencies } from '../service-bus/bus-dependencies'
 import { PeriodicTaskRunner } from '../util/periodic-task'
 import { Persistence } from '../workflow/persistence'
 import { isPersistenceShared } from '../workflow/persistence/persistence-users'
@@ -18,13 +18,11 @@ import {
   DelayedDeliveryNotSupported,
   DelayedDeliveryUnsupportedReason
 } from './error'
-import {
-  isOutgoingMessageStore,
-  OutgoingMessageSender
-} from './outgoing-message-dispatcher'
+import { isOutgoingMessageStore } from './outgoing-message-store'
 import { ReplyDispatcher } from './reply-dispatcher'
 import { ScheduledMessageDispatcher } from './scheduled-message-dispatcher'
 import { SendOptions } from './send-options'
+import { OutgoingMessageSender } from './stored-message-sender'
 import { TransportSender } from './transport-sender'
 
 /**
@@ -70,7 +68,10 @@ export class DelayedDelivery {
   constructor(
     private readonly persistence: Persistence,
     transportSender: Pick<TransportSender, 'sendStoredMessage'>,
-    { serializer, loggerFactory }: CoreDependencies,
+    {
+      serializer,
+      loggerFactory
+    }: Pick<BusDependencies, 'serializer' | 'loggerFactory'>,
     private readonly options: DelayedDeliveryRole,
     private readonly logger: Logger
   ) {

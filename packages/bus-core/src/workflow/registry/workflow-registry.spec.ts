@@ -17,9 +17,10 @@ import { MessageLifecycleContext } from '../../message-lifecycle-context'
 import { UnitOfWorkContext } from '../../outbox/unit-of-work-context'
 import { deadLetter } from '../../recoverability'
 import { Bus, BusInstance } from '../../service-bus'
+import { BusDependencies } from '../../service-bus/bus-dependencies'
 import { testMessageTypes } from '../../test'
 import { InMemoryQueue } from '../../transport'
-import { CoreDependencies, sleep } from '../../util'
+import { sleep } from '../../util'
 import { FunctionWorkflow } from '../define-workflow'
 import {
   WorkflowAlreadyStartedByMessage,
@@ -31,7 +32,11 @@ import {
   WorkflowRegisteredAfterInitialization,
   WorkflowStateNotProvided
 } from '../error'
-import { InMemoryPersistence, Persistence } from '../persistence'
+import {
+  InMemoryPersistence,
+  Persistence,
+  WorkflowStateQuery
+} from '../persistence'
 import {
   TaskRan,
   testFunctionTimeoutWorkflow,
@@ -91,9 +96,9 @@ const catchError = async (fn: () => unknown): Promise<unknown> => {
 describe('WorkflowRegistry', () => {
   let sut: WorkflowRegistry
   const persistence = Mock.ofType(InMemoryPersistence)
-  const coreDependencies = {
+  const dependencies = {
     loggerFactory: (name: string) => new DebugLogger(name)
-  } as unknown as CoreDependencies
+  } as unknown as BusDependencies
 
   describe('when registering a workflow after initializing', () => {
     let error: unknown
@@ -101,7 +106,7 @@ describe('WorkflowRegistry', () => {
     beforeAll(async () => {
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -146,7 +151,7 @@ describe('WorkflowRegistry', () => {
     beforeAll(async () => {
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -184,7 +189,7 @@ describe('WorkflowRegistry', () => {
       container = Mock.ofType<ContainerAdapter>()
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -228,7 +233,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -271,7 +276,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -317,7 +322,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -367,7 +372,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -409,7 +414,7 @@ describe('WorkflowRegistry', () => {
       }
       sut = new WorkflowRegistry()
       sut.prepare(
-        coreDependencies,
+        dependencies,
         persistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -495,7 +500,7 @@ describe('WorkflowRegistry', () => {
       sut.prepare(
         {
           loggerFactory: (name: string) => new DebugLogger(name)
-        } as unknown as CoreDependencies,
+        } as unknown as BusDependencies,
         functionPersistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -510,14 +515,15 @@ describe('WorkflowRegistry', () => {
       )
     })
 
-    it('should record how its state is stored, with its lookups', () => {
+    it("should record how its state is stored, with the fields it's looked up by", () => {
       const [persistedWorkflow] = sut.getPersistedWorkflows()
       expect(persistedWorkflow.workflowStateType).toEqual(
         TestFunctionWorkflowState
       )
-      expect(
-        persistedWorkflow.messageWorkflowMappings.map(m => m.mapsTo)
-      ).toEqual(['property1', '$workflowId'])
+      expect(persistedWorkflow.lookupFields).toEqual([
+        'property1',
+        '$workflowId'
+      ])
     })
 
     it('should report the $name of its state', () => {
@@ -605,22 +611,14 @@ describe('WorkflowRegistry', () => {
       timeoutPersistence
         .setup(p =>
           p.getWorkflowState(
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            false
+            It.is<WorkflowStateQuery>(query => !query.includeCompleted)
           )
         )
         .returns(async () => [])
       timeoutPersistence
         .setup(p =>
           p.getWorkflowState(
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            true
+            It.is<WorkflowStateQuery>(query => query.includeCompleted)
           )
         )
         .returns(async () => stateIncludingCompleted)
@@ -638,7 +636,7 @@ describe('WorkflowRegistry', () => {
       sut.prepare(
         {
           loggerFactory: () => logger.object
-        } as unknown as CoreDependencies,
+        } as unknown as BusDependencies,
         timeoutPersistence.object,
         new MessageHandlingContext(),
         new MessageLifecycleContext(),
@@ -667,11 +665,12 @@ describe('WorkflowRegistry', () => {
         timeoutPersistence.verify(
           p =>
             p.getWorkflowState(
-              TestFunctionTimeoutWorkflowState,
-              It.isAny(),
-              timeout,
-              attributes,
-              true
+              It.isValue({
+                workflowStateType: TestFunctionTimeoutWorkflowState,
+                field: '$workflowId',
+                value: 'workflow-1',
+                includeCompleted: true
+              })
             ),
           Times.once()
         )
@@ -745,7 +744,10 @@ describe('WorkflowRegistry', () => {
                     TestFunctionTimeoutWorkflowState.NAME &&
                   context.mapsTo === '$workflowId' &&
                   context.lookupValue === 'workflow-1' &&
-                  typeof context.help === 'string'
+                  context.lookupValueType === 'string' &&
+                  String(context.help).includes(
+                    'the $workflowId of an instance, with the type it has in the state: it returned a value of type string.'
+                  )
               )
             ),
           Times.once()
@@ -785,11 +787,7 @@ describe('WorkflowRegistry', () => {
         timeoutPersistence.verify(
           p =>
             p.getWorkflowState(
-              It.isAny(),
-              It.isAny(),
-              It.isAny(),
-              It.isAny(),
-              true
+              It.is<WorkflowStateQuery>(query => query.includeCompleted)
             ),
           Times.never()
         )

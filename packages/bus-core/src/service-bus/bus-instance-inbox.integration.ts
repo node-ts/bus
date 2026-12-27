@@ -609,6 +609,52 @@ describe('BusInstance inbox', () => {
     })
   })
 
+  describe('when a scheduled message is due while old inbox records are being removed', () => {
+    const persistence = new InboxPersistence()
+    const queue = new InMemoryQueue()
+    const events = new EventEmitter()
+    let finishRemoval: () => void
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const removal = new Promise<void>(resolve => {
+        finishRemoval = resolve
+      })
+      const removalStarted = once(events, 'removing')
+      persistence.removeIncomingMessagesBefore = async () => {
+        events.emit('removing')
+        await removal
+        return 0
+      }
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .withOutbox()
+        .withHandler(
+          handlerFor(TestCommand, () => {
+            events.emit('received')
+          })
+        )
+        .build()
+      await bus.initialize()
+      await startWithoutCleanupJitter(bus)
+      await removalStarted
+    })
+
+    afterAll(async () => {
+      finishRemoval()
+      await bus.dispose()
+    })
+
+    it('should send it without waiting for the removal', async () => {
+      const received = once(events, 'received')
+      await bus.send(new TestCommand(), { deliverAfter: 10 })
+      await received
+    })
+  })
+
   describe('when a bus that would not clean up the inbox is started', () => {
     const buses: BusInstance[] = []
     const persistences = {

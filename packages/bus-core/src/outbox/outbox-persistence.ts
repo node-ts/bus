@@ -1,7 +1,7 @@
 import {
   isOutgoingMessageStore,
   OutgoingMessageStore
-} from '../outgoing-message/outgoing-message-dispatcher'
+} from '../outgoing-message/outgoing-message-store'
 import { Persistence } from '../workflow/persistence'
 
 /**

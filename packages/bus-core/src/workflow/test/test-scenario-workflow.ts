@@ -84,8 +84,7 @@ export const testScenarioWorkflow = defineWorkflow(TestScenarioState)
   )
   .when(
     TestScenarioItemAdded,
-    // The bus' lookup type says string, but a number field maps the same way at runtime
-    { lookup: m => m.orderNumber as unknown as string, mapsTo: 'orderNumber' },
+    { lookup: m => m.orderNumber, mapsTo: 'orderNumber' },
     (_message, state) => ({ items: state.items + 1 })
   )
   .when(TestScenarioTimedOut, async ({ outcome }, _state, ctx) => {

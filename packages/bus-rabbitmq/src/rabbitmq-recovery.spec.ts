@@ -1,13 +1,18 @@
-import {
-  CoreDependencies,
-  TransportMessage,
-  TransportProvisionOptions
-} from '@node-ts/bus-core'
+import { MessageSerializer, TransportMessage } from '@node-ts/bus-core'
+import { Message } from '@node-ts/bus-messages'
 import { connect, ConsumeMessage, Message as RabbitMqMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { EventLogger, TestCommand } from './test'
+
+/**
+ * Writes and reads messages as plain JSON
+ */
+const messageSerializer: MessageSerializer = {
+  serialize: message => JSON.stringify(message),
+  deserialize: body => JSON.parse(body) as Message
+}
 
 jest.mock('amqplib', () => ({
   ...jest.requireActual<object>('amqplib'),
@@ -220,15 +225,13 @@ describe('RabbitMqTransport', () => {
     })
     sut.prepare({
       loggerFactory: () => logger,
-      messageSerializer: { serialize: () => '{}', deserialize: () => ({}) }
-    } as any as CoreDependencies)
+      messageSerializer
+    })
     await sut.connect({ concurrency: 1 })
     if (autoProvision) {
       await sut.provision({
-        handlerRegistry: {
-          getMessageNames: () => [TestCommand.NAME],
-          getExternallyManagedTopicIdentifiers: () => []
-        } as any as TransportProvisionOptions['handlerRegistry'],
+        handledMessageNames: [TestCommand.NAME],
+        topicIdentifiers: [],
         sendOnly: false,
         messageNames: [],
         sendsAnyMessage: false,
@@ -258,7 +261,7 @@ describe('RabbitMqTransport', () => {
   })
 
   afterEach(async () => {
-    const disconnected = sut.disconnect()
+    const disconnected = sut.dispose()
     await jest.advanceTimersByTimeAsync(10_000)
     await disconnected
     jest.useRealTimers()
@@ -325,7 +328,7 @@ describe('RabbitMqTransport', () => {
       await start({ connectionRecovery: { initialDelay: 60_000 } })
       await loseQueue()
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
     })
 
     it('should leave no timer that keeps the process running', () => {
@@ -377,7 +380,7 @@ describe('RabbitMqTransport', () => {
       broker.isQueueMissing = false
       await jest.advanceTimersByTimeAsync(1_000)
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
     })
 
     it('should close the replaced channel first, so RabbitMQ gets the acks made on it', () => {

@@ -1,18 +1,15 @@
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   defineWorkflow,
   handlerFor,
   InMemoryQueue,
   Logger,
-  MessageWorkflowMapping,
   PersistedWorkflow,
   ResourcesNotProvisioned,
   retry,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { MessageAttributes } from '@node-ts/bus-messages'
 import {
   inboxTests,
   outboxTests,
@@ -69,13 +66,11 @@ const expectedIndexDefinitions = [
 ]
 
 /**
- * The test workflow state, looked up by the given mappings
+ * The test workflow state, looked up by the given fields
  */
-const testWorkflow = (
-  messageWorkflowMappings: MessageWorkflowMapping[]
-): PersistedWorkflow => ({
+const testWorkflow = (...lookupFields: string[]): PersistedWorkflow => ({
   workflowStateType: TestWorkflowState,
-  messageWorkflowMappings
+  lookupFields
 })
 
 /**
@@ -186,24 +181,15 @@ describe('PostgresPersistence', () => {
 
     describe('when getting the workflow state by property', () => {
       const testCommand = new TestCommand(workflowState.property1)
-      const messageOptions: MessageAttributes = {
-        attributes: {},
-        stickyAttributes: {}
-      }
       let dataV1: TestWorkflowState
-      let mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState>
 
       it('should retrieve the item', async () => {
-        mapping = {
-          lookup: message => message.property1,
-          mapsTo: 'property1'
-        }
-        const results = await sut.getWorkflowState(
-          TestWorkflowState,
-          mapping,
-          testCommand,
-          messageOptions
-        )
+        const results = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
         expect(results).toHaveLength(1)
         dataV1 = results[0]
         expect(dataV1).toMatchObject({ ...workflowState, $version: 1 })
@@ -220,12 +206,12 @@ describe('PostgresPersistence', () => {
           }
           await sut.saveWorkflowState(updates)
 
-          const results = await sut.getWorkflowState(
-            TestWorkflowState,
-            mapping,
-            testCommand,
-            messageOptions
-          )
+          const results = await sut.getWorkflowState({
+            workflowStateType: TestWorkflowState,
+            field: 'property1',
+            value: testCommand.property1!,
+            includeCompleted: false
+          })
           dataV2 = results[0]
         })
 
@@ -246,34 +232,24 @@ describe('PostgresPersistence', () => {
       $version: 0,
       property1: randomUUID()
     })
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
     const testCommand = new TestCommand(workflowState.property1)
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
     let runningOnly: TestWorkflowState[]
     let includingCompleted: TestWorkflowState[]
 
     beforeAll(async () => {
       await sut.saveWorkflowState(workflowState)
-      runningOnly = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        false
-      )
-      includingCompleted = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        true
-      )
+      runningOnly = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: false
+      })
+      includingCompleted = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: true
+      })
     })
 
     it('should not find it without includeCompleted', () => {
@@ -286,38 +262,6 @@ describe('PostgresPersistence', () => {
         $workflowId: workflowState.$workflowId,
         $status: WorkflowStatus.Complete
       })
-    })
-  })
-
-  describe('when a message whose lookup has no value is looked up in a transaction', () => {
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
-    let result: TestWorkflowState[]
-
-    beforeAll(async () => {
-      const transaction = await sut.beginTransaction()
-      try {
-        const workflowState = new TestWorkflowState()
-        workflowState.$workflowId = randomUUID()
-        workflowState.$status = WorkflowStatus.Running
-        workflowState.$version = 0
-        workflowState.property1 = ''
-        await transaction.saveWorkflowState({ ...workflowState })
-        result = await transaction.getWorkflowState(
-          TestWorkflowState,
-          mapping,
-          new TestCommand(''),
-          { attributes: {}, stickyAttributes: {} }
-        )
-      } finally {
-        await transaction.rollback()
-      }
-    })
-
-    it('should return no workflow state, even one whose mapped field is empty', () => {
-      expect(result).toEqual([])
     })
   })
 
@@ -341,11 +285,6 @@ describe('PostgresPersistence', () => {
     workflowState.$version = 0
     workflowState.property1 = randomUUID()
 
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
-
     beforeAll(async () => {
       quotedPool = new Pool(configuration.connection)
       quotedSut = new PostgresPersistence(
@@ -362,9 +301,7 @@ describe('PostgresPersistence', () => {
       await quotedBus.initialize()
 
       // Provisioning again must be a no-op, including the index checks, and finds everything it created
-      const workflow = testWorkflow([
-        mapping as unknown as MessageWorkflowMapping
-      ])
+      const workflow = testWorkflow('property1')
       await provision(quotedSut, workflow)
       await quotedSut.initialize({
         workflows: [workflow],
@@ -380,12 +317,12 @@ describe('PostgresPersistence', () => {
       )
 
       await quotedSut.saveWorkflowState(workflowState)
-      results = await quotedSut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        new TestCommand(workflowState.property1),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      results = await quotedSut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: workflowState.property1,
+        includeCompleted: false
+      })
     })
 
     afterAll(async () => {
@@ -405,7 +342,7 @@ describe('PostgresPersistence', () => {
 
   describe('with a mapped property name that contains quotes', () => {
     const schemaName = 'workflows_quoted_property'
-    const mapsTo = `it's "quoted"`
+    const field = `it's "quoted"`
     let quotedPool: Pool
     let quotedSut: PostgresPersistence
     let quotedBus: BusInstance
@@ -417,12 +354,7 @@ describe('PostgresPersistence', () => {
     workflowState.$status = WorkflowStatus.Running
     workflowState.$version = 0
     const lookupValue = randomUUID()
-    ;(workflowState as unknown as Record<string, string>)[mapsTo] = lookupValue
-
-    const mapping = {
-      lookup: () => lookupValue,
-      mapsTo
-    } as unknown as MessageWorkflowMapping<TestCommand, TestWorkflowState>
+    ;(workflowState as unknown as Record<string, string>)[field] = lookupValue
 
     beforeAll(async () => {
       quotedPool = new Pool(configuration.connection)
@@ -439,23 +371,22 @@ describe('PostgresPersistence', () => {
         .build()
       await quotedBus.initialize()
 
-      const mappings = [mapping] as unknown as MessageWorkflowMapping[]
-      await provision(quotedSut, testWorkflow(mappings))
-      await provision(quotedSut, testWorkflow(mappings))
+      await provision(quotedSut, testWorkflow(field))
+      await provision(quotedSut, testWorkflow(field))
 
       const indexResult = await quotedPool.query(
         'select count(*) from pg_indexes where schemaname = $1 and indexname = $2',
-        [schemaName, `${schemaName}_testworkflowstate_${mapsTo}_idx`]
+        [schemaName, `${schemaName}_testworkflowstate_${field}_idx`]
       )
       indexCount = Number((indexResult.rows[0] as { count: string }).count)
 
       await quotedSut.saveWorkflowState(workflowState)
-      results = await quotedSut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        new TestCommand(undefined),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      results = await quotedSut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: field as keyof TestWorkflowState & string,
+        value: lookupValue,
+        includeCompleted: false
+      })
     })
 
     afterAll(async () => {
@@ -478,10 +409,7 @@ describe('PostgresPersistence', () => {
     const schemaName = 'workflows_with_a_schema_name_long_enough_to_truncate'
     const legacyPrimaryIndexName = `${schemaName}_testworkflowstate_id_version_idx`
     const legacySecondaryIndexName = `${schemaName}_testworkflowstate_property1_idx`
-    const mappings = [
-      { lookup: () => undefined, mapsTo: 'property1' },
-      { lookup: () => undefined, mapsTo: 'eventValue' }
-    ] as unknown as MessageWorkflowMapping[]
+    const lookupFields = ['property1', 'eventValue']
     let longPool: Pool
     let longSut: PostgresPersistence
 
@@ -492,7 +420,7 @@ describe('PostgresPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       return persistence
     }
 
@@ -511,8 +439,8 @@ describe('PostgresPersistence', () => {
 
       beforeAll(async () => {
         await longPool.query(`drop schema if exists "${schemaName}" cascade`)
-        await provision(longSut, testWorkflow(mappings))
-        await provision(longSut, testWorkflow(mappings))
+        await provision(longSut, testWorkflow(...lookupFields))
+        await provision(longSut, testWorkflow(...lookupFields))
         indexes = await getWorkflowIndexes(longPool, schemaName)
       })
 
@@ -537,7 +465,9 @@ describe('PostgresPersistence', () => {
         const persistences = Array.from({ length: 5 }, createLongSut)
         await provision(longSut)
         await Promise.all(
-          persistences.map(async p => provision(p, testWorkflow(mappings)))
+          persistences.map(async p =>
+            provision(p, testWorkflow(...lookupFields))
+          )
         )
         indexes = await getWorkflowIndexes(longPool, schemaName)
       })
@@ -566,7 +496,7 @@ describe('PostgresPersistence', () => {
         `)
         verificationError = await longSut
           .initialize({
-            workflows: [testWorkflow([])],
+            workflows: [testWorkflow()],
             verifyResources: true
           })
           .catch((e: unknown) => e)
@@ -609,11 +539,11 @@ describe('PostgresPersistence', () => {
             create index "${legacyIndexName}"
               on "${schemaName}"."testworkflowstate" ${legacyIndexColumns};
           `)
-          await provision(longSut, testWorkflow(mappings))
+          await provision(longSut, testWorkflow(...lookupFields))
           indexes = await getWorkflowIndexes(longPool, schemaName)
           verificationError = await longSut
             .initialize({
-              workflows: [testWorkflow(mappings)],
+              workflows: [testWorkflow(...lookupFields)],
               verifyResources: true
             })
             .catch((e: unknown) => e)
@@ -652,16 +582,15 @@ describe('PostgresPersistence', () => {
         )
         persistence.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
+        })
         return persistence
       })
-      const mappings = [
-        { lookup: () => undefined, mapsTo: 'property1' },
-        { lookup: () => undefined, mapsTo: 'eventValue' }
-      ] as unknown as MessageWorkflowMapping[]
+      const lookupFields = ['property1', 'eventValue']
       try {
         await Promise.all(
-          persistences.map(async p => provision(p, testWorkflow(mappings)))
+          persistences.map(async p =>
+            provision(p, testWorkflow(...lookupFields))
+          )
         )
       } finally {
         await Promise.all(persistences.map(async p => p.dispose()))
@@ -706,14 +635,6 @@ describe('PostgresPersistence', () => {
 
       const schemaName = 'workflows_shared_table'
       const lookupValue = randomUUID()
-      const mapping = {
-        lookup: () => lookupValue,
-        mapsTo: 'property1'
-      } as unknown as MessageWorkflowMapping<TestCommand, TestWorkflowState>
-      const messageAttributes: MessageAttributes = {
-        attributes: {},
-        stickyAttributes: {}
-      }
 
       const firstState = new FirstWorkflowState()
       firstState.$workflowId = randomUUID()
@@ -734,17 +655,16 @@ describe('PostgresPersistence', () => {
         )
         sharedSut.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
-        const mappings = [mapping] as unknown as MessageWorkflowMapping[]
+        })
         await provision(
           sharedSut,
           {
             workflowStateType: FirstWorkflowState,
-            messageWorkflowMappings: mappings
+            lookupFields: ['property1']
           },
           {
             workflowStateType: SecondWorkflowState,
-            messageWorkflowMappings: mappings
+            lookupFields: ['property1']
           }
         )
 
@@ -752,12 +672,12 @@ describe('PostgresPersistence', () => {
         const lookup = async (
           workflowState: typeof FirstWorkflowState | typeof SecondWorkflowState
         ) =>
-          sharedSut.getWorkflowState(
-            workflowState,
-            mapping,
-            new TestCommand(lookupValue),
-            messageAttributes
-          )
+          sharedSut.getWorkflowState({
+            workflowStateType: workflowState,
+            field: 'property1',
+            value: lookupValue,
+            includeCompleted: false
+          })
         firstResults = await lookup(FirstWorkflowState)
         secondResults = await lookup(SecondWorkflowState)
       })
@@ -783,9 +703,7 @@ describe('PostgresPersistence', () => {
 
   describe('when initializing before provisioning', () => {
     const schemaName = 'workflows_unprovisioned'
-    const workflow = testWorkflow([
-      { lookup: () => undefined, mapsTo: 'property1' }
-    ] as unknown as MessageWorkflowMapping[])
+    const workflow = testWorkflow('property1')
     let unprovisionedPool: Pool
     let missingSchemaError: unknown
     let missingTableError: unknown
@@ -801,7 +719,7 @@ describe('PostgresPersistence', () => {
       )
       unprovisionedSut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       const initialize = async () =>
         unprovisionedSut
           .initialize({ workflows: [workflow], verifyResources: true })
@@ -854,7 +772,7 @@ describe('PostgresPersistence', () => {
       )
       withoutInboxSut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await provision(withoutInboxSut)
       await withoutInboxPool.query(`drop table "${schemaName}"."inbox"`)
       error = await withoutInboxSut
@@ -919,7 +837,7 @@ describe('PostgresPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await provision(persistence)
       await claimPool.query(`
         insert into "${schemaName}"."outgoing_messages"
@@ -969,7 +887,7 @@ describe('PostgresPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await provision(persistence)
       await upgradedPool.query(`
         drop index if exists "${schemaName}"."outgoing_messages_replies_available_at_idx";

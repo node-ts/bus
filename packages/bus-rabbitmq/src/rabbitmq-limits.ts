@@ -7,7 +7,7 @@ import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configurati
 export interface RabbitMqLimits {
   /**
    * The longest `stop()` waits for the broker to confirm it cancelled the consumer, a stored message waits for its
-   * confirm after that, and `disconnect()` waits for a broker that's reading. A broker that's low on memory or disk
+   * confirm after that, and `dispose()` waits for a broker that's reading. A broker that's low on memory or disk
    * stops reading from connections that publish, so it may not answer until that's cleared.
    */
   stopTimeoutMs: Milliseconds

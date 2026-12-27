@@ -12,7 +12,10 @@ import {
   FunctionWorkflowDefinition,
   FunctionWorkflowHandler
 } from './function-workflow-definition'
-import { MessageWorkflowMapping } from './message-workflow-mapping'
+import {
+  CheckedWorkflowMapping,
+  MessageWorkflowMapping
+} from './message-workflow-mapping'
 import { WorkflowContext } from './workflow-context'
 import { WorkflowState, WorkflowStateConstructor } from './workflow-state'
 import {
@@ -134,7 +137,8 @@ export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
    * Dispatches `message` to the running instances of the workflow that `mapping` finds
    * @param message The message to handle: a message class, or a definition from `defineCommand` or `defineEvent`
    * @param mapping Finds the workflow instances whose `mapsTo` field matches the value `lookup` returns for
-   * `message`. `mapsTo` must be a field of the workflow state.
+   * `message`. `mapsTo` must be a field of the workflow state. When the state is a generic type parameter, declare
+   * the mapping as a `MessageWorkflowMapping`, as the lookup can't be type-checked otherwise.
    * @param handler Handles `message`
    * @returns A new workflow with the handler added
    * @throws WorkflowAlreadyHandlesMessage if the workflow already handles `message`
@@ -147,10 +151,11 @@ export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
    */
   when<
     TMessage extends Message,
-    THandler extends WorkflowHandlerFunction<TMessage, TWorkflowState>
+    THandler extends WorkflowHandlerFunction<TMessage, TWorkflowState>,
+    TMapping extends MessageWorkflowMapping<TMessage, TWorkflowState>
   >(
     message: MessageDeclaration<TMessage>,
-    mapping: MessageWorkflowMapping<TMessage, TWorkflowState>,
+    mapping: TMapping & CheckedWorkflowMapping<TMapping, TWorkflowState>,
     handler: THandler & CheckedWorkflowHandler<THandler, TWorkflowState>
   ): FunctionWorkflow<TWorkflowState>
 

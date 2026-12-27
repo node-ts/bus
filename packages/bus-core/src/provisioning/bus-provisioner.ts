@@ -2,8 +2,12 @@ import { MessageTypes } from '@node-ts/bus-messages'
 import { ContainerAdapter } from '../container'
 import { HandlerRegistry } from '../handler'
 import { Logger } from '../logger'
-import { isOutgoingMessageStore } from '../outgoing-message/outgoing-message-dispatcher'
-import { Transport } from '../transport'
+import { isOutgoingMessageStore } from '../outgoing-message/outgoing-message-store'
+import {
+  Transport,
+  TransportInitializationOptions,
+  TransportProvisionOptions
+} from '../transport'
 import { Persistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry'
 import { WorkflowState } from '../workflow/workflow-state'
@@ -130,9 +134,9 @@ export class BusProvisioner {
     if (this.transport.initialize) {
       // A scheduler only sends, so its transport doesn't set up a queue to receive from
       await this.transport.initialize({
-        handlerRegistry: this.handlerRegistry,
+        ...this.getHandledMessages(),
+        isHandled: this.createIsHandled(),
         sendOnly: this.options.sendOnly || this.options.scheduler,
-        messageNames: this.getMessageNames(),
         verifyResources,
         autoProvision
       })
@@ -170,9 +174,9 @@ export class BusProvisioner {
       }
       plans.push(
         await this.transport.provision({
-          handlerRegistry: this.handlerRegistry,
-          sendOnly: this.options.sendOnly || this.options.scheduler,
+          ...this.getHandledMessages(),
           messageNames,
+          sendOnly: this.options.sendOnly || this.options.scheduler,
           // A scheduler sends the stored messages of every service that shares its persistence
           sendsAnyMessage: this.options.scheduler,
           dryRun
@@ -204,9 +208,10 @@ export class BusProvisioner {
       )
     }
     await this.registerWorkflows()
+    const handled = this.getHandledMessages()
     const handlesNothing =
-      this.handlerRegistry.getMessageNames().length === 0 &&
-      this.handlerRegistry.getExternallyManagedTopicIdentifiers().length === 0
+      handled.handledMessageNames.length === 0 &&
+      handled.topicIdentifiers.length === 0
     if (handlesNothing && !options.allowEmpty) {
       throw new PruneRefused(this.transport.endpointName, 'handles-nothing')
     }
@@ -231,10 +236,8 @@ export class BusProvisioner {
     )
     await this.connectTransport()
     const plan = await this.transport.prune({
-      handlerRegistry: this.handlerRegistry,
-      sendOnly: false,
+      ...handled,
       messageNames: this.getMessageNames(),
-      sendsAnyMessage: false,
       apply,
       only: options.only,
       keep: options.keep ?? [],
@@ -276,6 +279,32 @@ export class BusProvisioner {
         concurrency: this.options.concurrency
       })
     }
+  }
+
+  /**
+   * Gets the messages the bus handles, by name, and the topics of its custom handlers
+   */
+  private getHandledMessages(): Pick<
+    TransportProvisionOptions,
+    'handledMessageNames' | 'topicIdentifiers'
+  > {
+    return {
+      handledMessageNames: this.handlerRegistry.getMessageNames(),
+      topicIdentifiers: [
+        ...new Set(this.handlerRegistry.getExternallyManagedTopicIdentifiers())
+      ]
+    }
+  }
+
+  /**
+   * Creates the check of whether any handler, workflow or custom handler handles a message
+   */
+  private createIsHandled(): TransportInitializationOptions['isHandled'] {
+    const messageNames = new Set(this.handlerRegistry.getMessageNames())
+    const resolvers = this.handlerRegistry.getResolvers()
+    return message =>
+      messageNames.has(message.$name) ||
+      resolvers.some(({ resolver }) => resolver(message))
   }
 
   /**
