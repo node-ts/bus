@@ -1,5 +1,5 @@
 import { HandlerDispatchRejected } from '../handler/error'
-import { errorTextOf, isInstanceOf } from '../util/error-text'
+import { errorTextOf, isInstanceOf, readOr } from '../util/error-text'
 import { MessageFailure, MessageFailureError } from './message-failure'
 
 const MAX_ERROR_NAME_LENGTH = 200
@@ -23,7 +23,10 @@ const handlerErrorOf = (error: unknown): unknown =>
  * error.
  */
 const describeError = (error: unknown): MessageFailureError => {
-  const { name, message, stack } = errorTextOf(handlerErrorOf(error))
+  const { name, message, stack } = errorTextOf(
+    // A rejection's getter can throw, and one that contains itself runs out of stack
+    readOr(() => handlerErrorOf(error), error)
+  )
   return {
     name: truncate(name, MAX_ERROR_NAME_LENGTH),
     message: truncate(message, MAX_ERROR_MESSAGE_LENGTH),

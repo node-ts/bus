@@ -12,6 +12,12 @@ const revokedProxy = (): unknown => {
   return proxy
 }
 
+const revokedFunctionProxy = (): unknown => {
+  const { proxy, revoke } = Proxy.revocable(() => undefined, {})
+  revoke()
+  return proxy
+}
+
 const throwOnRead = (): never => {
   throw new Error('Getter failed')
 }
@@ -68,5 +74,6 @@ export const unreadableErrors: { name: string; create: () => unknown }[] = [
   },
   { name: 'an object without a prototype', create: () => Object.create(null) },
   { name: 'a deeply nested array', create: deeplyNested },
-  { name: 'a revoked proxy', create: revokedProxy }
+  { name: 'a revoked proxy', create: revokedProxy },
+  { name: 'a revoked function proxy', create: revokedFunctionProxy }
 ]

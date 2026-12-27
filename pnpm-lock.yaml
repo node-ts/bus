@@ -411,9 +411,6 @@ importers:
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@11.0.0)
-      serialize-error:
-        specifier: '8'
-        version: 8.1.0
       supports-color:
         specifier: ^11.0.0
         version: 11.0.0
@@ -433,6 +430,9 @@ importers:
       '@types/node':
         specifier: ^24.19.0
         version: 24.19.0
+      serialize-error:
+        specifier: '8'
+        version: 8.1.0
       typemoq:
         specifier: ^2.1.0
         version: 2.1.0

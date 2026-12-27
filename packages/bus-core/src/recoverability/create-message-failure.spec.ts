@@ -118,6 +118,36 @@ describe('createMessageFailure', () => {
     }
   )
 
+  describe.each([
+    {
+      name: 'throws when its rejections are read',
+      rejections: {
+        get: () => {
+          throw new Error('Getter failed')
+        }
+      }
+    },
+    {
+      name: 'contains itself',
+      rejections: {
+        get(this: Error) {
+          return [this]
+        }
+      }
+    }
+  ])('when a rejection $name', ({ rejections }) => {
+    it('should describe the rejection itself', () => {
+      const error = Object.defineProperty(
+        new HandlerDispatchRejected([new Error('Handler failed')]),
+        'rejections',
+        rejections
+      )
+      const sut = createMessageFailure(error, details)
+      expect(sut.error.name).toEqual('HandlerDispatchRejected')
+      expect(sut.error.message).toContain('Handler failed')
+    })
+  })
+
   describe('when the messageId is not a string', () => {
     it('should leave it out', () => {
       const sut = createMessageFailure(new Error('Failed'), {

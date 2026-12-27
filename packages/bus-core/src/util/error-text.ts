@@ -12,7 +12,7 @@ export interface ErrorText {
 /**
  * Reads something from a value that handlers or senders control, where a getter, proxy or `toString` could throw
  */
-const readOr = <T>(read: () => T, fallback: T): T => {
+export const readOr = <T>(read: () => T, fallback: T): T => {
   try {
     return read()
   } catch {

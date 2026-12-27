@@ -1,7 +1,7 @@
 import { MessageAttributes } from '@node-ts/bus-messages'
 import { once } from 'node:events'
 import { HandlerDispatchRejected, handlerFor } from '../handler'
-import { Logger } from '../logger'
+import { Logger, LoggerFactory } from '../logger'
 import { deadLetter, MessageFailure, retry } from '../recoverability'
 import {
   deeplyNested,
@@ -15,10 +15,11 @@ import { BusInstance } from './bus-instance'
 
 /**
  * Writes each log as JSON, as winston does, so it throws on a value `JSON.stringify` can't write
+ * @param lines where it writes the logs
  */
-const jsonLogger = (): Logger => {
+const jsonLogger = (lines: string[] = []): Logger => {
   const log = (message: string, meta?: object) => {
-    JSON.stringify({ message, ...meta })
+    lines.push(JSON.stringify({ message, ...meta }))
   }
   return {
     debug: log,
@@ -37,7 +38,8 @@ const jsonLogger = (): Logger => {
 const failMessage = async (
   createError: () => unknown,
   attributes: Partial<MessageAttributes> = {},
-  command: TestCommand = new TestCommand()
+  command: TestCommand = new TestCommand(),
+  loggerFactory: LoggerFactory = () => jsonLogger()
 ) => {
   const queue = new RecordingInMemoryQueue(() => undefined, {
     receiveTimeoutMs: 50
@@ -45,7 +47,7 @@ const failMessage = async (
   const policyErrors: unknown[] = []
   const bus = Bus.configure()
     .withMessageTypes(testMessageTypes)
-    .withLogger(jsonLogger)
+    .withLogger(loggerFactory)
     .withTransport(queue)
     .withRecoverability(({ error, failedAttempts }) => {
       policyErrors.push(error)
@@ -115,7 +117,7 @@ describe('BusInstance unreadable failures', () => {
       beforeAll(async () => {
         bus = Bus.configure()
           .withMessageTypes(testMessageTypes)
-          .withLogger(jsonLogger)
+          .withLogger(() => jsonLogger())
           .withTransport(queue)
           .withRecoverability(() => deadLetter())
           .withMiddleware({
@@ -170,4 +172,43 @@ describe('BusInstance unreadable failures', () => {
 
     itShouldRetryAndDeadLetter()
   })
+
+  describe.each([
+    { name: 'the error has a bigint', error: { id: 12n }, body: {} },
+    { name: 'the body is deeply nested', error: {}, body: deeplyNested() }
+  ])(
+    'when a handler fails, $name and the logger writes JSON',
+    ({ error, body }) => {
+      const lines: string[] = []
+
+      beforeAll(async () => {
+        ;({ bus } = await failMessage(
+          () => Object.assign(new Error('Out of stock'), error),
+          {},
+          Object.assign(new TestCommand(), { body }),
+          () => jsonLogger(lines)
+        ))
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should log the error and the message it happened to on each attempt', () => {
+        const logs = lines
+          .map(line => JSON.parse(line) as Record<string, unknown>)
+          .filter(
+            ({ message }) => message === 'Message was unsuccessfully handled'
+          )
+        expect(logs).toHaveLength(2)
+        logs.forEach(log =>
+          expect(log).toMatchObject({
+            messageName: TestCommand.NAME,
+            error: {
+              message: expect.stringContaining('Out of stock'),
+              rejections: [{ message: 'Out of stock' }]
+            }
+          })
+        )
+      })
+    }
+  )
 })

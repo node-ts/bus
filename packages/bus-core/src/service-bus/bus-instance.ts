@@ -1486,6 +1486,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     )
     if (handlingFailure && !isUnhandled) {
       this.logger.error('Message was unsuccessfully handled', {
+        messageName,
         busMessage: message,
         error: serializeError(handlingFailure.error)
       })

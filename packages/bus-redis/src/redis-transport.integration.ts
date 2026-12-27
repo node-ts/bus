@@ -14,7 +14,8 @@ import {
   ProvisioningPlan,
   RecoverabilityPolicy,
   ResourcesNotProvisioned,
-  retry
+  retry,
+  Serializer
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
@@ -295,6 +296,7 @@ describe('RedisTransport', () => {
         logger?: Logger
         receipts?: { failedAttempts: number; at: number }[]
         recoverability?: RecoverabilityPolicy
+        serializer?: Serializer
       } = {}
     ): Promise<BusInstance> => {
       const configure = Bus.configure()
@@ -321,6 +323,9 @@ describe('RedisTransport', () => {
         .withHandler(handlerFor(TestCommand, async command => handle(command)))
       if (options.recoverability) {
         configure.withRecoverability(options.recoverability)
+      }
+      if (options.serializer) {
+        configure.withSerializer(options.serializer)
       }
       const bus = configure.build()
       await bus.initialize()
@@ -692,6 +697,48 @@ describe('RedisTransport', () => {
       it('should move it to the dead letter stream with the parse error', () => {
         expect(failure!.failedAttempts).toEqual(1)
         expect(failure!.endpoint).toEqual(queueName)
+      })
+    })
+
+    describe("and the user's serializer throws an error that can't be serialized", () => {
+      const queueName = 'unreadable-parse-error'
+      let bus: BusInstance
+      let failure: MessageFailure | undefined
+
+      beforeAll(async () => {
+        const serializer = new JsonSerializer()
+        serializer.deserialize = () => {
+          throw Object.assign(new TypeError('Body is invalid'), {
+            toJSON: () => {
+              throw new Error('toJSON failed')
+            }
+          })
+        }
+        bus = await startBus(queueName, {}, async () => undefined, {
+          serializer
+        })
+        await redis.sendCommand([
+          'XADD',
+          queueKey(queueName),
+          '*',
+          'body',
+          JSON.stringify(new TestCommand(randomUUID(), new Date())),
+          'attributes',
+          '{}',
+          'headers',
+          '{}'
+        ])
+        const [deadLetter] = await takeDeadLetters(queueName)
+        failure = fromFailureHeader(deadLetter[FAILURE_HEADER])
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should move the message to the dead letter stream with the error', () => {
+        expect(failure).toMatchObject({
+          error: { name: 'TypeError', message: 'Body is invalid' },
+          failedAttempts: 1
+        })
       })
     })
 
