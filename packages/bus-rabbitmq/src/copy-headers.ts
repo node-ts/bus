@@ -4,7 +4,7 @@ import {
   MessageFailure,
   toFailureHeader
 } from '@node-ts/bus-core'
-import { MAX_HEADERS, sizeOfHeaders } from './headers-size'
+import { isShortString, MAX_HEADERS, sizeOfHeaders } from './headers-size'
 
 /**
  * Counts how many times handling the message has failed
@@ -49,11 +49,6 @@ const KEPT_HEADERS = new Set([
   DROPPED_HEADERS_HEADER
 ])
 
-/**
- * The most bytes AMQP allows for the name of a header, or for a property such as `messageId`
- */
-const MAX_SHORT_STRING_BYTES = 255
-
 type Headers = Record<string, unknown>
 
 /**
@@ -73,14 +68,8 @@ export const withoutBrokerHeaders = (headers: Headers): Headers =>
   )
 
 /**
- * Whether text can be sent as a property or the name of a header. amqplib decodes each byte that isn't valid UTF-8 as a
- * character that takes three, so one that another client sent can be too long to send again.
- */
-const isShortString = (value: string): boolean =>
-  Buffer.byteLength(value) <= MAX_SHORT_STRING_BYTES
-
-/**
- * Finds the properties of a received message that are too long to be sent again
+ * Finds the properties of a received message that are too long to be sent again. amqplib decodes each byte that isn't
+ * valid UTF-8 as a character that takes three, so one that another client sent can be.
  */
 export const findLongProperties = (properties: object): string[] =>
   Object.entries(properties)
