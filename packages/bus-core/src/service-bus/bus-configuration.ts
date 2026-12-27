@@ -37,12 +37,15 @@ import {
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
 import { BusInstance } from './bus-instance'
+import { discardUnhandledMessages } from './discard-unhandled-messages'
 import {
   BusAlreadyInitialized,
   ConcurrencyInvalid,
   InvalidOperation,
-  TransportAlreadyInUse
+  TransportAlreadyInUse,
+  UnhandledMessagesOptionsInvalid
 } from './error'
+import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
 /**
  * Gets the message type a class handler handles. A `messageType` getter is read from the prototype without
@@ -82,6 +85,7 @@ export class BusConfiguration {
   private persistence: Persistence = new InMemoryPersistence()
   private middleware: BusMiddleware[] = []
   private recoverability: RecoverabilityPolicy = defaultRecoverability()
+  private discardUnhandled: UnhandledMessagesOptions['discard'] = false
   private delayedDelivery: Required<DelayedDeliveryOptions> = { dispatch: true }
   private scheduler = false
   private outbox = false
@@ -170,7 +174,7 @@ export class BusConfiguration {
       this.concurrency,
       this.workflowRegistry,
       coreDependencies,
-      new MiddlewarePipeline(this.middleware),
+      new MiddlewarePipeline(this.buildMiddleware()),
       this.handlerRegistry,
       this.container,
       this.sendOnly,
@@ -189,6 +193,22 @@ export class BusConfiguration {
       }
     )
     return this.busInstance
+  }
+
+  /**
+   * Gets the user's middleware, with the middleware that discards unhandled messages inside it if it's configured
+   */
+  private buildMiddleware(): BusMiddleware[] {
+    if (!this.discardUnhandled) {
+      return this.middleware
+    }
+    return [
+      ...this.middleware,
+      discardUnhandledMessages(
+        this.discardUnhandled,
+        this.loggerFactory('@node-ts/bus-core:discard-unhandled-messages')
+      )
+    ]
   }
 
   /**
@@ -622,7 +642,8 @@ export class BusConfiguration {
   /**
    * Sets the recoverability policy, which decides what happens each time handling a message fails: retry it after
    * a delay, or move it to the dead letter queue with its failure metadata. Messages failed with `failMessage()`
-   * always go to the dead letter queue without consulting it.
+   * always go to the dead letter queue without consulting it. A message the bus has no handler for fails with a
+   * `HandlerNotRegistered` error (see `withUnhandledMessages()`), so a policy that never dead-letters keeps retrying it.
    * @param policy a function of the failure that returns `retry(delay)` or `deadLetter()`, such as one built by
    * `defaultRecoverability()`
    * @default defaultRecoverability(), which makes 10 attempts with exponentially growing delays
@@ -643,6 +664,44 @@ export class BusConfiguration {
     }
 
     this.recoverability = policy
+    return this
+  }
+
+  /**
+   * Sets which of the messages that the bus has no handler for are discarded. By default none are: the message fails
+   * with a `HandlerNotRegistered` error, which the recoverability policy retries and then moves to the dead letter
+   * queue. During a rolling deployment that keeps a new message type that's read by an old instance, until a new
+   * instance reads it.
+   *
+   * Discard the messages of a subscription that's no longer needed until the subscription is removed, or those of
+   * another system that no custom handler matches. Middleware sees a discarded message as handled. The bus logs a
+   * warning the first time it deletes a message of each name.
+   * @param options which messages to discard
+   * @default { discard: false }
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws UnhandledMessagesOptionsInvalid if `discard` is anything but a boolean or a function
+   * @example
+   * // Delete the messages of a handler that was removed, and keep any other
+   * Bus.configure().withUnhandledMessages({
+   *   discard: ({ $name }) => $name === 'my-app/order-archived'
+   * })
+   * @example
+   * // Delete every message without a handler
+   * Bus.configure().withUnhandledMessages({ discard: true })
+   */
+  withUnhandledMessages(options: UnhandledMessagesOptions): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    // Checked at runtime for JavaScript, where a mistake would silently discard nothing
+    const discard: unknown = (options as UnhandledMessagesOptions | undefined)
+      ?.discard
+    if (typeof discard !== 'boolean' && typeof discard !== 'function') {
+      throw new UnhandledMessagesOptionsInvalid(discard)
+    }
+
+    this.discardUnhandled = options.discard
     return this
   }
 

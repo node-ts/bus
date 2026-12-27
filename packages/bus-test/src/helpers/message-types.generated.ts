@@ -19,6 +19,7 @@ import { TestReply } from './test-reply.js'
 import { TestRoundTripCommand } from './test-round-trip-command.js'
 import { TestRoundTripWorkflowState } from './test-round-trip-workflow-state.js'
 import { TestStartRoundTripWorkflow } from './test-start-round-trip-workflow.js'
+import { TestUnhandledMessage } from './test-unhandled-message.js'
 import { TestUnrecoverableMessage } from './test-unrecoverable-message.js'
 
 // Pass to the bus with Bus.configure().withMessageTypes(messageTypes)
@@ -55,6 +56,8 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-test/src/helpers/test-round-trip-workflow-state#TestRoundTripWorkflowState',
     '@node-ts/bus-test/test-start-round-trip-workflow':
       '@node-ts/bus-test/src/helpers/test-start-round-trip-workflow#TestStartRoundTripWorkflow',
+    '@node-ts/bus-test/test-unhandled-message':
+      '@node-ts/bus-test/src/helpers/test-unhandled-message#TestUnhandledMessage',
     '@node-ts/bus-test/test-unrecoverable-message':
       '@node-ts/bus-test/src/helpers/test-unrecoverable-message#TestUnrecoverableMessage'
   },
@@ -206,6 +209,11 @@ export const messageTypes: MessageTypes = {
             type: '@node-ts/bus-test/src/helpers/test-customer#TestCustomer'
           }
         }
+      },
+    '@node-ts/bus-test/src/helpers/test-unhandled-message#TestUnhandledMessage':
+      {
+        class: TestUnhandledMessage,
+        fields: {}
       },
     '@node-ts/bus-test/src/helpers/test-unrecoverable-message#TestUnrecoverableMessage':
       {

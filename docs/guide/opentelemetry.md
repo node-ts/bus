@@ -60,7 +60,7 @@ A reply is sent straight to the requester's return address, so its span's `messa
 
 The process span is named `process <$name>`, after the message, rather than `process <destination>` as the conventions suggest. Every message on a queue would otherwise share one span name, and the message type is what tells them apart. The queue is still on the span, in `messaging.destination.name`.
 
-An error that fails a handler is recorded on its span, and on the process span, with the span's status set to error and an `error.type` attribute of the error's class name.
+An error that fails a handler is recorded on its span, and on the process span, with the span's status set to error and an `error.type` attribute of the error's class name. A [message with no handler](/guide/recoverability#messages-with-no-handler) has a process span with the `error.type` `HandlerNotRegistered` for each attempt, unless it's discarded, which is recorded as handled.
 
 The handler span is named after the handler, so give function handlers a name:
 

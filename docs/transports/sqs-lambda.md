@@ -38,7 +38,7 @@ Configure the bus with the SQS transport and a `BusSqsLambdaReceiver`, initializ
 
 <<< @/snippets/sqs-lambda.ts
 
-Each record is dispatched to its handlers, at most `withConcurrency()` at a time. Records that succeed are left for Lambda to delete. Records whose message has no handler are discarded, not retried. A record that fails is settled by the [recoverability policy](/guide/recoverability#receivers): when it's retried, its visibility timeout is set to the policy's delay and it's treated as failed, so that Lambda retries it. When it's dead-lettered, or a handler calls `ctx.failMessage()`, it's moved to the dead letter queue with its failure metadata and treated as handled. A record whose handler calls `ctx.returnMessage()` is retried the same way.
+Each record is dispatched to its handlers, at most `withConcurrency()` at a time. Records that succeed are left for Lambda to delete. A record whose message has [no handler](/guide/recoverability#messages-with-no-handler) fails, unless `withUnhandledMessages()` discards it. A record that fails is settled by the [recoverability policy](/guide/recoverability#receivers): when it's retried, its visibility timeout is set to the policy's delay and it's treated as failed, so that Lambda retries it. When it's dead-lettered, or a handler calls `ctx.failMessage()`, it's moved to the dead letter queue with its failure metadata and treated as handled. A record whose handler calls `ctx.returnMessage()` is retried the same way.
 
 Messages sent from the Lambda's bus carry the URL of the transport's queue as their return address, so [replies](/guide/workflows/request-reply) to them go to that queue. Configure the transport with the Lambda's source queue, as `queueArn` or as `queueName` with `awsAccountId` and `awsRegion`, as it already needs for retries and dead-lettering.
 
@@ -56,6 +56,16 @@ The Lambda's SQS event source mapping must include `ReportBatchItemFailures` in 
 
 Records are handled concurrently, so on a FIFO queue a failed record doesn't stop later records in the same message group from being handled. Without `reportBatchItemFailures`, those later records are kept on the queue and handled again after the failed one, in order.
 
+::: warning FIFO queues without `reportBatchItemFailures`
+The later records are handled again on every retry of the failed one. With the default policy, a record that has no handler makes them run 10 times over about 41 minutes. To avoid it, do one of these:
+
+- Turn on `reportBatchItemFailures`, so they're handled once and deleted, though before the failed record rather than after it.
+- Use [`withOutbox()`](/guide/outbox), whose inbox skips those already handled.
+- [Discard by name](/guide/recoverability#discarding-them) messages whose handler isn't coming.
+
+Each delivery also counts towards the queue's `maxReceiveCount`, even with `withOutbox()`. If that's below the policy's attempts, SQS dead-letters the later records even though they were handled.
+:::
+
 ## Records that can't be read
 
 A record that isn't a bus message, such as malformed JSON or an S3 notification sent straight to the queue, [can't be read](/transports/amazon-sqs#messages-that-can-t-be-read). Only that record fails, with an `UnreadableSqsRecord` error that's logged with its message id and the cause. The rest of the batch is handled as usual, and middleware, handlers and the recoverability policy don't see the record.
@@ -67,7 +77,7 @@ On a FIFO queue, SQS holds back the later messages of its group until it's moved
 If you extend or wrap `BusSqsLambdaReceiver`, these records are in the `failures` passed to `toReceiveResult()`. There's no message to give you, so `message.domainMessage` is a placeholder named `@node-ts/bus-sqs-lambda/unreadable-record`, and `message.readError` is the `UnreadableSqsRecord`. The record is in `message.raw`.
 
 ::: warning
-If your receiver wraps ours and rebuilds messages, keep `readError`. Without it, the bad record is reported as handled and Lambda deletes it.
+If your receiver wraps ours and rebuilds messages, keep `readError`. Without it, the bus treats the placeholder as a message with no handler, and what's dead-lettered says so instead of why the record couldn't be read. If you discard every message with no handler, the record is lost.
 :::
 
 ## See also

@@ -20,6 +20,7 @@ import {
   TestPoisonedMessage,
   TestReply,
   TestReplyRequest,
+  TestUnhandledMessage,
   TestUnrecoverableError,
   TestUnrecoverableMessage
 } from './helpers'
@@ -77,6 +78,9 @@ export interface DeadLetteredMessage {
  * The transport must implement `sendToAddress`, so handlers can reply with `ctx.reply()`. The suite checks that a
  * message sent to the transport's own return address is received without a subscription to it, and that every
  * message the bus sends arrives with the transport's `returnAddress` (or `endpointName`) as its `replyTo`.
+ *
+ * The suite also sends a message that has no handler to that address. The transport must deliver it to the bus, and
+ * return and dead-letter it when the bus asks, like any message that fails.
  */
 export const transportTests = (
   transport: Transport,
@@ -514,6 +518,38 @@ export const transportTests = (
         expect(deadMessages[0].failure!.error.stack).toContain(
           'TestUnrecoverableError'
         )
+      })
+    })
+
+    describe('when a message has no handler', () => {
+      const unhandledMessage = new TestUnhandledMessage(randomUUID())
+      const messageId = randomUUID()
+      let deadMessages: DeadLetteredMessage[]
+
+      beforeAll(async () => {
+        await transport.sendToAddress!(returnAddress(), unhandledMessage, {
+          messageId,
+          attributes: {},
+          stickyAttributes: {}
+        })
+        deadMessages = await readAllFromDeadLetterQueue()
+      })
+
+      it('should dead-letter it rather than delete it', () => {
+        expect(deadMessages).toHaveLength(1)
+        expect(deadMessages[0].message).toMatchObject({ ...unhandledMessage })
+      })
+
+      it('should retry it first, and name it in the failure metadata', () => {
+        expect(deadMessages[0].failure).toMatchObject({
+          error: {
+            name: 'HandlerNotRegistered',
+            message: `No handler is registered for message ${TestUnhandledMessage.NAME}`
+          },
+          failedAttempts: MAX_ATTEMPTS,
+          endpoint: transport.endpointName,
+          messageId
+        })
       })
     })
 

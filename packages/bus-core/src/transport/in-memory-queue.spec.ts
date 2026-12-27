@@ -182,19 +182,58 @@ describe('InMemoryQueue', () => {
     let message: TransportMessage<InMemoryMessage> | undefined
 
     beforeEach(async () => {
-      await sut.sendToAddress('in-memory', command2, replyOptions, {
+      await sut.sendToAddress('in-memory', command, replyOptions, {
         headers: { priority: 'high' }
       })
       message = await sut.readNextMessage()
     })
 
-    it('should queue it even though it has no handler', () => {
-      expect(message!.domainMessage).toEqual(command2)
+    it('should queue it', () => {
+      expect(message!.domainMessage).toEqual(command)
     })
 
     it('should keep its attributes and headers', () => {
       expect(message!.attributes).toEqual(replyOptions)
       expect(message!.raw.headers).toEqual({ priority: 'high' })
+    })
+  })
+
+  describe('when sending a message that has no handler to its own endpoint', () => {
+    beforeEach(async () => {
+      await sut.sendToAddress('in-memory', command2, messageOptions)
+      await sut.sendToAddress('in-memory', command2, messageOptions)
+    })
+
+    it('should not queue it', () => {
+      expect(sut.depth).toEqual(0)
+    })
+
+    it('should warn once that a broker would keep it', () => {
+      logger.verify(
+        l =>
+          l.warn(
+            It.is<string>(message => message.includes('was dropped')),
+            It.isObjectWith({ messageName: TestCommand2.NAME })
+          ),
+        Times.once()
+      )
+    })
+  })
+
+  describe('when sending a message that a custom handler resolves to its own endpoint', () => {
+    beforeEach(async () => {
+      const registry = new DefaultHandlerRegistry()
+      registry.registerCustom(() => undefined, {
+        resolveWith: (message: { $name: string }) =>
+          message.$name === TestCommand2.NAME
+      })
+      sut.prepare(buildCoreDependencies(registry))
+      await sut.initialize()
+      await sut.sendToAddress('in-memory', command2, messageOptions)
+    })
+
+    it('should queue it', () => {
+      expect(sut.depth).toEqual(1)
     })
   })
 
