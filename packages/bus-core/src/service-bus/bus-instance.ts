@@ -245,7 +245,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       handlerDispatcher,
       this.messageSettler,
       this.messagesBeingHandled,
-      dependencies.runningUserCode,
       !!receiver,
       this.logger
     )
@@ -298,7 +297,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         'Cannot use handler when a Receiver is not set. Use Bus.configure().withReceiver() to set a Receiver.'
       )
     }
-    return this.batchReceiver.receive<TReceiveResult>(message)
+    const { batchReceiver } = this
+    return this.dependencies.workInProgress.runBusWork(async () =>
+      batchReceiver.receive<TReceiveResult>(message)
+    )
   }
 
   /**
@@ -565,9 +567,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         'Bus must be initialized before running a transaction'
       )
     }
-    return this.outboxRunner.runInTransaction(async transaction =>
-      this.dependencies.runningUserCode.run(async () =>
-        work(this.createTransactionContext(transaction))
+    const { workInProgress } = this.dependencies
+    return workInProgress.runBusWork(async () =>
+      this.outboxRunner.runInTransaction(async transaction =>
+        workInProgress.runUserCode(async () =>
+          work(this.createTransactionContext(transaction))
+        )
       )
     )
   }
@@ -625,6 +630,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * their current message handling contexts before returning. A `start()` that hasn't finished yet is stopped once it has,
    * and one that waits for an earlier `stop()` is cancelled.
    *
+   * Like `dispose()`, it waits for your code for as long as it takes, and then gives the broker and database 25 seconds
+   * to answer. After that it logs an error and resolves, with the bus still `stopping`.
+   *
    * @throws InvalidBusState if the bus is already stopped or stopping
    */
   async stop(): Promise<void> {
@@ -636,10 +644,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         [BusState.Started, BusState.Starting]
       )
     }
-    this.internalState = BusState.Stopping
-    this.logger.info('Bus stopping...')
-    const call = ++this.startStopCalls
-    await this.inTurn(async () => this.stopTransportAndWorkers(call))
+    const closePeriod = new ClosePeriod(this.dependencies.workInProgress)
+    try {
+      await this.waitFor(this.stopInTurn(), closePeriod)
+    } finally {
+      closePeriod.end()
+    }
   }
 
   /**
@@ -649,9 +659,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * The bus instance can not be used after this has been called. It first waits for whatever is in progress, such as an
    * `initialize()`, which then rejects, and stops the bus if it's started.
    *
-   * It waits for your code (handlers, middleware and the work of a `transaction()`) for as long as it takes, but gives the
-   * broker and database 25 seconds to answer, from when none of that is running any more. After that it closes their
-   * connections anyway. The messages it was settling are logged, and delivered again.
+   * Then it waits for your code that had begun when it was called (handlers, middleware and the work of a `transaction()`), however long
+   * that takes. Once none of it is running, the broker and database have 25 seconds to answer, or the bus closes their
+   * connections anyway. The messages it was settling are logged, and delivered again. It doesn't wait for a `transaction()`
+   * or `receive()` that's called later.
    *
    * Don't await it inside a handler or middleware, which it waits for.
    *
@@ -670,29 +681,20 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.logger.info('Disposing bus instance...')
     this.isDisposed = true
     this.unsubscribeFromInterruptSignals()
+    const closePeriod = new ClosePeriod(this.dependencies.workInProgress)
     if ([BusState.Started, BusState.Starting].includes(this.state)) {
       // Waited for as the last step. What's open is closed even if it can't be stopped.
-      this.stop().catch(error =>
+      this.stopInTurn().catch(error =>
         this.logger.error('Failed to stop the bus before disposing it', {
           error: serializeError(error)
         })
       )
     }
-    const closePeriod = new ClosePeriod(this.dependencies.runningUserCode)
     try {
-      if (!(await closePeriod.allows(this.lastStep))) {
-        this.logger.error(
-          'The broker or database did not answer in time, so the bus closes its connections without waiting any longer. The messages it was still settling will be delivered again',
-          {
-            unsettledMessages: [...this.messagesBeingHandled].map(
-              ({ domainMessage, attributes }) => ({
-                messageName: domainMessage.$name,
-                messageId: attributes.messageId
-              })
-            )
-          }
-        )
-      }
+      await this.waitFor(
+        Promise.all([this.lastStep, closePeriod.workEnded]),
+        closePeriod
+      )
       try {
         await this.transport.dispose?.({ signal: closePeriod.signal })
       } finally {
@@ -703,6 +705,29 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
     this.dependencies.handlerRegistry.reset()
     this.logger.info('Bus instance disposed')
+  }
+
+  /**
+   * Waits for work, unless the broker and database don't answer in time
+   */
+  private async waitFor(
+    work: Promise<unknown>,
+    closePeriod: ClosePeriod
+  ): Promise<void> {
+    if (await closePeriod.allows(work)) {
+      return
+    }
+    this.logger.error(
+      'The broker or database did not answer in time, so the bus stops waiting for it. The messages it was still settling are delivered again if it never does',
+      {
+        unsettledMessages: [...this.messagesBeingHandled].map(
+          ({ domainMessage, attributes }) => ({
+            messageName: domainMessage.$name,
+            messageId: attributes.messageId
+          })
+        )
+      }
+    )
   }
 
   /**
@@ -803,7 +828,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
     this.internalState = BusState.Started
     this.workers = Array.from({ length: this.concurrency }, async () =>
-      this.applicationLoop()
+      this.dependencies.workInProgress.runBusWork(async () =>
+        this.applicationLoop()
+      )
     )
     this.delayedDelivery.start()
 
@@ -819,6 +846,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
     this.logger.info('Bus was stopped before it finished starting')
     return true
+  }
+
+  private async stopInTurn(): Promise<void> {
+    this.internalState = BusState.Stopping
+    this.logger.info('Bus stopping...')
+    const call = ++this.startStopCalls
+    await this.inTurn(async () => this.stopTransportAndWorkers(call))
   }
 
   private async stopTransportAndWorkers(call: number): Promise<void> {

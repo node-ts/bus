@@ -53,8 +53,8 @@ import {
   UnrestoredWorkflow,
   WorkflowRegistration
 } from './needs-message-types'
-import { RunningUserCode } from './running-user-code'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
+import { WorkInProgress } from './work-in-progress'
 
 /**
  * Gets the message type a class handler handles. A `messageType` getter is read from the prototype without
@@ -169,7 +169,7 @@ export class BusConfiguration {
       messageTypes,
       hasMessageTypes: !!this.messageTypes,
       interruptSignals: this.interruptSignals,
-      runningUserCode: new RunningUserCode()
+      workInProgress: new WorkInProgress()
     }
 
     // Send-only buses use the persistence too, to store messages sent with deliverAfter or deliverAt
@@ -192,7 +192,10 @@ export class BusConfiguration {
       this.concurrency,
       this.workflowRegistry,
       busDependencies,
-      new MiddlewarePipeline(this.buildMiddleware(loggerFactory)),
+      new MiddlewarePipeline(
+        busDependencies.workInProgress,
+        this.buildMiddleware(loggerFactory)
+      ),
       this.handlerRegistry,
       this.container,
       this.sendOnly,

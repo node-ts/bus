@@ -3,7 +3,7 @@ import { ContainerAdapter } from '../container'
 import { HandlerRegistry } from '../handler'
 import { Serializer } from '../serialization'
 import { CoreDependencies } from '../util'
-import { RunningUserCode } from './running-user-code'
+import { WorkInProgress } from './work-in-progress'
 
 /**
  * What the parts of one bus share. Its transport only gets the `CoreDependencies`, and its persistence the
@@ -23,5 +23,5 @@ export interface BusDependencies extends CoreDependencies {
   hasMessageTypes: boolean
   container: ContainerAdapter | undefined
   interruptSignals: NodeJS.Signals[]
-  runningUserCode: RunningUserCode
+  workInProgress: WorkInProgress
 }

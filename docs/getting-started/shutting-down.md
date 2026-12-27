@@ -20,10 +20,12 @@ To close the transport and persistence connections too, so the process exits, li
 
 <<< @/snippets/shutting-down.ts#dispose
 
-`dispose()` can be called at any time, including while the bus is connecting, starting or stopping. It waits for:
+`dispose()` can be called at any time, including while the bus is connecting, starting or stopping. The bus stops receiving, then waits for:
 
-- **Your code**, for as long as it takes: handlers, middleware and the work you pass to `transaction()`. So that it finishes in time, give the process longer to end than your slowest handler takes.
-- **The broker and database**, for 25 seconds from when none of your code is running any more. If they don't answer by then, the bus closes its connections anyway, so that the process can exit. It logs an error with the ids of the messages it was still settling, which are delivered again.
+1. **Your code that has begun**, for as long as it takes: handlers, middleware and the work you pass to `transaction()`, including for messages it has already received. Nothing is closed before then. So that it finishes in time, give the process longer to end than your slowest handler takes.
+2. **The broker and database**, for 25 seconds from when none of that code is running. If they don't answer by then, the bus closes its connections anyway, so that the process can exit. It logs an error with the ids of the messages it was still settling, which are delivered again.
+
+It doesn't wait for a `transaction()` that you call after `dispose()`, so stop taking requests first.
 
 Kubernetes ends a pod after 30 seconds by default. Raise `terminationGracePeriodSeconds` if a handler can take more than a few seconds.
 
@@ -33,7 +35,7 @@ Code that never finishes holds up `dispose()` for good. That includes a handler 
 For the same reason, don't await `dispose()`, or `stop()` and then `start()`, inside a handler or middleware: each would wait for the other. The bus also can't close a connection pool or client that you made and passed to a transport or persistence.
 :::
 
-A bus can't be used again once it's disposed. To pause it instead, call `bus.stop()` and later `bus.start()`. You don't have to wait for one before calling the other: the bus finishes stopping before it starts.
+A bus can't be used again once it's disposed. To pause it instead, call `bus.stop()` and later `bus.start()`. You don't have to wait for one before calling the other: the bus finishes stopping before it starts. `stop()` waits for the same things, but closes nothing: if the broker or database doesn't answer in time, it logs an error and resolves while the bus is still stopping.
 
 To stop on other signals as well, pass all the signals the bus should listen for. They replace the defaults:
 

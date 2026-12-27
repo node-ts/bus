@@ -55,12 +55,6 @@ interface BusRegistrations {
   registeredBy: Set<string>
 }
 
-/**
- * How long Nest's shutdown waits for the bus to stop before it's disposed instead. `stop()` waits for the broker for as long
- * as it takes, but `dispose()` only for handlers.
- */
-const STOP_TIMEOUT_MS = 25_000
-
 const STARTED_STATES = [BusState.Started, BusState.Starting]
 
 /**
@@ -212,8 +206,7 @@ export class BusLifecycleHost
 
   /**
    * Stops the bus, if it's started, waiting for the messages it's handling. It runs after the `onModuleDestroy` of
-   * every module that isn't global, since `BusModule` is. If it takes too long, such as when the broker doesn't answer, it
-   * disposes the bus.
+   * every module that isn't global, since `BusModule` is. If the broker doesn't answer, it disposes the bus.
    */
   async onModuleDestroy(): Promise<void> {
     if (this.provisioning || !this.builtBus) {
@@ -221,16 +214,10 @@ export class BusLifecycleHost
     }
     const bus = this.builtBus
     if (STARTED_STATES.includes(bus.state)) {
-      let timeout: NodeJS.Timeout | undefined
-      const timedOut = new Promise<true>(resolve => {
-        timeout = setTimeout(resolve, STOP_TIMEOUT_MS, true)
-      })
-      try {
-        if (await Promise.race([bus.stop(), timedOut])) {
-          await this.dispose(bus)
-        }
-      } finally {
-        clearTimeout(timeout)
+      await bus.stop()
+      if (bus.state !== BusState.Stopped) {
+        // It gave up on the broker, which a send from another module's shutdown hook would wait for too
+        await this.dispose(bus)
       }
     }
   }

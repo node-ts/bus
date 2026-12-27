@@ -50,7 +50,7 @@ export class HandlerDispatcher {
   constructor(
     private readonly dependencies: Pick<
       BusDependencies,
-      'handlerRegistry' | 'loggerFactory' | 'container' | 'runningUserCode'
+      'handlerRegistry' | 'loggerFactory' | 'container' | 'workInProgress'
     >,
     private readonly transport: Pick<Transport, 'endpointName'>,
     private readonly middlewarePipeline: Pick<MiddlewarePipeline, 'runHandler'>,
@@ -247,8 +247,8 @@ export class HandlerDispatcher {
     await this.unitOfWorkContext.runInScope(
       { name: handlerNameOf(handler) },
       async () =>
-        this.dependencies.runningUserCode.run(async () =>
-          this.middlewarePipeline.runHandler(invocationContext, async () =>
+        this.middlewarePipeline.runHandler(invocationContext, async () =>
+          this.dependencies.workInProgress.runUserCode(async () =>
             this.invokeHandler(transportMessage, handler, context)
           )
         )

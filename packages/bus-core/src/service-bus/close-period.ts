@@ -1,25 +1,39 @@
 import { Milliseconds } from '../util'
-import { RunningUserCode } from './running-user-code'
+import { WorkInProgress } from './work-in-progress'
 
 /**
- * How long a bus that's being disposed waits for its broker and database. It's over 20 s, the longest an SQS long poll
- * can take: ending one early could hide a message until its visibility timeout, and count a failed attempt. It's under
- * 30 s, which is how long Kubernetes gives a process to end by default.
+ * How long a bus that's being stopped or disposed waits for its broker and database. It's over 20 s, the longest an SQS
+ * long poll can take: ending one early could hide a message until its visibility timeout, and count a failed attempt. It's
+ * under 30 s, which is how long Kubernetes gives a process to end by default.
  */
 const CLOSE_TIMEOUT_MS: Milliseconds = 25_000
 
 /**
- * The time a bus gives its broker and database to answer, once it's being disposed. It starts when none of the user's code
- * is running any more.
+ * The time a bus gives its broker and database to answer, once it's being stopped or disposed. It starts when none of the
+ * user's code that had begun by then is running.
  */
 export class ClosePeriod {
   private readonly controller = new AbortController()
   private readonly passed = Promise.withResolvers<false>()
+  private readonly ended = Promise.withResolvers<void>()
+  private readonly stopFollowing: () => void
   private timeout: NodeJS.Timeout | undefined
 
-  constructor(private readonly runningUserCode: RunningUserCode) {
-    runningUserCode.listen(() => this.restart())
-    this.restart()
+  constructor(workInProgress: WorkInProgress) {
+    this.stopFollowing = workInProgress.follow((count, isUserCodeRunning) => {
+      if (!count) {
+        this.ended.resolve()
+      }
+      if (isUserCodeRunning) {
+        clearTimeout(this.timeout)
+        this.timeout = undefined
+      } else {
+        this.timeout ??= setTimeout(() => {
+          this.controller.abort()
+          this.passed.resolve(false)
+        }, CLOSE_TIMEOUT_MS)
+      }
+    })
   }
 
   /**
@@ -30,8 +44,14 @@ export class ClosePeriod {
   }
 
   /**
+   * Settles once the messages and `transaction()` calls that had begun when it was created are finished
+   */
+  get workEnded(): Promise<void> {
+    return this.ended.promise
+  }
+
+  /**
    * Waits for work until it has passed
-   * @param work what to wait for, which must not reject
    * @returns whether the work was done in time
    */
   async allows(work: Promise<unknown>): Promise<boolean> {
@@ -39,21 +59,10 @@ export class ClosePeriod {
   }
 
   /**
-   * Ends it, once everything is closed
+   * Ends it, once there's nothing left to wait for
    */
   end(): void {
     clearTimeout(this.timeout)
-    this.runningUserCode.listen(undefined)
-  }
-
-  private restart(): void {
-    clearTimeout(this.timeout)
-    if (this.signal.aborted || this.runningUserCode.isAnyRunning) {
-      return
-    }
-    this.timeout = setTimeout(() => {
-      this.controller.abort()
-      this.passed.resolve(false)
-    }, CLOSE_TIMEOUT_MS)
+    this.stopFollowing()
   }
 }

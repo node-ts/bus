@@ -10,7 +10,6 @@ import {
   TestEvent,
   testMessageTypes
 } from '../test'
-import { DisposeOptions } from '../util'
 import { InMemoryPersistence, defineWorkflow } from '../workflow'
 import { RunTask } from '../workflow/test/run-task'
 import { TestWorkflowState } from '../workflow/test/test-workflow-state'
@@ -505,6 +504,9 @@ describe('BusInstance', () => {
 
     const never = async () => new Promise<void>(() => undefined)
 
+    const giveUpOnNext = async (_context: unknown, next: () => Promise<void>) =>
+      Promise.race([next(), Promise.resolve()])
+
     /**
      * Calls `dispose()`, and expects it to settle once this long has passed, and not before
      */
@@ -752,31 +754,136 @@ describe('BusInstance', () => {
       expect(queue.wasOutOfTime).toEqual(true)
     })
 
-    it('should wait for the work of a transaction() for as long as it takes', async () => {
-      const work = createGate()
-      const committed = createGate()
-      let wasOutOfTime: boolean | undefined
-      const { bus } = createSut(configuration =>
+    /**
+     * Has the persistence record when it's closed, which it is at once, unlike a connection pool that waits for its
+     * connections
+     */
+    const withRecordingPersistence =
+      (closed: () => void) => (configuration: BusConfiguration) =>
         configuration
           .withPersistence(
             Object.assign(new InMemoryPersistence(), {
-              // As a connection pool does, which waits for the connections in use
-              dispose: async ({ signal }: DisposeOptions) => {
-                await committed.wait()
-                wasOutOfTime = signal.aborted
-              }
+              dispose: async () => closed()
             })
           )
           .withOutbox()
+
+    it('should wait for the work of a transaction(), and then close the persistence', async () => {
+      const work = createGate()
+      const steps: string[] = []
+      const { bus } = createSut(
+        withRecordingPersistence(() => steps.push('closed'))
       )
       await bus.initialize()
-      const transaction = bus.transaction(work.wait).then(committed.open)
-      await jest.advanceTimersByTimeAsync(1)
+      const transaction = bus
+        .transaction(work.wait)
+        .then(() => steps.push('committed'))
       const disposing = bus.dispose()
       await jest.advanceTimersByTimeAsync(4 * limitMs)
+      expect(steps).toEqual([])
       work.open()
       await Promise.all([transaction, disposing])
-      expect(wasOutOfTime).toEqual(false)
+      expect(steps).toEqual(['committed', 'closed'])
+    })
+
+    it('should not wait for a transaction() that begins after it is called', async () => {
+      const { bus, queue } = createSut(configuration =>
+        configuration.withPersistence(new InMemoryPersistence()).withOutbox()
+      )
+      await bus.initialize()
+      await bus.start()
+      queue.next.stop = never
+      const requests = setInterval(
+        () =>
+          void bus.transaction(
+            async () => new Promise(resolve => setTimeout(resolve, 5_000))
+          ),
+        10_000
+      )
+      await expectDisposedAfter(bus, limitMs)
+      clearInterval(requests)
+    })
+
+    it.each<[string, BusMiddleware]>([
+      ['incoming middleware', { incoming: giveUpOnNext }],
+      ['handler middleware', { handler: giveUpOnNext }]
+    ])(
+      'should wait for a handler when %s gave up on next(), and then close',
+      async (_name, middleware) => {
+        const handler = createGate()
+        const steps: string[] = []
+        const { bus, queue } = createSut(configuration =>
+          withRecordingPersistence(() => steps.push('closed'))(configuration)
+            .withMiddleware(middleware)
+            .withHandler(
+              handlerFor(TestCommand, async () => {
+                await handler.wait()
+                steps.push('handled')
+              })
+            )
+        )
+        await bus.initialize()
+        await bus.start()
+        await bus.send(new TestCommand())
+        await jest.advanceTimersByTimeAsync(100)
+        expect(queue.depth).toEqual(0)
+        const disposing = bus.dispose()
+        await jest.advanceTimersByTimeAsync(4 * limitMs)
+        expect(steps).toEqual([])
+        expect(queue.count('dispose')).toEqual(0)
+        handler.open()
+        await jest.advanceTimersByTimeAsync(1)
+        await disposing
+        expect(steps).toEqual(['handled', 'closed'])
+        expect(queue.wasOutOfTime).toEqual(false)
+      }
+    )
+
+    it('should wait for a message from a receiver', async () => {
+      const handler = createGate()
+      const { bus, queue } = createSut(configuration =>
+        configuration
+          .withHandler(handlerFor(TestCommand, handler.wait))
+          .withReceiver({
+            receive: async () => ({
+              id: undefined,
+              domainMessage: new TestCommand(),
+              attributes: { attributes: {}, stickyAttributes: {} },
+              raw: {},
+              failedAttempts: 0
+            })
+          })
+      )
+      await bus.initialize()
+      const receiving = bus.receive({})
+      const disposing = bus.dispose()
+      await jest.advanceTimersByTimeAsync(4 * limitMs)
+      expect(queue.count('dispose')).toEqual(0)
+      handler.open()
+      await Promise.all([receiving, disposing])
+      expect(queue.wasOutOfTime).toEqual(false)
+    })
+
+    it('should stop waiting for the broker when it is only stopped too, once its handlers end', async () => {
+      const handler = createGate()
+      const { bus, queue } = createSut(configuration =>
+        configuration.withHandler(handlerFor(TestCommand, handler.wait))
+      )
+      queue.settling = never
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await jest.advanceTimersByTimeAsync(100)
+      let isStopped = false
+      const stopping = bus.stop().then(() => (isStopped = true))
+      await jest.advanceTimersByTimeAsync(4 * limitMs)
+      handler.open()
+      await jest.advanceTimersByTimeAsync(limitMs - 1)
+      expect(isStopped).toEqual(false)
+      await jest.advanceTimersByTimeAsync(1)
+      await stopping
+      expect(bus.state).toEqual(BusState.Stopping)
+      expect(queue.count('dispose')).toEqual(0)
     })
 
     it('should start the time again once a handler ends', async () => {

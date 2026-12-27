@@ -370,6 +370,63 @@ describe('BusModule', () => {
     })
   })
 
+  describe('when the application shuts down while a handler takes longer than the broker is given', () => {
+    const events: string[] = []
+    let app: TestingModule
+
+    /**
+     * A provider of a feature module that says goodbye before the application ends
+     */
+    class Farewell implements BeforeApplicationShutdown {
+      async beforeApplicationShutdown(): Promise<void> {
+        await app.get(BusInstance).send(new ChargeCreditCard('farewell', 10))
+        events.push('sent')
+      }
+    }
+    class FarewellModule {}
+
+    let finish: () => void = () => undefined
+
+    beforeAll(async () => {
+      let handling: () => void = () => undefined
+      const handlerStarted = new Promise<void>(resolve => (handling = resolve))
+      const finished = new Promise<void>(resolve => (finish = resolve))
+      app = await startApp({
+        imports: [
+          { module: FarewellModule, providers: [Farewell] },
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(new ProvisionedQueue(events))
+                .withMessageTypes(messageTypes)
+                .withHandler(
+                  handlerFor(ChargeCreditCard, async () => {
+                    handling()
+                    await finished
+                    events.push('handled')
+                  })
+                )
+          })
+        ]
+      })
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      await handlerStarted
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+    })
+
+    afterAll(() => jest.useRealTimers())
+
+    it('should wait for it, and only dispose the bus after the other modules have shut down', async () => {
+      const closing = app.close()
+      await jest.advanceTimersByTimeAsync(100_000)
+      expect(events).toEqual(['start', 'stop'])
+      finish()
+      await jest.advanceTimersByTimeAsync(1_000)
+      await closing
+      expect(events).toEqual(['start', 'stop', 'handled', 'sent', 'dispose'])
+    })
+  })
+
   describe('when the application shuts down while the broker does not answer', () => {
     const limitMs = 25_000
 

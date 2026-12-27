@@ -6,7 +6,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 
 `Bus.configure()` returns a `BusConfiguration`, whose `build()` creates a `BusInstance`. That is only the public API and the lifecycle: its constructor wires up internal classes, one set per bus, which take what they use, never the `BusInstance`, and aren't exported from a barrel. Put new behaviour in the class that owns it. Paths are under `src/`.
 
-- `service-bus/`: `bus-configuration.ts` has the options, the checks at `build()` and `prepare()`. `bus-instance.ts` has the startup order, polling loops, stop and dispose, and `close-period.ts` how long that waits. `message-processor.ts` takes one received message from its contexts to being settled.
+- `service-bus/`: `bus-configuration.ts` has the options, the checks at `build()` and `prepare()`. `bus-instance.ts` has the startup order, polling loops, stop and dispose, `work-in-progress.ts` what that waits for, and `close-period.ts` for how long. `message-processor.ts` takes one received message from its contexts to being settled.
 - `receiver/batch-receiver.ts`: batches a `Receiver`'s host passes to `bus.receive()`.
 - `handler/handler-dispatcher.ts`: the inbox check, handler contexts and calling handlers.
 - `recoverability/message-settler.ts`: `failMessage()`, `returnMessage()`, and deleting, retrying or dead-lettering.
@@ -41,7 +41,8 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - Workflows are registered and the transport connected once, by whichever of `provision()`, `prune()` and `initialize()` runs first. A failed registration is rethrown, never skipped, and a failed `connect()` tried again.
 - Send-only buses use their persistence too, to store delayed messages.
 - Lifecycle steps run one at a time (`inTurn`), so an adapter never gets two at once. `start()` and `stop()` change the state when called, and a later call cancels a start that's still waiting (`startStopCalls`).
-- `dispose()` waits for the user's code however long it takes, but 25 s for the broker and database, which start when none of that code is running any more (`ClosePeriod`). So call every handler, middleware chain and `transaction()` work through `RunningUserCode.run()`, and what the bus itself does under one, such as for `next()`, through `leaveOut()`. When the time is up, it logs the messages it was settling and aborts the `signal` adapters get in `dispose()`, which must destroy their connections.
+- `dispose()` stops receiving, waits for the user's code that had begun by then, however long it takes, and then gives the broker and database 25 s (`ClosePeriod`). Nothing closes before that code ends, and what begins later isn't waited for. `stop()` waits the same way, but closes nothing.
+- `WorkInProgress` knows what had begun: whatever a worker, `receive()` or `transaction()` starts belongs to it. Call the user's code through `runUserCode()`, and what the bus does for it, such as `next()`, through `runBusWork()`, during which the caller only waits. The 25 s run while there's only bus work, so a store that hangs under a message can't hold up `dispose()` for good. If the store does answer and the message's handler begins, they start once that ends. When they're up, the bus logs the messages it was settling and aborts the `signal` adapters get in `dispose()`, which must destroy their connections.
 
 ## Provisioning and pruning
 
