@@ -12,7 +12,7 @@
 Give transports and persistence adapters only what they need (#423).
 
 - A message whose retry the broker would always refuse is dead-lettered with the error of its handler, so its `bus-failure` header says why it failed. `RabbitMqTransport` used to write its own error there, for a message whose headers leave no room to count another attempt.
-- `RabbitMqTransport` dead-letters a message it received but hadn't handled when it stops while its queue is missing, if the message's headers leave no room for a retry.
+- `RabbitMqTransport` dead-letters a message it received but hadn't handled when it stops while its queue is missing and `withAutoProvision()` can't declare it again, if the message's headers leave no room for a retry.
 - `PostgresTransport` can be disposed twice, and `SqsTransport` puts the `messageId` of a message it can't parse in its `bus-failure` header.
 - `transportTests` checks that a message that can't be parsed is dead-lettered the first time it's read, that `initialize()` finds a missing topic or subscription, that a retry waits for its delay, and that a transport can be disposed twice. Opt out with `{ parsesMessages: false }` or `{ checksSubscriptions: false }`.
 - The [custom transport](https://node-ts.github.io/bus/transports/custom) example dead-letters messages it can't parse, and checks its subscriptions at startup.

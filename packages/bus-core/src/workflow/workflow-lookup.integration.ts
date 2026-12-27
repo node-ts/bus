@@ -108,13 +108,20 @@ describe('Workflow lookup', () => {
 
     afterAll(async () => bus.dispose())
 
-    it('should warn with the type of each value, but not the value', () => {
+    it('should warn with the type of each value and the field it maps to, but not the value', () => {
       for (const lookupValueType of ['Array', 'Object', 'number']) {
         logger.verify(
           l =>
             l.warn(
               "A workflow message's lookup value has a type that no workflow instance is found by. Ignoring.",
-              It.isObjectWith({ lookupValueType, lookupValue: undefined })
+              It.is<Record<string, unknown>>(
+                context =>
+                  context.lookupValueType === lookupValueType &&
+                  context.lookupValue === undefined &&
+                  String(context.help).includes(
+                    `returned a value of type ${lookupValueType} to match against orderId.`
+                  )
+              )
             ),
           Times.once()
         )

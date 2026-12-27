@@ -137,7 +137,8 @@ export interface FunctionWorkflow<TWorkflowState extends WorkflowState> {
    * Dispatches `message` to the running instances of the workflow that `mapping` finds
    * @param message The message to handle: a message class, or a definition from `defineCommand` or `defineEvent`
    * @param mapping Finds the workflow instances whose `mapsTo` field matches the value `lookup` returns for
-   * `message`. `mapsTo` must be a field of the workflow state.
+   * `message`. `mapsTo` must be a field of the workflow state. When the state is a generic type parameter, declare
+   * the mapping as a `MessageWorkflowMapping`, as the lookup can't be type-checked otherwise.
    * @param handler Handles `message`
    * @returns A new workflow with the handler added
    * @throws WorkflowAlreadyHandlesMessage if the workflow already handles `message`

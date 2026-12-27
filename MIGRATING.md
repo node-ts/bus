@@ -136,7 +136,7 @@ Two things behave differently:
   - `MessageSerializer` is now an interface, with `serialize(message)` and `deserialize(body)`, so a test can pass a plain object. The class is `DefaultMessageSerializer`. `deserialize()` returns a `Message`, and takes no type argument.
   - `Persistence.prepare()` gets `PersistenceDependencies`, which only has the `loggerFactory`. A `prepare(coreDependencies: CoreDependencies)` still compiles, but its `messageSerializer` is undefined.
   - `Persistence.getWorkflowState()` gets one object, `{ workflowStateType, field, value, includeCompleted }`, instead of a mapping, a message and its attributes. Find the state whose `field` has the `value`: the bus runs the lookup, and doesn't call the persistence for a message without a value. `value` is a string, number or boolean, as it's stored in the state, and should only match a field of the same type.
-- **A workflow's `lookup` returns a value of the type of the field it maps to**: a string, number, bigint, boolean or Date. The compiler reports one that doesn't, such as a number for a field that's a string, so convert it in the lookup, e.g. `lookup: message => String(message.orderNumber)`. A message that has any other type of value there finds no workflow, and the bus logs a warning.
+- **A workflow's `lookup` returns a value of the type of the field it maps to**: a string, number, bigint, boolean or Date. The compiler reports one that doesn't, such as a number for a field that's a string, so convert it in the lookup, e.g. `lookup: message => String(message.orderNumber)`. A message that has any other type of value there finds no workflow, and the bus logs a warning. A `defineWorkflow` over a generic state, such as `T extends OrderState`, only compiles if the mapping is annotated as a `MessageWorkflowMapping<OrderPaid, T>`, and an annotated mapping's lookup type isn't checked.
 - Warnings and errors from the default logger now go to stderr even without `DEBUG` set. Pass your own logger with `withLogger` to change that.
 
 ## @node-ts/bus-cli
@@ -151,6 +151,7 @@ Two things behave differently:
 - **Collections and indexes are created by `bus provision`, not `initialize()`.** The service now needs only `find`, `insert`, `update` and `listIndexes` on its collections (and `remove` on `outgoingmessages` and `inbox`), and `listCollections` on the database.
 - **An `inbox` collection is provisioned**, which records the messages each endpoint has handled with `withOutbox()`, so a copy of one is skipped. It has a unique index on `{ endpoint, messageId }` and a TTL index that removes records after 7 days. `initialize()` checks it exists, like the other collections, so run `bus provision` before starting a service on this version.
 - **`withOutbox()` is supported, on a replica set or a sharded cluster.** On a standalone server, a bus configured with it throws `ReplicaSetRequired` from `initialize()`.
+- **A workflow lookup no longer matches a field that holds an array.** A `mapsTo` field with an array used to match when the array contained the value, and now matches nothing. Map to a field that holds a single value instead. The compiler reports such a mapping, unless it's annotated or cast.
 
 ## @node-ts/bus-postgres
 

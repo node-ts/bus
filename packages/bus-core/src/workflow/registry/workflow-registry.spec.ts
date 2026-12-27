@@ -744,7 +744,10 @@ describe('WorkflowRegistry', () => {
                     TestFunctionTimeoutWorkflowState.NAME &&
                   context.mapsTo === '$workflowId' &&
                   context.lookupValue === 'workflow-1' &&
-                  typeof context.help === 'string'
+                  context.lookupValueType === 'string' &&
+                  String(context.help).includes(
+                    'the $workflowId of an instance, with the type it has in the state: it returned a value of type string.'
+                  )
               )
             ),
           Times.once()

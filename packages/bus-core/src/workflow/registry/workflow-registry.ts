@@ -591,7 +591,10 @@ export class WorkflowRegistry {
         {
           ...logContext,
           lookupValueType: describeType(lookupResult),
-          help: `The lookup of ${workflowName} must return a string, number, bigint, boolean or Date. Check that the sender of ${message.$name} sets what it reads to the type the message declares.`
+          help:
+            `The lookup of ${workflowName} returned a value of type ${describeType(lookupResult)} to match against` +
+            ` ${mapsTo}. It must return a string, finite number, bigint, boolean or Date that the serializer writes as` +
+            ` a string, number or boolean.`
         }
       )
       return
@@ -622,12 +625,19 @@ export class WorkflowRegistry {
         }
       )
     } else {
+      const lookupValueType =
+        lookupValue !== undefined ? describeType(lookupResult) : undefined
       this.logger.warn('No workflow instance found for message. Ignoring.', {
         ...logContext,
+        lookupValueType,
         attributes,
         help:
           `Check that the message was meant for ${workflowName}, and that its lookup returns the ${mapsTo}` +
-          ` of an instance. With the default mapping, only messages sent from the workflow, or from handlers of the` +
+          ` of an instance` +
+          (lookupValueType
+            ? `, with the type it has in the state: it returned a value of type ${lookupValueType}`
+            : '') +
+          `. With the default mapping, only messages sent from the workflow, or from handlers of the` +
           ` messages it sent, carry its workflowId.`
       })
     }
