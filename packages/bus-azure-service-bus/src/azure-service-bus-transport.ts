@@ -50,6 +50,7 @@ import {
 import { mapWithConcurrency } from './map-with-concurrency'
 import {
   assertHeadersNotReserved,
+  convertProperties,
   FAILED_ATTEMPTS_PROPERTY,
   MESSAGE_ID_PROPERTY,
   toApplicationProperties,
@@ -286,7 +287,10 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
         this.configuration.maxAutoLockRenewalDurationInMs ??
         DEFAULT_MAX_AUTO_LOCK_RENEWAL_DURATION_MS,
       // The body is the serialized message, which the bus' serializer reads
-      skipParsingBodyAsJson: true
+      skipParsingBodyAsJson: true,
+      // Converting dates also turns the bytes of a uuid or 64-bit integer into an object, losing its type. The
+      // transport converts dates itself.
+      skipConvertingDate: true
     })
     this.subscription = this.receiver.subscribe(
       {
@@ -502,6 +506,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       return undefined
     }
     try {
+      convertProperties(message)
       return this.toTransportMessage(message)
     } catch (error) {
       // Parsing fails the same way on every delivery, so retrying can't help
