@@ -68,10 +68,11 @@ npx bus provision dist/bus-configuration.js --export busConfiguration --dry-run 
 ```txt
 Plan for the bus in dist/bus-configuration.js. Nothing was changed.
 
-PostgresPersistence (8 resources)
+PostgresPersistence (9 resources)
   postgres-schema  workflows
   postgres-table   "workflows"."outgoing_messages"
   postgres-index   outgoing_messages_available_at_idx
+  postgres-index   outgoing_messages_replies_available_at_idx
   postgres-table   "workflows"."inbox"
   postgres-index   inbox_processed_at_idx
   ...

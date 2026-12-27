@@ -1,10 +1,12 @@
 import { IMock, It, Mock, Times } from 'typemoq'
 import { Logger } from '../logger'
 import { TestCommand } from '../test/test-command'
-import { ReturnAddressInvalid } from '../transport/error'
+import { EndpointNotFound, ReturnAddressInvalid } from '../transport/error'
 import { CoreDependencies, sleep } from '../util'
 import { InMemoryPersistence, Persistence } from '../workflow/persistence'
+import { ClaimOutgoingMessagesOptions } from './claim-outgoing-messages-options'
 import { OutgoingMessage } from './outgoing-message'
+import { OutgoingMessageClaim } from './outgoing-message-claim'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   isOutgoingMessageStore,
@@ -26,6 +28,57 @@ const outgoingMessage = (id: string, dueAt = new Date()): OutgoingMessage => ({
   headers: {},
   dueAt
 })
+
+const reply = (id: string, dueAt = new Date()): OutgoingMessage => ({
+  ...outgoingMessage(id, dueAt),
+  kind: 'reply',
+  destination: 'requester-queue'
+})
+
+/**
+ * An in-memory persistence that records the replies claimed from it, and any messages released to it
+ */
+class RecordingPersistence extends InMemoryPersistence {
+  readonly released: string[] = []
+  readonly claimedReplies: string[] = []
+
+  constructor() {
+    super()
+    this.prepare({
+      loggerFactory: () => Mock.ofType<Logger>().object
+    } as unknown as CoreDependencies)
+  }
+
+  async claimDueOutgoingMessages(
+    options: ClaimOutgoingMessagesOptions
+  ): Promise<OutgoingMessage[]> {
+    const claimed = await super.claimDueOutgoingMessages(options)
+    if (options.replies) {
+      this.claimedReplies.push(...claimed.map(({ id }) => id))
+    }
+    return claimed
+  }
+
+  async releaseOutgoingMessages(claims: OutgoingMessageClaim[]): Promise<void> {
+    this.released.push(...claims.map(({ id }) => id))
+    await super.releaseOutgoingMessages(claims)
+  }
+
+  storedIds(): string[] {
+    return [...this['outgoingMessages'].keys()]
+  }
+}
+
+/**
+ * Stops dispatchers on the fake clock, giving sends that hang the time to be given up on
+ */
+const stopOnFakeClock = async (
+  ...dispatchers: OutgoingMessageDispatcher[]
+): Promise<void> => {
+  const stopped = Promise.all(dispatchers.map(async d => d.stop()))
+  await jest.advanceTimersByTimeAsync(30_000)
+  await stopped
+}
 
 const END_OF_TIME = new Date(8_640_000_000_000_000)
 
@@ -58,7 +111,8 @@ describe('OutgoingMessageDispatcher', () => {
 
   const createSut = (
     options: Partial<OutgoingMessageDispatcherOptions> = {},
-    periodicTask?: PeriodicTask
+    periodicTask?: PeriodicTask,
+    replies = false
   ) => {
     store = Mock.ofType<OutgoingMessageStore>()
     sender = Mock.ofType<Sender>()
@@ -67,6 +121,7 @@ describe('OutgoingMessageDispatcher', () => {
       store.object,
       async message => sender.object.send(message),
       logger.object,
+      replies,
       { ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS, ...options },
       periodicTask
     )
@@ -79,10 +134,8 @@ describe('OutgoingMessageDispatcher', () => {
     let claim = 0
     claimLimits = []
     store
-      .setup(async s =>
-        s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-      )
-      .returns(async limit => {
+      .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+      .returns(async ({ limit }) => {
         claimLimits.push(limit)
         return batches[claim++] ?? []
       })
@@ -111,7 +164,15 @@ describe('OutgoingMessageDispatcher', () => {
       const { claimLimit, leaseMs, maxLeaseMs } =
         DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
       store.verify(
-        async s => s.claimDueOutgoingMessages(claimLimit, leaseMs, maxLeaseMs),
+        async s =>
+          s.claimDueOutgoingMessages(
+            It.isValue({
+              replies: false,
+              limit: claimLimit,
+              leaseMs,
+              maxLeaseMs
+            })
+          ),
         Times.once()
       )
     })
@@ -246,84 +307,6 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
-  describe('when the transport does not send to the addresses of two replies in a row', () => {
-    const rejected = [
-      outgoingMessage('rejected-1'),
-      outgoingMessage('rejected-2')
-    ]
-    const good = outgoingMessage('good')
-
-    beforeAll(async () => {
-      createSut()
-      claims([...rejected, good])
-      sender
-        .setup(async s => s.send(It.isAny()))
-        .returns(async message => {
-          if (message.id !== 'good') {
-            throw new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
-          }
-        })
-      await sut.dispatchDueMessages()
-    })
-
-    it('should not pause sending', () => {
-      expect(sut.paused).toEqual(false)
-    })
-
-    it('should send the message after them', () => {
-      expect(wasSent(good)).toEqual(true)
-    })
-
-    it('should keep both replies', () => {
-      store.verify(
-        async s => s.deleteOutgoingMessages(It.isAny()),
-        Times.once()
-      )
-      store.verify(
-        async s => s.deleteOutgoingMessages(It.isValue(['good'])),
-        Times.once()
-      )
-    })
-
-    it('should log each of them as an error', () => {
-      rejected.forEach(({ id }) =>
-        logger.verify(
-          l =>
-            l.error(
-              It.isAnyString(),
-              It.isObjectWith({ messageId: id, messageName: TestCommand.NAME })
-            ),
-          Times.once()
-        )
-      )
-    })
-  })
-
-  describe('when a message fails to send either side of a reply to an address the transport does not send to', () => {
-    beforeAll(async () => {
-      createSut()
-      claims(
-        [outgoingMessage('failing-1')],
-        [outgoingMessage('rejected')],
-        [outgoingMessage('failing-2')]
-      )
-      sender
-        .setup(async s => s.send(It.isAny()))
-        .returns(async message => {
-          throw message.id === 'rejected'
-            ? new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
-            : new Error('broker is unreachable')
-        })
-      await sut.dispatchDueMessages()
-      await sut.dispatchDueMessages()
-      await sut.dispatchDueMessages()
-    })
-
-    it('should still pause sending, since two messages failed in a row', () => {
-      expect(sut.paused).toEqual(true)
-    })
-  })
-
   describe('when the same message fails again', () => {
     const rejected = outgoingMessage('rejected')
 
@@ -380,6 +363,7 @@ describe('OutgoingMessageDispatcher', () => {
           }
         },
         Mock.ofType<Logger>().object,
+        false,
         {
           ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
           sendTimeoutMs,
@@ -448,6 +432,117 @@ describe('OutgoingMessageDispatcher', () => {
     it('should wait for the send that timed out to finish', () => {
       expect(stoppedWhileSendPending).toEqual(false)
       expect(stoppedAfterSendFinished).toEqual(true)
+    })
+  })
+
+  describe.each([
+    ['a scheduled message', false],
+    ['a reply', true]
+  ])('when %s is sent after its send timed out', (_name, replies) => {
+    const { leaseMs, sendTimeoutMs } =
+      DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
+    const slow = replies ? reply('slow') : outgoingMessage('slow')
+
+    /**
+     * Starts a dispatcher on the fake clock whose sends each succeed a second after they time out
+     */
+    const startSlowSut = async () => {
+      const persistence = new RecordingPersistence()
+      let sends = 0
+      logger = Mock.ofType<Logger>()
+      sut = new OutgoingMessageDispatcher(
+        persistence,
+        async () => {
+          sends++
+          await sleep(sendTimeoutMs + 1_000)
+        },
+        logger.object,
+        replies
+      )
+      await persistence.storeOutgoingMessages([slow])
+      return { persistence, sendCount: () => sends }
+    }
+
+    beforeAll(() => {
+      jest.useFakeTimers()
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    describe('and the store can be reached', () => {
+      let storedOnceTimedOut: string[]
+      let storedOnceSent: string[]
+      let sends: number
+
+      beforeAll(async () => {
+        const { persistence, sendCount } = await startSlowSut()
+        sut.start()
+        await jest.advanceTimersByTimeAsync(sendTimeoutMs + 500)
+        storedOnceTimedOut = persistence.storedIds()
+        await jest.advanceTimersByTimeAsync(1_000)
+        storedOnceSent = persistence.storedIds()
+        await jest.advanceTimersByTimeAsync(2 * leaseMs)
+        sends = sendCount()
+        await stopOnFakeClock(sut)
+      })
+
+      it('should keep it until it is sent, then delete it', () => {
+        expect(storedOnceTimedOut).toEqual(['slow'])
+        expect(storedOnceSent).toEqual([])
+      })
+
+      it('should not send it again', () => {
+        expect(sends).toEqual(1)
+      })
+    })
+
+    describe('and the dispatcher is stopped before it is sent', () => {
+      let storedOnceStopped: string[]
+
+      beforeAll(async () => {
+        const { persistence } = await startSlowSut()
+        const deleteMessages =
+          persistence.deleteOutgoingMessages.bind(persistence)
+        persistence.deleteOutgoingMessages = async ids => {
+          await sleep(100)
+          await deleteMessages(ids)
+        }
+        sut.start()
+        await jest.advanceTimersByTimeAsync(sendTimeoutMs + 500)
+        const stopping = sut.stop().then(() => persistence.storedIds())
+        await jest.advanceTimersByTimeAsync(sendTimeoutMs)
+        storedOnceStopped = await stopping
+      })
+
+      it('should wait for it to be sent and deleted', () => {
+        expect(storedOnceStopped).toEqual([])
+      })
+    })
+
+    describe('and deleting it fails, such as when the persistence was disposed', () => {
+      let isStoppedAfterwards = false
+
+      beforeAll(async () => {
+        const { persistence } = await startSlowSut()
+        persistence.deleteOutgoingMessages = async () => {
+          throw new Error('Persistence is disposed')
+        }
+        sut.start()
+        await jest.advanceTimersByTimeAsync(sendTimeoutMs + 2_000)
+        await stopOnFakeClock(sut)
+        isStoppedAfterwards = true
+      })
+
+      it('should only log it', () => {
+        logger.verify(
+          l =>
+            l.error(It.isAnyString(), It.isObjectWith({ messageId: 'slow' })),
+          Times.once()
+        )
+        expect(isStoppedAfterwards).toEqual(true)
+      })
     })
   })
 
@@ -528,95 +623,6 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
-  describe('when sending is paused and the probe finds replies to addresses the transport does not send to', () => {
-    const pauseMs = 20
-    const failing = [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
-    const rejected = [
-      outgoingMessage('rejected-1'),
-      outgoingMessage('rejected-2')
-    ]
-    const good = outgoingMessage('good')
-
-    beforeAll(async () => {
-      createSut({ pauseMs })
-      claims(failing, [rejected[0]], [rejected[1]], [good])
-      sender
-        .setup(async s => s.send(It.isAny()))
-        .returns(async message => {
-          if (message.id.startsWith('rejected')) {
-            throw new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
-          }
-          if (message.id.startsWith('failing')) {
-            throw new Error('broker is unreachable')
-          }
-        })
-      await sut.dispatchDueMessages()
-      // One probe, which tries each of them in turn
-      await sut.dispatchDueMessages()
-    })
-
-    it('should resume sending on the message after them', () => {
-      expect(wasSent(good)).toEqual(true)
-      expect(sut.paused).toEqual(false)
-    })
-
-    it('should keep both replies', () => {
-      store.verify(
-        async s => s.deleteOutgoingMessages(It.isAny()),
-        Times.once()
-      )
-    })
-
-    it('should log each of them as an error', () => {
-      rejected.forEach(({ id }) =>
-        logger.verify(
-          l => l.error(It.isAnyString(), It.isObjectWith({ messageId: id })),
-          Times.once()
-        )
-      )
-    })
-  })
-
-  describe('when every message a probe tries is a reply to an address the transport does not send to', () => {
-    let claimTimes: number[]
-
-    beforeAll(async () => {
-      jest.useFakeTimers()
-      createSut({ pauseMs: 20, maxPauseMs: 1_000 })
-      claimTimes = []
-      store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
-        .returns(async limit => {
-          claimTimes.push(Date.now())
-          return limit === 1
-            ? [outgoingMessage(`rejected-${claimTimes.length}`)]
-            : [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
-        })
-      sender
-        .setup(async s => s.send(It.isAny()))
-        .returns(async message => {
-          throw message.id.startsWith('rejected')
-            ? new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
-            : new Error('broker is unreachable')
-        })
-      sut.start()
-      await jest.advanceTimersByTimeAsync(100)
-      const stopped = sut.stop()
-      await jest.advanceTimersByTimeAsync(100)
-      await stopped
-      jest.useRealTimers()
-    })
-
-    it('should try a few messages in each probe, and not wait longer before the next', () => {
-      const probes = claimTimes.slice(1).map(time => time - claimTimes[0])
-      expect(probes.slice(0, 3).every(time => time === probes[0])).toEqual(true)
-      expect(probes.slice(3, 6).every(time => time === probes[3])).toEqual(true)
-      expect(probes[3] - probes[0]).toBeLessThan(2 * 20)
-    })
-  })
-
   describe('when sending is paused and there is nothing to probe with', () => {
     let claimTimes: number[]
 
@@ -626,9 +632,7 @@ describe('OutgoingMessageDispatcher', () => {
       claimTimes = []
       let claim = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimTimes.push(Date.now())
           return claim++ === 0
@@ -670,9 +674,7 @@ describe('OutgoingMessageDispatcher', () => {
       })
       claimTimes = []
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimTimes.push(Date.now())
           return [outgoingMessage(`message-${claimTimes.length}`)]
@@ -719,9 +721,7 @@ describe('OutgoingMessageDispatcher', () => {
       createSut({ sendTimeoutMs, pauseMs: 10 })
       let claim = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claim++
           return claim === 1
@@ -760,10 +760,8 @@ describe('OutgoingMessageDispatcher', () => {
       createSut({ pollIntervalMs: 10, pauseMs: 10, maxPauseMs: 80 })
       let claim = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
-        .returns(async limit => {
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+        .returns(async ({ limit }) => {
           claim++
           if (claim === 1) {
             return [outgoingMessage('fresh-1'), outgoingMessage('fresh-2')]
@@ -812,9 +810,7 @@ describe('OutgoingMessageDispatcher', () => {
     beforeAll(async () => {
       createSut({ pauseMs: 5, maxPauseMs: 10, errorLogIntervalMs: 60_000 })
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           failures++
           throw new Error('database is down')
@@ -896,9 +892,7 @@ describe('OutgoingMessageDispatcher', () => {
       createSut()
       let claimCount = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimCount++
           return []
@@ -932,9 +926,7 @@ describe('OutgoingMessageDispatcher', () => {
       createSut({ pollIntervalMs: 20 })
       let claimCount = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimCount++
           return []
@@ -1028,9 +1020,7 @@ describe('OutgoingMessageDispatcher', () => {
         }
       )
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimCount++
           return []
@@ -1204,6 +1194,7 @@ describe('OutgoingMessageDispatcher', () => {
           deliveredAt.set(message.id, Date.now())
         },
         Mock.ofType<Logger>().object,
+        false,
         {
           ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
           pollIntervalMs: 20,
@@ -1254,6 +1245,7 @@ describe('OutgoingMessageDispatcher', () => {
           sentAt = Date.now()
         },
         Mock.ofType<Logger>().object,
+        false,
         {
           ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
           pollIntervalMs: 20,
@@ -1304,6 +1296,7 @@ describe('OutgoingMessageDispatcher', () => {
           delivered.push(message.id)
         },
         Mock.ofType<Logger>().object,
+        false,
         {
           ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
           pollIntervalMs: 10,
@@ -1316,12 +1309,13 @@ describe('OutgoingMessageDispatcher', () => {
       sut.start()
       await until(() => rejectedAttempts.length >= 3 && delivered.length === 2)
       await sut.stop()
-      stillStored = await persistence.claimDueOutgoingMessages(
-        10,
-        1,
-        1,
-        END_OF_TIME
-      )
+      stillStored = await persistence.claimDueOutgoingMessages({
+        replies: false,
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
     })
 
     it('should send the other messages', () => {
@@ -1338,6 +1332,653 @@ describe('OutgoingMessageDispatcher', () => {
 
     it('should never delete it', () => {
       expect(stillStored.map(m => m.id)).toEqual(['rejected'])
+    })
+  })
+
+  describe('when it sends replies', () => {
+    const { leaseMs, sendTimeoutMs, pollIntervalMs, errorLogIntervalMs } =
+      DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
+    let persistence: RecordingPersistence
+
+    /**
+     * Creates a dispatcher of replies with the default options, on a store of its own
+     */
+    const createReplySut = (
+      send: (message: OutgoingMessage) => Promise<void>
+    ) => {
+      persistence = new RecordingPersistence()
+      logger = Mock.ofType<Logger>()
+      sut = new OutgoingMessageDispatcher(
+        persistence,
+        send,
+        logger.object,
+        true
+      )
+    }
+
+    // On the fake clock, so the real leases and timeouts pass at once
+    beforeAll(() => {
+      jest.useFakeTimers()
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    describe('and it claims', () => {
+      const due = reply('due')
+
+      beforeAll(async () => {
+        createSut({}, undefined, true)
+        claims([due])
+        await sut.dispatchDueMessages()
+      })
+
+      it('should claim only replies, and no more than it sends at once', () => {
+        const { maxLeaseMs } = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
+        store.verify(
+          async s =>
+            s.claimDueOutgoingMessages(
+              It.isValue({ replies: true, limit: 10, leaseMs, maxLeaseMs })
+            ),
+          Times.once()
+        )
+      })
+
+      it('should send and delete what it claimed', () => {
+        expect(wasSent(due)).toEqual(true)
+        store.verify(
+          async s => s.deleteOutgoingMessages(It.isValue(['due'])),
+          Times.once()
+        )
+      })
+    })
+
+    const failures: [string, () => Promise<void>][] = [
+      [
+        'go to a queue that does not exist',
+        async () => {
+          throw new EndpointNotFound('requester-queue', 'MyTransport')
+        }
+      ],
+      [
+        'are refused for a lack of permission',
+        async () => {
+          throw new Error('AccessDenied')
+        }
+      ],
+      [
+        "fail with an error that can't be read",
+        async () => {
+          const { proxy, revoke } = Proxy.revocable({}, {})
+          revoke()
+          throw proxy
+        }
+      ],
+      ['hang', async () => never]
+    ]
+    describe.each(failures)('and many of them %s', (_name, fail) => {
+      const ids = Array.from({ length: 50 }, (_, i) => `reply-${i}`)
+      const triedAt = new Map<string, number[]>()
+      let pausedAtAnyPoint = false
+
+      beforeAll(async () => {
+        createReplySut(async ({ id }) => {
+          pausedAtAnyPoint ||= sut.paused
+          triedAt.set(id, [...(triedAt.get(id) ?? []), Date.now()])
+          await fail()
+        })
+        await persistence.storeOutgoingMessages(ids.map(id => reply(id)))
+        sut.start()
+        await jest.advanceTimersByTimeAsync(5 * 60_000)
+        pausedAtAnyPoint ||= sut.paused
+        await stopOnFakeClock(sut)
+      })
+
+      it('should never pause sending', () => {
+        expect(pausedAtAnyPoint).toEqual(false)
+      })
+
+      it('should keep every one of them', () => {
+        expect(persistence.storedIds().sort()).toEqual([...ids].sort())
+      })
+
+      it('should try each of them again, but only once its lease has ended', () => {
+        ids.forEach(id => {
+          const [first, second, third] = triedAt.get(id)!
+          expect(second - first).toBeGreaterThanOrEqual(leaseMs)
+          if (third !== undefined) {
+            expect(third - second).toBeGreaterThanOrEqual(2 * leaseMs)
+          }
+        })
+      })
+    })
+
+    describe('and many of them fail', () => {
+      const warnings: object[] = []
+
+      beforeAll(async () => {
+        createReplySut(async () => {
+          throw new Error('AccessDenied')
+        })
+        logger
+          .setup(l => l.warn(It.isAnyString(), It.isAny()))
+          .callback((_message: string, context: object) =>
+            warnings.push(context)
+          )
+        await persistence.storeOutgoingMessages(
+          Array.from({ length: 50 }, (_, i) => reply(`reply-${i}`))
+        )
+        sut.start()
+        // Each is tried at once, after 30 s, and 60 s after that
+        await jest.advanceTimersByTimeAsync(errorLogIntervalMs - 1_000)
+      })
+
+      afterAll(async () => stopOnFakeClock(sut))
+
+      it('should warn once a minute, with the number of failures and the latest one', async () => {
+        expect(warnings).toEqual([
+          expect.objectContaining({
+            failuresSinceLastLog: 1,
+            messageId: 'reply-0',
+            messageName: TestCommand.NAME,
+            attempts: 1,
+            error: expect.objectContaining({ message: 'AccessDenied' })
+          })
+        ])
+        await jest.advanceTimersByTimeAsync(errorLogIntervalMs)
+        expect(warnings).toHaveLength(2)
+        // The other 49 first tries, all 50 second tries, and the third try that's logged
+        expect(warnings[1]).toMatchObject({
+          failuresSinceLastLog: 100,
+          attempts: 3
+        })
+      })
+    })
+
+    describe('and the transport does not send to the address of some of them', () => {
+      const rejected = Array.from({ length: 50 }, (_, i) => `rejected-${i}`)
+      const errors: object[] = []
+      const sent: string[] = []
+
+      beforeAll(async () => {
+        createReplySut(async ({ id }) => {
+          if (rejected.includes(id)) {
+            throw new ReturnAddressInvalid('MyTransport', 'Use a queue name.')
+          }
+          if (id === 'fails') {
+            throw new Error('AccessDenied')
+          }
+          sent.push(id)
+        })
+        logger
+          .setup(l => l.error(It.isAnyString(), It.isAny()))
+          .callback((_message: string, context: object) => errors.push(context))
+        await persistence.storeOutgoingMessages(
+          [...rejected, 'fails', 'good'].map(id => reply(id))
+        )
+        sut.start()
+        // Each is tried at once, after 30 s, and 60 s after that
+        await jest.advanceTimersByTimeAsync(errorLogIntervalMs - 1_000)
+      })
+
+      afterAll(async () => stopOnFakeClock(sut))
+
+      it('should send the reply after them', () => {
+        expect(sent).toEqual(['good'])
+        expect(sut.paused).toEqual(false)
+      })
+
+      it('should keep them', () => {
+        expect(persistence.storedIds()).toEqual([...rejected, 'fails'])
+      })
+
+      it('should still warn about a reply that fails for another reason', () => {
+        logger.verify(
+          l =>
+            l.warn(
+              It.isAnyString(),
+              It.isObjectWith({ messageId: 'fails', failuresSinceLastLog: 1 })
+            ),
+          Times.once()
+        )
+      })
+
+      it('should log an error once a minute, with the number of them and the latest one', async () => {
+        expect(errors).toEqual([
+          expect.objectContaining({
+            failuresSinceLastLog: 1,
+            messageId: 'rejected-0',
+            messageName: TestCommand.NAME,
+            attempts: 1
+          })
+        ])
+        await jest.advanceTimersByTimeAsync(errorLogIntervalMs)
+        expect(errors).toHaveLength(2)
+        // The other 49 first tries, all 50 second tries, and the third try that's logged
+        expect(errors[1]).toMatchObject({
+          failuresSinceLastLog: 100,
+          attempts: 3
+        })
+      })
+    })
+
+    describe('and claims fail, then find nothing due', () => {
+      const claimedAt: number[] = []
+      let pausedAfterFailure: boolean
+      let pausedAfterEmptyClaim: boolean
+      const pauseMs = 1_000
+
+      beforeAll(async () => {
+        createSut({ pauseMs }, undefined, true)
+        store
+          .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+          .returns(async () => {
+            claimedAt.push(Date.now())
+            if (claimedAt.length <= 2) {
+              throw new Error('database is down')
+            }
+            return []
+          })
+        sut.start()
+        await jest.advanceTimersByTimeAsync(0)
+        pausedAfterFailure = sut.paused
+        await jest.advanceTimersByTimeAsync(3 * pauseMs + 10)
+        pausedAfterEmptyClaim = sut.paused
+        await stopOnFakeClock(sut)
+      })
+
+      it('should pause sending, for longer after each claim that fails', () => {
+        expect(pausedAfterFailure).toEqual(true)
+        expect(claimedAt[1] - claimedAt[0]).toBeGreaterThanOrEqual(pauseMs)
+        expect(claimedAt[2] - claimedAt[1]).toBeGreaterThanOrEqual(2 * pauseMs)
+      })
+
+      it('should resume on the first claim that works', () => {
+        expect(pausedAfterEmptyClaim).toEqual(false)
+      })
+
+      it('should say in its logs that it paused replies', () => {
+        logger.verify(
+          l =>
+            l.warn(
+              It.is<string>(message =>
+                message.startsWith('Paused sending stored replies')
+              ),
+              It.isAny()
+            ),
+          Times.once()
+        )
+      })
+    })
+
+    describe('and one of them hangs while many are due', () => {
+      const good = Array.from({ length: 40 }, (_, i) => `good-${i}`)
+      const sent: string[] = []
+      let sending = 0
+      let mostHeldAtOnce = 0
+      let sentWhileHanging: string[]
+
+      beforeAll(async () => {
+        createReplySut(async ({ id }) => {
+          sending++
+          // Every reply claimed and not finished is being sent
+          mostHeldAtOnce = Math.max(
+            mostHeldAtOnce,
+            persistence.claimedReplies.length - sent.length
+          )
+          if (id === 'hangs') {
+            return never
+          }
+          await sleep(100)
+          sent.push(id)
+        })
+        await persistence.storeOutgoingMessages(
+          ['hangs', ...good].map(id => reply(id))
+        )
+        sut.start()
+        await jest.advanceTimersByTimeAsync(sendTimeoutMs - 1_000)
+        sentWhileHanging = [...sent]
+        await stopOnFakeClock(sut)
+      })
+
+      it('should send the others while it hangs', () => {
+        expect(sentWhileHanging.sort()).toEqual([...good].sort())
+      })
+
+      it('should never claim more than it can send at once', () => {
+        expect(sending).toBeGreaterThan(good.length)
+        expect(mostHeldAtOnce).toEqual(10)
+      })
+
+      it('should release none of them', () => {
+        expect(persistence.released).toEqual([])
+      })
+    })
+
+    describe('and others become due while the only one being sent hangs', () => {
+      const good = Array.from({ length: 30 }, (_, i) => `good-${i}`)
+      const sent: string[] = []
+      let sentWhileHanging: string[]
+
+      beforeAll(async () => {
+        createReplySut(async ({ id }) => {
+          if (id === 'hangs') {
+            return never
+          }
+          await sleep(100)
+          sent.push(id)
+        })
+        await persistence.storeOutgoingMessages([reply('hangs')])
+        sut.start()
+        await jest.advanceTimersByTimeAsync(2_000)
+        await persistence.storeOutgoingMessages(good.map(id => reply(id)))
+        // One check of the store, then four rounds of up to nine sends
+        await jest.advanceTimersByTimeAsync(pollIntervalMs + 500)
+        sentWhileHanging = [...sent]
+        await stopOnFakeClock(sut)
+      })
+
+      it('should send them on every send that is free, without waiting for it', () => {
+        expect(sentWhileHanging.sort()).toEqual([...good].sort())
+      })
+    })
+
+    describe('and more that hang keep arriving than it can try', () => {
+      const good = Array.from({ length: 20 }, (_, i) => `good-${i}`)
+      const sent: string[] = []
+
+      beforeAll(async () => {
+        const failedOnce = new Set<string>()
+        createReplySut(async ({ id }) => {
+          if (!id.startsWith('good')) {
+            return never
+          }
+          if (!failedOnce.has(id)) {
+            failedOnce.add(id)
+            throw new Error('broker is briefly unreachable')
+          }
+          sent.push(id)
+        })
+        await persistence.storeOutgoingMessages(good.map(id => reply(id)))
+        sut.start()
+        // It can try one a second when they all hang
+        for (let second = 0; second < 6 * 60; second++) {
+          await jest.advanceTimersByTimeAsync(1_000)
+          await persistence.storeOutgoingMessages(
+            Array.from({ length: 5 }, (_, i) => reply(`hangs-${second}-${i}`))
+          )
+        }
+        await stopOnFakeClock(sut)
+      }, 60_000)
+
+      it('should still send every good one that failed once', () => {
+        expect(sent.sort()).toEqual([...good].sort())
+      })
+    })
+
+    describe('and it is stopped while it claims them', () => {
+      const send = Mock.ofType<() => void>()
+
+      beforeAll(async () => {
+        createReplySut(async () => send.object())
+        await persistence.storeOutgoingMessages([reply('claimed')])
+        const claim = persistence.claimDueOutgoingMessages.bind(persistence)
+        persistence.claimDueOutgoingMessages = async options => {
+          const claimed = await claim(options)
+          await sleep(1_000)
+          return claimed
+        }
+        sut.start()
+        await jest.advanceTimersByTimeAsync(500)
+        await stopOnFakeClock(sut)
+      })
+
+      it('should release them rather than start sending them', () => {
+        send.verify(s => s(), Times.never())
+        expect(persistence.released).toEqual(['claimed'])
+      })
+    })
+
+    describe('and a claim returns too late to send what it claimed within the lease', () => {
+      const sentAt: number[] = []
+      let startedAt: number
+      let releasedOnceClaimed: string[]
+      const claimTakesMs = leaseMs - sendTimeoutMs + 1_000
+
+      beforeAll(async () => {
+        createReplySut(async () => {
+          sentAt.push(Date.now())
+        })
+        await persistence.storeOutgoingMessages([reply('claimed-late')])
+        const claim = persistence.claimDueOutgoingMessages.bind(persistence)
+        let isFirstClaim = true
+        persistence.claimDueOutgoingMessages = async options => {
+          const claimed = await claim(options)
+          if (isFirstClaim) {
+            isFirstClaim = false
+            await sleep(claimTakesMs)
+          }
+          return claimed
+        }
+        startedAt = Date.now()
+        sut.start()
+        await jest.advanceTimersByTimeAsync(claimTakesMs + 10)
+        releasedOnceClaimed = [...persistence.released]
+        await jest.advanceTimersByTimeAsync(pollIntervalMs)
+        await stopOnFakeClock(sut)
+      })
+
+      it('should release it rather than send it', () => {
+        expect(releasedOnceClaimed).toEqual(['claimed-late'])
+      })
+
+      it('should send it once, on the next check', () => {
+        expect(sentAt).toHaveLength(1)
+        expect(sentAt[0] - startedAt).toBeGreaterThan(claimTakesMs)
+      })
+    })
+
+    describe('and it is stopped while one is being sent', () => {
+      let stoppedWhileSending: boolean
+      let storedOnceStopped: string[]
+
+      beforeAll(async () => {
+        createReplySut(async () => sleep(5_000))
+        await persistence.storeOutgoingMessages([reply('slow')])
+        sut.start()
+        await jest.advanceTimersByTimeAsync(100)
+        let hasStopped = false
+        const stopping = sut.stop().then(() => {
+          hasStopped = true
+        })
+        await jest.advanceTimersByTimeAsync(4_000)
+        stoppedWhileSending = hasStopped
+        await jest.advanceTimersByTimeAsync(1_000)
+        await stopping
+        storedOnceStopped = persistence.storedIds()
+      })
+
+      it('should wait for it to be sent and deleted', () => {
+        expect(stoppedWhileSending).toEqual(false)
+        expect(storedOnceStopped).toEqual([])
+      })
+    })
+  })
+
+  describe('when one dispatcher sends replies and another sends the other messages of a store', () => {
+    let persistence: RecordingPersistence
+    let sends: OutgoingMessageDispatcher
+    let replies: OutgoingMessageDispatcher
+    /**
+     * What each dispatcher tried to send, and when each message was sent
+     */
+    let triedBySends: OutgoingMessage[]
+    let triedByReplies: OutgoingMessage[]
+    let sentAt: Map<string, number[]>
+
+    /**
+     * Starts both dispatchers with the default options, on a store of their own
+     * @param send sends a message on the transport, for either of them
+     */
+    const startBoth = async (
+      send: (message: OutgoingMessage) => Promise<void>,
+      ...stored: OutgoingMessage[]
+    ) => {
+      persistence = new RecordingPersistence()
+      triedBySends = []
+      triedByReplies = []
+      sentAt = new Map()
+      const create = (sendsReplies: boolean, tried: OutgoingMessage[]) =>
+        new OutgoingMessageDispatcher(
+          persistence,
+          async message => {
+            tried.push(message)
+            await send(message)
+            sentAt.set(message.id, [
+              ...(sentAt.get(message.id) ?? []),
+              Date.now()
+            ])
+          },
+          Mock.ofType<Logger>().object,
+          sendsReplies
+        )
+      sends = create(false, triedBySends)
+      replies = create(true, triedByReplies)
+      await persistence.storeOutgoingMessages(stored)
+      sends.start()
+      replies.start()
+    }
+
+    beforeAll(() => {
+      jest.useFakeTimers()
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    describe('and a message is sent while 200 replies hang', () => {
+      beforeAll(async () => {
+        await startBoth(
+          async ({ kind }) => (kind === 'reply' ? never : undefined),
+          ...Array.from({ length: 200 }, (_, i) => reply(`reply-${i}`))
+        )
+        await jest.advanceTimersByTimeAsync(5_000)
+        await persistence.storeOutgoingMessages([outgoingMessage('good')])
+        await jest.advanceTimersByTimeAsync(1_010)
+      })
+
+      afterAll(async () => stopOnFakeClock(sends, replies))
+
+      it('should send it on the next check', () => {
+        expect(sentAt.get('good')).toHaveLength(1)
+      })
+
+      it('should only send each kind from its own dispatcher', () => {
+        expect(triedBySends.map(({ kind }) => kind)).toEqual(['send'])
+        expect(new Set(triedByReplies.map(({ kind }) => kind))).toEqual(
+          new Set(['reply'])
+        )
+      })
+    })
+
+    describe('and the broker is down for a while with both stored', () => {
+      const ids = Array.from({ length: 200 }, (_, i) => i)
+      let isDown = true
+      let pausedInOutage: boolean
+      let sendsTriedInOutage: number
+      let storedInOutage: number
+      let recoveredAt: number
+
+      beforeAll(async () => {
+        await startBoth(
+          async () => {
+            if (isDown) {
+              throw new Error('broker is unreachable')
+            }
+          },
+          ...ids.map(i => outgoingMessage(`send-${i}`)),
+          ...ids.map(i => reply(`reply-${i}`))
+        )
+        await jest.advanceTimersByTimeAsync(10 * 60_000)
+        pausedInOutage = sends.paused
+        sendsTriedInOutage = triedBySends.length
+        storedInOutage = persistence.storedIds().length
+        isDown = false
+        recoveredAt = Date.now()
+        // The longest a reply is leased for
+        await jest.advanceTimersByTimeAsync(5 * 60_000 + 1_010)
+        await stopOnFakeClock(sends, replies)
+      })
+
+      it('should pause sending the other messages', () => {
+        expect(pausedInOutage).toEqual(true)
+        // Ten at once, then up to three each time it probes, which is up to a minute apart
+        expect(sendsTriedInOutage).toBeLessThan(60)
+      })
+
+      it('should delete none of them while it is down', () => {
+        expect(storedInOutage).toEqual(2 * ids.length)
+      })
+
+      it('should resume, and send every message once', () => {
+        expect(sends.paused).toEqual(false)
+        expect(sentAt.size).toEqual(2 * ids.length)
+        expect(
+          [...sentAt.values()].every(({ length }) => length === 1)
+        ).toEqual(true)
+        expect(persistence.storedIds()).toEqual([])
+      })
+
+      it('should send the other messages as soon as a probe is sent', () => {
+        const lastSentAt = Math.max(
+          ...ids.map(i => sentAt.get(`send-${i}`)![0])
+        )
+        // Probes are a minute apart by now, and the last few tried are leased for up to five minutes
+        const resumedAt = Math.min(...ids.map(i => sentAt.get(`send-${i}`)![0]))
+        expect(resumedAt - recoveredAt).toBeLessThanOrEqual(61_000)
+        expect(lastSentAt - recoveredAt).toBeLessThanOrEqual(5 * 60_000 + 1_010)
+      })
+    })
+
+    describe('and replies that cannot be delivered are stored while the broker is down', () => {
+      let isDown = true
+      let recoveredAt: number
+
+      beforeAll(async () => {
+        await startBoth(
+          async ({ kind }) => {
+            if (isDown || kind === 'reply') {
+              throw new Error(isDown ? 'broker is unreachable' : 'AccessDenied')
+            }
+          },
+          outgoingMessage('failing-1'),
+          outgoingMessage('failing-2'),
+          ...Array.from({ length: 300 }, (_, i) => reply(`reply-${i}`))
+        )
+        await jest.advanceTimersByTimeAsync(10 * 60_000)
+        await persistence.storeOutgoingMessages([
+          outgoingMessage('good-1'),
+          outgoingMessage('good-2')
+        ])
+        isDown = false
+        recoveredAt = Date.now()
+        await jest.advanceTimersByTimeAsync(62_000)
+        await stopOnFakeClock(sends, replies)
+      })
+
+      it('should send the other messages after the first probe that works', () => {
+        ;['good-1', 'good-2'].forEach(id =>
+          expect(sentAt.get(id)![0] - recoveredAt).toBeLessThanOrEqual(61_000)
+        )
+      })
+
+      it('should keep the replies', () => {
+        expect(
+          persistence.storedIds().filter(id => id.startsWith('reply'))
+        ).toHaveLength(300)
+      })
     })
   })
 })
