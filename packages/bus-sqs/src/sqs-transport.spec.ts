@@ -2,6 +2,8 @@ import {
   CreateTopicCommand,
   GetSubscriptionAttributesCommand,
   ListSubscriptionsByTopicCommand,
+  ListSubscriptionsByTopicCommandInput,
+  ListSubscriptionsByTopicResponse,
   ListSubscriptionsCommand,
   SNSClient,
   SubscribeCommand,
@@ -62,7 +64,7 @@ import {
   toMessageAttributeMap
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
-import { isolateAwsEnvironment } from './test'
+import { isolateAwsEnvironment, onFirstSend } from './test'
 
 /**
  * The handler registry of a bus that handles `test-message`
@@ -85,6 +87,28 @@ const outgoing: TransportOutgoingMessage = {
   message: { $name: '@node-ts/bus-sqs/test-message', $version: 0 },
   attributes: { attributes: {}, stickyAttributes: {} },
   headers: {}
+}
+
+/**
+ * Counts the requests to a mocked client, and how many it has at once
+ */
+const countRequestsInFlight = () => {
+  let inFlight = 0
+  const requests = {
+    total: 0,
+    mostInFlight: 0,
+    /**
+     * Answers a request once every other that can start has started
+     */
+    answer: async () => {
+      requests.total++
+      inFlight++
+      requests.mostInFlight = Math.max(requests.mostInFlight, inFlight)
+      await new Promise(resolve => setImmediate(resolve))
+      inFlight--
+    }
+  }
+  return requests
 }
 
 describe('sqs-transport', () => {
@@ -1152,18 +1176,21 @@ describe('sqs-transport', () => {
        */
       readonly targets: { origin: string; queueUrl: string }[] = []
       readonly createdRegions: string[] = []
+      private readonly stopRecording = onFirstSend(SQSClient, client =>
+        this.record(client)
+      )
 
-      constructor(configuration: SqsTransportConfiguration, sqs?: SQSClient) {
-        super(configuration, sqs)
-        this.record(this['sqs'])
+      async dispose(): Promise<void> {
+        await super.dispose()
+        this.stopRecording()
       }
 
       protected createRegionalClient(region: string): SQSClient {
         this.createdRegions.push(region)
-        return this.record(super.createRegionalClient(region))
+        return super.createRegionalClient(region)
       }
 
-      private record(client: SQSClient): SQSClient {
+      private record(client: SQSClient): void {
         client.middlewareStack.add(
           () => async args => {
             const { protocol, hostname, port, headers, body } =
@@ -1197,7 +1224,6 @@ describe('sqs-transport', () => {
           },
           { step: 'finalizeRequest', priority: 'low' }
         )
-        return client
       }
     }
 
@@ -2448,7 +2474,10 @@ describe('sqs-transport', () => {
       options: Partial<TransportInitializationOptions>,
       missing: string[] = [],
       configuration: Partial<SqsTransportConfiguration> = {},
-      queueAttributes: Record<string, string> = {}
+      queueAttributes: Record<string, string> = {},
+      listSubscriptions?: (
+        input: ListSubscriptionsByTopicCommandInput
+      ) => Promise<Partial<ListSubscriptionsByTopicResponse>>
     ) => {
       const sqs = Mock.ofType<SQSClient>()
       const sns = Mock.ofType<SNSClient>()
@@ -2471,6 +2500,9 @@ describe('sqs-transport', () => {
         .setup(s => s.send(It.isAny()))
         .returns(async (command: any): Promise<any> => {
           if (command instanceof ListSubscriptionsByTopicCommand) {
+            if (listSubscriptions) {
+              return listSubscriptions(command.input)
+            }
             if (missing.includes(command.input.TopicArn!)) {
               throw Object.assign(new Error('Topic does not exist'), {
                 name: 'NotFoundException'
@@ -2602,6 +2634,65 @@ describe('sqs-transport', () => {
           s => s.send(It.is((command: any) => isProvisioningCommand(command))),
           Times.never()
         )
+      })
+    })
+
+    describe('and its subscription is on a later page of a topic', () => {
+      let error: unknown
+
+      beforeAll(async () => {
+        ;({ error } = await initializeTransport(
+          {},
+          [],
+          {},
+          {},
+          async ({ NextToken }) =>
+            NextToken === 'page-2'
+              ? { Subscriptions: [{ Protocol: 'sqs', Endpoint: queueArn }] }
+              : {
+                  Subscriptions: [
+                    { Protocol: 'sqs', Endpoint: `${queueArn}-of-another` }
+                  ],
+                  NextToken: 'page-2'
+                }
+        ))
+      })
+
+      it('should succeed', () => {
+        expect(error).toBeUndefined()
+      })
+    })
+
+    describe('and there are more subscriptions than it checks at once', () => {
+      const topicArns = Array.from(
+        { length: 25 },
+        (_, i) => `arn:aws:sns:us-west-2:999999999999:partner-${i}`
+      )
+      const requests = countRequestsInFlight()
+      let error: unknown
+
+      beforeAll(async () => {
+        ;({ error } = await initializeTransport(
+          {
+            handlerRegistry: {
+              getMessageNames: () => [],
+              getExternallyManagedTopicIdentifiers: () => topicArns
+            } as any as TransportInitializationOptions['handlerRegistry']
+          },
+          [],
+          {},
+          {},
+          async () => {
+            await requests.answer()
+            return { Subscriptions: [{ Protocol: 'sqs', Endpoint: queueArn }] }
+          }
+        ))
+      })
+
+      it('should check them all, ten at a time', () => {
+        expect(error).toBeUndefined()
+        expect(requests.total).toEqual(topicArns.length)
+        expect(requests.mostInFlight).toEqual(10)
       })
     })
 
@@ -3115,7 +3206,10 @@ describe('sqs-transport', () => {
         options = {},
         failOnPage,
         listByTopic = () => ({ Subscriptions: [] }),
-        readAttributes = () => ({ Attributes: { RawMessageDelivery: 'false' } })
+        readAttributes = () => ({
+          Attributes: { RawMessageDelivery: 'false' }
+        }),
+        unsubscribe = async () => undefined
       }: {
         pages: ReturnType<typeof subscribed>[][]
         handled?: string[]
@@ -3125,6 +3219,7 @@ describe('sqs-transport', () => {
         failOnPage?: number
         listByTopic?: (topicArn: string) => object
         readAttributes?: () => object
+        unsubscribe?: () => Promise<void>
       }) => {
         const unsubscribed: string[] = []
         const sns = Mock.ofType<SNSClient>()
@@ -3150,6 +3245,7 @@ describe('sqs-transport', () => {
               return readAttributes()
             }
             if (command instanceof UnsubscribeCommand) {
+              await unsubscribe()
               unsubscribed.push(command.input.SubscriptionArn!)
               return {}
             }
@@ -3600,6 +3696,59 @@ describe('sqs-transport', () => {
             )
             expect(outcome.unsubscribed).toEqual([])
           })
+        })
+      })
+
+      describe('and it has more subscriptions to remove than it removes at once', () => {
+        const orphaned = Array.from({ length: 25 }, (_, i) =>
+          subscribed(own(`removed-${i}`))
+        )
+        const reads = countRequestsInFlight()
+        const removals = countRequestsInFlight()
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [[subscribed(own('app-a')), ...orphaned]],
+            readAttributes: async () => {
+              await reads.answer()
+              return { Attributes: { RawMessageDelivery: 'false' } }
+            },
+            unsubscribe: removals.answer
+          })
+        })
+
+        it('should check them all, ten at a time', () => {
+          expect(reads.total).toEqual(orphaned.length)
+          expect(reads.mostInFlight).toEqual(10)
+        })
+
+        it('should remove them all, ten at a time', () => {
+          expect(outcome.unsubscribed).toHaveLength(orphaned.length)
+          expect(removals.mostInFlight).toEqual(10)
+        })
+      })
+
+      describe('and something else removes a subscription once it is found', () => {
+        let outcome: Outcome
+
+        beforeAll(async () => {
+          outcome = await pruneOrders({
+            pages: [[subscribed(own('app-a')), subscribed(own('app-b'))]],
+            // LocalStack accepts this, so it can't show how SNS answers
+            unsubscribe: async () => {
+              throw Object.assign(new Error('Subscription does not exist'), {
+                name: 'NotFoundException'
+              })
+            }
+          })
+        })
+
+        it('should report it as removed', () => {
+          expect(outcome.plan?.failed).toEqual([])
+          expect(
+            outcome.plan?.removed.map(({ properties }) => properties?.topicArn)
+          ).toEqual([own('app-b')])
         })
       })
 

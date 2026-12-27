@@ -1,5 +1,5 @@
 import { MessageNotSendable } from '@node-ts/bus-core'
-import type { SnsMessageAttributeMap } from './sqs-transport'
+import type { SnsMessageAttributeMap } from './sqs-message-attributes'
 
 /**
  * The most bytes an SNS topic accepts by default, message attributes included

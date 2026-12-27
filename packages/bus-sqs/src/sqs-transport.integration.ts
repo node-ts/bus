@@ -48,7 +48,8 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 import {
   AttributeRoundTripCommand,
   isolateAwsEnvironment,
-  messageTypes
+  messageTypes,
+  onFirstSend
 } from './test'
 
 function getEnvVar(key: string): string {
@@ -247,6 +248,30 @@ describe('SqsTransport', () => {
     it('should only set the queue policy', () => {
       expect(setQueueAttributeNames).toEqual([['Policy']])
     })
+
+    describe('and its configuration changes', () => {
+      const visibilityTimeout = 45
+      let attributes: Record<string, string> | undefined
+
+      beforeAll(async () => {
+        // SQS refuses to create a queue that exists with other attributes
+        await provisionBus(
+          new SqsTransport({ ...configuration, visibilityTimeout }, sqs, sns)
+        )
+        ;({ Attributes: attributes } = await sqs.send(
+          new GetQueueAttributesCommand({
+            QueueUrl: sut.queueUrl,
+            AttributeNames: ['VisibilityTimeout']
+          })
+        ))
+      })
+
+      it('should update the queue', () => {
+        expect(attributes).toEqual({
+          VisibilityTimeout: `${visibilityTimeout}`
+        })
+      })
+    })
   })
 
   describe('when sending a command with boolean and falsy attributes', () => {
@@ -311,6 +336,7 @@ describe('SqsTransport', () => {
     const requestedHostnames = new Set<string>()
     const command = new AttributeRoundTripCommand()
     let restoreEnvironment: () => void
+    let stopGuards: (() => void)[]
     let sut: SqsTransport
     let bus: BusInstance
     let received: unknown
@@ -333,6 +359,10 @@ describe('SqsTransport', () => {
 
     beforeAll(async () => {
       restoreEnvironment = isolateAwsEnvironment(LOCALSTACK_ENDPOINT)
+      stopGuards = [
+        onFirstSend(SQSClient, guardRequests),
+        onFirstSend(SNSClient, guardRequests)
+      ]
       sut = new SqsTransport({
         awsRegion: AWS_REGION,
         awsAccountId: AWS_ACCOUNT_ID,
@@ -340,8 +370,6 @@ describe('SqsTransport', () => {
         deadLetterQueueName: `${resourcePrefix}-endpoint-url-dead-letter`,
         waitTimeSeconds: 1
       })
-      guardRequests(sut['sqs'])
-      guardRequests(sut['sns'])
 
       const handled = new EventEmitter()
       bus = Bus.configure()
@@ -365,6 +393,7 @@ describe('SqsTransport', () => {
 
     afterAll(async () => {
       await bus.dispose()
+      stopGuards.forEach(stop => stop())
       restoreEnvironment()
       await sqs.send(new DeleteQueueCommand({ QueueUrl: sut.queueUrl }))
       await sqs.send(

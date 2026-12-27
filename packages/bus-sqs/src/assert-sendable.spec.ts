@@ -49,9 +49,9 @@ describe('SqsTransport sendable messages', () => {
   let snsError: Error | undefined
   let sqsError: Error | undefined
 
-  const createSut = (
+  const createSut = async (
     configuration: Partial<SqsTransportConfiguration> = {}
-  ): SqsTransport => {
+  ): Promise<SqsTransport> => {
     published = []
     replied = []
     snsError = undefined
@@ -95,13 +95,19 @@ describe('SqsTransport sendable messages', () => {
         { messages: {}, types: {} }
       )
     } as unknown as CoreDependencies)
-    sut['resolveResourceNames'](false)
+    await sut.initialize({
+      handlerRegistry: new DefaultHandlerRegistry(),
+      sendOnly: false,
+      messageNames: [],
+      verifyResources: false,
+      autoProvision: false
+    })
     return sut
   }
 
   let sut: SqsTransport
-  beforeEach(() => {
-    sut = createSut()
+  beforeEach(async () => {
+    sut = await createSut()
   })
 
   const check = (
@@ -263,8 +269,8 @@ describe('SqsTransport sendable messages', () => {
         ).toContain('The largest part is its sticky attribute "large"')
       })
 
-      it('should allow more when maxMessageSize is raised', () => {
-        sut = createSut({ maxMessageSize: SQS_LIMIT })
+      it('should allow more when maxMessageSize is raised', async () => {
+        sut = await createSut({ maxMessageSize: SQS_LIMIT })
         expect(() =>
           check(sticky('large', 'x'.repeat(SNS_LIMIT)))
         ).not.toThrow()

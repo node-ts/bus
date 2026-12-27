@@ -36,8 +36,8 @@
     "clean": "rm -rf dist",
     "build": "tsc",
     "build:watch": "pnpm run build --incremental --watch --preserveWatchOutput",
-    "generate:message-types": "bus generate-message-types --entry 'src/test/**/*.ts' --out src/test/message-types.generated.ts",
-    "check:message-types": "bus generate-message-types --entry 'src/test/**/*.ts' --out src/test/message-types.generated.ts --check"
+    "generate:message-types": "bus generate-message-types --entry 'src/test/**/*.ts' --exclude src/test/on-first-send.ts --out src/test/message-types.generated.ts",
+    "check:message-types": "bus generate-message-types --entry 'src/test/**/*.ts' --exclude src/test/on-first-send.ts --out src/test/message-types.generated.ts --check"
   },
   "publishConfig": {
     "access": "public"
