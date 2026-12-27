@@ -14,6 +14,7 @@ import {
 } from '../handler/assert-handler-recognized'
 import { HandlerDefinition } from '../handler/handler'
 import { LoggerFactory, createDefaultLoggerFactory } from '../logger'
+import { createNonThrowingLogger } from '../logger/non-throwing-logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { BusMiddleware } from '../middleware'
@@ -139,7 +140,9 @@ export class BusConfiguration {
     const coreDependencies: CoreDependencies = {
       container: this.container,
       handlerRegistry: this.handlerRegistry,
-      loggerFactory: this.loggerFactory,
+      // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
+      loggerFactory: target =>
+        createNonThrowingLogger(this.loggerFactory(target)),
       serializer,
       messageSerializer: new MessageSerializer(
         serializer,

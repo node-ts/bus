@@ -1,6 +1,8 @@
 import { HandlerDispatchRejected } from '../handler/error'
+import { deeplyNested, unreadableErrors } from '../test'
 import { createMessageFailure } from './create-message-failure'
 import { FailMessageRequested } from './error'
+import { fromFailureHeader, toFailureHeader } from './failure-header'
 import { MessageFailure } from './message-failure'
 
 const details = {
@@ -80,6 +82,51 @@ describe('createMessageFailure', () => {
     it('should describe it as a NonError', () => {
       const sut = createMessageFailure('failed', details)
       expect(sut.error).toEqual({ name: 'NonError', message: 'failed' })
+    })
+  })
+
+  describe('when the error name is long', () => {
+    it('should truncate it', () => {
+      const error = Object.assign(new Error(), { name: 'n'.repeat(5_000) })
+      const sut = createMessageFailure(error, details)
+      expect(sut.error.name).toHaveLength(200)
+    })
+  })
+
+  describe('when the error has a name and stack that are not strings', () => {
+    it('should name it by its class, without a stack', () => {
+      const error = Object.assign(new TypeError('Bad type'), {
+        name: deeplyNested(),
+        stack: deeplyNested()
+      })
+      const sut = createMessageFailure(error, details)
+      expect(sut.error).toEqual({ name: 'TypeError', message: 'Bad type' })
+    })
+  })
+
+  describe.each(unreadableErrors)(
+    'when the message failed with $name',
+    ({ create }) => {
+      it('should describe it with text that fits in the failure header', () => {
+        const sut = createMessageFailure(create(), details)
+        expect(sut.error).toMatchObject({
+          name: expect.stringMatching(/./),
+          message: expect.any(String)
+        })
+        expect(fromFailureHeader(toFailureHeader(sut))).toEqual(sut)
+      })
+    }
+  )
+
+  describe('when the messageId is not a string', () => {
+    it('should leave it out', () => {
+      const sut = createMessageFailure(new Error('Failed'), {
+        ...details,
+        // A sender outside the bus can set it to anything
+        messageId: deeplyNested() as string
+      })
+      expect(sut.messageId).toBeUndefined()
+      expect(() => toFailureHeader(sut)).not.toThrow()
     })
   })
 })

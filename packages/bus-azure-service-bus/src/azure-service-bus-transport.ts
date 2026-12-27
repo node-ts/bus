@@ -20,6 +20,7 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportConnectionOptions,
@@ -35,7 +36,6 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { EventEmitter } from 'node:events'
-import { serializeError } from 'serialize-error'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
 import {
   resolveTopicName as defaultResolveTopicName,

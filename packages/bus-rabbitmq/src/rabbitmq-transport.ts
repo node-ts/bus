@@ -11,6 +11,7 @@ import {
   PruneResourcesMissing,
   PruningPlan,
   ResourcesNotProvisioned,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportConnectionOptions,
@@ -41,7 +42,6 @@ import {
 } from 'amqplib'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
-import { serializeError } from 'serialize-error'
 import {
   RabbitMqConnectionRecoveryFailed,
   RabbitMqManagementUrlMissing,

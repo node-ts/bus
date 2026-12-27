@@ -9,6 +9,7 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportHeaderReserved,
@@ -27,7 +28,6 @@ import {
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { createClient, TimeoutError } from 'redis'
-import { serializeError } from 'serialize-error'
 import {
   InvalidRedisKeyName,
   InvalidRedisTransportDuration,
@@ -1070,14 +1070,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
         String(this.deadLetterRetentionMs),
         ...this.fieldsOf(raw),
         FAILURE_HEADER,
-        toFailureHeader({
-          ...failure,
-          // It comes from the message, so it could be a value nested too deeply to write. The attributes keep it.
-          messageId:
-            typeof failure.messageId === 'string'
-              ? failure.messageId
-              : undefined
-        })
+        toFailureHeader(failure)
       ]
     )
     this.warnIfTakenOver(settled, raw, 'dead-lettered')

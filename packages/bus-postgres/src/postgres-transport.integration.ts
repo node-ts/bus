@@ -11,6 +11,7 @@ import {
   MessageFailure,
   MessageSerializer,
   ProvisioningPlan,
+  RecoverabilityPolicy,
   ResourcesNotProvisioned,
   retry
 } from '@node-ts/bus-core'
@@ -67,6 +68,9 @@ const configuration: PostgresTransportConfiguration = {
 }
 
 const silentLogger = () => Mock.ofType<Logger>().object
+
+// JSON.parse reads this, but JSON.stringify runs out of stack writing what it reads
+const NESTED_JSON = `${'['.repeat(5_000)}${']'.repeat(5_000)}`
 
 /**
  * Resolves with what a promise resolves with, or `'timed out'` once `ms` has passed
@@ -358,7 +362,12 @@ describe('PostgresTransport', () => {
     const startBus = async (
       transportConfiguration: Partial<PostgresTransportConfiguration>,
       handle: (command: TestCommand) => Promise<void>,
-      options: { concurrency?: number; pool?: Pool; receipts?: number[] } = {}
+      options: {
+        concurrency?: number
+        pool?: Pool
+        receipts?: number[]
+        recoverability?: RecoverabilityPolicy
+      } = {}
     ): Promise<BusInstance> => {
       const transportOptions = {
         ...configuration,
@@ -366,7 +375,11 @@ describe('PostgresTransport', () => {
         schemaName: RECEIVING_SCHEMA,
         ...transportConfiguration
       }
-      const bus = Bus.configure()
+      const configure = Bus.configure()
+      if (options.recoverability) {
+        configure.withRecoverability(options.recoverability)
+      }
+      const bus = configure
         .withLogger(silentLogger)
         .withMessageTypes(messageTypes)
         .withTransport(
@@ -622,6 +635,107 @@ describe('PostgresTransport', () => {
       it('should move it to the dead letter table with the parse error', () => {
         expect(failure!.failedAttempts).toEqual(1)
         expect(failure!.endpoint).toEqual(queueName)
+      })
+    })
+
+    describe.each([
+      {
+        name: 'a message with a deeply nested messageId fails',
+        queue: 'transport-nested-message-id',
+        attributes: `{"messageId":${NESTED_JSON}}`,
+        createError: () => new Error('Fails every time'),
+        error: { name: 'Error', message: 'Fails every time' }
+      },
+      {
+        name: 'a handler throws an error with deeply nested data',
+        queue: 'transport-nested-error-data',
+        attributes: '{}',
+        createError: () =>
+          Object.assign(new TypeError('Fails every time'), {
+            data: JSON.parse(NESTED_JSON) as unknown
+          }),
+        error: { name: 'TypeError', message: 'Fails every time' }
+      },
+      {
+        name: 'a handler throws an error with a deeply nested name and stack',
+        queue: 'transport-nested-error-name',
+        attributes: '{}',
+        createError: () =>
+          Object.assign(new TypeError('Fails every time'), {
+            name: JSON.parse(NESTED_JSON) as unknown,
+            stack: JSON.parse(NESTED_JSON) as unknown
+          }),
+        error: { name: 'TypeError', message: 'Fails every time' }
+      },
+      {
+        name: 'a handler throws an object without a prototype',
+        queue: 'transport-no-prototype',
+        attributes: '{}',
+        createError: () => Object.create(null) as unknown,
+        error: { name: 'NonError' }
+      }
+    ])('and $name', ({ queue, attributes, createError, error }) => {
+      const receipts: number[] = []
+      let bus: BusInstance
+      let deadLetters: { headers: Record<string, unknown> }[] = []
+      let remaining: number | null
+
+      beforeAll(async () => {
+        bus = await startBus(
+          { queueName: queue },
+          async () => {
+            throw createError()
+          },
+          {
+            receipts,
+            recoverability: ({ failedAttempts }) =>
+              failedAttempts < 2 ? retry(0) : deadLetter()
+          }
+        )
+        await postgres.query(
+          `
+          insert into "${RECEIVING_SCHEMA}".transport_messages (queue, body, attributes, headers, visible_at)
+          values ($1, $2, $3, '{}', now());`,
+          [
+            queue,
+            JSON.stringify(new TestCommand(randomUUID(), new Date())),
+            attributes
+          ]
+        )
+        while (!deadLetters.length) {
+          await new Promise(resolve => setTimeout(resolve, 50))
+          const { rows } = await postgres.query(
+            `select headers from "${RECEIVING_SCHEMA}".transport_dead_letters where queue = $1;`,
+            [queue]
+          )
+          deadLetters = rows as typeof deadLetters
+        }
+        remaining = (
+          await postgres.query(
+            `select 1 from "${RECEIVING_SCHEMA}".transport_messages where queue = $1;`,
+            [queue]
+          )
+        ).rowCount
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should retry it, counting the failed attempt', () => {
+        expect(receipts).toEqual([0, 1])
+      })
+
+      it('should dead-letter it once, with its failure', () => {
+        expect(remaining).toEqual(0)
+        expect(deadLetters).toHaveLength(1)
+        const failure = fromFailureHeader(
+          deadLetters[0].headers[FAILURE_HEADER]
+        )
+        expect(failure).toMatchObject({
+          error,
+          failedAttempts: 2,
+          endpoint: queue
+        })
+        expect(failure!.messageId).toBeUndefined()
       })
     })
   })

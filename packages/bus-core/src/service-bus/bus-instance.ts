@@ -6,7 +6,6 @@ import {
 } from '@node-ts/bus-messages'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { serializeError } from 'serialize-error'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
@@ -111,7 +110,12 @@ import {
   TransportMessage,
   TransportReplyNotSupported
 } from '../transport'
-import { ClassConstructor, CoreDependencies, sleep } from '../util'
+import {
+  ClassConstructor,
+  CoreDependencies,
+  serializeError,
+  sleep
+} from '../util'
 import {
   Persistence,
   PersistenceNotConfigured,
