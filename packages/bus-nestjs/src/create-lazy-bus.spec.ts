@@ -22,6 +22,7 @@ describe('createLazyBus', () => {
     let callingSyncMethod: unknown
     let sending: Promise<void>
     let sendThrewSynchronously: unknown
+    let initializing: Promise<void>
     let asString: string
 
     beforeAll(() => {
@@ -32,10 +33,11 @@ describe('createLazyBus', () => {
       callingSyncMethod = thrownBy(() => sut.getHandlingContext())
       sendThrewSynchronously = thrownBy(() => {
         sending = sut.send({ $name: 'test/command', $version: 0 })
+        initializing = sut.initialize()
       })
     })
 
-    afterAll(async () => sending.catch(() => undefined))
+    afterAll(async () => Promise.allSettled([sending, initializing]))
 
     it('should be a BusInstance', () => {
       expect(sut).toBeInstanceOf(BusInstance)
@@ -55,6 +57,7 @@ describe('createLazyBus', () => {
     it('should reject with BusNotBuilt, rather than throw, when an async method is called', async () => {
       expect(sendThrewSynchronously).toBeUndefined()
       await expect(sending).rejects.toBeInstanceOf(BusNotBuilt)
+      await expect(initializing).rejects.toBeInstanceOf(BusNotBuilt)
     })
 
     it('should have the members of every object', () => {
@@ -78,11 +81,17 @@ describe('createLazyBus', () => {
     let bound: BusInstance['getHandlingContext']
     let boundAgain: BusInstance['getHandlingContext']
     let handlingContextFromBound: unknown
+    let sent: Promise<void>
+    let sentFromEarlyRead: Promise<void>
 
     beforeAll(() => {
       sut = createLazyBus('default', () => bus)
       getHandlingContextReadEarly = sut.getHandlingContext
+      const sendReadEarly = sut.send
       bus = Bus.configure().build()
+      sent = Promise.resolve()
+      bus.send = () => sent
+      sentFromEarlyRead = sendReadEarly({ $name: 'test/command', $version: 0 })
       state = sut.state
       canStart = sut.canStart
       handlingContextFromEarlyRead = getHandlingContextReadEarly()
@@ -100,6 +109,10 @@ describe('createLazyBus', () => {
 
     it('should call the bus from a method read before it was built', () => {
       expect(handlingContextFromEarlyRead).toBeUndefined()
+    })
+
+    it("should return the bus' own promise from a send, so the bus can tell whether it is awaited", () => {
+      expect(sentFromEarlyRead).toBe(sent)
     })
 
     it('should bind methods to the bus, once', () => {

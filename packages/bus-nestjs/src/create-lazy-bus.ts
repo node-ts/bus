@@ -5,6 +5,15 @@ const AsyncFunction = Object.getPrototypeOf(async () => undefined)
   .constructor as FunctionConstructor
 
 /**
+ * The methods of a bus that return a promise without being async functions, so the bus can tell when a handler doesn't
+ * await one
+ */
+const SEND_METHODS: string[] = [
+  'send',
+  'publish'
+] satisfies (keyof BusInstance)[]
+
+/**
  * Gets a member of every bus: a method or accessor of `BusInstance`, rather than something Nest probes providers
  * for, such as `onModuleInit` or `then`, or a member of every object, such as `toString`
  */
@@ -60,6 +69,13 @@ export const createLazyBus = (
           throw new BusNotBuilt(busName, String(member))
         }
         const name = String(member)
+        if (SEND_METHODS.includes(name)) {
+          // Not async either, since that would count as awaiting the send
+          return (...args: unknown[]) =>
+            getBus()
+              ? callBus(name, args)
+              : Promise.reject(new BusNotBuilt(busName, name))
+        }
         return descriptor.value instanceof AsyncFunction
           ? async (...args: unknown[]) => callBus(name, args)
           : (...args: unknown[]) => callBus(name, args)

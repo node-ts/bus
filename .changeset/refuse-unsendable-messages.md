@@ -4,6 +4,7 @@
 '@node-ts/bus-rabbitmq': minor
 '@node-ts/bus-azure-service-bus': minor
 '@node-ts/bus-test': minor
+'@node-ts/bus-nestjs': patch
 '@node-ts/bus-redis': patch
 '@node-ts/bus-postgres': patch
 ---
