@@ -117,6 +117,10 @@ export class TcpProxy {
     | { marker: string; action: 'close' | 'drop'; closeDelay?: number }
     | undefined
   /**
+   * Text to replace in what's sent to the broker, with as many bytes that aren't valid UTF-8. amqplib can't send those.
+   */
+  garble: string | undefined
+  /**
    * Loses the broker's confirms, as if no queue answered it
    */
   loseConfirms = false
@@ -263,6 +267,13 @@ export class TcpProxy {
         )
       }
       return
+    }
+    if (this.garble) {
+      let start = data.indexOf(this.garble)
+      while (start >= 0) {
+        data.fill(0xff, start, start + this.garble.length)
+        start = data.indexOf(this.garble)
+      }
     }
     if (this.holdRequests) {
       connection.held.push(data)

@@ -49,6 +49,11 @@ const KEPT_HEADERS = new Set([
   DROPPED_HEADERS_HEADER
 ])
 
+/**
+ * The most bytes AMQP allows for the name of a header, or for a property such as `messageId`
+ */
+const MAX_SHORT_STRING_BYTES = 255
+
 type Headers = Record<string, unknown>
 
 /**
@@ -66,6 +71,21 @@ export const withoutBrokerHeaders = (headers: Headers): Headers =>
   Object.fromEntries(
     Object.entries(headers).filter(([name]) => !isBrokerHeader(name))
   )
+
+/**
+ * Whether text can be sent as a property or the name of a header. amqplib decodes each byte that isn't valid UTF-8 as a
+ * character that takes three, so one that another client sent can be too long to send again.
+ */
+const isShortString = (value: string): boolean =>
+  Buffer.byteLength(value) <= MAX_SHORT_STRING_BYTES
+
+/**
+ * Finds the properties of a received message that are too long to be sent again
+ */
+export const findLongProperties = (properties: object): string[] =>
+  Object.entries(properties)
+    .filter(([, value]) => typeof value === 'string' && !isShortString(value))
+    .map(([name]) => name)
 
 /**
  * How deep a header's tables and arrays can be nested. amqplib encodes them recursively, so thousands of levels run it
@@ -99,7 +119,9 @@ const canEncode = (value: unknown, depth = 0): boolean => {
           typed.places >= 0 &&
           typed.places < 256
   }
-  return Object.values(value).every(item => canEncode(item, depth + 1))
+  return Object.entries(value).every(
+    ([name, item]) => isShortString(name) && canEncode(item, depth + 1)
+  )
 }
 
 /**
@@ -129,7 +151,9 @@ const listDropped = (listed: string[], name: string): void => {
 const withoutUnencodableHeaders = (
   headers: Headers
 ): { headers: Headers; dropped: string[] } => {
-  const dropped = Object.keys(headers).filter(name => !canEncode(headers[name]))
+  const dropped = Object.keys(headers).filter(
+    name => !isShortString(name) || !canEncode(headers[name])
+  )
   if (!dropped.length) {
     return { headers, dropped }
   }
