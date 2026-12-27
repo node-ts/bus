@@ -1603,6 +1603,73 @@ describe('AzureServiceBusTransport', () => {
     })
   })
 
+  describe('when a message is delivered for the last time', () => {
+    const queueName = `${resourcePrefix}-last-delivery`
+    const maxDeliveryCount = 2
+    const warnings: { warning: string; context: Record<string, unknown> }[] = []
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName, { maxDeliveryCount })
+      const sender = client.createSender(queueName)
+      const body = Buffer.from(JSON.stringify(new TestCommand('value')))
+      await sender.sendMessages({ body, messageId: 'last' })
+      const other = client.createReceiver(queueName)
+      const [message] = await other.receiveMessages(1)
+      await other.abandonMessage(message)
+      await other.close()
+      await sender.sendMessages({ body, messageId: 'first' })
+      await sender.close()
+
+      const logger = Mock.ofType<Logger>()
+      logger
+        .setup(l => l.warn(It.isAny(), It.isAny()))
+        .callback((warning: string, context: Record<string, unknown>) =>
+          warnings.push({ warning, context })
+        )
+      const sut = new AzureServiceBusTransport(
+        { queueName, maxDeliveryCount },
+        client
+      )
+      sut.prepare({
+        ...plainDependencies(),
+        loggerFactory: () => logger.object
+      })
+      await sut.connect({ concurrency: 2 })
+      await sut.start()
+      const received = [
+        await sut.readNextMessage(),
+        await sut.readNextMessage()
+      ]
+      for (const message of received) {
+        await sut.deleteMessage(message!)
+      }
+      // It can't be settled twice
+      const last = received.find(message => message!.id === 'last')
+      await sut.deleteMessage(last!).catch(() => undefined)
+      await sut.stop()
+      await sut.dispose()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should warn about it with its delivery count, and not about others', () => {
+      expect(
+        warnings.filter(({ warning }) => warning.includes('last time'))
+      ).toEqual([
+        {
+          warning: expect.any(String),
+          context: { messageId: 'last', deliveryCount: 2, maxDeliveryCount }
+        }
+      ])
+    })
+
+    it('should log its delivery count if it can not be settled', () => {
+      expect(warnings.at(-1)).toMatchObject({
+        warning: 'Could not settle message',
+        context: { messageId: 'last', deliveryCount: 2 }
+      })
+    })
+  })
+
   describe('when a message is delivered as the transport stops', () => {
     const queueName = `${resourcePrefix}-late-delivery`
     let received: ServiceBusReceivedMessage[]

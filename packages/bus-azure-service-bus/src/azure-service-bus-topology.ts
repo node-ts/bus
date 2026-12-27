@@ -13,7 +13,7 @@ import {
 
 export const TRANSPORT_NAME = 'AzureServiceBusTransport'
 const DEFAULT_LOCK_DURATION = 'PT1M'
-const DEFAULT_MAX_DELIVERY_COUNT = 10
+export const DEFAULT_MAX_DELIVERY_COUNT = 10
 
 /**
  * Azure's built-in Service Bus roles

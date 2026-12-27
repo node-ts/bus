@@ -11,6 +11,7 @@ import {
 } from '@node-ts/bus-core'
 import { EventEmitter } from 'node:events'
 import { AzureServiceBusClients } from './azure-service-bus-clients'
+import { DEFAULT_MAX_DELIVERY_COUNT } from './azure-service-bus-topology'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
 import { lastError } from './client-error'
 import { AzureServiceBusOperationTimedOut } from './error'
@@ -155,6 +156,9 @@ export class AzureServiceBusReceiver {
       this.release(message)
       message = await this.takeReceivedMessage()
     }
+    if (message) {
+      this.warnOfLastDelivery(message)
+    }
     return message
   }
 
@@ -176,6 +180,7 @@ export class AzureServiceBusReceiver {
       }
       this.logger.warn('Could not settle message', {
         messageId: message.messageId,
+        deliveryCount: toDeliveryCount(message),
         outcome,
         error: serializeError(error)
       })
@@ -265,6 +270,23 @@ export class AzureServiceBusReceiver {
         { messageId: message.messageId, error: serializeError(error) }
       )
       return false
+    }
+  }
+
+  /**
+   * Warns about a message Service Bus won't deliver again. If it isn't settled, such as while every retry is throttled,
+   * Service Bus dead-letters it, and nothing on it says why it failed. With a `maxDeliveryCount` of 1 that's every
+   * message, so it only warns about one that was delivered before.
+   */
+  private warnOfLastDelivery(message: ServiceBusReceivedMessage): void {
+    const deliveryCount = toDeliveryCount(message)
+    const maxDeliveryCount =
+      this.configuration.maxDeliveryCount ?? DEFAULT_MAX_DELIVERY_COUNT
+    if (deliveryCount > 1 && deliveryCount >= maxDeliveryCount) {
+      this.logger.warn(
+        "Received a message for the last time. If it can't be settled, Service Bus dead-letters it without its failure.",
+        { messageId: message.messageId, deliveryCount, maxDeliveryCount }
+      )
     }
   }
 
@@ -371,6 +393,12 @@ export class AzureServiceBusReceiver {
     this.heldCallbacks.splice(0).forEach(releaseCallback => releaseCallback())
   }
 }
+
+/**
+ * How many times Service Bus has delivered a message, this one included. The client gives the number before this one.
+ */
+const toDeliveryCount = (message: ServiceBusReceivedMessage): number =>
+  (message.deliveryCount ?? 0) + 1
 
 /**
  * What the client adds to a message it delivers, which its types leave out
