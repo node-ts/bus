@@ -22,9 +22,20 @@ export interface RedisTransportMessage {
   attributes: MessageAttributes
 
   /**
+   * The entry's `attributes` field as it was received, or `{}` without one. It's what a returned or dead-lettered
+   * message keeps, since `JSON.parse` reads deeper nesting than `JSON.stringify` can write.
+   */
+  attributesJson: string
+
+  /**
    * The native headers set by outgoing middleware
    */
   headers: TransportHeaders
+
+  /**
+   * The entry's `headers` field as it was received, or `{}` without one, kept like `attributesJson`
+   */
+  headersJson: string
 
   /**
    * How many times handling it failed before it was added to the stream again, from its `failedAttempts` field

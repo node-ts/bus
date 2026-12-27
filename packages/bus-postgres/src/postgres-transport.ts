@@ -9,6 +9,7 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportHeaderReserved,
@@ -26,7 +27,6 @@ import {
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
-import { serializeError } from 'serialize-error'
 import { InvalidTransportDuration } from './error'
 import {
   assertValidSchemaName,

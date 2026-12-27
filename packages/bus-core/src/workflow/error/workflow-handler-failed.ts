@@ -1,8 +1,4 @@
-const describeCause = (cause: unknown): string =>
-  cause instanceof Error
-    ? // The bus' own errors don't set name, so it's always "Error"; the class name says what failed
-      `${cause.constructor.name}: ${cause.message}`
-    : String(cause)
+import { summarizeError } from '../../util/error-text'
 
 /**
  * Thrown when a workflow handler fails for a message, or the state it returned can't be saved. The workflow's state
@@ -30,7 +26,7 @@ export class WorkflowHandlerFailed extends Error {
     readonly cause: unknown
   ) {
     super(
-      `Workflow ${workflowName} failed handling ${messageName} for workflow id ${workflowId}: ${describeCause(cause)}`
+      `Workflow ${workflowName} failed handling ${messageName} for workflow id ${workflowId}: ${summarizeError(cause)}`
     )
     this.help =
       `The error is in \`cause\`. Fix the ${workflowName} handler for ${messageName}, or call \`ctx.failMessage()\`` +

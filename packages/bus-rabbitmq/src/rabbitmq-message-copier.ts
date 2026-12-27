@@ -4,17 +4,16 @@ import {
   FAILURE_HEADER,
   Logger,
   MessageFailure,
-  Milliseconds
+  Milliseconds,
+  serializeError
 } from '@node-ts/bus-core'
 import { Message } from '@node-ts/bus-messages'
 import { Channel, Message as RabbitMqMessage } from 'amqplib'
-import { serializeError } from 'serialize-error'
 import {
   DEAD_LETTER_PENDING_HEADER,
   FAILED_ATTEMPTS_HEADER,
   fitDeadLetterHeaders,
   fitRetryHeaders,
-  headersFit,
   pendingFailureOf,
   withoutBrokerHeaders
 } from './copy-headers'
@@ -266,7 +265,7 @@ export class RabbitMqMessageCopier {
     const { messageId } = rawMessage.properties
     if (dropped.length) {
       this.logger.warn(
-        'The headers of a message leave no room for its failure, so some were left out of its dead letter',
+        "Some headers of a message were left out of its dead letter, as they don't fit with its failure or can't be sent again",
         { messageId, droppedHeaders: dropped }
       )
     }
@@ -328,12 +327,14 @@ export class RabbitMqMessageCopier {
     failure: MessageFailure
   ): Promise<void> {
     const { messageId } = rawMessage.properties
-    const headers = withoutBrokerHeaders(rawMessage.properties.headers ?? {})
+    const headers = fitRetryHeaders(
+      withoutBrokerHeaders(rawMessage.properties.headers ?? {})
+    )
     this.logger.error(
       'The headers of a message leave no room to dead-letter it, so it waits in a retry queue, and its handler will run again',
       { messageId, retryDelay: this.deadLetterRetryDelayMs, failure }
     )
-    if (!headersFit(headers)) {
+    if (!headers) {
       // No copy of it can be sent. Without the pause its handler would run again straight away.
       await this.transport.pauseUnlessStopped(this.copyRefusedPauseMs)
       this.transport.settle(rawMessage, 'returned', channel =>

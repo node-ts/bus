@@ -1,8 +1,4 @@
-const describeRejection = (rejection: unknown): string =>
-  rejection instanceof Error
-    ? // The bus' own errors don't set name, so it's always "Error"; the class name says what failed
-      `${rejection.constructor.name}: ${rejection.message}`
-    : String(rejection)
+import { summarizeError } from '../../util/error-text'
 
 /**
  * Thrown when at least one handler or workflow handler fails for a message, so the bus' recoverability policy decides
@@ -20,7 +16,7 @@ export class HandlerDispatchRejected extends Error {
       rejections.length === 1 ? '1 handler' : `${rejections.length} handlers`
     super(
       `Message handling failed in ${count}, so the recoverability policy will retry or dead-letter the message: ` +
-        rejections.map(describeRejection).join('; '),
+        rejections.map(summarizeError).join('; '),
       {
         cause:
           rejections.length === 1

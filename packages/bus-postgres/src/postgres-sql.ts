@@ -1,6 +1,5 @@
-import { Logger } from '@node-ts/bus-core'
+import { Logger, serializeError } from '@node-ts/bus-core'
 import { escapeIdentifier, Pool, PoolClient } from 'pg'
-import { serializeError } from 'serialize-error'
 import { InvalidSchemaName } from './error'
 
 /**
