@@ -4,6 +4,7 @@ import {
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   Milliseconds,
   ProvisioningPlan,
   PruningPlan,
@@ -321,7 +322,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * It waits a few seconds at most, unless the broker has stopped reading from the connection because it's low on memory
    * or disk. Closing the connection would then lose what was sent, so it waits until the broker reads again.
    */
-  async disconnect(): Promise<void> {
+  async dispose(): Promise<void> {
     await this.consumer.unreadKept()
     this.stopPeriod.freeze()
     this.connection.startClosing()
@@ -484,12 +485,29 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Copies a message that wasn't read to another queue, without counting an attempt
+   * Copies a message that wasn't read to another queue, without counting an attempt. It's dead-lettered if its headers
+   * leave no room for a retry, as the bus does with a message it has read.
    */
   private async keepUnread(message: ConsumeMessage): Promise<void> {
+    const failedAttempts = this.getFailedAttempts(message)
     try {
-      if (!(await this.copier.deadLetterIfPending(message))) {
-        await this.copier.retry(message, 0, this.getFailedAttempts(message))
+      if (await this.copier.deadLetterIfPending(message)) {
+        return
+      }
+      try {
+        await this.copier.retry(message, 0, failedAttempts)
+      } catch (error) {
+        if (!(error instanceof MessageNotSendable)) {
+          throw error
+        }
+        await this.copier.deadLetter(
+          message,
+          createMessageFailure(error, {
+            failedAttempts,
+            endpoint: this.endpointName,
+            messageId: message.properties.messageId as string | undefined
+          })
+        )
       }
     } catch (error) {
       this.logger.error('Could not keep a message that was not handled', {
@@ -574,6 +592,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * to the back of the service queue after a few seconds instead.
    * @param message the message to return
    * @param retryDelay how long until it's redelivered, in milliseconds
+   * @throws MessageNotSendable if its headers leave no room to count another attempt. The message isn't settled, so the
+   * bus dead-letters it.
    */
   async returnMessage(
     message: TransportMessage<RabbitMqMessage>,

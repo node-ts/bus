@@ -1,6 +1,8 @@
 import {
   CoreDependencies,
+  createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
+  EndpointNotFound,
   FAILURE_HEADER,
   Logger,
   MessageFailure,
@@ -24,7 +26,11 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { BrokerClient, BrokerMessage } from './broker-client'
+import {
+  BrokerClient,
+  BrokerMessage,
+  QueueNotFoundError
+} from './broker-client'
 
 // The largest header the broker accepts
 const MAX_HEADER_BYTES = 32_768
@@ -68,31 +74,35 @@ export class MyTransport implements Transport<BrokerMessage> {
     await this.client.connect()
   }
 
-  async disconnect(): Promise<void> {
+  // Close what connect() opened
+  async dispose(): Promise<void> {
     await this.client.close()
   }
 
-  // Create the service queue, and subscribe it to every message the bus handles. Run at deploy time by
-  // `bus provision`, or at startup with withAutoProvision(). It must be safe to run again.
+  // Create a topic for every message the bus handles or sends, and the service queue, subscribed to those it handles.
+  // Run at deploy time by `bus provision`, or at startup with withAutoProvision(). It must be safe to run again.
   async provision({
-    handlerRegistry,
+    handledMessageNames,
+    topicIdentifiers,
+    messageNames,
     sendOnly,
     dryRun
   }: TransportProvisionOptions): Promise<ProvisioningPlan> {
     const { queueName } = this.configuration
     const queues = sendOnly ? [] : [queueName, this.deadLetterQueueName]
-    const topics = sendOnly
+    const subscribedTopics = sendOnly
       ? []
       : [
-          ...handlerRegistry.getMessageNames(),
-          // Topics of the messages handled by withCustomHandler
-          ...handlerRegistry.getExternallyManagedTopicIdentifiers()
+          ...handledMessageNames,
+          // Topics of the messages handled by withCustomHandler, which others create
+          ...topicIdentifiers
         ]
     const plan: ProvisioningPlan = {
       adapter: 'MyTransport',
       resources: [
         ...queues.map(name => ({ type: 'queue', name })),
-        ...topics.map(topic => ({
+        ...messageNames.map(name => ({ type: 'topic', name })),
+        ...subscribedTopics.map(topic => ({
           type: 'subscription',
           name: `${topic} -> ${queueName}`
         }))
@@ -104,7 +114,10 @@ export class MyTransport implements Transport<BrokerMessage> {
     for (const queue of queues) {
       await this.client.createQueue(queue)
     }
-    for (const topic of topics) {
+    for (const topic of messageNames) {
+      await this.client.createTopic(topic)
+    }
+    for (const topic of subscribedTopics) {
       await this.client.subscribe(queueName, topic)
     }
     return plan
@@ -112,19 +125,24 @@ export class MyTransport implements Transport<BrokerMessage> {
 
   // Create nothing at startup: only check that what provision() creates exists
   async initialize({
+    handledMessageNames,
+    topicIdentifiers,
     sendOnly,
     verifyResources
   }: TransportInitializationOptions): Promise<void> {
     if (sendOnly || !verifyResources) {
       return
     }
+    const { queueName } = this.configuration
     const missing: string[] = []
-    for (const queue of [
-      this.configuration.queueName,
-      this.deadLetterQueueName
-    ]) {
+    for (const queue of [queueName, this.deadLetterQueueName]) {
       if (!(await this.client.queueExists(queue))) {
         missing.push(`queue ${queue}`)
+      }
+    }
+    for (const topic of [...handledMessageNames, ...topicIdentifiers]) {
+      if (!(await this.client.isSubscribed(queueName, topic))) {
+        missing.push(`subscription ${topic} -> ${queueName}`)
       }
     }
     if (missing.length) {
@@ -165,11 +183,18 @@ export class MyTransport implements Transport<BrokerMessage> {
     attributes?: MessageAttributes,
     sendOptions?: TransportSendOptions
   ): Promise<void> {
-    await this.client.sendToQueue(
-      address,
-      this.coreDependencies.messageSerializer.serialize(message),
-      this.toHeaders(message.$name, attributes, sendOptions)
-    )
+    try {
+      await this.client.sendToQueue(
+        address,
+        this.coreDependencies.messageSerializer.serialize(message),
+        this.toHeaders(message.$name, attributes, sendOptions)
+      )
+    } catch (error) {
+      // Retrying can't help, so the bus dead-letters the request
+      throw error instanceof QueueNotFoundError
+        ? new EndpointNotFound(address, 'MyTransport', error)
+        : error
+    }
   }
 
   async readNextMessage(): Promise<
@@ -179,6 +204,25 @@ export class MyTransport implements Transport<BrokerMessage> {
     if (!raw) {
       return undefined
     }
+    try {
+      return this.toTransportMessage(raw)
+    } catch (error) {
+      // It can't be read however often it's delivered, so it would come back forever
+      await this.deadLetter(
+        raw,
+        createMessageFailure(error, {
+          failedAttempts: raw.deliveryCount,
+          endpoint: this.endpointName,
+          messageId: raw.headers.messageId
+        })
+      )
+      return undefined
+    }
+  }
+
+  private toTransportMessage(
+    raw: BrokerMessage
+  ): TransportMessage<BrokerMessage> {
     return {
       id: raw.id,
       raw,
@@ -206,19 +250,24 @@ export class MyTransport implements Transport<BrokerMessage> {
 
   // The bus' recoverability policy chose the delay, and decides when the message is out of attempts
   async returnMessage(
-    message: TransportMessage<unknown>,
+    { raw }: TransportMessage<BrokerMessage>,
     delay: Milliseconds
   ): Promise<void> {
-    const raw = message.raw as BrokerMessage
     await this.client.retry(this.configuration.queueName, raw.id, delay)
   }
 
   // Moves the message to the dead letter queue, with why it failed in a bus-failure header
   async fail(
-    message: TransportMessage<unknown>,
+    { raw }: TransportMessage<BrokerMessage>,
     failure: MessageFailure
   ): Promise<void> {
-    const raw = message.raw as BrokerMessage
+    await this.deadLetter(raw, failure)
+  }
+
+  private async deadLetter(
+    raw: BrokerMessage,
+    failure: MessageFailure
+  ): Promise<void> {
     this.logger.debug('Dead-lettering message', { messageId: raw.id })
     await this.client.moveTo(this.deadLetterQueueName, {
       ...raw,

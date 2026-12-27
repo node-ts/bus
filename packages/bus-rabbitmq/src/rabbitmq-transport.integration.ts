@@ -1,10 +1,10 @@
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   createMessageFailure,
   deadLetter,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   defaultRecoverability,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -12,7 +12,6 @@ import {
   InMemoryPersistence,
   JsonSerializer,
   Logger,
-  MessageSerializer,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   retry,
@@ -78,7 +77,7 @@ describe('RabbitMqTransport', () => {
   const rabbitMqTransport = new RabbitMqTransport(configuration)
   let connection: ChannelModel
   let channel: Channel
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     new JsonSerializer(),
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }
@@ -188,7 +187,9 @@ describe('RabbitMqTransport', () => {
         { 'a b/é': '😀', 'x\n': '\u0001' }
       ],
       refused: [{ large: 'x'.repeat(MAX_SENT_HEADERS) }]
-    }
+    },
+    // AMQP has no way to ask for a queue's bindings
+    { checksSubscriptions: false }
   )
 
   describe('when a request on the queue has a sticky attribute too large to send', () => {
@@ -897,7 +898,7 @@ describe('RabbitMqTransport', () => {
         sut.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object,
           messageSerializer
-        } as any as CoreDependencies)
+        })
         await channel.assertQueue(queueName)
         await channel.assertQueue(deadLetterQueueName!)
         channel.sendToQueue(
@@ -920,13 +921,13 @@ describe('RabbitMqTransport', () => {
             messageId: undefined
           })
         )
-        await sut.disconnect()
+        await sut.dispose()
         deadLetterCount = (await channel.checkQueue(deadLetterQueueName!))
           .messageCount
       })
 
       afterAll(async () => {
-        await sut.disconnect()
+        await sut.dispose()
         await channel.deleteQueue(deadLetterQueueName!)
       })
 
@@ -1028,7 +1029,7 @@ describe('RabbitMqTransport', () => {
       sut.prepare({
         loggerFactory: () => logger.object,
         messageSerializer
-      } as any as CoreDependencies)
+      })
       await channel.assertQueue(queueName)
       await channel.purgeQueue(queueName)
       const payload = Buffer.from(JSON.stringify(new TestCommand('buffered')))
@@ -1053,7 +1054,7 @@ describe('RabbitMqTransport', () => {
       messageCountAfterStop = await messageCount()
 
       await sut.deleteMessage(beingHandled!)
-      await sut.disconnect()
+      await sut.dispose()
       messageCountAfterClose = (await channel.checkQueue(queueName))
         .messageCount
     })
@@ -1091,7 +1092,7 @@ describe('RabbitMqTransport', () => {
       sut.prepare({
         loggerFactory: () => logger.object,
         messageSerializer
-      } as any as CoreDependencies)
+      })
       await channel.assertQueue(queueName)
       await channel.purgeQueue(queueName)
       const payload = Buffer.from(JSON.stringify(new TestCommand('buffered')))
@@ -1112,7 +1113,7 @@ describe('RabbitMqTransport', () => {
 
       next = (await sut.readNextMessage())!
       await sut.deleteMessage(next)
-      await sut.disconnect()
+      await sut.dispose()
       messageCountAfterClose = (await channel.checkQueue(queueName))
         .messageCount
     })

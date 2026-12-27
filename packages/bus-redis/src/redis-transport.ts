@@ -96,7 +96,7 @@ const REPLY_TIMEOUT_MS = 15_000
 const STOP_TIMEOUT_MS = READ_BLOCK_MS + 2_000
 
 /**
- * The longest `disconnect()` waits to leave the consumer group, and for the connection to close cleanly, before it
+ * The longest `dispose()` waits to leave the consumer group, and for the connection to close cleanly, before it
  * closes it at once
  */
 const DISCONNECT_TIMEOUT_MS = 3_000
@@ -400,23 +400,6 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     await client.connect()
     this.client = client
     this.startWatchdog()
-  }
-
-  /**
-   * Closes the connection to Redis. If the transport received messages and nothing is pending to it any more, it's
-   * removed from the queue's consumer group first, so stopped processes don't leave consumers behind.
-   */
-  async disconnect(): Promise<void> {
-    this.stopWatchdog()
-    if (this.hasStarted) {
-      // The bus disconnects once its workers have settled the messages they were handling
-      await settleWithin(this.leaveConsumerGroup(), DISCONNECT_TIMEOUT_MS)
-    }
-    const client = this.client
-    this.client = undefined
-    if (client) {
-      await closeClient(client)
-    }
   }
 
   /**
@@ -740,11 +723,21 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   }
 
   /**
-   * Stops receiving and closes the connections
+   * Stops receiving and closes the connections to Redis. If the transport received messages and nothing is pending to
+   * it any more, it's removed from the queue's consumer group first, so stopped processes don't leave consumers behind.
    */
   async dispose(): Promise<void> {
     await this.stop()
-    await this.disconnect()
+    this.stopWatchdog()
+    if (this.hasStarted) {
+      // The bus disposes it once its workers have settled the messages they were handling
+      await settleWithin(this.leaveConsumerGroup(), DISCONNECT_TIMEOUT_MS)
+    }
+    const client = this.client
+    this.client = undefined
+    if (client) {
+      await closeClient(client)
+    }
   }
 
   private async sendToSubscribers(
@@ -1274,7 +1267,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       ),
       REPLY_TIMEOUT_MS
     )
-    // It may have been replaced, or closed by stop() or disconnect(), in the meantime
+    // It may have been replaced, or closed by stop() or dispose(), in the meantime
     if (answer !== TIMED_OUT || this[role] !== client) {
       return
     }
@@ -1287,7 +1280,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     this[role] = replacement
     client.destroy()
     replacement.connect().catch(error => {
-      // A replacement closed by disconnect() or stop(), or replaced in turn, fails to connect as expected
+      // A replacement closed by dispose() or stop(), or replaced in turn, fails to connect as expected
       if (this[role] === replacement) {
         this.logger.warn('Could not reconnect to Redis', {
           error: serializeError(error)
@@ -1307,14 +1300,13 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
    * The message names the bus' queue is subscribed to: those it handles and the topics of its custom handlers
    */
   private subscribedMessageNames({
-    handlerRegistry
-  }: Pick<TransportProvisionOptions, 'handlerRegistry'>): string[] {
-    return [
-      ...new Set([
-        ...handlerRegistry.getMessageNames(),
-        ...handlerRegistry.getExternallyManagedTopicIdentifiers()
-      ])
-    ]
+    handledMessageNames,
+    topicIdentifiers
+  }: Pick<
+    TransportProvisionOptions,
+    'handledMessageNames' | 'topicIdentifiers'
+  >): string[] {
+    return [...new Set([...handledMessageNames, ...topicIdentifiers])]
   }
 
   private consumerGroupDescription(): string {

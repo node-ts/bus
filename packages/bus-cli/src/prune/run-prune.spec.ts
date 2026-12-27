@@ -72,7 +72,7 @@ class PrunedQueue extends InMemoryQueue {
 
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
     this.pruneCalls.push(options)
-    this.handledMessageNames ??= options.handlerRegistry.getMessageNames()
+    this.handledMessageNames ??= options.handledMessageNames
     if (this.failWith) {
       throw this.failWith
     }

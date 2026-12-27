@@ -383,6 +383,23 @@ export const inboxTests = (persistence: Persistence): void => {
     })
   })
 
+  describe('when two commands have the same messageId, which is not a string', () => {
+    const runId = randomUUID()
+
+    beforeAll(async () => {
+      const command = new TestOutboxCommand(runId, 'succeed')
+      // As it could be from a sender that isn't a bus
+      const messageId = [runId] as unknown as string
+      await firstBus.send(command, { messageId })
+      await firstBus.send(command, { messageId })
+      await firstQueue.idle()
+    })
+
+    it('should handle both, as they can not be recognised as copies', () => {
+      expect(timesHandled(runId)).toEqual(2)
+    })
+  })
+
   describe('when two copies of a command are delivered at the same time', () => {
     const runId = randomUUID()
 

@@ -71,12 +71,11 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     return this.transactionQueryClient
   }
 
-  getWorkflowState: PersistenceTransaction['getWorkflowState'] = async (
-    ...args
-  ) => {
-    this.assertActive('getWorkflowState')
-    return this.operations.getWorkflowState(...args)
-  }
+  getWorkflowState: PersistenceTransaction['getWorkflowState'] =
+    async query => {
+      this.assertActive('getWorkflowState')
+      return this.operations.getWorkflowState(query)
+    }
 
   saveWorkflowState: PersistenceTransaction['saveWorkflowState'] = async (
     ...args

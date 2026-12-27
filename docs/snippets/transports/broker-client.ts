@@ -18,8 +18,10 @@ export interface BrokerClient {
   connect(): Promise<void>
   close(): Promise<void>
   createQueue(queue: string): Promise<void>
+  createTopic(topic: string): Promise<void>
   queueExists(queue: string): Promise<boolean>
   subscribe(queue: string, topic: string): Promise<void>
+  isSubscribed(queue: string, topic: string): Promise<boolean>
   publish(
     topic: string,
     body: string,
@@ -36,5 +38,10 @@ export interface BrokerClient {
   moveTo(queue: string, message: BrokerMessage): Promise<void>
   readAll(queue: string): Promise<BrokerMessage[]>
 }
+
+/**
+ * What the client throws for a queue that doesn't exist
+ */
+export declare class QueueNotFoundError extends Error {}
 
 export declare const brokerClient: BrokerClient

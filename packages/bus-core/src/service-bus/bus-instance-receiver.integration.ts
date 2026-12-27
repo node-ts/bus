@@ -27,7 +27,11 @@ import {
   testMessageTypes
 } from '../test'
 import { TestCommand3 } from '../test/test-command-3'
-import { InMemoryQueue, TransportMessage } from '../transport'
+import {
+  InMemoryQueue,
+  MessageNotSendable,
+  TransportMessage
+} from '../transport'
 import { Bus } from './bus'
 import { BusInstance } from './bus-instance'
 import { InvalidOperation } from './error'
@@ -838,6 +842,50 @@ describe('BusInstance Receiver', () => {
     it('should try once, and not dead-letter the message', () => {
       queue.verify(q => q.returnMessage(It.isAny(), It.isAny()), Times.once())
       queue.verify(q => q.fail(It.isAny(), It.isAny()), Times.never())
+    })
+  })
+
+  describe('when configuring Bus with a Receiver and a broker that would refuse the retry of a message however often it is tried', () => {
+    let bus: BusInstance
+    let received: Promise<unknown>
+    const queue = Mock.ofType<InMemoryQueue>()
+
+    beforeAll(async () => {
+      queue
+        .setup(q => q.returnMessage(It.isAny(), It.isAny()))
+        .returns(async () => {
+          throw new MessageNotSendable(
+            TestEvent.NAME,
+            'InMemoryQueue',
+            'its headers leave no room to count another attempt'
+          )
+        })
+      bus = await buildBus(
+        new PassthroughReceiver(),
+        Mock.ofType<HandleChecker>().object,
+        queue.object
+      )
+      received = bus.receive(new TestEvent())
+      await received.catch(() => undefined)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should dead-letter it with the error of its handler', () => {
+      queue.verify(
+        q =>
+          q.fail(
+            It.isAny(),
+            It.is<MessageFailure>(
+              ({ error }) => error.name !== MessageNotSendable.name
+            )
+          ),
+        Times.once()
+      )
+    })
+
+    it('should report it to the receiver host as handled, so the host deletes it', async () => {
+      await expect(received).resolves.toBeUndefined()
     })
   })
 

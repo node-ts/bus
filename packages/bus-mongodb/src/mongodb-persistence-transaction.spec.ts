@@ -4,7 +4,8 @@ import {
   TransactionNotActiveReason,
   TransactionRollbackReason,
   TransactionRolledBack,
-  WorkflowState
+  WorkflowState,
+  WorkflowStateQuery
 } from '@node-ts/bus-core'
 import { ClientSession, MongoServerError } from 'mongodb'
 import { IMock, It, Mock, Times } from 'typemoq'
@@ -146,15 +147,7 @@ describe('MongodbPersistenceTransaction', () => {
     beforeEach(async () => {
       order.length = 0
       operations
-        .setup(async o =>
-          o.getWorkflowState(
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            It.isAny(),
-            It.isAny()
-          )
-        )
+        .setup(async o => o.getWorkflowState(It.isAny()))
         .returns(async () => {
           order.push('get started')
           await new Promise<void>(resolve => {
@@ -168,12 +161,7 @@ describe('MongodbPersistenceTransaction', () => {
         .returns(async () => {
           order.push('save')
         })
-      const get = sut.getWorkflowState(
-        undefined as never,
-        undefined as never,
-        undefined as never,
-        undefined as never
-      )
+      const get = sut.getWorkflowState({} as WorkflowStateQuery)
       const save = sut.saveWorkflowState({} as WorkflowState)
       await new Promise(resolve => setImmediate(resolve))
       finishFirst()

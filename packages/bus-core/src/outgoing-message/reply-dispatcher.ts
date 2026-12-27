@@ -4,14 +4,17 @@ import { isInstanceOf } from '../util/error-text'
 import { DispatchLoop } from './dispatch-loop'
 import { FailureLog } from './failure-log'
 import { OutgoingMessage } from './outgoing-message'
+import { OutgoingMessageDispatcher } from './outgoing-message-dispatcher'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-  OutgoingMessageDispatcher,
-  OutgoingMessageDispatcherOptions,
+  OutgoingMessageDispatcherOptions
+} from './outgoing-message-dispatcher-options'
+import { OutgoingMessageStore } from './outgoing-message-store'
+import {
   OutgoingMessageSender,
-  OutgoingMessageStore
-} from './outgoing-message-dispatcher'
-import { SEND_CONCURRENCY, StoredMessageSender } from './stored-message-sender'
+  SEND_CONCURRENCY,
+  StoredMessageSender
+} from './stored-message-sender'
 
 const SENDS_KIND = 'stored replies'
 
@@ -77,10 +80,6 @@ export class ReplyDispatcher implements OutgoingMessageDispatcher {
           context
         )
     )
-  }
-
-  get paused(): boolean {
-    return this.loop.isPaused
   }
 
   start(): void {

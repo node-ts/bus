@@ -92,16 +92,20 @@ export class RabbitMqTopologyDefinition {
    * Works out the exchanges and queues the bus needs
    */
   plan({
-    handlerRegistry,
-    sendOnly,
-    messageNames,
+    handledMessageNames,
+    topicIdentifiers,
+    messageNames = [],
+    sendOnly = false,
     sendsAnyMessage = false
   }: Pick<
     TransportProvisionOptions,
-    'handlerRegistry' | 'sendOnly' | 'messageNames'
+    'handledMessageNames' | 'topicIdentifiers'
   > &
     Partial<
-      Pick<TransportProvisionOptions, 'sendsAnyMessage'>
+      Pick<
+        TransportProvisionOptions,
+        'messageNames' | 'sendOnly' | 'sendsAnyMessage'
+      >
     >): RabbitMqTopology {
     if (sendOnly) {
       return {
@@ -112,10 +116,7 @@ export class RabbitMqTopologyDefinition {
       }
     }
     const handledExchanges = [
-      ...new Set([
-        ...handlerRegistry.getMessageNames(),
-        ...handlerRegistry.getExternallyManagedTopicIdentifiers()
-      ])
+      ...new Set([...handledMessageNames, ...topicIdentifiers])
     ]
     return {
       messageExchanges: [...new Set([...messageNames, ...handledExchanges])],

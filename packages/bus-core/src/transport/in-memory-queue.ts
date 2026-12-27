@@ -5,7 +5,6 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { EventEmitter } from 'events'
-import { HandlerResolver } from '../handler'
 import { Logger } from '../logger'
 import {
   FAILURE_HEADER,
@@ -71,9 +70,9 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
    */
   private messagesWithHandlers = new Set<string>()
   /**
-   * The resolvers of custom handlers, which match messages sent straight to this queue
+   * Whether a handler or custom handler handles a message sent straight to this queue
    */
-  private customResolvers: HandlerResolver[] = []
+  private isHandled: TransportInitializationOptions['isHandled'] = () => false
   /**
    * Names of the messages sent straight to this queue that were dropped, so each is only warned about once
    */
@@ -81,7 +80,6 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   private retryTimeouts = new Set<NodeJS.Timeout>()
   private isDisposed = false
   private logger!: Logger
-  private coreDependencies!: CoreDependencies
 
   /**
    * The `endpointName` from the configuration
@@ -97,7 +95,6 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   }
 
   prepare(coreDependencies: CoreDependencies): void {
-    this.coreDependencies = coreDependencies
     this.logger = coreDependencies.loggerFactory(
       '@node-ts/bus-core:in-memory-queue'
     )
@@ -105,13 +102,17 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
 
   /**
    * Records which messages have local handlers. Messages without one are discarded when sent.
-   * @param options the handler registry of the bus
+   * @param options the messages the bus handles
    */
-  async initialize(options?: TransportInitializationOptions): Promise<void> {
-    const handlerRegistry =
-      options?.handlerRegistry ?? this.coreDependencies.handlerRegistry
-    this.messagesWithHandlers = new Set(handlerRegistry.getMessageNames())
-    this.customResolvers = handlerRegistry.getResolvers()
+  async initialize({
+    handledMessageNames,
+    isHandled
+  }: Pick<
+    TransportInitializationOptions,
+    'handledMessageNames' | 'isHandled'
+  >): Promise<void> {
+    this.messagesWithHandlers = new Set(handledMessageNames)
+    this.isHandled = isHandled
   }
 
   /**
@@ -167,10 +168,10 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     if (address !== this.endpointName) {
       throw new EndpointNotFound(address, 'InMemoryQueue')
     }
-    const isHandled =
-      this.messagesWithHandlers.has(message.$name) ||
-      this.customResolvers.some(({ resolver }) => resolver(message))
-    if (!isHandled) {
+    if (
+      !this.messagesWithHandlers.has(message.$name) &&
+      !this.isHandled(message)
+    ) {
       this.logDropped(message)
       return
     }

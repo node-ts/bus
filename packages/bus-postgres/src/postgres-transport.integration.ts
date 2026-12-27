@@ -3,13 +3,13 @@ import {
   BusInstance,
   deadLetter,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   FAILURE_HEADER,
   fromFailureHeader,
   handlerFor,
   JsonSerializer,
   Logger,
   MessageFailure,
-  MessageSerializer,
   ProvisioningPlan,
   RecoverabilityPolicy,
   ResourcesNotProvisioned,
@@ -130,7 +130,7 @@ const redriveSql = (schemaName: string) => `
 describe('PostgresTransport', () => {
   const postgres = new Pool(connection)
   const transport = new PostgresTransport(configuration)
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     new JsonSerializer(),
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }

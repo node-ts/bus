@@ -129,12 +129,11 @@ export class MongodbPersistenceTransaction implements PersistenceTransaction {
     await this.run(async () => this.operations.start(), false)
   }
 
-  getWorkflowState: PersistenceTransaction['getWorkflowState'] = async (
-    ...args
-  ) => {
-    this.assertActive('getWorkflowState')
-    return this.run(async () => this.operations.getWorkflowState(...args))
-  }
+  getWorkflowState: PersistenceTransaction['getWorkflowState'] =
+    async query => {
+      this.assertActive('getWorkflowState')
+      return this.run(async () => this.operations.getWorkflowState(query))
+    }
 
   saveWorkflowState: PersistenceTransaction['saveWorkflowState'] = async (
     ...args

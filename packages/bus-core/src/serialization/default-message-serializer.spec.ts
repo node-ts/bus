@@ -2,8 +2,8 @@ import { Message, MessageTypes } from '@node-ts/bus-messages'
 import { DefaultHandlerRegistry } from '../handler'
 import { randomWords } from '../test'
 import { ClassConstructor } from '../util'
+import { DefaultMessageSerializer } from './default-message-serializer'
 import { JsonSerializer } from './json-serializer'
-import { MessageSerializer } from './message-serializer'
 import { Serializer } from './serializer'
 
 class DummyMessage {
@@ -37,9 +37,9 @@ class ToxicSerializer implements Serializer {
   }
 }
 
-describe('MessageSerializer', () => {
+describe('DefaultMessageSerializer', () => {
   const serializer = new ToxicSerializer()
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     serializer,
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }
@@ -55,7 +55,7 @@ describe('MessageSerializer', () => {
     const msg = new DummyMessage(randomWords())
     const raw = JSON.stringify(msg)
 
-    const result = messageSerializer.deserialize<DummyMessage>(raw)
+    const result = messageSerializer.deserialize(raw) as DummyMessage
     expect(result.value).toBe(msg.value)
   })
 
@@ -76,12 +76,12 @@ describe('MessageSerializer', () => {
       let result: { at: unknown }
 
       beforeAll(() => {
-        const sut = new MessageSerializer(
+        const sut = new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           messageTypes
         )
-        result = sut.deserialize<Message & { at: unknown }>(payload)
+        result = sut.deserialize(payload) as Message & { at: unknown }
       })
 
       it('should restore it as a plain object', () => {
@@ -94,12 +94,12 @@ describe('MessageSerializer', () => {
       let result: { at: unknown }
 
       beforeAll(() => {
-        const sut = new MessageSerializer(
+        const sut = new DefaultMessageSerializer(
           new ToxicSerializer(),
           new DefaultHandlerRegistry(),
           messageTypes
         )
-        result = sut.deserialize<Message & { at: unknown }>(payload)
+        result = sut.deserialize(payload) as Message & { at: unknown }
       })
 
       it('should parse it without the custom serializer, as for any message without a handler', () => {

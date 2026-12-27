@@ -55,10 +55,7 @@ import {
 } from './sqs-message-attributes'
 import { SqsProvisioner } from './sqs-provisioner'
 import { SqsResourceNames } from './sqs-resource-names'
-import {
-  emptyPruningPlan,
-  SqsSubscriptionPruner
-} from './sqs-subscription-pruner'
+import { SqsSubscriptionPruner } from './sqs-subscription-pruner'
 import { describeProvisioning, planResources } from './sqs-topology'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
 
@@ -637,6 +634,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     const sqsMessage = result.Messages[0]
     this.logger.debug('Received message from SQS', { sqsMessage })
 
+    let messageId: string | undefined
     try {
       /*
         When messages are sent via SNS and then published to an SQS, the content that was sent
@@ -650,6 +648,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         transportAttributes: snsMessage.MessageAttributes,
         messageAttributes: attributes
       })
+      messageId = attributes.messageId
 
       const domainMessage = this.coreDependencies.messageSerializer.deserialize(
         snsMessage.Message
@@ -678,7 +677,7 @@ export class SqsTransport implements Transport<SQSMessage> {
             toFailedAttempts(sqsMessage.Attributes?.ApproximateReceiveCount) +
             1,
           endpoint: this.endpointName,
-          messageId: undefined
+          messageId
         })
       )
       return undefined
@@ -792,11 +791,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
-    // A send-only transport has no queue, so nothing is subscribed to anything
-    if (options.sendOnly) {
-      return emptyPruningPlan()
-    }
-    this.resolveNames(options.sendOnly)
+    this.resolveNames(false)
     return this.pruner.prune(
       planResources(this.names, this.sqsConfiguration, options),
       options

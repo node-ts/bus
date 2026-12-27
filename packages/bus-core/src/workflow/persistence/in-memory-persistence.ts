@@ -1,4 +1,3 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { Logger } from '../../logger'
 import {
   TransactionNotActive,
@@ -9,16 +8,19 @@ import {
   OutgoingMessage,
   OutgoingMessageClaim
 } from '../../outgoing-message'
-import { ClassConstructor, CoreDependencies } from '../../util'
-import { hasLookupValue } from '../has-lookup-value'
-import { MessageWorkflowMapping } from '../message-workflow-mapping'
+import { ClassConstructor } from '../../util'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
 import {
   OutgoingMessageStoredConcurrently,
   WorkflowStateNotInitialized,
   WorkflowStateVersionConflict
 } from './error'
-import { Persistence, PersistenceInitializationOptions } from './persistence'
+import {
+  Persistence,
+  PersistenceInitializationOptions,
+  WorkflowStateQuery
+} from './persistence'
+import { PersistenceDependencies } from './persistence-dependencies'
 import { PersistenceTransaction } from './persistence-transaction'
 
 interface WorkflowStorage {
@@ -102,8 +104,8 @@ export class InMemoryPersistence implements Persistence {
   private heldIncomingMessages = new Map<string, Promise<void>>()
   private logger: Logger
 
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory(
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory(
       '@node-ts/bus-core:in-memory-persistence'
     )
   }
@@ -121,22 +123,12 @@ export class InMemoryPersistence implements Persistence {
     }
   }
 
-  async getWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted?: boolean | undefined
-  ): Promise<WorkflowStateType[]> {
+  async getWorkflowState<TWorkflowState extends WorkflowState>(
+    query: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
     return this.findWorkflowState(
-      this.committedWorkflowState(new workflowStateConstructor().$name),
-      messageMap,
-      message,
-      attributes,
-      includeCompleted
+      this.committedWorkflowState(new query.workflowStateType().$name),
+      query
     )
   }
 
@@ -272,20 +264,11 @@ export class InMemoryPersistence implements Persistence {
       }
     }
     return {
-      getWorkflowState: async (
-        workflowStateConstructor,
-        messageMap,
-        message,
-        attributes,
-        includeCompleted
-      ) => {
+      getWorkflowState: async query => {
         assertActive('getWorkflowState')
         return this.findWorkflowState(
-          this.workflowStateIn(pending, new workflowStateConstructor().$name),
-          messageMap,
-          message,
-          attributes,
-          includeCompleted
+          this.workflowStateIn(pending, new query.workflowStateType().$name),
+          query
         )
       },
       saveWorkflowState: async workflowState => {
@@ -366,27 +349,24 @@ export class InMemoryPersistence implements Persistence {
   }
 
   /**
-   * Finds the workflow state that a message maps to, and returns copies of it
+   * Finds the workflow state that matches a query, and returns copies of it
    */
-  private findWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
+  private findWorkflowState<TWorkflowState extends WorkflowState>(
     workflowState: WorkflowState[],
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted: boolean | undefined
-  ): WorkflowStateType[] {
-    const filterValue = messageMap.lookup(message, attributes)
-    if (!hasLookupValue(filterValue)) {
-      return []
-    }
-    return (workflowState as WorkflowStateType[])
+    {
+      field,
+      value,
+      includeCompleted
+    }: Pick<
+      WorkflowStateQuery<TWorkflowState>,
+      'field' | 'value' | 'includeCompleted'
+    >
+  ): TWorkflowState[] {
+    return (workflowState as TWorkflowState[])
       .filter(
         data =>
           (includeCompleted || data.$status === WorkflowStatus.Running) &&
-          (data[messageMap.mapsTo] as {} as string) === filterValue
+          data[field] === value
       )
       .map(copyWorkflowState)
   }

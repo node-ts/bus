@@ -13,8 +13,9 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { SendOptions } from '../outgoing-message'
 import { MessageSender } from '../outgoing-message/message-sender'
 import { MessageSettler } from '../recoverability/message-settler'
+import { BusDependencies } from '../service-bus/bus-dependencies'
 import { Transport, TransportMessage } from '../transport'
-import { ClassConstructor, CoreDependencies } from '../util'
+import { ClassConstructor } from '../util'
 import { PersistenceTransaction } from '../workflow/persistence'
 import { HandlerDispatchRejected, HandlerNotRegistered } from './error'
 import {
@@ -47,8 +48,8 @@ const handlerNameOf = (handler: HandlerDefinition): string =>
  */
 export class HandlerDispatcher {
   constructor(
-    private readonly coreDependencies: Pick<
-      CoreDependencies,
+    private readonly dependencies: Pick<
+      BusDependencies,
       'handlerRegistry' | 'loggerFactory' | 'container'
     >,
     private readonly transport: Pick<Transport, 'endpointName'>,
@@ -95,8 +96,8 @@ export class HandlerDispatcher {
     transportMessage: TransportMessage<unknown>
   ): Promise<void> {
     const message = transportMessage.domainMessage
-    const handlers = this.coreDependencies.handlerRegistry.get(
-      this.coreDependencies.loggerFactory,
+    const handlers = this.dependencies.handlerRegistry.get(
+      this.dependencies.loggerFactory,
       message
     )
     if (handlers.length === 0) {
@@ -160,8 +161,9 @@ export class HandlerDispatcher {
 
   /**
    * Records a received message in the inbox, in the message's transaction, so a copy of it isn't handled again by
-   * this endpoint. While another copy is being handled, it waits for that copy's transaction to end. A message with no
-   * `messageId`, such as one sent from outside the bus, can't be recognised, so it's always handled.
+   * this endpoint. While another copy is being handled, it waits for that copy's transaction to end. A message whose
+   * `messageId` is missing or isn't a string, such as one sent from outside the bus, can't be recognised, so it's always
+   * handled.
    * @returns whether it was recorded, or this endpoint has already handled it, so its handlers are skipped and it's
    * deleted, or it has no `messageId`
    * @throws the persistence's error if the message can't be recorded, in which case it's retried
@@ -171,10 +173,10 @@ export class HandlerDispatcher {
     transaction: PersistenceTransaction
   ): Promise<InboxResult> {
     const messageName = transportMessage.domainMessage.$name
-    const { messageId } = transportMessage.attributes
-    if (!messageId) {
+    const messageId: unknown = transportMessage.attributes.messageId
+    if (typeof messageId !== 'string' || !messageId) {
       this.logger.debug(
-        'Message has no messageId, so it is handled without checking the inbox for a copy that was handled before',
+        'Message has no messageId that is a string, so it is handled without checking the inbox for a copy that was handled before',
         { messageName }
       )
       return InboxResult.NoMessageId
@@ -271,7 +273,7 @@ export class HandlerDispatcher {
     }
 
     const classHandler = handler as ClassConstructor<Handler<Message>>
-    const container = this.coreDependencies.container
+    const container = this.dependencies.container
     let handlerInstance: Handler<Message> | undefined
     if (!container) {
       // Without a container, class handlers are constructed like class workflows are

@@ -76,8 +76,8 @@ class ReadCountingQueue extends RecordingInMemoryQueue {
   reads = 0
   initializedSendOnly: boolean | undefined
 
-  async initialize(options?: TransportInitializationOptions): Promise<void> {
-    this.initializedSendOnly = options?.sendOnly
+  async initialize(options: TransportInitializationOptions): Promise<void> {
+    this.initializedSendOnly = options.sendOnly
     await super.initialize(options)
   }
 

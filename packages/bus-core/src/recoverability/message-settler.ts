@@ -8,7 +8,7 @@ import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { RequestedSettlement } from '../middleware'
 import { ReceivedMessageReturnedToQueue } from '../receiver'
-import { Transport, TransportMessage } from '../transport'
+import { MessageNotSendable, Transport, TransportMessage } from '../transport'
 import { serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
 import { createMessageFailure } from './create-message-failure'
@@ -224,6 +224,20 @@ export class MessageSettler<TTransportMessage> {
     try {
       await this.transport.returnMessage(message, action.delay)
     } catch (returnError) {
+      if (isInstanceOf(returnError, MessageNotSendable)) {
+        // A retry would fail the same way each time, so it's dead-lettered with the error it was to be retried for
+        this.logger.warn(
+          "The broker would refuse the retry of a message however often it's tried, so the message will be moved to the dead letter queue",
+          {
+            messageName,
+            messageId: message.attributes.messageId,
+            failedAttempts,
+            error: serializeError(returnError)
+          }
+        )
+        await this.deadLetterMessage(message, error)
+        return { outcome: 'deadLettered' }
+      }
       if (!this.hasReceiver) {
         throw returnError
       }
