@@ -4,12 +4,14 @@ import { EventEmitter } from 'node:events'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
   RabbitMqMessageNotConfirmed,
-  RabbitMqNotConfirmedReason
+  RabbitMqNotConfirmedReason,
+  RabbitMqTopologyRefused
 } from './error'
 import { MAX_SENT_HEADERS } from './headers-size'
 import {
   OutgoingRabbitMqMessage,
-  RabbitMqPublisher
+  RabbitMqPublisher,
+  TopologyRefusal
 } from './rabbitmq-publisher'
 
 interface Written {
@@ -109,6 +111,10 @@ describe('RabbitMqPublisher', () => {
    * How each send ended, by the value of its message
    */
   let results: Map<string, unknown>
+  /**
+   * Why messages to the `handled` exchange can't be sent
+   */
+  let refusal: TopologyRefusal | undefined
 
   const channel = () => channels.at(-1)!
 
@@ -169,6 +175,7 @@ describe('RabbitMqPublisher', () => {
     channels = []
     results = new Map()
     connected = Promise.resolve()
+    refusal = undefined
     sut = new RabbitMqPublisher(
       async () => {
         await connected
@@ -177,7 +184,11 @@ describe('RabbitMqPublisher', () => {
         return opened as unknown as ConfirmChannel
       },
       logger.object,
-      { maxUnconfirmed }
+      {
+        maxUnconfirmed,
+        topologyRefusal: ({ exchange }) =>
+          exchange === 'handled' ? refusal : undefined
+      }
     )
   }
 
@@ -1091,6 +1102,110 @@ describe('RabbitMqPublisher', () => {
       await jest.advanceTimersByTimeAsync(HOUR)
       expect(results.size).toEqual(0)
       verifyWarnings(WAITING, Times.never())
+    })
+  })
+
+  describe('when the broker refuses the topology', () => {
+    const waiting: TopologyRefusal = { queueName: 'orders', isTemporary: true }
+    const refused: TopologyRefusal = {
+      queueName: 'orders',
+      isTemporary: false,
+      error: brokerError(406)
+    }
+    const sendHandled = (value: string) => send(value, { exchange: 'handled' })
+
+    beforeEach(open)
+
+    describe('and it may pass', () => {
+      beforeEach(async () => {
+        refusal = waiting
+        sendHandled('a')
+        sendHandled('b')
+        send('other')
+        await settle()
+      })
+
+      it('should only write the messages that need no topology', () => {
+        expect(channel().values).toEqual(['other'])
+        expect(sut.heldCount).toEqual(2)
+      })
+
+      it('should write the others in order once it is accepted', async () => {
+        refusal = undefined
+        sendHandled('c')
+        sut.topologyChanged()
+        await settle()
+        expect(channel().values).toEqual(['other', 'c', 'a', 'b'])
+      })
+
+      it('should reject them once somebody has to fix it', async () => {
+        refusal = refused
+        sut.topologyChanged()
+        await settle()
+        expect(results.get('a')).toBeInstanceOf(RabbitMqTopologyRefused)
+        expect(results.get('b')).toMatchObject({ mayArrive: false })
+        expect(sut.heldCount).toEqual(0)
+      })
+
+      it('should send them after what the connection is lost with', async () => {
+        refusal = undefined
+        await loseConnection()
+        expect(channels).toHaveLength(2)
+        expect(channel().values).toEqual(['other', 'a', 'b'])
+      })
+
+      it('should reject them when it closes', async () => {
+        channel().confirmAll()
+        await sut.close(STOP_LIMIT)
+        expect(results.get('a')).toMatchObject({
+          reason: RabbitMqNotConfirmedReason.Stopped
+        })
+      })
+    })
+
+    describe('and a message was unconfirmed on a lost connection', () => {
+      beforeEach(async () => {
+        sendHandled('a')
+        await settle()
+        refusal = refused
+        await loseConnection()
+      })
+
+      it('should reject it, saying that it may arrive', () => {
+        expect(results.get('a')).toBeInstanceOf(RabbitMqTopologyRefused)
+        expect(results.get('a')).toMatchObject({
+          queueName: 'orders',
+          mayArrive: true
+        })
+      })
+    })
+
+    describe('and a message that waits is a suspect', () => {
+      beforeEach(async () => {
+        sendHandled('suspect')
+        await settle()
+        refusal = waiting
+        send('b')
+        await settle()
+        await loseConnection(brokerError(501))
+        channel().confirmAll()
+        await settle()
+      })
+
+      it('should not hold up the others', async () => {
+        send('c')
+        send('d')
+        await settle()
+        expect(channel().values).toEqual(['b', 'c', 'd'])
+      })
+
+      it('should be sent alone again once the topology is accepted', async () => {
+        refusal = undefined
+        sut.topologyChanged()
+        send('c')
+        await settle()
+        expect(channel().values).toEqual(['b', 'suspect'])
+      })
     })
   })
 

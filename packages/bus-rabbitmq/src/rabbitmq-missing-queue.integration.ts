@@ -1,0 +1,675 @@
+import {
+  Bus,
+  BusInstance,
+  FAILURE_HEADER,
+  fromFailureHeader,
+  handlerFor,
+  Logger,
+  MessageFailure,
+  sleep
+} from '@node-ts/bus-core'
+import { Channel, ChannelModel, connect } from 'amqplib'
+import { EventEmitter, once } from 'events'
+import { It, Mock } from 'typemoq'
+import { RabbitMqTopologyRefused } from './error'
+import { RabbitMqTransport } from './rabbitmq-transport'
+import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
+import {
+  closeConnections,
+  createUser,
+  deleteUser,
+  messageTypes,
+  setPermissions,
+  TestMissingQueueCommand,
+  TestMissingQueueTask
+} from './test'
+
+const connectionString =
+  process.env.RABBITMQ_URL || 'amqp://guest:guest@0.0.0.0'
+
+/**
+ * The bus must outlast this many attempts to consume
+ */
+const MAX_RETRIES = 2
+
+/**
+ * How many messages are being handled when the bus stops
+ */
+const HANDLING_COUNT = 10
+
+describe('RabbitMqTransport', () => {
+  jest.setTimeout(20_000)
+
+  let connection: ChannelModel
+  let channel: Channel
+
+  beforeAll(async () => {
+    connection = await connect(connectionString)
+    channel = await connection.createChannel()
+  })
+
+  afterAll(async () => {
+    await channel.deleteExchange(TestMissingQueueCommand.NAME)
+    await channel.deleteExchange(TestMissingQueueTask.NAME)
+    await connection.close()
+  })
+
+  /**
+   * A bus that can lose its queue, and a second queue that gets a copy of everything it sends
+   */
+  const createSut = (
+    name: string,
+    autoProvision: boolean,
+    overrides: Partial<RabbitMqTransportConfiguration> = {},
+    concurrency = 1
+  ) => {
+    const queueName = `@node-ts/bus-rabbitmq-missing-${name}-test`
+    const deadLetterQueueName = `${queueName}-dead-letter`
+    const configuration: RabbitMqTransportConfiguration = {
+      queueName,
+      deadLetterQueueName,
+      connectionString,
+      connectionRecovery: {
+        initialDelay: 20,
+        maxDelay: 200,
+        maxRetries: MAX_RETRIES
+      },
+      ...overrides
+    }
+    const sentQueueName = `${queueName}-sent`
+    const received = new EventEmitter()
+    const retried = new Set<string>()
+    const events = new EventEmitter()
+    // Every handler that's held listens for its release
+    events.setMaxListeners(HANDLING_COUNT)
+    let handlingCount = 0
+    const logger = Mock.ofType<Logger>()
+    const failures: { queueName: string; error: { message: string } }[] = []
+    // Only the first failure is an error, and then one a minute
+    for (const level of ['error', 'debug'] as const) {
+      logger
+        .setup(l =>
+          l[level](
+            It.is<string>(m => m.includes('no messages are being received')),
+            It.isAny()
+          )
+        )
+        .callback((_message, context) => {
+          failures.push(context)
+          events.emit('failure')
+        })
+    }
+    logger
+      .setup(l => l.info('RabbitMQ consumer restored', It.isAny()))
+      .callback(() => events.emit('restored'))
+    logger
+      .setup(l =>
+        l.warn(
+          It.is<string>(m => m.includes('Lost connection')),
+          It.isAny()
+        )
+      )
+      .callback(() => events.emit('disconnected'))
+
+    const configure = (transport: RabbitMqTransport, busLogger: Logger) =>
+      Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(transport)
+        .withLogger(() => busLogger)
+        .withConcurrency(concurrency)
+        .withHandler(
+          handlerFor(
+            TestMissingQueueCommand,
+            async ({ value, holdHandler }, _attributes, ctx) => {
+              received.emit(value)
+              if (holdHandler) {
+                handlingCount++
+                events.emit('handling')
+                const [outcome] = await once(events, 'released')
+                if (outcome === 'fail') {
+                  await ctx.failMessage()
+                } else if (!retried.has(value)) {
+                  retried.add(value)
+                  await ctx.returnMessage()
+                }
+              }
+            }
+          )
+        )
+
+    /**
+     * Resolves once this many more attempts to consume have failed
+     */
+    const failed = async (attempts: number) => {
+      const target = failures.length + attempts
+      while (failures.length < target) {
+        await once(events, 'failure')
+      }
+    }
+
+    /**
+     * Declares the topology as a deploy would
+     */
+    const provision = async () => {
+      const provisioner = configure(
+        new RabbitMqTransport(configuration),
+        Mock.ofType<Logger>().object
+      ).build()
+      await provisioner.provision()
+      await provisioner.dispose()
+    }
+
+    const transport = new RabbitMqTransport(configuration)
+    const configured = configure(transport, logger.object)
+    const bus: BusInstance = (
+      autoProvision ? configured.withAutoProvision() : configured
+    ).build()
+
+    return {
+      bus,
+      failures,
+      provision,
+      queueName,
+      deadLetterQueueName,
+      /**
+       * Has the bus stop waiting sooner once it's stopped
+       */
+      shortenStop: () => (transport['stopTimeoutMs'] = 500),
+      start: async () => {
+        await channel.deleteQueue(queueName)
+        await provision()
+        await channel.assertQueue(sentQueueName)
+        await channel.purgeQueue(sentQueueName)
+        await channel.purgeQueue(deadLetterQueueName)
+        await channel.bindQueue(sentQueueName, TestMissingQueueCommand.NAME, '')
+        await channel.assertExchange(TestMissingQueueTask.NAME, 'fanout')
+        await channel.bindQueue(sentQueueName, TestMissingQueueTask.NAME, '')
+        await bus.initialize()
+        await bus.start()
+      },
+      /**
+       * Resolves once the bus has failed to consume more often than `maxRetries` allows for a lost connection
+       */
+      outlastRetries: async () => failed(MAX_RETRIES + 2),
+      failed,
+      restored: async () => once(events, 'restored'),
+      disconnected: async () => once(events, 'disconnected'),
+      /**
+       * Resolves once the handler holds a command that was sent with `holdHandler`. It fails or retries the command when released.
+       */
+      handling: async () => once(events, 'handling'),
+      release: (outcome: 'fail' | 'retry') => events.emit('released', outcome),
+      /**
+       * Resolves once this many commands sent with `holdHandler` are being handled
+       */
+      handlingAll: async (count: number) => {
+        const target = handlingCount + count
+        while (handlingCount < target) {
+          await once(events, 'handling')
+        }
+      },
+      /**
+       * Takes every message there is off a queue
+       */
+      drain: async (queue: string) => {
+        const messages: { value: string; failure?: MessageFailure }[] = []
+        let message = await channel.get(queue, { noAck: true })
+        while (message) {
+          messages.push({
+            value: JSON.parse(message.content.toString()).value,
+            failure: fromFailureHeader(
+              message.properties.headers?.[FAILURE_HEADER]
+            )
+          })
+          message = await channel.get(queue, { noAck: true })
+        }
+        return messages
+      },
+      nextDeadLetter: async () => {
+        for (let attempt = 0; attempt < 50; attempt++) {
+          const message = await channel.get(deadLetterQueueName, {
+            noAck: true
+          })
+          if (message) {
+            return message.content.toString()
+          }
+          await sleep(100)
+        }
+        throw new Error('Nothing was dead-lettered')
+      },
+      sendAndReceive: async (value: string) => {
+        const handled = once(received, value)
+        await bus.send(new TestMissingQueueCommand(value))
+        await handled
+      },
+      /**
+       * Whether RabbitMQ has routed a message with this value since it was last called
+       */
+      wasSent: async (value: string) => {
+        let found = false
+        let message = await channel.get(sentQueueName, { noAck: true })
+        while (message) {
+          found ||= JSON.parse(message.content.toString()).value === value
+          message = await channel.get(sentQueueName, { noAck: true })
+        }
+        return found
+      },
+      countConsumers: async () =>
+        (await channel.checkQueue(queueName)).consumerCount,
+      dispose: async () => {
+        await bus.dispose()
+        await channel.deleteQueue(queueName)
+        await channel.deleteQueue(sentQueueName)
+        await channel.deleteQueue(deadLetterQueueName)
+      }
+    }
+  }
+
+  const queueExists = async (queueName: string) => {
+    const checkChannel = await connection.createChannel()
+    checkChannel.on('error', () => undefined)
+    return checkChannel.checkQueue(queueName).then(
+      () => true,
+      () => false
+    )
+  }
+
+  describe('when the service queue is deleted', () => {
+    const sut = createSut('deleted', false)
+
+    beforeAll(async () => {
+      await sut.start()
+      await channel.deleteQueue(sut.queueName)
+      await sut.outlastRetries()
+    })
+
+    afterAll(sut.dispose)
+
+    it('should receive once the queue exists, however long that takes', async () => {
+      await sut.provision()
+      await sut.sendAndReceive('recreated')
+      expect(await sut.countConsumers()).toEqual(1)
+    })
+  })
+
+  describe('when the connection is lost while the service queue is missing', () => {
+    const sut = createSut('connection-lost', false)
+
+    beforeAll(async () => {
+      await sut.start()
+      await channel.deleteQueue(sut.queueName)
+      await closeConnections(sut.queueName)
+      await sut.outlastRetries()
+    })
+
+    afterAll(sut.dispose)
+
+    it('should keep sending', async () => {
+      await sut.bus.send(new TestMissingQueueCommand('while-missing'))
+      expect(await sut.wasSent('while-missing')).toEqual(true)
+    })
+
+    it('should report the missing queue', () => {
+      const { queueName, error } = sut.failures.at(-1)!
+      expect(queueName).toEqual(sut.queueName)
+      expect(error.message).toContain(`RabbitMQ queue ${sut.queueName}`)
+    })
+
+    it('should not declare the queue', async () => {
+      expect(await queueExists(sut.queueName)).toEqual(false)
+    })
+
+    it('should receive with a single consumer once the queue exists', async () => {
+      await sut.provision()
+      await sut.sendAndReceive('recreated')
+      expect(await sut.countConsumers()).toEqual(1)
+    })
+  })
+
+  describe('when the connection of a bus that provisions at startup is lost after its queue was recreated with other arguments', () => {
+    const sut = createSut('other-arguments', true)
+    let waiting: Promise<unknown>
+
+    beforeAll(async () => {
+      await sut.start()
+      // Together, so that the bus can't declare the queue in between
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName, {
+          arguments: { 'x-max-length': 10 }
+        })
+      ])
+      const disconnected = sut.disconnected()
+      await closeConnections(sut.queueName)
+      await disconnected
+      waiting = sut.bus
+        .send(new TestMissingQueueCommand('waiting'))
+        .catch((e: unknown) => e)
+      await sut.outlastRetries()
+    })
+
+    afterAll(sut.dispose)
+
+    it('should reject a message it handles that was waiting to be sent, naming the queue and the fix', async () => {
+      const error = await waiting
+      expect(error).toBeInstanceOf(RabbitMqTopologyRefused)
+      const { message, help } = error as RabbitMqTopologyRefused
+      expect(message).toContain(sut.queueName)
+      expect(message).toContain('PRECONDITION_FAILED')
+      expect(help).toContain('Delete')
+    })
+
+    it('should reject a message it handles that is sent later, rather than lose it', async () => {
+      await expect(
+        sut.bus.send(new TestMissingQueueCommand('while-refused'))
+      ).rejects.toBeInstanceOf(RabbitMqTopologyRefused)
+      expect(await sut.wasSent('while-refused')).toEqual(false)
+    })
+
+    it('should keep sending messages it does not handle', async () => {
+      await sut.bus.send(new TestMissingQueueTask('task-while-refused'))
+      expect(await sut.wasSent('task-while-refused')).toEqual(true)
+    })
+
+    it('should report why it is not receiving', () => {
+      expect(sut.failures.at(-1)!.error.message).toContain(
+        'PRECONDITION_FAILED'
+      )
+    })
+
+    it('should declare the queue, send and receive once the other one is deleted', async () => {
+      const restored = sut.restored()
+      await channel.deleteQueue(sut.queueName)
+      await restored
+      await sut.sendAndReceive('declared')
+      expect(await sut.countConsumers()).toEqual(1)
+    })
+  })
+
+  describe('when a bus that provisions at startup keeps its connection while its queue is recreated with other arguments', () => {
+    const sut = createSut('connection-kept', true)
+
+    beforeAll(async () => {
+      await sut.start()
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName, {
+          arguments: { 'x-max-length': 10 }
+        })
+      ])
+      await sut.outlastRetries()
+    })
+
+    afterAll(sut.dispose)
+
+    it('should reject a message it handles, rather than lose it', async () => {
+      await expect(
+        sut.bus.send(new TestMissingQueueCommand('while-refused'))
+      ).rejects.toBeInstanceOf(RabbitMqTopologyRefused)
+    })
+  })
+
+  describe('when a message is retried after its queue was recreated with other arguments', () => {
+    const sut = createSut('retried', true)
+    let receivedAgain: boolean
+
+    beforeAll(async () => {
+      await sut.start()
+      const handling = sut.handling()
+      await sut.bus.send(new TestMissingQueueCommand('retried', true))
+      await handling
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName, {
+          arguments: { 'x-max-length': 10 }
+        })
+      ])
+      await sut.outlastRetries()
+      receivedAgain = false
+      const handledAgain = sut.handling().then(() => (receivedAgain = true))
+      sut.release('retry')
+      // For longer than the retry's delay
+      await sut.outlastRetries()
+      expect(receivedAgain).toEqual(false)
+      await channel.deleteQueue(sut.queueName)
+      await Promise.race([handledAgain, sleep(5_000)])
+      sut.release('retry')
+    })
+
+    afterAll(sut.dispose)
+
+    it('should keep the message until the queue is declared again, then receive it', () => {
+      expect(receivedAgain).toEqual(true)
+    })
+  })
+
+  describe('when the bus is disposed with messages to retry, after its queue was recreated with other arguments', () => {
+    const values = Array.from({ length: HANDLING_COUNT }, (_, i) => `${i}`)
+
+    const disposeWhileRetrying = async (
+      sut: ReturnType<typeof createSut>,
+      changeDeadLetterQueue: () => Promise<unknown>
+    ) => {
+      sut.shortenStop()
+      await sut.start()
+      const handling = sut.handlingAll(HANDLING_COUNT)
+      await Promise.all(
+        values.map(async value =>
+          sut.bus.send(new TestMissingQueueCommand(value, true))
+        )
+      )
+      await handling
+      await changeDeadLetterQueue()
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName, {
+          arguments: { 'x-max-length': 1_000 }
+        }),
+        channel.bindQueue(sut.queueName, sut.queueName, ''),
+        channel.bindQueue(sut.queueName, TestMissingQueueCommand.NAME, '')
+      ])
+      await sut.outlastRetries()
+      sut.release('retry')
+      await sut.bus.dispose()
+    }
+
+    const sorted = (messages: { value: string }[]) =>
+      messages.map(({ value }) => value).sort((a, b) => Number(a) - Number(b))
+
+    describe.each([
+      ['takes them', async () => undefined],
+      ['was deleted', async (queue: string) => channel.deleteQueue(queue)]
+    ])('and the dead letter queue %s', (name, changeDeadLetterQueue) => {
+      const sut = createSut(
+        `disposed-${name.replaceAll(' ', '-')}`,
+        true,
+        {},
+        HANDLING_COUNT
+      )
+      let deadLetters: { value: string; failure?: MessageFailure }[]
+
+      beforeAll(async () => {
+        await disposeWhileRetrying(sut, async () =>
+          changeDeadLetterQueue(sut.deadLetterQueueName)
+        )
+        deadLetters = await sut.drain(sut.deadLetterQueueName)
+      })
+
+      afterAll(sut.dispose)
+
+      it('should dead-letter every message once', () => {
+        expect(sorted(deadLetters)).toEqual(values)
+      })
+
+      it('should say in the failure why they were not retried', () => {
+        expect(deadLetters[0].failure).toMatchObject({
+          failedAttempts: 1,
+          endpoint: sut.queueName,
+          error: { name: 'RabbitMqTopologyRefused' }
+        })
+        const { message } = deadLetters[0].failure!.error
+        expect(message).toContain('The bus stopped')
+        expect(message).toContain('PRECONDITION_FAILED')
+      })
+    })
+
+    describe('and the dead letter queue is full', () => {
+      const sut = createSut('disposed-full', true, {}, HANDLING_COUNT)
+
+      beforeAll(async () => {
+        await disposeWhileRetrying(sut, async () => {
+          await channel.deleteQueue(sut.deadLetterQueueName)
+          await channel.assertQueue(sut.deadLetterQueueName, {
+            arguments: { 'x-max-length': 0, 'x-overflow': 'reject-publish' }
+          })
+        })
+      })
+
+      afterAll(sut.dispose)
+
+      it('should keep every message in a retry queue, to be dead-lettered later', async () => {
+        const messages = await sut.drain(`${sut.queueName}-retry-1073741824ms`)
+        expect(sorted(messages)).toEqual(values)
+        expect(messages[0].failure).toMatchObject({ failedAttempts: 1 })
+      })
+    })
+  })
+
+  describe('when the queue of a bus that provisions at startup is deleted and its permission to declare it revoked', () => {
+    const user = 'bus-rabbitmq-missing-forbidden-test'
+    const url = new URL(connectionString)
+    url.username = user
+    url.password = user
+    const sut = createSut('forbidden', true, {
+      connectionString: url.toString()
+    })
+
+    beforeAll(async () => {
+      await createUser(user)
+      await sut.start()
+      await setPermissions(user, { configure: '^$' })
+      await channel.deleteQueue(sut.queueName)
+      await closeConnections(sut.queueName)
+      await sut.outlastRetries()
+    })
+
+    afterAll(async () => {
+      await sut.dispose()
+      await deleteUser(user)
+    })
+
+    it('should reject a message it handles, naming the queue and the fix', async () => {
+      const error = await sut.bus
+        .send(new TestMissingQueueCommand('while-refused'))
+        .catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(RabbitMqTopologyRefused)
+      const { message, help } = error as RabbitMqTopologyRefused
+      expect(message).toContain(sut.queueName)
+      expect(help).toContain('configure')
+    })
+
+    it('should keep sending messages it does not handle', async () => {
+      await sut.bus.send(new TestMissingQueueTask('task-while-refused'))
+      expect(await sut.wasSent('task-while-refused')).toEqual(true)
+    })
+
+    it('should send and receive once the permission is back', async () => {
+      const restored = sut.restored()
+      await setPermissions(user)
+      await restored
+      await sut.sendAndReceive('declared')
+    })
+  })
+
+  describe('when RabbitMQ refuses the consumer while a message from the deleted queue is being handled', () => {
+    const sut = createSut('refused-while-handling', false)
+
+    beforeAll(async () => {
+      await sut.start()
+      const handling = sut.handling()
+      await sut.bus.send(new TestMissingQueueCommand('dead-letter', true))
+      await handling
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName),
+        channel.consume(sut.queueName, () => undefined, {
+          consumerTag: 'exclusive-while-handling',
+          exclusive: true
+        })
+      ])
+      await sut.outlastRetries()
+      sut.release('fail')
+    })
+
+    afterAll(async () => {
+      await channel.cancel('exclusive-while-handling')
+      await sut.dispose()
+    })
+
+    it('should still dead-letter the message', async () => {
+      await expect(sut.nextDeadLetter()).resolves.toContain('dead-letter')
+    })
+  })
+
+  describe('when the connection returns after the queue does, while the bus waits to try again', () => {
+    const sut = createSut('long-wait', false, {
+      // The second attempt is made after 50 ms, and the third 10 s after that
+      connectionRecovery: { initialDelay: 50, factor: 200, maxDelay: 60_000 }
+    })
+    let tookMs: number
+
+    beforeAll(async () => {
+      await sut.start()
+      await channel.deleteQueue(sut.queueName)
+      await sut.failed(2)
+      await sut.provision()
+      const disconnected = sut.disconnected()
+      const restored = sut.restored()
+      await closeConnections(sut.queueName)
+      await disconnected
+      const lostAt = Date.now()
+      await restored
+      tookMs = Date.now() - lostAt
+    })
+
+    afterAll(sut.dispose)
+
+    it('should receive again straight away', () => {
+      expect(tookMs).toBeLessThan(3_000)
+    })
+  })
+
+  describe('when RabbitMQ refuses the consumer after the connection is lost', () => {
+    const sut = createSut('refused', false)
+
+    beforeAll(async () => {
+      await sut.start()
+      // Together, so that the bus can't consume in between, since an exclusive consumer has to be the first
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName),
+        channel.consume(sut.queueName, () => undefined, {
+          consumerTag: 'exclusive',
+          exclusive: true
+        })
+      ])
+      await closeConnections(sut.queueName)
+      await sut.outlastRetries()
+    })
+
+    afterAll(sut.dispose)
+
+    it('should keep sending', async () => {
+      await sut.bus.send(new TestMissingQueueCommand('while-refused'))
+      expect(await sut.wasSent('while-refused')).toEqual(true)
+    })
+
+    it('should receive once RabbitMQ accepts the consumer', async () => {
+      await channel.cancel('exclusive')
+      await channel.deleteQueue(sut.queueName)
+      await sut.provision()
+      await sut.sendAndReceive('accepted')
+      expect(await sut.countConsumers()).toEqual(1)
+    })
+  })
+})

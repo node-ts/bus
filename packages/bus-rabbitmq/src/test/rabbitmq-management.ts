@@ -83,12 +83,22 @@ export const getQueues = async (
  */
 export const createUser = async (username: string): Promise<void> => {
   await request(`/users/${username}`, 'PUT', { password: username, tags: '' })
-  await request(`/permissions/%2F/${username}`, 'PUT', {
+  await setPermissions(username)
+}
+
+/**
+ * Gives a user every permission on the default vhost, other than those given
+ */
+export const setPermissions = async (
+  username: string,
+  permissions: { configure?: string; write?: string; read?: string } = {}
+): Promise<void> =>
+  request(`/permissions/%2F/${username}`, 'PUT', {
     configure: '.*',
     write: '.*',
-    read: '.*'
+    read: '.*',
+    ...permissions
   })
-}
 
 export const deleteUser = async (username: string): Promise<void> =>
   request(`/users/${username}`, 'DELETE')

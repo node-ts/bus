@@ -4,6 +4,8 @@ import { TestCommand } from './test-command.js'
 import { TestFinishJob } from './test-finish-job.js'
 import { TestJobWorkflowState } from './test-job-workflow.js'
 import { TestJob } from './test-job.js'
+import { TestMissingQueueCommand } from './test-missing-queue-command.js'
+import { TestMissingQueueTask } from './test-missing-queue-task.js'
 import { TestRetryCommand } from './test-retry-command.js'
 import { TestSettlingJob } from './test-settling-job.js'
 import { TestTask } from './test-task.js'
@@ -20,6 +22,10 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-rabbitmq/src/test/test-job#TestJob',
     '@node-ts/bus-rabbitmq/test-job-workflow-state':
       '@node-ts/bus-rabbitmq/src/test/test-job-workflow#TestJobWorkflowState',
+    '@node-ts/bus-rabbitmq/test-missing-queue-command':
+      '@node-ts/bus-rabbitmq/src/test/test-missing-queue-command#TestMissingQueueCommand',
+    '@node-ts/bus-rabbitmq/test-missing-queue-task':
+      '@node-ts/bus-rabbitmq/src/test/test-missing-queue-task#TestMissingQueueTask',
     '@node-ts/bus-rabbitmq/test-retry-command':
       '@node-ts/bus-rabbitmq/src/test/test-retry-command#TestRetryCommand',
     '@node-ts/bus-rabbitmq/test-settling-job':
@@ -44,6 +50,16 @@ export const messageTypes: MessageTypes = {
       class: TestJobWorkflowState,
       fields: {}
     },
+    '@node-ts/bus-rabbitmq/src/test/test-missing-queue-command#TestMissingQueueCommand':
+      {
+        class: TestMissingQueueCommand,
+        fields: {}
+      },
+    '@node-ts/bus-rabbitmq/src/test/test-missing-queue-task#TestMissingQueueTask':
+      {
+        class: TestMissingQueueTask,
+        fields: {}
+      },
     '@node-ts/bus-rabbitmq/src/test/test-retry-command#TestRetryCommand': {
       class: TestRetryCommand,
       fields: {}

@@ -15,7 +15,8 @@ import { IMock, It, Mock, Times } from 'typemoq'
 import {
   RabbitMqConnectionRecoveryFailed,
   RabbitMqManagementUrlMissing,
-  RabbitMqResourceCheckRefused
+  RabbitMqResourceCheckRefused,
+  RabbitMqTopologyRefused
 } from './error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import {
@@ -312,10 +313,9 @@ describe('RabbitMqTransport', () => {
       beforeAll(async () => {
         const { transport } = refusingTransport()
         transport['verifyResources'] = true
-        error = await transport['ensureRetryQueue'](
-          {} as any,
-          'orders-retry-8ms'
-        ).catch((e: unknown) => e)
+        error = await transport['ensureRetryQueue']('orders-retry-8ms').catch(
+          (e: unknown) => e
+        )
       })
 
       it('should throw RabbitMqResourceCheckRefused naming the queue', () => {
@@ -333,10 +333,7 @@ describe('RabbitMqTransport', () => {
         error = await refusing.transport
           .initialize(initializationOptions(false))
           .then(async () =>
-            refusing.transport['ensureRetryQueue'](
-              {} as any,
-              'orders-retry-8ms'
-            )
+            refusing.transport['ensureRetryQueue']('orders-retry-8ms')
           )
           .catch((e: unknown) => e)
         checks = refusing.checks()
@@ -443,7 +440,9 @@ describe('RabbitMqTransport', () => {
         }
       }
       ack: (message: unknown) => void = () => undefined
+      isClosed = false
       close = async () => {
+        this.isClosed = true
         this.emit('close')
       }
 
@@ -459,6 +458,18 @@ describe('RabbitMqTransport', () => {
       cancelledByBroker(consumerIndex: number): void {
         this.consumers[consumerIndex].deliver(null)
       }
+    }
+
+    /**
+     * A channel the queue is missing on, once `reply` resolves
+     */
+    const missingQueueChannel = (reply: Promise<void> = Promise.resolve()) => {
+      const checkChannel = new FakeChannel()
+      checkChannel.checkQueue = async () => {
+        await reply
+        throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
+      }
+      return checkChannel
     }
 
     const deferred = () => {
@@ -496,14 +507,27 @@ describe('RabbitMqTransport', () => {
       } as any as CoreDependencies)
       // The second is the one start() checks the queue on
       const channels = [channel, new FakeChannel(), ...nextChannels]
+      const opened: FakeChannel[] = []
       sut['openConnection'] = async () =>
         ({
-          createChannel: async () => channels.shift() ?? new FakeChannel(),
+          createChannel: async () => {
+            const next = channels.shift() ?? new FakeChannel()
+            opened.push(next)
+            return next
+          },
           close: async () => undefined
         }) as any
       await sut.connect({ concurrency: 1 })
       await sut.start()
-      return { sut, channel, logger }
+      return {
+        sut,
+        channel,
+        logger,
+        /**
+         * The channels that were consumed on, in order
+         */
+        consumedOn: () => opened.filter(({ consumers }) => consumers.length)
+      }
     }
 
     describe('and the channel for sends cannot be opened', () => {
@@ -582,17 +606,14 @@ describe('RabbitMqTransport', () => {
 
     describe('and the channel is lost while the consumer is being restored', () => {
       const checkChannel = new FakeChannel()
-      const reopenedChannel = new FakeChannel()
       let channel: FakeChannel
+      let consumedOn: () => FakeChannel[]
       let sut: RabbitMqTransport
 
       beforeAll(async () => {
         const check = deferred()
         checkChannel.checkReply = check.promise
-        ;({ sut, channel } = await startedTransport([
-          checkChannel,
-          reopenedChannel
-        ]))
+        ;({ sut, channel, consumedOn } = await startedTransport([checkChannel]))
         channel.cancelledByBroker(0)
         await settle()
         channel.emit('close')
@@ -603,16 +624,16 @@ describe('RabbitMqTransport', () => {
 
       afterAll(async () => sut.disconnect())
 
-      it('should only consume on the reopened channel', () => {
+      it('should only consume once more, on another channel', () => {
         expect(channel.consumers).toHaveLength(1)
-        expect(reopenedChannel.consumers).toHaveLength(1)
+        expect(consumedOn()).toHaveLength(2)
+        expect(consumedOn()[1].consumers).toHaveLength(1)
       })
 
-      it('should cancel the consumer on the reopened channel when stopped', async () => {
+      it('should cancel that consumer when stopped', async () => {
         await sut.stop()
-        expect(reopenedChannel.cancelledTags).toEqual([
-          reopenedChannel.consumers[0].tag
-        ])
+        const [, current] = consumedOn()
+        expect(current.cancelledTags).toEqual([current.consumers[0].tag])
       })
     })
 
@@ -637,13 +658,17 @@ describe('RabbitMqTransport', () => {
       })
     })
 
-    describe('and it is stopped while a reopened channel starts consuming', () => {
-      const reopenedChannel = new FakeChannel()
+    describe('and it is stopped while a new channel starts consuming', () => {
+      const newChannel = new FakeChannel()
 
       beforeAll(async () => {
         const consume = deferred()
-        reopenedChannel.consumeReply = consume.promise
-        const { sut, channel } = await startedTransport([reopenedChannel])
+        newChannel.consumeReply = consume.promise
+        const { sut, channel } = await startedTransport([
+          new FakeChannel(),
+          new FakeChannel(),
+          newChannel
+        ])
         channel.emit('close')
         await settle()
         await sut.stop()
@@ -651,47 +676,121 @@ describe('RabbitMqTransport', () => {
         await settle()
       })
 
-      it('should cancel the consumer on the reopened channel', () => {
-        expect(reopenedChannel.cancelledTags).toHaveLength(1)
-        expect(reopenedChannel.cancelledTags).toEqual([
-          reopenedChannel.consumers[0].tag
-        ])
+      it('should cancel the consumer on the new channel', () => {
+        expect(newChannel.cancelledTags).toHaveLength(1)
+        expect(newChannel.cancelledTags).toEqual([newChannel.consumers[0].tag])
       })
     })
 
-    describe('and the broker cancels the consumer before a reopened channel is ready', () => {
-      const reopenedChannel = new FakeChannel()
+    describe('and the broker cancels the consumer before a new channel is ready', () => {
+      const newChannel = new FakeChannel()
+      let consumedOn: () => FakeChannel[]
       let sut: RabbitMqTransport
 
       beforeAll(async () => {
         const consume = deferred()
-        reopenedChannel.consumeReply = consume.promise
-        const started = await startedTransport([reopenedChannel])
-        sut = started.sut
+        newChannel.consumeReply = consume.promise
+        const started = await startedTransport([
+          new FakeChannel(),
+          new FakeChannel(),
+          newChannel
+        ])
+        ;({ sut, consumedOn } = started)
         started.channel.emit('close')
         await settle()
-        reopenedChannel.cancelledByBroker(0)
+        newChannel.cancelledByBroker(0)
         consume.resolve()
         await settle()
       })
 
       afterAll(async () => sut.disconnect())
 
-      it('should consume again on the reopened channel', () => {
-        expect(reopenedChannel.consumers).toHaveLength(2)
+      it('should consume again, on another channel', () => {
+        expect(consumedOn()).toHaveLength(3)
+        expect(consumedOn()[1]).toBe(newChannel)
+      })
+
+      it('should close the one it was cancelled on', () => {
+        expect(newChannel.isClosed).toEqual(true)
+      })
+    })
+
+    describe('and the broker cancels the consumer while a message is being handled', () => {
+      let channel: FakeChannel
+      let current: FakeChannel
+      let sut: RabbitMqTransport
+      let wasClosedWhileHandling: boolean
+
+      beforeAll(async () => {
+        const started = await startedTransport()
+        ;({ sut, channel } = started)
+        channel.deliver(0, '{}')
+        const message = await sut['receiveMessage']()
+        channel.cancelledByBroker(0)
+        await settle()
+        current = started.consumedOn()[1]
+        wasClosedWhileHandling = channel.isClosed
+        sut['settleMessage'](message!, 'deleted', () => undefined)
+        await settle()
+      })
+
+      afterAll(async () => sut.disconnect())
+
+      it('should consume on another channel', () => {
+        expect(current.consumers).toHaveLength(1)
+        expect(current.isClosed).toEqual(false)
+      })
+
+      it('should only close the channel once the message is settled on it', () => {
+        expect(wasClosedWhileHandling).toEqual(false)
+        expect(channel.isClosed).toEqual(true)
+      })
+    })
+
+    describe('and the queue stays missing for two minutes', () => {
+      let logger: IMock<Logger>
+
+      beforeAll(async () => {
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+        const started = await startedTransport(
+          Array.from({ length: 2_000 }, () => missingQueueChannel()),
+          { maxDelay: 200 }
+        )
+        logger = started.logger
+        started.channel.cancelledByBroker(0)
+        await settle()
+        for (let elapsed = 0; elapsed < 125_000; elapsed += 200) {
+          await jest.advanceTimersByTimeAsync(200)
+        }
+        await started.sut.disconnect()
+      })
+
+      afterAll(() => {
+        jest.useRealTimers()
+      })
+
+      it('should log an error once a minute', () => {
+        logger.verify(
+          l =>
+            l.error(
+              It.is<string>(m => m.includes('no messages are being received')),
+              It.isAny()
+            ),
+          Times.exactly(3)
+        )
       })
     })
 
     describe('and the queue is missing when the channel is reopened', () => {
+      const reopenedChannel = new FakeChannel()
       let logger: IMock<Logger>
       let sut: RabbitMqTransport
 
       beforeAll(async () => {
-        const reopenedChannel = new FakeChannel()
-        reopenedChannel.consume = async () => {
-          throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
-        }
-        const started = await startedTransport([reopenedChannel])
+        const started = await startedTransport(
+          [reopenedChannel, missingQueueChannel()],
+          { maxRetries: 0 }
+        )
         ;({ sut, logger } = started)
         started.channel.emit('close')
         await settle()
@@ -708,6 +807,50 @@ describe('RabbitMqTransport', () => {
             ),
           Times.once()
         )
+      })
+
+      it('should keep the channel open without consuming on it', () => {
+        expect(sut['channel']).toBe(reopenedChannel)
+        expect(reopenedChannel.consumers).toHaveLength(0)
+      })
+    })
+
+    describe('and the broker keeps closing the channel instead of accepting the consumer', () => {
+      let attempts = 0
+
+      beforeAll(async () => {
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+        const { sut, channel } = await startedTransport([], {
+          initialDelay: 100
+        })
+        sut['connection'] = {
+          createChannel: async () => {
+            const refusingChannel = new FakeChannel()
+            refusingChannel.consume = async () => {
+              attempts++
+              refusingChannel.emit('close')
+              throw Object.assign(new Error('ACCESS_REFUSED'), { code: 403 })
+            }
+            return refusingChannel
+          },
+          close: async () => undefined
+        } as any
+        channel.emit('close')
+        await settle()
+        for (let elapsed = 0; elapsed < 1_000; elapsed += 50) {
+          await jest.advanceTimersByTimeAsync(50)
+          await settle()
+        }
+        await sut.disconnect()
+      })
+
+      afterAll(() => {
+        jest.useRealTimers()
+      })
+
+      it('should wait for longer after each attempt', () => {
+        // After 0, 100, 300 and 700 ms
+        expect(attempts).toEqual(4)
       })
     })
 
@@ -776,40 +919,32 @@ describe('RabbitMqTransport', () => {
     })
 
     describe('and the channel is lost while start() checks a missing queue', () => {
-      /**
-       * A channel the queue is missing on, once `reply` resolves
-       */
-      const missingQueueChannel = (
-        reply: Promise<void> = Promise.resolve()
-      ) => {
-        const checkChannel = new FakeChannel()
-        checkChannel.checkQueue = async () => {
-          await reply
-          throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
-        }
-        return checkChannel
-      }
-
       describe('and the broker then cancels the consumer of the reopened channel', () => {
-        const reopenedChannel = new FakeChannel()
+        const consumingChannel = new FakeChannel()
+        let consumedOn: () => FakeChannel[]
 
         beforeAll(async () => {
           const check = deferred()
-          const { sut, channel } = await startedTransport([
+          const started = await startedTransport([
             missingQueueChannel(check.promise),
-            reopenedChannel,
+            new FakeChannel(),
+            // Finds the queue
+            new FakeChannel(),
+            consumingChannel,
             missingQueueChannel()
           ])
+          const { sut, channel } = started
+          consumedOn = started.consumedOn
           await sut.stop()
           jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
-          const started = sut.start()
+          const restarted = sut.start()
           await settle()
           channel.emit('close')
           await settle()
-          reopenedChannel.cancelledByBroker(0)
+          consumingChannel.cancelledByBroker(0)
           await settle()
           check.resolve()
-          await started
+          await restarted
           await jest.advanceTimersByTimeAsync(1_000)
           await settle()
           await sut.disconnect()
@@ -820,34 +955,37 @@ describe('RabbitMqTransport', () => {
         })
 
         it('should consume again once the queue exists', () => {
-          expect(reopenedChannel.consumers).toHaveLength(2)
+          expect(consumedOn()).toHaveLength(3)
         })
       })
 
       describe('and the channel cannot be reopened at first', () => {
-        const reopenedChannel = new FakeChannel()
+        let consumedOn: () => FakeChannel[]
 
         beforeAll(async () => {
           const check = deferred()
           const failedChannel = new FakeChannel()
-          failedChannel.consume = async () => {
-            throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
+          failedChannel.prefetch = async () => {
+            throw new Error('Channel ended')
           }
-          const { sut, channel } = await startedTransport([
+          const started = await startedTransport([
             missingQueueChannel(check.promise),
             failedChannel,
             // Opened by the check, after it finds the queue missing
             new FakeChannel(),
-            reopenedChannel
+            // Finds the queue, while the channel is still being reopened
+            new FakeChannel()
           ])
+          const { sut, channel } = started
+          consumedOn = started.consumedOn
           await sut.stop()
           jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
-          const started = sut.start()
+          const restarted = sut.start()
           await settle()
           channel.emit('close')
           await settle()
           check.resolve()
-          await started
+          await restarted
           await jest.advanceTimersByTimeAsync(1_000)
           await settle()
           await sut.disconnect()
@@ -858,40 +996,38 @@ describe('RabbitMqTransport', () => {
         })
 
         it('should consume once the channel is reopened', () => {
-          expect(reopenedChannel.consumers).toHaveLength(1)
+          expect(consumedOn()).toHaveLength(2)
         })
       })
     })
 
     describe('and it is restarted twice while the queue is missing', () => {
-      let errors: number
+      let attempts: number
       let channel: FakeChannel
 
       beforeAll(async () => {
-        const missingQueue = () => {
-          const checkChannel = new FakeChannel()
-          checkChannel.checkQueue = async () => {
-            throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
-          }
-          return checkChannel
-        }
         // Every channel after the first finds the queue missing until it's back
         const started = await startedTransport(
-          Array.from({ length: 200 }, missingQueue),
+          Array.from({ length: 200 }, () => missingQueueChannel()),
           { initialDelay: 1_000 }
         )
         channel = started.channel
-        errors = 0
+        attempts = 0
         started.logger
-          .setup(l => l.error(It.isAny(), It.isAny()))
-          .callback(() => errors++)
+          .setup(l =>
+            l.debug(
+              It.is<string>(m => m.includes('no messages are being received')),
+              It.isAny()
+            )
+          )
+          .callback(() => attempts++)
         jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
         for (let restart = 0; restart < 2; restart++) {
           await started.sut.stop()
           await started.sut.start()
           await settle()
         }
-        errors = 0
+        attempts = 0
         await jest.advanceTimersByTimeAsync(1_000)
         await settle()
         await started.sut.disconnect()
@@ -906,7 +1042,7 @@ describe('RabbitMqTransport', () => {
       })
 
       it('should only have one recovery in progress', () => {
-        expect(errors).toEqual(1)
+        expect(attempts).toEqual(1)
       })
     })
 
@@ -927,50 +1063,450 @@ describe('RabbitMqTransport', () => {
       })
     })
 
-    describe.each([
-      ['recovery is disabled', { enabled: false }],
-      ['recovery gives up', { maxRetries: 0 }]
-    ])(
-      'and the broker cancels the consumer when %s',
-      (_name, connectionRecovery) => {
-        let channel: FakeChannel
-        let logger: IMock<Logger>
-        let sut: RabbitMqTransport
-        const checkChannel = new FakeChannel()
+    describe('and the broker cancels the consumer when recovery is disabled', () => {
+      let channel: FakeChannel
+      let logger: IMock<Logger>
+      let sut: RabbitMqTransport
 
-        beforeAll(async () => {
-          checkChannel.checkQueue = async () => {
-            throw Object.assign(new Error('NOT_FOUND'), { code: 404 })
-          }
-          ;({ sut, channel, logger } = await startedTransport(
-            [checkChannel],
-            connectionRecovery
-          ))
-          channel.cancelledByBroker(0)
-          await settle()
-        })
+      beforeAll(async () => {
+        ;({ sut, channel, logger } = await startedTransport([], {
+          enabled: false
+        }))
+        channel.cancelledByBroker(0)
+        await settle()
+      })
 
-        it('should log an error that no more messages are received', () => {
-          logger.verify(
-            l =>
-              l.error(
-                It.is<string>(m =>
-                  m.includes('No more messages will be received')
-                ),
-                It.isObjectWith({ queueName: 'orders' })
+      it('should log an error that no more messages are received', () => {
+        logger.verify(
+          l =>
+            l.error(
+              It.is<string>(m =>
+                m.includes('No more messages will be received')
               ),
-            Times.once()
-          )
-        })
+              It.isObjectWith({ queueName: 'orders' })
+            ),
+          Times.once()
+        )
+      })
 
-        it('should consume again once restarted', async () => {
-          checkChannel.checkQueue = async () => undefined
-          await sut.stop()
-          await sut.start()
-          expect(channel.consumers).toHaveLength(2)
-        })
+      it('should consume again once restarted', async () => {
+        await sut.stop()
+        await sut.start()
+        expect(channel.consumers).toHaveLength(2)
+      })
+    })
+
+    describe('and the queue is missing for more attempts than maxRetries', () => {
+      let consumedOn: () => FakeChannel[]
+
+      beforeAll(async () => {
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+        const started = await startedTransport(
+          // Each check that finds it missing opens another channel
+          [
+            missingQueueChannel(),
+            new FakeChannel(),
+            missingQueueChannel(),
+            new FakeChannel()
+          ],
+          { initialDelay: 100, maxRetries: 0 }
+        )
+        consumedOn = started.consumedOn
+        started.channel.cancelledByBroker(0)
+        await settle()
+        await jest.advanceTimersByTimeAsync(100)
+        await settle()
+        await jest.advanceTimersByTimeAsync(200)
+        await settle()
+        await started.sut.disconnect()
+      })
+
+      afterAll(() => {
+        jest.useRealTimers()
+      })
+
+      it('should consume once the queue exists', () => {
+        expect(consumedOn()).toHaveLength(2)
+      })
+    })
+  })
+
+  describe('when RabbitMQ cannot find a queue of the topology as it is declared again', () => {
+    /**
+     * A channel on which declaring a queue fails while the node that has it is down
+     */
+    class ClusterChannel extends EventEmitter {
+      constructor(
+        private readonly cluster: { isNodeDown: boolean; sent: string[] }
+      ) {
+        super()
       }
-    )
+      prefetch = async () => undefined
+      assertExchange = async () => undefined
+      bindQueue = async () => undefined
+      close = async () => undefined
+      assertQueue = async () => {
+        if (this.cluster.isNodeDown) {
+          throw Object.assign(new Error('NOT_FOUND - home node is down'), {
+            code: 404
+          })
+        }
+      }
+      publish = (
+        exchange: string,
+        routingKey: string,
+        _content: Buffer,
+        _options: object,
+        confirm: () => void
+      ) => {
+        this.cluster.sent.push(exchange || routingKey)
+        setImmediate(confirm)
+      }
+    }
+
+    const cluster = { isNodeDown: true, sent: [] as string[] }
+    let logger: IMock<Logger>
+    let sut: RabbitMqTransport
+    let settled: string[]
+    let stored: Promise<unknown>
+    let sentWhileDown: string[]
+    let settledWhileDown: string[]
+
+    beforeAll(async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+      logger = Mock.ofType<Logger>()
+      sut = new RabbitMqTransport({
+        queueName: 'orders',
+        connectionString: 'amqp://guest:guest@0.0.0.0',
+        connectionRecovery: { maxDelay: 1_000 }
+      })
+      sut.prepare({
+        loggerFactory: () => logger.object,
+        messageSerializer: { serialize: () => '{}' }
+      } as any as CoreDependencies)
+      const open = async () => new ClusterChannel(cluster)
+      sut['openConnection'] = async () =>
+        ({
+          createChannel: open,
+          createConfirmChannel: open,
+          close: async () => undefined
+        }) as any
+      await sut.connect({ concurrency: 1 })
+      sut['provisionedTopology'] = {
+        messageExchanges: [TestCommand.NAME, 'not-handled'],
+        handledExchanges: [TestCommand.NAME],
+        sendOnly: false,
+        sendsAnyMessage: false
+      }
+      settled = []
+      const track = (name: string, send: Promise<void>) =>
+        send.then(() => settled.push(name))
+      void track('handled', sut.send(new TestCommand('waits')))
+      void track('own queue', sut.sendToAddress('orders', new TestCommand('')))
+      void track(
+        'other queue',
+        sut.sendToAddress('billing', new TestCommand(''))
+      )
+      void track(
+        'not handled',
+        sut.send({ $name: 'not-handled', $version: 0 } as any)
+      )
+      stored = sut
+        .send(new TestCommand('stored'), undefined, { timeoutMs: 10_000 })
+        .catch((e: unknown) => e)
+      await jest.advanceTimersByTimeAsync(130_000)
+      sentWhileDown = [...cluster.sent]
+      settledWhileDown = [...settled]
+      cluster.isNodeDown = false
+      await jest.advanceTimersByTimeAsync(1_000)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    afterAll(async () => {
+      jest.useRealTimers()
+      await sut.disconnect()
+    })
+
+    it('should send what does not need the queue', () => {
+      expect(sentWhileDown.sort()).toEqual(['billing', 'not-handled'])
+      expect(settledWhileDown.sort()).toEqual(['not handled', 'other queue'])
+    })
+
+    it('should reject a stored message when its time is up, since the bus sends it again', async () => {
+      expect(await stored).toMatchObject({ reason: 'timed-out' })
+    })
+
+    it('should send the messages it handles once the queue is back', () => {
+      expect(cluster.sent.slice(2).sort()).toEqual([TestCommand.NAME, 'orders'])
+      expect(settled).toHaveLength(4)
+    })
+
+    it('should log an error once a minute, with how many wait', () => {
+      logger.verify(
+        l =>
+          l.error(
+            It.is<string>(m => m.includes('wait to be sent')),
+            It.isObjectWith({ queueName: 'orders' })
+          ),
+        Times.exactly(3)
+      )
+      logger.verify(
+        l => l.error(It.isAnyString(), It.isObjectWith({ waiting: 2 })),
+        Times.exactly(2)
+      )
+    })
+  })
+
+  describe('when it stops while a queue of the topology cannot be found', () => {
+    const queueNotFound = () =>
+      Object.assign(new Error('NOT_FOUND - home node is down'), { code: 404 })
+
+    /**
+     * A channel to a broker that can't find the service queue once `isNodeDown` is set, and refuses what's sent to the
+     * queues in `refuses`
+     */
+    class StoppingChannel extends EventEmitter {
+      constructor(
+        private readonly broker: {
+          isNodeDown: boolean
+          refuses: string[]
+          sent: { queue: string; headers: Record<string, unknown> }[]
+          settled: string[]
+          deliver?: (message: ConsumeMessage | null) => void
+        }
+      ) {
+        super()
+      }
+      prefetch = async () => undefined
+      assertExchange = async () => undefined
+      bindQueue = async () => undefined
+      close = async () => undefined
+      cancel = async () => undefined
+      checkQueue = async () => undefined
+      assertQueue = async (queue: string) => {
+        if (this.broker.isNodeDown && queue === 'orders') {
+          throw queueNotFound()
+        }
+      }
+      consume = async (
+        _queue: string,
+        deliver: (message: ConsumeMessage | null) => void
+      ) => {
+        this.broker.deliver = deliver
+      }
+      publish = (
+        exchange: string,
+        routingKey: string,
+        _content: Buffer,
+        { headers }: { headers: Record<string, unknown> },
+        confirm: (error?: Error) => void
+      ) => {
+        const queue = exchange || routingKey
+        const isRefused = this.broker.refuses.includes(queue)
+        if (!isRefused) {
+          this.broker.sent.push({ queue, headers })
+        }
+        setImmediate(() => confirm(isRefused ? new Error('nack') : undefined))
+      }
+      ack = () => this.broker.settled.push('ack')
+      nack = () => this.broker.settled.push('nack')
+    }
+
+    /**
+     * Receives a message, then loses the consumer to a queue that can't be found, unless `isConsuming`
+     */
+    const startStopping = async ({
+      refuses = [] as string[],
+      isConsuming = false,
+      headers = {} as Record<string, unknown>
+    } = {}) => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+      const broker: ConstructorParameters<typeof StoppingChannel>[0] = {
+        isNodeDown: false,
+        refuses,
+        sent: [],
+        settled: []
+      }
+      const sut = new RabbitMqTransport({
+        queueName: 'orders',
+        connectionString: 'amqp://guest:guest@0.0.0.0',
+        connectionRecovery: { maxDelay: 1_000 }
+      })
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          serialize: () => '{}',
+          deserialize: () => ({})
+        }
+      } as any as CoreDependencies)
+      const open = async () => new StoppingChannel(broker)
+      sut['openConnection'] = async () =>
+        ({
+          createChannel: open,
+          createConfirmChannel: open,
+          close: async () => undefined
+        }) as any
+      await sut.connect({ concurrency: 1 })
+      sut['provisionedTopology'] = {
+        messageExchanges: [TestCommand.NAME],
+        handledExchanges: [TestCommand.NAME],
+        sendOnly: false,
+        sendsAnyMessage: false
+      }
+      await sut.start()
+      broker.deliver!({
+        content: Buffer.from('{}'),
+        fields: { consumerTag: 'received' },
+        properties: { headers, messageId: 'received' }
+      } as any as ConsumeMessage)
+      broker.isNodeDown = true
+      if (isConsuming) {
+        sut['topologyRefused'](queueNotFound())
+      } else {
+        broker.deliver!(null)
+      }
+      await jest.advanceTimersByTimeAsync(1_000)
+      return { sut, broker }
+    }
+
+    const immediates = async () => {
+      for (let i = 0; i < 20; i++) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+
+    const passStopDeadline = async () => {
+      await jest.advanceTimersByTimeAsync(5_000)
+      await immediates()
+    }
+
+    const queuesOf = ({ sent }: { sent: { queue: string }[] }) =>
+      sent.map(({ queue }) => queue)
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    describe('and a handler waits for a send of a message it handles', () => {
+      let broker: Awaited<ReturnType<typeof startStopping>>['broker']
+      let sut: RabbitMqTransport
+      let waiting: unknown
+      let isSettledBefore: boolean
+      let handling: Awaited<ReturnType<RabbitMqTransport['readNextMessage']>>
+
+      beforeEach(async () => {
+        ;({ sut, broker } = await startStopping())
+        handling = await sut.readNextMessage()
+        let isSettled = false
+        const sent = sut
+          .send(new TestCommand('waits'))
+          .catch((e: unknown) => e)
+          .finally(() => (isSettled = true))
+        await sut.stop()
+        await jest.advanceTimersByTimeAsync(4_900)
+        isSettledBefore = isSettled
+        await passStopDeadline()
+        waiting = await Promise.race([sent, Promise.resolve('still waiting')])
+      })
+
+      it('should reject it at the stop deadline, as it was not sent', () => {
+        expect(isSettledBefore).toEqual(false)
+        expect(waiting).toBeInstanceOf(RabbitMqTopologyRefused)
+        expect(waiting).toMatchObject({
+          queueName: 'orders',
+          mayArrive: false,
+          hasStopped: true
+        })
+        expect((waiting as Error).message).toContain('The bus stopped')
+        expect((waiting as Error).message).toContain('home node is down')
+        expect(broker.sent).toHaveLength(0)
+      })
+
+      it('should reject one that is sent later straight away', async () => {
+        const later = sut
+          .send(new TestCommand('later'))
+          .catch((e: unknown) => e)
+        await immediates()
+        expect(
+          await Promise.race([later, Promise.resolve('still waiting')])
+        ).toBeInstanceOf(RabbitMqTopologyRefused)
+      })
+
+      it('should dead-letter the message being handled when it then fails', async () => {
+        await sut.returnMessage(handling!, 10)
+        expect(queuesOf(broker)).toEqual(['dead-letter'])
+        expect(broker.settled).toEqual(['ack'])
+      })
+
+      it('should wait again once it is started', async () => {
+        await sut.start()
+        void sut.send(new TestCommand('waits')).catch(() => undefined)
+        await passStopDeadline()
+        expect(sut['publisher'].heldCount).toEqual(1)
+        await sut.stop()
+      })
+    })
+
+    describe('and a retry waits', () => {
+      const retryWhileStopping = async (
+        options: Parameters<typeof startStopping>[0]
+      ) => {
+        const { sut, broker } = await startStopping(options)
+        const message = await sut.readNextMessage()
+        const returned = sut.returnMessage(message!, 10)
+        await immediates()
+        await sut.stop()
+        await passStopDeadline()
+        await returned
+        return broker
+      }
+
+      it('should dead-letter the message, then ack it', async () => {
+        const broker = await retryWhileStopping({})
+        expect(queuesOf(broker)).toEqual(['dead-letter'])
+        expect(broker.settled).toEqual(['ack'])
+      })
+
+      it('should keep it in a retry queue for a week if the dead letter queue refuses it', async () => {
+        const broker = await retryWhileStopping({ refuses: ['dead-letter'] })
+        expect(queuesOf(broker)).toEqual(['orders-retry-1073741824ms'])
+        expect(broker.sent[0].headers).toHaveProperty('deadLetterPending')
+        expect(broker.settled).toEqual(['ack'])
+      })
+    })
+
+    describe('and a retry is made while it was still consuming', () => {
+      it('should retry the message as usual', async () => {
+        const { sut, broker } = await startStopping({ isConsuming: true })
+        const message = await sut.readNextMessage()
+        await sut.stop()
+        const returned = sut.returnMessage(message!, 10)
+        await immediates()
+        expect(queuesOf(broker)).toEqual(['orders-retry-16ms'])
+        await returned
+        await passStopDeadline()
+      })
+    })
+
+    describe('and a received message was not read', () => {
+      it('should dead-letter it before it disconnects', async () => {
+        const { sut, broker } = await startStopping()
+        await sut.stop()
+        const disconnected = sut.disconnect()
+        await passStopDeadline()
+        await disconnected
+        expect(queuesOf(broker)).toEqual(['dead-letter'])
+        expect(broker.settled).toEqual(['ack'])
+      })
+
+      it('should return it to the queue if it was still consuming', async () => {
+        const { sut, broker } = await startStopping({ isConsuming: true })
+        await sut.stop()
+        expect(broker.settled).toEqual(['nack'])
+        expect(broker.sent).toHaveLength(0)
+        await sut.disconnect()
+      })
+    })
   })
 
   describe('when waiting dead letters keep being refused', () => {
