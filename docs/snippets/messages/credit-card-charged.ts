@@ -5,8 +5,8 @@ export class CreditCardCharged extends Event {
    * A unique name that identifies the message, in a namespace style such as
    * organisation/domain/event-name. The bus routes messages by this name.
    */
-  static NAME = 'my-app/accounts/credit-card-charged'
-  $name = CreditCardCharged.NAME
+  static readonly NAME = 'my-app/accounts/credit-card-charged'
+  readonly $name = CreditCardCharged.NAME
 
   /**
    * The contract version of this message. Increment it when the message's

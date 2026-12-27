@@ -26,8 +26,8 @@ import {
   AzureServiceBusTransportConfiguration
 } from '@node-ts/bus-azure-service-bus'
 import { Bus } from '@node-ts/bus-core'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { RoomReserved } from './messages/reserve-room.js'
 
 const serviceBusConfiguration: AzureServiceBusTransportConfiguration = {
   queueName: 'reservations-service',
@@ -40,9 +40,10 @@ const serviceBusTransport = new AzureServiceBusTransport(
 )
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(serviceBusTransport)
   .withHandler(reserveRoomHandler)
+  // The handler publishes it, so it needs a topic
+  .withSentMessages(RoomReserved)
   // For local development: creates the topics, queues and subscriptions when the bus initializes. In production,
   // create them at deploy time with `bus provision` instead.
   .withAutoProvision()

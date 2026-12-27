@@ -1,7 +1,7 @@
 import { Bus } from '@node-ts/bus-core'
 import { MongodbConfiguration, MongodbPersistence } from '@node-ts/bus-mongodb'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const configuration: MongodbConfiguration = {
   connection: 'mongodb://localhost:27017',

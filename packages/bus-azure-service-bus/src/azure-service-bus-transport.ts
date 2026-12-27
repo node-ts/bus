@@ -197,6 +197,11 @@ const toSendableProperties = (
  */
 export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMessage> {
   /**
+   * Each message goes through a topic of its own
+   */
+  readonly hasMessageTopics = true
+
+  /**
    * The name of the service queue, from `queueName`. It's the return address replies are sent to, in the same
    * namespace.
    */

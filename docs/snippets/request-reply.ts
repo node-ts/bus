@@ -8,16 +8,16 @@ import {
 } from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
-import { messageTypes } from './message-types.generated'
+import { messageTypes } from './message-types.generated.js'
 import {
   CheckCredit,
   CreditChecked,
   CreditCheckTimedOut,
   OrderSubmitted
-} from './messages'
-import { creditService } from './services'
-import { CreditCheckState } from './workflows/credit-check-state'
-import { OrderApprovalState } from './workflows/order-approval-state'
+} from './messages/index.js'
+import { creditService } from './services/index.js'
+import { CreditCheckState } from './workflows/credit-check-state.js'
+import { OrderApprovalState } from './workflows/order-approval-state.js'
 
 // #region workflow
 export const orderApprovalWorkflow = defineWorkflow(OrderApprovalState)

@@ -4,8 +4,8 @@ import {
   ItemShipped,
   ReceiptEmailed,
   ShipItem
-} from '../messages'
-import { shippingService } from '../services'
+} from '../messages/index.js'
+import { shippingService } from '../services/index.js'
 
 // The ShipItem command's sticky attributes, including the workflow id, are
 // copied to the ItemShipped event it publishes

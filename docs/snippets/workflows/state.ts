@@ -10,9 +10,9 @@ import {
   ItemPurchased,
   ItemShipped,
   ReadDocument
-} from '../messages'
-import { DocumentWorkflowState } from './document-workflow-state'
-import { FulfilmentWorkflowState } from './fulfilment-workflow-state'
+} from '../messages/index.js'
+import { DocumentWorkflowState } from './document-workflow-state.js'
+import { FulfilmentWorkflowState } from './fulfilment-workflow-state.js'
 
 // #region access
 export const fulfilmentWorkflow = defineWorkflow(FulfilmentWorkflowState)

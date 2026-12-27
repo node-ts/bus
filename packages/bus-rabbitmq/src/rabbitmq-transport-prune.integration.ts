@@ -1,6 +1,7 @@
 import {
   Bus,
   BusConfiguration,
+  BusConfigurationWithMessageTypes,
   handlerFor,
   Logger,
   PruneOptions,
@@ -57,7 +58,7 @@ describe('RabbitMqTransport pruning', () => {
   const configure = (
     queueName: string,
     overrides: Partial<RabbitMqTransportConfiguration> = {}
-  ): BusConfiguration =>
+  ): BusConfigurationWithMessageTypes =>
     Bus.configure()
       .withLogger(() => Mock.ofType<Logger>().object)
       .withMessageTypes(messageTypes)

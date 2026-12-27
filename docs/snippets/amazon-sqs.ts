@@ -1,8 +1,8 @@
 // #region usage
 import { Bus } from '@node-ts/bus-core'
 import { SqsTransport, SqsTransportConfiguration } from '@node-ts/bus-sqs'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { RoomReserved } from './messages/reserve-room.js'
 
 // #region configure
 const sqsConfiguration: SqsTransportConfiguration = {
@@ -14,9 +14,10 @@ const sqsConfiguration: SqsTransportConfiguration = {
 const sqsTransport = new SqsTransport(sqsConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(sqsTransport)
   .withHandler(reserveRoomHandler)
+  // The handler publishes it, so it needs a topic
+  .withSentMessages(RoomReserved)
   // For local development: creates the queues, topics and subscriptions when the bus initializes. In production,
   // create them at deploy time with `bus provision` instead.
   .withAutoProvision()

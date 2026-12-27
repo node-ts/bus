@@ -9,7 +9,7 @@ This page declares the state of a workflow and the workflow itself, and register
 
 ## Declaring the state
 
-The state is a class that extends `WorkflowState`. Give it a static `NAME` and a `$name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments.
+The state is a class that extends `WorkflowState`. Give it a `static readonly NAME` and a `readonly $name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments. Its fields are set as the workflow runs, so with `strict`, turn `strictPropertyInitialization` off in your `tsconfig.json`, or declare them as `orderId!: string`.
 
 <<< @/snippets/workflows/fulfilment-workflow-state.ts
 
@@ -39,7 +39,7 @@ Name the class in the mapper's type. `WorkflowMapper<FulfilmentWorkflowState, th
 
 ## Registering the workflow
 
-Register the workflow with `withWorkflow()`. The bus needs message types for the workflow state as well as its messages, so generate them from the file that declares the state too. `initialize()` checks that every workflow state has an entry.
+Register the workflow with `withWorkflow()`. If its state or messages have fields that JSON can't restore, such as a `Date`, the bus needs [message types](/guide/serializers#when-you-need-message-types), so call `withMessageTypes()` first. Generate them from the file that declares the state too: `initialize()` checks that every workflow state has an entry.
 
 <<< @/snippets/workflows/creating.ts#register
 

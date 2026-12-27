@@ -3,8 +3,8 @@ import {
   PostgresConfiguration,
   PostgresPersistence
 } from '@node-ts/bus-postgres'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const postgresConfiguration: PostgresConfiguration = {
   // Passed to a pg Pool

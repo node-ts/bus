@@ -5,18 +5,18 @@ description: Generate the message types that restore Dates, Maps, Sets, bigints 
 
 # Generating message types
 
-`bus generate-message-types`, from `@node-ts/bus-cli`, reads the TypeScript types of your messages and workflow state, and writes a file that tells the bus how to restore every field that JSON can't hold. This page covers running it, what it reads, the types it supports and its limits.
+`bus generate-message-types`, from `@node-ts/bus-cli`, reads the TypeScript types of your messages and workflow state, and writes a file that tells the bus how to restore every field that JSON can't hold. You only need it for messages with such fields: see [When you need message types](/guide/serializers#when-you-need-message-types). This page covers running it, what it reads, the types it supports and its limits.
 
 ## Installation
 
 Add it as a dev dependency of the package that declares your messages:
 
 ```sh
-npm i -D @node-ts/bus-cli typescript
+npm i -D @node-ts/bus-cli
 npx bus generate-message-types --entry 'src/messages/**/*.ts'
 ```
 
-`typescript` (5.0 or later) is a peer dependency. The generator loads your project's own copy, so your source is read with the compiler version and settings your build uses, the way `tsc --noEmit` does. Nothing in your project is compiled or changed, apart from the file it generates.
+The generator reads your source with your `tsconfig.json`, the way `tsc --noEmit` does. It uses your project's own TypeScript when that's version 5 or 6. TypeScript 7 doesn't have the API it needs, so a project with version 7 is read with TypeScript 6, which `@node-ts/bus-cli` installs for itself (about 24 MB) next to yours. Nothing in your project is compiled or changed, apart from the file it generates.
 
 Generation stops on syntax errors, and on types or modules that can't be resolved, since the generated types would be wrong. Other type errors, such as strictness checks, are printed as warnings. Code that imports the generated file is fine before the file exists or while it's out of date, so a fresh clone generates it on the first run.
 
@@ -30,10 +30,10 @@ Each class and named object type is keyed by its package name, the module that d
 
 Pass it to every bus that receives these messages, with `withMessageTypes()`:
 
-- **A message library**, a package of messages that several services share: re-export the file from the library's entry, with `export * from './message-types.generated'`, so the services that use the library can pass its `messageTypes` to their bus.
+- **A message library**, a package of messages that several services share: re-export the file from the library's entry, with `export * from './message-types.generated.js'`, so the services that use the library can pass its `messageTypes` to their bus.
 - **Messages declared in the service that runs the bus**: import `messageTypes` from the generated file where the bus is configured.
 
-The generator warns if nothing in the project imports the generated file, since it then can't reach a bus. How the bus merges the message types of several libraries is covered in [Serializers](/guide/serializers#the-default-serializer-and-message-types).
+The generator warns if nothing in the project imports the generated file, since it then can't reach a bus. How the bus merges the message types of several libraries is covered in [Serializers](/guide/serializers#generated-message-types).
 
 ## Options
 
@@ -97,6 +97,19 @@ Anything else with a `$name` is skipped with a warning that says why, so a messa
 | `unknown`, `any`                                            | itself              | as parsed                                |
 
 Generation fails, listing every problem, for anything else, such as functions, symbols, `RegExp` and other built-in classes, generic classes, tuples that contain types that need restoring, two interfaces with the same `$name`, `Map` keys that aren't strings or numbers, unions of types that are restored differently (`Date | string`), interfaces with methods, fields typed as an abstract class, classes that aren't exported by name or are declared outside the project, types that can't be resolved, and a `$name` that can't be worked out without running the code. A `$name` must be a string literal, or a static property or constant that is one, such as `$name = PlaceOrder.NAME`, and `defineCommand` and `defineEvent` must be given a string literal. Leave a file that can't be generated out with `--exclude`.
+
+### Types it refuses
+
+Some types that the compiler says need message types can't be generated either. Change the field:
+
+| Field type                                                                    | Use instead                                                        |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| A union of objects where some variants have a `Date` or another restored type | ISO strings in the variants, or an optional field for each variant |
+| A tuple with a restored type, such as `[Date, Date]`                          | An object, such as `{ from: Date; to: Date }`                      |
+| `Uint8Array`, `Buffer`                                                        | A base64 string                                                    |
+| `Date \| string`                                                              | One of them                                                        |
+| A generic class, such as `Page<Order>`                                        | A generic interface, or a class for each type                      |
+| `URL`, `RegExp` and other built-in classes, or classes from other packages    | A string, or a class of your own                                   |
 
 ## Known limits
 

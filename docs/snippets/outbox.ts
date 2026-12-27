@@ -1,8 +1,8 @@
 import { Bus, handlerFor } from '@node-ts/bus-core'
 import { PostgresPersistence, postgresTransaction } from '@node-ts/bus-postgres'
-import { messageTypes } from './message-types.generated'
-import { ItemPurchased, ItemShipped, ShipItem } from './messages'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { ItemPurchased, ItemShipped, ShipItem } from './messages/index.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 // #region handler
 // The shipment is saved in the same transaction as the event, so ItemShipped is published if, and only if, the

@@ -264,7 +264,9 @@ describe('BusConfiguration', () => {
       [
         'a handler of a message declared with defineCommand()',
         config =>
-          config.withHandler(handlerFor(TestDefinedCommand, () => undefined))
+          config
+            .withMessageTypes() // it has a Date
+            .withHandler(handlerFor(TestDefinedCommand, () => undefined))
       ]
     ])('should accept %s', (_, configure) => {
       expect(() => configure(sut)).not.toThrow()

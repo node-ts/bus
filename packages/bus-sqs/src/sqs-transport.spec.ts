@@ -23,12 +23,15 @@ import {
   SQSClient
 } from '@aws-sdk/client-sqs'
 import {
+  Bus,
+  BusInstance,
   DebugLogger,
   DefaultHandlerRegistry,
   DefaultMessageSerializer,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
+  handlerFor,
   JsonSerializer,
   Logger,
   MessageFailure,
@@ -48,6 +51,8 @@ import {
 } from '@node-ts/bus-core'
 import {
   Message as BusMessage,
+  defineCommand,
+  defineEvent,
   Event,
   MessageAttributes
 } from '@node-ts/bus-messages'
@@ -3869,6 +3874,58 @@ describe('sqs-transport', () => {
           )
         })
       })
+    })
+  })
+
+  describe('when a bus without message types lists what it sends', () => {
+    const Handled = defineCommand('handled-command')()
+    const Sent = defineEvent('sent-event')<{ at: Date }>()
+    let bus: BusInstance
+    let logger: IMock<Logger>
+    let plan: ProvisioningPlan
+
+    // A dry run doesn't connect to anything
+    beforeAll(async () => {
+      logger = Mock.ofType<Logger>()
+      bus = Bus.configure()
+        .withLogger(() => logger.object)
+        .withTransport(
+          new SqsTransport({
+            awsRegion: 'us-east-1',
+            awsAccountId: '123456789012',
+            queueName: 'orders'
+          })
+        )
+        .withHandler(handlerFor(Handled, () => undefined))
+        .withSentMessages(Sent)
+        .build()
+      ;[plan] = await bus.provision({ dryRun: true })
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should plan a topic for a message it only sends', () => {
+      expect(
+        plan.resources
+          .filter(({ type }) => type === 'sns-topic')
+          .map(({ name }) => name)
+      ).toEqual(
+        expect.arrayContaining([
+          'arn:aws:sns:us-east-1:123456789012:handled-command',
+          'arn:aws:sns:us-east-1:123456789012:sent-event'
+        ])
+      )
+    })
+
+    it('should allow the service to send it', () => {
+      expect(JSON.stringify(plan.runtimePermissions)).toContain(
+        'arn:aws:sns:us-east-1:123456789012:sent-event'
+      )
+    })
+
+    it('should not warn about messages it does not know', () => {
+      logger.verify(l => l.warn(It.isAny(), It.isAny()), Times.never())
+      logger.verify(l => l.warn(It.isAny()), Times.never())
     })
   })
 })
