@@ -277,15 +277,16 @@ describe('RabbitMqPublisher', () => {
         new Set(copies.map(({ properties }) => properties.messageId)).size
       ).toEqual(1)
       if (persistence) {
+        // After any lease, so it finds everything that's stored
         expect(
           await persistence.claimDueOutgoingMessages({
             replies: false,
             limit: 10,
             leaseMs: 1,
-            maxLeaseMs: 1
+            maxLeaseMs: 1,
+            now: new Date(Date.now() + 3_600_000)
           })
         ).toEqual([])
-        expect(persistence['outgoingMessages'].size).toEqual(0)
       }
     }
 
@@ -314,8 +315,9 @@ describe('RabbitMqPublisher', () => {
 
   describe('when some messages make the broker close the connection', () => {
     it.each([
-      [1, 3],
-      [3, 7]
+      // The first loss doesn't tell which one it is, and the second only which group it's in
+      [1, 4],
+      [3, 8]
     ])(
       'should only reject those: %d, with %d lost connections',
       async (poisoned, losses) => {
@@ -339,26 +341,91 @@ describe('RabbitMqPublisher', () => {
         expect(proxy.poisonedCount).toEqual(losses)
       }
     )
+
+    it.each([
+      // Headers can't be split over frames, so RabbitMQ closes the connection
+      ['connection', 501, attributesOf(9_000), {}, true],
+      // CC has to be a list, or RabbitMQ closes the channel
+      ['channel', 406, attributesOf(0), { CC: 'not-a-list' }, false]
+    ])(
+      'should only reject those that RabbitMQ itself closes the %s for',
+      async (_name, code, attributes, headers, mayArrive) => {
+        await startBus(c => c.withHandler(handleNothing), {
+          connectionString: `${proxy.connectionString}?frameMax=8192`
+        })
+        const healthy = range('healthy', 100)
+        const send = async (value: string) => bus.send(new TestTask(value))
+
+        const sends = healthy.slice(0, 50).map(send)
+        const refused = sut
+          .send(new TestTask('refused'), attributes, { headers })
+          .catch((e: unknown) => e)
+        sends.push(...healthy.slice(50).map(send))
+
+        await Promise.all(sends)
+        expect(await refused).toMatchObject({
+          reason: RabbitMqNotConfirmedReason.Refused,
+          mayArrive,
+          error: { code }
+        })
+        await tasksReceived(...healthy)
+        expect(valuesOf(tasks)).not.toContain('refused')
+      }
+    )
+
+    it('should reject one that it takes seconds to close it for', async () => {
+      await startBus(c => c.withHandler(handleNothing))
+      proxy.poison = { marker: 'poison', action: 'close', closeDelay: 3_500 }
+
+      const rejected = bus.send(new TestTask('poison')).catch((e: unknown) => e)
+      const sent = bus.send(new TestTask('healthy'))
+
+      expect(await rejected).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Refused
+      })
+      await sent
+      expect(proxy.poisonedCount).toEqual(3)
+    })
   })
 
-  describe('when a message is lost with every connection it is sent on, without an error', () => {
-    it('should only reject that one', async () => {
+  describe('when the broker closes the connection with an error while messages go unconfirmed', () => {
+    it('should not hold up other messages, however often it does', async () => {
       await startBus(c => c.withHandler(handleNothing))
-      proxy.poison = { marker: 'poison', action: 'drop' }
-      const during = range('during', 20)
-      const after = range('after', 20)
-      const send = async (value: string) => bus.send(new TestTask(value))
+      proxy.loseConfirms = true
+      const unconfirmed = range('unconfirmed', 100)
+      const sends = unconfirmed.map(async value =>
+        bus.send(new TestTask(value))
+      )
+      await tasksReceived(...unconfirmed)
 
-      const sends = during.map(send)
-      const rejected = send('poison').catch((e: unknown) => e)
-      sends.push(...after.map(send))
+      for (const value of range('healthy', 4)) {
+        proxy.closeWithError()
+        const startedAt = Date.now()
+        sends.push(bus.send(new TestTask(value)))
+        await tasksReceived(value)
+        expect(Date.now() - startedAt).toBeLessThan(2_000)
+      }
+
+      proxy.loseConfirms = false
+      proxy.drop()
+      await Promise.all(sends)
+    })
+  })
+
+  describe('when messages are lost with every connection they are sent on, without an error', () => {
+    it('should send them again for as long as it takes, and reject none', async () => {
+      await startBus(c => c.withHandler(handleNothing))
+      proxy.poison = { marker: 'dropped', action: 'drop' }
+      const values = [...range('during', 20), 'dropped', ...range('after', 20)]
+
+      const sends = values.map(async value => bus.send(new TestTask(value)))
+      while (proxy.poisonedCount < 10) {
+        await proxy.nextRequest()
+      }
+      proxy.poison = undefined
 
       await Promise.all(sends)
-      expect(await rejected).toMatchObject({
-        reason: RabbitMqNotConfirmedReason.Refused,
-        mayArrive: true
-      })
-      await tasksReceived(...during, ...after)
+      await tasksReceived(...values)
     })
   })
 
@@ -463,31 +530,22 @@ describe('RabbitMqPublisher', () => {
   describe('when a message is larger than the broker accepts', () => {
     it('should reject it, and the next without sending it', async () => {
       await startBus(c => c.withHandler(handleNothing))
-      const limit = 1_000
-      const publisher = sut['publisher']
-      const realChannel = publisher['channel']!
-      // The real limit is 16 or 128 MiB, so this stands in for the broker's answer
-      realChannel.emit(
-        'error',
-        Object.assign(
-          new Error(
-            `message size 2000 is larger than configured max size ${limit}`
-          ),
-          { code: 406 }
-        )
-      )
-      await realChannel.close()
-      const { receivedBytes } = proxy
-
-      const error = await bus
-        .send(new TestTask('x'.repeat(limit)))
-        .catch((e: unknown) => e)
-      expect(error).toMatchObject({
+      const { version } = connection.connection.serverProperties
+      // The default max_message_size
+      const limit = (version.startsWith('3.') ? 128 : 16) * 1024 * 1024
+      const refused = {
         reason: RabbitMqNotConfirmedReason.Refused,
         mayArrive: false,
         error: { code: 406 }
-      })
+      }
+      const send = async (value: string) =>
+        bus.send(new TestTask(value)).catch((e: unknown) => e)
+
+      expect(await send('x'.repeat(limit))).toMatchObject(refused)
+      const { receivedBytes } = proxy
+      expect(await send('y'.repeat(limit))).toMatchObject(refused)
       expect(proxy.receivedBytes - receivedBytes).toBeLessThan(limit)
+
       await bus.send(new TestTask('small'))
       await tasksReceived('small')
     })
@@ -975,7 +1033,12 @@ describe('RabbitMqPublisher', () => {
           )
       )
       await channel.unbindQueue(queueName, TestJob.NAME, '')
-      await sut['publisher']['channel']!.close()
+      // RabbitMQ closes the channel, since CC has to be a list
+      await expect(
+        sut.send(new TestTask('refused'), attributesOf(0), {
+          headers: { CC: 'not-a-list' }
+        })
+      ).rejects.toMatchObject({ reason: RabbitMqNotConfirmedReason.Refused })
       const handled = once(handling, 'job')
       await bus.send(new TestJob('job'))
       await handled

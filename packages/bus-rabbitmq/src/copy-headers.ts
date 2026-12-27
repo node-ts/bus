@@ -4,7 +4,7 @@ import {
   MessageFailure,
   toFailureHeader
 } from '@node-ts/bus-core'
-import { MAX_HEADERS, sizeOfHeaders } from './headers-size'
+import { isShortString, MAX_HEADERS, sizeOfHeaders } from './headers-size'
 
 /**
  * Counts how many times handling the message has failed
@@ -68,6 +68,15 @@ export const withoutBrokerHeaders = (headers: Headers): Headers =>
   )
 
 /**
+ * Finds the properties of a received message that are too long to be sent again. amqplib decodes each byte that isn't
+ * valid UTF-8 as a character that takes three, so one that another client sent can be.
+ */
+export const findLongProperties = (properties: object): string[] =>
+  Object.entries(properties)
+    .filter(([, value]) => typeof value === 'string' && !isShortString(value))
+    .map(([name]) => name)
+
+/**
  * How deep a header's tables and arrays can be nested. amqplib encodes them recursively, so thousands of levels run it
  * out of stack.
  */
@@ -99,7 +108,9 @@ const canEncode = (value: unknown, depth = 0): boolean => {
           typed.places >= 0 &&
           typed.places < 256
   }
-  return Object.values(value).every(item => canEncode(item, depth + 1))
+  return Object.entries(value).every(
+    ([name, item]) => isShortString(name) && canEncode(item, depth + 1)
+  )
 }
 
 /**
@@ -129,7 +140,9 @@ const listDropped = (listed: string[], name: string): void => {
 const withoutUnencodableHeaders = (
   headers: Headers
 ): { headers: Headers; dropped: string[] } => {
-  const dropped = Object.keys(headers).filter(name => !canEncode(headers[name]))
+  const dropped = Object.keys(headers).filter(
+    name => !isShortString(name) || !canEncode(headers[name])
+  )
   if (!dropped.length) {
     return { headers, dropped }
   }

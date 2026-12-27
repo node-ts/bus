@@ -41,6 +41,14 @@ const closeFrame = (code: number, reason: string): Buffer =>
   )
 
 /**
+ * How the broker confirms a message, as the bytes of the AMQP class and method
+ */
+const CONFIRM = Buffer.from([0, 60, 0, 80])
+
+const methodOf = (frame: Buffer): Buffer =>
+  frame.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + CONFIRM.length)
+
+/**
  * The replies of the broker that `closeWithReply` can wait for, as the bytes of their AMQP class and method
  */
 export const REPLIES = {
@@ -102,9 +110,20 @@ export class TcpProxy {
    */
   delay = 0
   /**
-   * What to do when the transport sends something that contains `marker`, which never reaches the broker
+   * What to do when the transport sends something that contains `marker`, which never reaches the broker, and how long
+   * the broker takes to close the connection
    */
-  poison: { marker: string; action: 'close' | 'drop' } | undefined
+  poison:
+    | { marker: string; action: 'close' | 'drop'; closeDelay?: number }
+    | undefined
+  /**
+   * Text to replace in what's sent to the broker, with as many bytes that aren't valid UTF-8. amqplib can't send those.
+   */
+  garble: string | undefined
+  /**
+   * Loses the broker's confirms, as if no queue answered it
+   */
+  loseConfirms = false
 
   /**
    * Closes the connection once the broker has sent this reply `after` times, in the same bytes as the last, as an
@@ -176,6 +195,14 @@ export class TcpProxy {
   }
 
   /**
+   * Closes every connection with an error, as the broker does when it can't read what it was sent
+   */
+  closeWithError(): void {
+    this.inject(closeFrame(541, 'INTERNAL_ERROR'))
+    this.connections.forEach(connection => (connection.isEnding = true))
+  }
+
+  /**
    * Tells the transport that the broker is low on memory, so it stops reading
    */
   block(): void {
@@ -234,9 +261,19 @@ export class TcpProxy {
       } else {
         // The transport answers and then closes the socket itself
         connection.isEnding = true
-        connection.client.write(closeFrame(541, 'INTERNAL_ERROR'))
+        setTimeout(
+          () => connection.client.write(closeFrame(541, 'INTERNAL_ERROR')),
+          this.poison.closeDelay ?? 0
+        )
       }
       return
+    }
+    if (this.garble) {
+      let start = data.indexOf(this.garble)
+      while (start >= 0) {
+        data.fill(0xff, start, start + this.garble.length)
+        start = data.indexOf(this.garble)
+      }
     }
     if (this.holdRequests) {
       connection.held.push(data)
@@ -263,6 +300,7 @@ export class TcpProxy {
       return
     }
     const received = Buffer.concat([connection.partialReply, data])
+    const forwarded: Buffer[] = []
     let end = 0
     while (received.length >= end + FRAME_HEADER_BYTES) {
       const next = end + FRAME_HEADER_BYTES + received.readUInt32BE(end + 3) + 1
@@ -279,10 +317,14 @@ export class TcpProxy {
         )
         return
       }
+      const frame = received.subarray(end, next)
+      if (!this.loseConfirms || !methodOf(frame).equals(CONFIRM)) {
+        forwarded.push(frame)
+      }
       end = next
     }
     connection.partialReply = received.subarray(end)
-    const frames = received.subarray(0, end)
+    const frames = Buffer.concat(forwarded)
     if (!frames.length) {
       return
     }
@@ -295,8 +337,7 @@ export class TcpProxy {
 
   private isLastReply(frame: Buffer): boolean {
     const { closeWithReply } = this
-    const method = frame.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + 4)
-    if (frame[0] !== 1 || !closeWithReply?.reply.equals(method)) {
+    if (frame[0] !== 1 || !closeWithReply?.reply.equals(methodOf(frame))) {
       return false
     }
     closeWithReply.after--

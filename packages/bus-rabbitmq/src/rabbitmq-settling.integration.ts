@@ -451,6 +451,37 @@ describe('RabbitMqTransport settling', () => {
     })
   })
 
+  describe('when the properties of a message are too long to send again', () => {
+    it('should retry and dead-letter it without them', async () => {
+      await startBus({
+        policy: ({ failedAttempts }) =>
+          failedAttempts < 2 ? retry(1) : deadLetter()
+      })
+      // Each byte that isn't valid UTF-8 is received as a character that takes three
+      const longest = 'M'.repeat(255)
+      proxy.garble = longest
+      const other = await connect(proxy.connectionString)
+      const otherChannel = await other.createChannel()
+      otherChannel.sendToQueue(
+        queueName,
+        Buffer.from(JSON.stringify(new TestSettlingJob('bad'))),
+        {
+          messageId: longest,
+          type: 'job',
+          headers: { [longest]: 'x', 'x-nested': { [longest]: 'x' } }
+        }
+      )
+      await otherChannel.close()
+      await other.close()
+
+      const { properties } = await nextMessage(deadLetterQueueName)
+      expect(properties).toMatchObject({ messageId: undefined, type: 'job' })
+      expect(properties.headers?.droppedHeaders).toHaveLength(2)
+      expect(timesHandled('bad')).toEqual(2)
+      expect(await messageCount(queueName)).toEqual(0)
+    })
+  })
+
   describe('when a message was sent by another user', () => {
     const username = 'bus-rabbitmq-settling-test'
 
