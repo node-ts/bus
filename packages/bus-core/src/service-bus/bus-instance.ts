@@ -4,16 +4,10 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
-import {
-  ClassHandlerNotResolved,
-  DelayedReplyNotSupported,
-  ReplyOutsideHandlingContext,
-  ReturnAddressMissing
-} from '../error'
+import { ClassHandlerNotResolved } from '../error'
 import {
   BusSender,
   FunctionHandler,
@@ -28,36 +22,22 @@ import {
 import { Logger } from '../logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
-import {
-  HandlerInvocationContext,
-  IncomingContext,
-  OutgoingContext,
-  OutgoingMessageDropReason
-} from '../middleware'
+import { HandlerInvocationContext, IncomingContext } from '../middleware'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { OutboxNotEnabled, TransactionContext } from '../outbox'
-import { OutboxState } from '../outbox/outbox'
 import {
   isOutboxPersistence,
   OutboxPersistence
 } from '../outbox/outbox-persistence'
 import { OutboxRunner } from '../outbox/outbox-runner'
-import {
-  dropOutgoing,
-  isDelayed,
-  OutboxedMessage,
-  OutgoingDraft,
-  settleDispatched,
-  snapshotOutgoing
-} from '../outbox/outboxed-message'
 import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import {
   DelayedDeliveryNotSupported,
   DelayedDeliveryOptions,
   SendOptions
 } from '../outgoing-message'
-import { assertMessageName } from '../outgoing-message/assert-message-name'
 import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
+import { MessageSender } from '../outgoing-message/message-sender'
 import { isOutgoingMessageStore } from '../outgoing-message/outgoing-message-dispatcher'
 import { TransportSender } from '../outgoing-message/transport-sender'
 import {
@@ -69,22 +49,16 @@ import {
   PruningPlan
 } from '../provisioning'
 import { ReceivedMessageFailure, Receiver } from '../receiver'
-import { FAILURE_HEADER, RecoverabilityPolicy } from '../recoverability'
+import { RecoverabilityPolicy } from '../recoverability'
 import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
-import {
-  Transport,
-  TransportHeaderReserved,
-  TransportMessage,
-  TransportReplyNotSupported
-} from '../transport'
+import { Transport, TransportMessage } from '../transport'
 import {
   ClassConstructor,
   CoreDependencies,
   serializeError,
   sleep
 } from '../util'
-import { isInstanceOf } from '../util/error-text'
 import {
   Persistence,
   PersistenceNotConfigured,
@@ -190,11 +164,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private runningWorkerCount = 0
   private logger: Logger
   private isInitialized = false
-  private readonly transportSender: TransportSender
   private readonly delayedDelivery: DelayedDelivery
   private stopInProgress: Promise<void> | undefined
   private interruptSignalListeners: InterruptSignalListener[] = []
   private readonly outboxRunner: OutboxRunner
+  private readonly messageSender: MessageSender
   private readonly messageSettler: MessageSettler<TTransportMessage>
   /**
    * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
@@ -242,13 +216,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.outboxPersistence =
       outbox && isOutboxPersistence(persistence) ? persistence : undefined
     addPersistenceUser(persistence)
-    this.transportSender = new TransportSender(
+    const transportSender = new TransportSender(
       transport,
       coreDependencies.messageSerializer
     )
     this.delayedDelivery = new DelayedDelivery(
       persistence,
-      this.transportSender,
+      transportSender,
       coreDependencies,
       {
         dispatch: delayedDelivery.dispatch,
@@ -262,10 +236,21 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       persistence,
       this.outboxPersistence,
       coreDependencies.serializer,
-      this.transportSender,
+      transportSender,
       this.delayedDelivery,
       messageLifecycleContext,
       unitOfWorkContext,
+      this.logger
+    )
+    this.messageSender = new MessageSender(
+      transport,
+      middlewarePipeline,
+      messageHandlingContext,
+      this.messagesBeingHandled,
+      this.delayedDelivery,
+      this.outboxRunner,
+      transportSender,
+      !sendOnly && !scheduler,
       this.logger
     )
     this.messageSettler = new MessageSettler(
@@ -699,17 +684,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     event: TEvent,
     options: SendOptions = {}
   ): Promise<void> {
-    this.logger.debug('Publishing event', { event, options })
-    const dueAt = this.delayedDelivery.resolveDueAt(event, options)
-    await this.dispatchOutgoing(
-      {
-        kind: 'publish',
-        message: event,
-        attributes: this.prepareTransportOptions(options),
-        headers: {}
-      },
-      dueAt
-    )
+    await this.messageSender.publish(event, options)
   }
 
   /**
@@ -742,17 +717,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     command: TCommand,
     options: SendOptions = {}
   ): Promise<void> {
-    this.logger.debug('Sending command', { command, options })
-    const dueAt = this.delayedDelivery.resolveDueAt(command, options)
-    await this.dispatchOutgoing(
-      {
-        kind: 'send',
-        message: command,
-        attributes: this.prepareTransportOptions(options),
-        headers: {}
-      },
-      dueAt
-    )
+    await this.messageSender.send(command, options)
   }
 
   /**
@@ -1006,20 +971,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    */
   get canStart(): boolean {
     return !this.sendOnly && !this.receiver
-  }
-
-  /**
-   * The return address stamped on outgoing messages, so replies come back to this bus' queue: the transport's
-   * `returnAddress`, or its `endpointName` when it has none. `undefined` for a send-only bus, a scheduler or a
-   * transport with neither, which have no queue that's read.
-   */
-  private get returnAddress(): string | undefined {
-    if (this.sendOnly || this.scheduler) {
-      return undefined
-    }
-    return (
-      this.transport.returnAddress || this.transport.endpointName || undefined
-    )
   }
 
   private async stopTransportAndWorkers(): Promise<void> {
@@ -1321,112 +1272,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       reply: async <TMessage extends Message>(
         message: TMessage,
         messageAttributes?: Partial<MessageAttributes>
-      ) => this.reply(transportMessage, message, messageAttributes),
+      ) =>
+        this.messageSender.reply(transportMessage, message, messageAttributes),
       failMessage: async () => this.failMessage(),
       returnMessage: async () => this.returnMessage()
     })
-  }
-
-  /**
-   * Replies to a message by sending a message straight to its return address, through the outgoing middleware and
-   * the handler's outbox like a send. The reply inherits the correlation id and sticky attributes the message
-   * arrived with, rather than those of the current handling context, which a workflow handler changes to carry its
-   * own workflow id.
-   * @param request the message being replied to
-   * @param message the reply
-   * @param messageAttributes attributes to send the reply with, which replace the inherited ones
-   * @throws ReplyOutsideHandlingContext if this bus isn't handling `request` in the current async context, or the
-   * handler that replies has already finished
-   * @throws DelayedReplyNotSupported if `deliverAfter` or `deliverAt` is given
-   * @throws TransportReplyNotSupported if the transport doesn't implement `sendToAddress`
-   * @throws ReturnAddressMissing if the message being replied to has no return address, and there's no outbox to fail
-   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like the message's return address, and
-   * there's no outbox to fail
-   */
-  private async reply(
-    request: TransportMessage<TTransportMessage>,
-    message: Message,
-    messageAttributes: Partial<MessageAttributes> = {}
-  ): Promise<void> {
-    if (!this.isHandlingInCurrentContext(request)) {
-      throw new ReplyOutsideHandlingContext(message.$name)
-    }
-    // Typed out of reply(), but a caller may pass the options it gives send()
-    if (
-      'deliverAfter' in messageAttributes ||
-      'deliverAt' in messageAttributes
-    ) {
-      throw new DelayedReplyNotSupported(message.$name)
-    }
-    if (!this.transport.sendToAddress) {
-      throw new TransportReplyNotSupported(
-        this.transport.constructor.name,
-        message.$name
-      )
-    }
-    // Resolved before anything is buffered or stored, and synchronously, so that a reply the handler doesn't await still
-    // reaches its outbox
-    let destination: string
-    try {
-      destination = this.resolveDestination(request, message)
-    } catch (error) {
-      const outbox = this.outboxRunner.current()
-      if (outbox) {
-        outbox.refuse(error)
-        return
-      }
-      throw error
-    }
-    this.logger.debug('Replying to message', {
-      message,
-      destination,
-      messageAttributes
-    })
-    await this.dispatchOutgoing(
-      {
-        kind: 'reply',
-        message,
-        destination,
-        attributes: this.prepareTransportOptions(
-          messageAttributes,
-          request.attributes
-        ),
-        headers: {}
-      },
-      undefined
-    )
-  }
-
-  /**
-   * Gets the address to send a reply to from the return address of the message being replied to, which its sender chose
-   * @throws ReturnAddressMissing if it has none
-   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like it
-   */
-  private resolveDestination(
-    request: TransportMessage<TTransportMessage>,
-    reply: Message
-  ): string {
-    const { replyTo } = request.attributes
-    if (!replyTo) {
-      throw new ReturnAddressMissing(request.domainMessage.$name, reply.$name)
-    }
-    return this.transport.resolveReturnAddress?.(replyTo) ?? replyTo
-  }
-
-  /**
-   * Whether `request` is the message being handled in the current async context, and its handler, if one is
-   * running there, hasn't finished. A handler context that was kept and called while another message is handled,
-   * or from a timer that fires after its handler resolved, isn't.
-   */
-  private isHandlingInCurrentContext(
-    request: TransportMessage<TTransportMessage>
-  ): boolean {
-    // Compared with the received message, since a workflow handler runs in a copy of the handling context
-    const isRequest =
-      this.messageHandlingContext.getReceived() === request &&
-      this.messagesBeingHandled.has(request)
-    const outbox = this.outboxRunner.current()
-    return isRequest && (!outbox || outbox.state === OutboxState.Open)
   }
 
   /**
@@ -1442,165 +1292,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       transportMessage,
       requestedSettlement: this.messageSettler.bindRequestedSettlement()
     })
-  }
-
-  /**
-   * Runs the outgoing middleware for a message being sent or published. Its last step buffers the message in the
-   * current handler's outbox, or when there's no handler running, sends it to the transport, or stores it in the
-   * persistence if it's due later.
-   * @param dueAt when the message is due, if it was sent with `deliverAfter` or `deliverAt`
-   * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
-   * @throws the error of the transport's check, if no outbox was open when the message was sent
-   */
-  private async dispatchOutgoing(
-    draft: OutgoingDraft,
-    dueAt: Date | undefined
-  ): Promise<void> {
-    assertMessageName(draft.message)
-    const outbox = this.outboxRunner.current()
-    // Slow middleware may finish after the outbox has closed, and its send mustn't reject then either
-    const openOutbox = outbox?.state === OutboxState.Open ? outbox : undefined
-    const settle = Promise.withResolvers<void>()
-    // Middleware may never look at it, so a rejection mustn't be reported as unhandled
-    void settle.promise.catch(() => undefined)
-    // A time that has already passed is sent straight away
-    const delayedUntil =
-      dueAt && dueAt.getTime() > Date.now() ? dueAt : undefined
-    const context = {
-      ...draft,
-      ...(delayedUntil ? { dueAt: delayedUntil } : {}),
-      dispatched: settle.promise
-    } as OutgoingContext
-    let dispatched = false
-    let refusedInOutbox = false
-    let outboxed: OutboxedMessage | undefined
-    try {
-      await this.middlewarePipeline.runOutgoing(context, async () => {
-        dispatched = true
-        const outgoingMessage = snapshotOutgoing(context, settle)
-        // Checked before buffering, so a message the broker always refuses is never stored
-        // A discarded outbox drops the message, so it needn't be one the broker accepts
-        if (outbox?.state !== OutboxState.Discarded) {
-          try {
-            this.assertSendable(outgoingMessage)
-          } catch (error) {
-            // Middleware sets the headers, so a reserved one is the developer's mistake
-            if (openOutbox && !isInstanceOf(error, TransportHeaderReserved)) {
-              refusedInOutbox = true
-              openOutbox.refuse(error)
-            }
-            // Settled here too, in case a middleware catches the error
-            dropOutgoing(
-              outgoingMessage,
-              OutgoingMessageDropReason.Rejected,
-              error
-            )
-            throw error
-          }
-        }
-        if (delayedUntil) {
-          outgoingMessage.dueAt = delayedUntil
-        }
-        if (this.outboxRunner.addToCurrent(outgoingMessage)) {
-          outboxed = outgoingMessage
-          return
-        }
-        if (isDelayed(outgoingMessage)) {
-          await this.delayedDelivery.storeAndSettle([outgoingMessage])
-        } else {
-          await settleDispatched(
-            [outgoingMessage],
-            this.transportSender.dispatchToTransport(outgoingMessage)
-          )
-        }
-      })
-    } catch (error) {
-      // A middleware that throws after next() still rejects the send, so take back what was buffered
-      if (outbox && outboxed) {
-        outbox.remove(outboxed)
-      }
-      // A no-op if the message already reached the transport, or the transport's error already rejected it
-      dropOutgoing(
-        { message: context.message, settle },
-        OutgoingMessageDropReason.Rejected,
-        error
-      )
-      if (refusedInOutbox) {
-        return
-      }
-      throw error
-    }
-
-    if (!dispatched) {
-      dropOutgoing(
-        { message: context.message, settle },
-        OutgoingMessageDropReason.MiddlewareSkipped
-      )
-      this.logger.debug('Outgoing message was dropped by middleware', {
-        kind: context.kind,
-        message: context.message
-      })
-    }
-  }
-
-  /**
-   * Checks that a message doesn't set the bus' own header, and asks the transport whether its broker would take it
-   * @throws TransportHeaderReserved if the message has a `bus-failure` header
-   * @throws the error of the transport's check
-   */
-  private assertSendable(outgoingMessage: OutgoingDraft): void {
-    const { message, attributes, headers } = outgoingMessage
-    if (Object.hasOwn(headers, FAILURE_HEADER)) {
-      // The bus writes it on dead-lettered messages, whatever the transport
-      throw new TransportHeaderReserved(
-        FAILURE_HEADER,
-        this.transport.constructor.name
-      )
-    }
-    this.transport.assertSendable?.({
-      message,
-      attributes,
-      headers,
-      ...(outgoingMessage.kind === 'reply'
-        ? { destination: outgoingMessage.destination }
-        : {})
-    })
-  }
-
-  /**
-   * Fills in the attributes of an outgoing message
-   * @param clientOptions the attributes given by the caller, which win over everything else
-   * @param inherited the attributes to take the correlation id and sticky attributes from. By default, those of the
-   * current handling context, which a workflow handler gives its own workflow id.
-   */
-  private prepareTransportOptions(
-    clientOptions: Partial<MessageAttributes>,
-    inherited: MessageAttributes | undefined = this.messageHandlingContext.get()
-      ?.attributes
-  ): MessageAttributes {
-    const messageAttributes: MessageAttributes = {
-      correlationId:
-        clientOptions.correlationId || inherited?.correlationId || randomUUID(),
-      // Unlike the correlation id, these identify this message, so they're never copied from the one being handled
-      messageId: clientOptions.messageId || randomUUID(),
-      sentAt: clientOptions.sentAt || new Date().toISOString(),
-      attributes: clientOptions.attributes || {},
-      stickyAttributes: {
-        ...inherited?.stickyAttributes,
-        ...clientOptions.stickyAttributes
-      }
-    }
-    // Passing replyTo, even as undefined, replaces this bus' return address
-    const replyTo = Object.hasOwn(clientOptions, 'replyTo')
-      ? clientOptions.replyTo
-      : this.returnAddress
-    if (replyTo) {
-      messageAttributes.replyTo = replyTo
-    }
-
-    this.logger.debug('Prepared transport options', { messageAttributes })
-
-    return messageAttributes
   }
 
   /**
