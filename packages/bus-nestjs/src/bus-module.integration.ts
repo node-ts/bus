@@ -369,6 +369,53 @@ describe('BusModule', () => {
     })
   })
 
+  describe('when the application shuts down while the broker does not answer', () => {
+    const limitMs = 25_000
+
+    /**
+     * A queue whose broker never answers that a message was deleted
+     */
+    class FrozenQueue extends ProvisionedQueue {
+      async deleteMessage(): Promise<void> {
+        this.calls.push('delete')
+        return new Promise(() => undefined)
+      }
+    }
+    const queue = new FrozenQueue()
+    let app: TestingModule
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(queue)
+                .withMessageTypes(messageTypes)
+                .withHandler(handlerFor(ChargeCreditCard, () => undefined))
+          })
+        ]
+      })
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+    })
+
+    afterAll(() => jest.useRealTimers())
+
+    it('should stop waiting for the bus to stop, and dispose it', async () => {
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      while (!queue.calls.includes('delete')) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      let isClosed = false
+      const closing = app.close().then(() => (isClosed = true))
+      await jest.advanceTimersByTimeAsync(2 * limitMs - 1)
+      expect(isClosed).toEqual(false)
+      await jest.advanceTimersByTimeAsync(1)
+      await closing
+      expect(queue.calls).toEqual(['start', 'delete', 'stop', 'dispose'])
+    })
+  })
+
   describe('when configure() returns a configuration it was not given', () => {
     const logger = new RecordingLogger()
     let app: TestingModule
