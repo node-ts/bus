@@ -138,7 +138,7 @@ export class MessageSettler<TTransportMessage> {
    * Notes that the message's transaction ended with its inbox record in it, so `failMessage()` and `returnMessage()`
    * warn from then on. The record was only committed if neither was called before.
    */
-  inboxRecordCommitted(): void {
+  noteInboxRecordCommitted(): void {
     if (this.messageLifecycleContext.isFailedOrReturned()) {
       return
     }
