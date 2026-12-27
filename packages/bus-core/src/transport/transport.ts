@@ -13,6 +13,7 @@ import {
 import { MessageFailure } from '../recoverability'
 import { CoreDependencies, Milliseconds } from '../util'
 import { TransportMessage } from './transport-message'
+import { TransportOutgoingMessage } from './transport-outgoing-message'
 import { TransportSendOptions } from './transport-send-options'
 
 export interface TransportInitializationOptions {
@@ -170,6 +171,7 @@ export interface Transport<TransportMessageType = {}> {
    * additional information that travels with it.
    * @param sendOptions How to send this message, such as the native headers set by outgoing middleware
    * @throws TransportHeaderReserved if a header in `sendOptions` has a name the transport uses itself
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
    */
   publish<TEvent extends Event>(
     event: TEvent,
@@ -185,6 +187,7 @@ export interface Transport<TransportMessageType = {}> {
    * additional information that travels with it.
    * @param sendOptions How to send this message, such as the native headers set by outgoing middleware
    * @throws TransportHeaderReserved if a header in `sendOptions` has a name the transport uses itself
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
    */
   send<TCommand extends Command>(
     command: TCommand,
@@ -208,6 +211,7 @@ export interface Transport<TransportMessageType = {}> {
    * information that travels with it
    * @param sendOptions How to send this message, such as the native headers set by outgoing middleware
    * @throws TransportHeaderReserved if a header in `sendOptions` has a name the transport uses itself
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
    * @throws EndpointNotFound if the transport finds there's no queue at `address`, which retrying can't fix
    * @throws ReturnAddressInvalid if `address` isn't one the transport sends to, which retrying can't fix. Check it
    * here as well as in `resolveReturnAddress()`, before making any request.
@@ -223,8 +227,8 @@ export interface Transport<TransportMessageType = {}> {
 
   /**
    * Checks the return address of a message being replied to, and returns the address to send the reply to.
-   * `ctx.reply()` calls it before the outgoing middleware runs and the reply is buffered or stored, so the caller's
-   * `reply()` rejects. The bus uses the returned address from then on: it's the `destination` middleware sees, what
+   * `ctx.reply()` calls it before the outgoing middleware runs and the reply is buffered or stored. In a handler, its
+   * error fails the message being handled once the handlers finish, and `reply()` doesn't reject. The bus uses the returned address from then on: it's the `destination` middleware sees, what
    * the outbox stores, and what `sendToAddress()` is called with, maybe by another bus that shares the persistence.
    *
    * Whoever sent the message chose the address, so implement it when an address could reach something other than a
@@ -244,15 +248,37 @@ export interface Transport<TransportMessageType = {}> {
   resolveReturnAddress?(address: string): string
 
   /**
-   * An optional check of the options a message will be sent with. The bus calls it as soon as `send()` or
-   * `publish()` is called, after the outgoing middleware has set the headers and before the message is buffered in
-   * a handler's outbox or sent. That way the caller's `send()` or `publish()` rejects, instead of the outbox failing
-   * when it's flushed after the handler's other messages have gone out. A transport that writes headers natively
-   * should implement it, and still check in `send()` and `publish()`, which may be called directly.
-   * @param sendOptions the options the message will be sent with
+   * An optional check that the broker would take a message. The bus calls it for every `send()`, `publish()` and
+   * `reply()`, delayed or not, after the outgoing middleware and before the message is buffered in a handler's outbox,
+   * stored or sent. The caller's `send()` rejects with its error, or in a handler, the message being handled fails with
+   * it once the handlers finish. Without it, a message the broker always refuses can be stored, and is then retried for
+   * ever, while the message being handled counts as handled.
+   *
+   * Refuse only what the broker refuses however often it's sent, such as an attribute whose name or size it doesn't
+   * allow. A message inherits the correlation id and sticky attributes of the message being handled, whose sender chose
+   * them, so check whatever a queue can hold that a send can't. A transport that writes headers natively should check
+   * their names too. Check again in `send()`, `publish()` and `sendToAddress()`, which may be called directly, or by
+   * another bus that shares the persistence.
+   *
+   * It's synchronous, so that a send a handler doesn't await is still buffered before the handler resolves. Read any
+   * limit you need from the broker in `connect()` or `initialize()`, and keep it. It runs for every message, so keep it
+   * cheap, and don't change what it's given.
+   * @param outgoing the message, its attributes and headers, and for a reply, the address it's sent to
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
    * @throws TransportHeaderReserved if a header has a name the transport uses itself
+   * @example
+   * assertSendable({ message, attributes, headers }: TransportOutgoingMessage): void {
+   *   const size = sizeOf(this.toNativeHeaders(attributes, headers))
+   *   if (size > MAX_HEADERS) {
+   *     throw new MessageNotSendable(
+   *       message.$name,
+   *       'MyTransport',
+   *       `its headers and attributes are ${size} bytes, and the most is ${MAX_HEADERS}`
+   *     )
+   *   }
+   * }
    */
-  assertSendOptions?(sendOptions: TransportSendOptions): void
+  assertSendable?(outgoing: TransportOutgoingMessage): void
 
   /**
    * Moves a message to the dead letter queue and removes it from the service queue, so it isn't handled again. The
@@ -261,7 +287,7 @@ export interface Transport<TransportMessageType = {}> {
    *
    * Write `failure` on the dead-lettered copy as one header named `bus-failure` (`FAILURE_HEADER`), serialized with
    * `toFailureHeader()`, keeping the message's other headers and attributes. A transport should reserve that name, so
-   * `assertSendOptions` rejects it.
+   * `assertSendable` rejects it.
    * @param transportMessage the message to dead-letter, as it was read from the queue
    * @param failure why and where it failed
    */

@@ -27,7 +27,7 @@ export interface MessageFailureError {
 export interface MessageFailure {
   /**
    * The error that made the message fail. When a handler failed it with `failMessage()`, it's a
-   * `FailMessageRequested`, unless the handler then threw.
+   * `FailMessageRequested`, unless a handler threw or a message it sent was refused.
    */
   readonly error: MessageFailureError
 

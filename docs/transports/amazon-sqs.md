@@ -47,6 +47,7 @@ Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAcco
 | `deadLetterQueueArn`     |                                            | The ARN of an existing dead letter queue. Takes precedence over `deadLetterQueueName`.                                                                                                                       |
 | `maxReceiveCount`        | `15`                                       | How many receives before SQS's redrive policy moves a message to the dead letter queue. A backstop: keep it above the [recoverability policy's](/guide/recoverability#the-sqs-redrive-policy) `maxAttempts`. |
 | `visibilityTimeout`      | `30`                                       | The service queue's visibility timeout in seconds, which is how long a handler has before the message is redelivered.                                                                                        |
+| `maxMessageSize`         | `262144` (256 KiB)                         | The most bytes a message can have, with its attributes. See [Limits](#limits).                                                                                                                               |
 | `waitTimeSeconds`        | `10`                                       | The long polling wait when receiving. `0` turns on short polling. Longer waits make shutdown slower.                                                                                                         |
 | `messageRetentionPeriod` | `1209600` (14 days)                        | How long the dead letter queue keeps messages, in seconds. At least 60.                                                                                                                                      |
 | `queuePolicy`            | allows SNS topics in the same account      | The access policy `bus provision` sets on the service queue. It's never set at runtime.                                                                                                                      |
@@ -160,6 +161,19 @@ On top of provisioning's permissions, the deploy credentials need:
 
 Attributes are sent as SNS message attributes named `attributes.<key>`, `stickyAttributes.<key>`, `correlationId`, `messageId`, `sentAt` and `replyTo`. Strings use the `String` type and numbers `Number`. SNS has no boolean type, so booleans are sent as `String.boolean`, with the value `true` or `false`, and read back as booleans. Keep this in mind when writing SNS subscription filter policies. Empty strings are left out, because SNS rejects them.
 
+### Limits
+
+The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message that SNS would, with `MessageNotSendable`, before anything is sent or stored:
+
+- One over **256 KiB**, which is its body and the name, type and value of each attribute. SNS topics accept up to 1 MiB if you raise their `MaximumMessageSize`. Once you've raised it for every topic the service sends to, set `maxMessageSize` to the same number of bytes. Give services that share a persistence the same value, since each sends the messages the others store.
+- One with an attribute or [header](/guide/middleware#transport-headers) whose **name**, with its prefix, is over 256 characters, or has anything but letters, digits, `_`, `-` and single periods between them.
+- One with an attribute whose **value** is a number that's `NaN` or infinite, or text with a character over `#xFFFF`, such as an emoji. The message itself can have them.
+- One whose **`$name`** is 100 characters or more, since it's published as the subject.
+
+SNS also reserves header names that start with `AWS.` or `Amazon.`, in any case. The transport doesn't check for those, since SNS defines some of its own.
+
+The attributes include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. A [reply](#replies) goes straight to an SQS queue with its attributes in its body, so only two limits apply: 1 MiB in all, and no `#xFFFE` or `#xFFFF` characters.
+
 ## Replies
 
 A [reply](/guide/workflows/request-reply) from `ctx.reply()` isn't published to SNS. It's sent straight to the requester's queue with `SendMessage`, so it isn't delivered through a subscription and no other queue receives it. The requester's transport still subscribes its queue to every message it handles, including its replies, so a reply type that's also published elsewhere reaches it that way too.
@@ -172,7 +186,7 @@ Whoever sends the request chooses its return address, so the transport only acce
 - the `https` or `http` URL of a standard queue on an AWS host in any partition, including FIPS, dual-stack, legacy (`us-east-1.queue.amazonaws.com`) and VPC endpoint hosts
 - the URL of a queue on the endpoint its client sends requests to, such as LocalStack (see [Custom endpoints](#custom-endpoints))
 
-It takes the region, account and queue name from the address, and nothing else. The request goes to the client's own endpoint, or the public one of the queue's region, and never to the host in the address. Any other address, including one of a FIFO queue, makes `ctx.reply()` throw `ReturnAddressInvalid`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away. The error doesn't include the address. Read it from the `replyTo` attribute of the dead-lettered request.
+It takes the region, account and queue name from the address, and nothing else. The request goes to the client's own endpoint, or the public one of the queue's region, and never to the host in the address. Any other address, including one of a FIFO queue, fails the request with `ReturnAddressInvalid`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue straight away. The error doesn't include the address. Read it from the `replyTo` attribute of the dead-lettered request.
 
 The replying service needs the `sqs:SendMessage` permission on the requester's queue. In another account, the requester's queue policy must also allow it: the [policy provisioning sets](#the-queue-policy) only allows SNS topics in its own account, so pass a `queuePolicy` that allows the replier too. A `queuePolicy` replaces the default policy rather than adding to it, so it must also keep the statement that lets the SNS topics send to the queue.
 

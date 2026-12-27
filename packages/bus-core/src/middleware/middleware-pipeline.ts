@@ -6,6 +6,27 @@ import { Middleware } from './middleware'
 import { OutgoingContext } from './outgoing-context'
 
 /**
+ * What `next()` returns: a promise that knows whether the middleware did anything with it, such as await it
+ */
+class NextPromise extends Promise<void> {
+  isUsed = false
+
+  // Promises derived from it are plain ones
+  static get [Symbol.species](): PromiseConstructor {
+    return Promise
+  }
+
+  // Also called by await, catch(), finally() and Promise.all()
+  then<TResult = void, TError = never>(
+    onFulfilled?: ((value: void) => TResult | PromiseLike<TResult>) | null,
+    onRejected?: ((reason: unknown) => TError | PromiseLike<TError>) | null
+  ): Promise<TResult | TError> {
+    this.isUsed = true
+    return super.then(onFulfilled, onRejected)
+  }
+}
+
+/**
  * Runs `middlewares` in order around `terminal`, the step the stage wraps, with the first outermost
  */
 const runMiddleware = async <TContext>(
@@ -18,14 +39,24 @@ const runMiddleware = async <TContext>(
     if (index === middlewares.length) {
       return terminal()
     }
-    let nextCalled = false
-    await middlewares[index](context, async () => {
-      if (nextCalled) {
-        throw new MiddlewareNextCalledTwice(stage)
+    let rest: NextPromise | undefined
+    // Not async, which would return a plain promise instead
+    const next = (): Promise<void> => {
+      if (rest) {
+        return Promise.reject(new MiddlewareNextCalledTwice(stage))
       }
-      nextCalled = true
-      await dispatch(index + 1)
-    })
+      rest = new NextPromise(resolve => resolve(dispatch(index + 1)))
+      // A middleware may do other work before it awaits next(). If next() rejects meanwhile, such as for a message the
+      // transport refuses, the rejection would be reported as unhandled and end the process. It still sees the rejection.
+      rest.catch(() => undefined)
+      rest.isUsed = false
+      return rest
+    }
+    await middlewares[index](context, next)
+    // The middleware ignored next(), so nothing else would report its error
+    if (rest && !rest.isUsed) {
+      await rest
+    }
   }
   return dispatch(0)
 }

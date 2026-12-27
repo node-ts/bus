@@ -7,7 +7,8 @@ import { HandlerContext } from '../handler'
 export interface HandlerContextOverrides extends Partial<HandlerContext> {
   /**
    * The return address (`replyTo` attribute) of the message being handled, which replies are recorded as sent to.
-   * Pass `undefined` to test a message without one, so that `reply()` throws `ReturnAddressMissing`, as on a bus.
+   * Pass `undefined` to test a message without one, so that `reply()` throws
+   * `ReturnAddressMissing`. On a bus, the message fails with it once its handlers finish.
    * @default TEST_RETURN_ADDRESS
    */
   readonly replyTo?: string

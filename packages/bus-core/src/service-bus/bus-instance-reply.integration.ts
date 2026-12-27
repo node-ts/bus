@@ -10,6 +10,7 @@ import { HandlerContext, handlerFor } from '../handler'
 import { Logger } from '../logger'
 import { BusMiddleware, OutgoingContext } from '../middleware'
 import { OutgoingMessage } from '../outgoing-message'
+import { MessageFailure } from '../recoverability'
 import {
   MessageDispatched,
   RecordingInMemoryQueue,
@@ -375,30 +376,35 @@ describe('BusInstance reply', () => {
 
   describe('when a handler replies to a message without a return address', () => {
     let bus: BusInstance
-    let replyError: unknown
+    let failure: MessageFailure
+    let hasFinished = false
 
     beforeAll(async () => {
-      const failed = new EventEmitter()
+      const queue = new RecordingInMemoryQueue(() => undefined)
       ;({ bus } = await startReplyingBus(async ctx => {
-        replyError = await ctx
-          .reply(new TestEvent())
-          .catch((error: unknown) => error)
-        failed.emit('replied')
-      }, new InMemoryQueue()))
-      const replied = once(failed, 'replied')
+        await ctx.reply(new TestEvent())
+        hasFinished = true
+      }, queue))
+      const failed = once(queue.settled, 'failed')
       await bus.send(new TestCommand(), { replyTo: undefined })
-      await replied
+      ;[, failure] = (await failed) as [unknown, MessageFailure]
     })
 
     afterAll(async () => bus.dispose())
 
-    it('should throw ReturnAddressMissing naming the request and the reply', () => {
-      expect(replyError).toBeInstanceOf(ReturnAddressMissing)
-      expect(replyError).toMatchObject({
-        messageName: TestCommand.NAME,
-        replyName: TestEvent.NAME
+    it('should let the handler finish', () => {
+      expect(hasFinished).toBe(true)
+    })
+
+    it('should fail the request with ReturnAddressMissing naming the request and the reply', () => {
+      const { message } = new ReturnAddressMissing(
+        TestCommand.NAME,
+        TestEvent.NAME
+      )
+      expect(failure.error).toMatchObject({
+        name: ReturnAddressMissing.name,
+        message
       })
-      expect((replyError as ReturnAddressMissing).help).toBeDefined()
     })
   })
 
@@ -635,20 +641,13 @@ describe('BusInstance reply', () => {
     const { dispatched, onDispatched } = recordDispatched()
     const outgoing = Mock.ofType<(context: OutgoingContext) => void>()
     let bus: BusInstance
-    let replyError: unknown
     let failedMessage: TransportMessage<InMemoryMessage>
+    let failure: MessageFailure
 
     beforeAll(async () => {
       const queue = new ResolvingQueue(onDispatched, QUEUE_CONFIGURATION)
       ;({ bus } = await startReplyingBus(
-        async ctx => {
-          try {
-            await ctx.reply(new TestEvent())
-          } catch (error) {
-            replyError = error
-            throw error
-          }
-        },
+        async ctx => ctx.reply(new TestEvent()),
         queue,
         [
           {
@@ -665,13 +664,16 @@ describe('BusInstance reply', () => {
         once(queue.settled, 'deleted')
       ])
       await bus.send(new TestCommand(), { replyTo: 'http://internal.example' })
-      ;[failedMessage] = (await settled) as [TransportMessage<InMemoryMessage>]
+      ;[failedMessage, failure] = (await settled) as [
+        TransportMessage<InMemoryMessage>,
+        MessageFailure
+      ]
     })
 
     afterAll(async () => bus.dispose())
 
-    it("should reject the handler's reply with ReturnAddressInvalid", () => {
-      expect(replyError).toBeInstanceOf(ReturnAddressInvalid)
+    it('should fail the request with ReturnAddressInvalid', () => {
+      expect(failure.error.name).toEqual(ReturnAddressInvalid.name)
     })
 
     it('should not run the outgoing middleware for the reply', () => {

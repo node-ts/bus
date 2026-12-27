@@ -1,6 +1,7 @@
 /**
- * Thrown by `ctx.reply()` when the message being handled has no return address (`replyTo` attribute) to send the
- * reply to
+ * What the message being handled fails with, once every handler has finished, when one called `ctx.reply()` and the
+ * message has no return address (`replyTo` attribute) to send the reply to. In incoming middleware, `ctx.reply()` rejects
+ * with it.
  */
 export class ReturnAddressMissing extends Error {
   readonly help: string
