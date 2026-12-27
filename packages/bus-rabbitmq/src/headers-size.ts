@@ -11,6 +11,14 @@ export const MAX_HEADERS = 65_535
  */
 export const MAX_SENT_HEADERS = MAX_HEADERS - 8_192
 
+/**
+ * The most bytes AMQP allows for the name of a header, or a property such as `correlationId`
+ */
+export const MAX_SHORT_STRING_BYTES = 255
+
+export const isShortString = (value: string): boolean =>
+  Buffer.byteLength(value) <= MAX_SHORT_STRING_BYTES
+
 const LENGTH_BYTES = 4
 const TAG_BYTES = 1
 /**
