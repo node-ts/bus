@@ -54,6 +54,8 @@ The transport receives `concurrency` messages at a time in peek-lock mode, and r
 
 If the connection drops while a message is being handled, the message is still completed, retried or dead-lettered once the client reconnects. If it can't settle a message, it logs `Could not settle message` with the error. When Service Bus doesn't answer, that's `AzureServiceBusOperationTimedOut`, after up to 10 seconds for each call. When the connection is refused, the call fails within milliseconds with the SDK's own error instead, so even a short outage can make a handler that had finished run again. The message is delivered again once its lock expires, but the SDK can keep renewing the lock after a failed settle, for up to `maxAutoLockRenewalDurationInMs` (5 minutes by default), so it can take that long.
 
+A message the bus has stored, with [the outbox](/guide/outbox) or a delay, has 10 seconds to be sent before the bus tries again later. The SDK makes no more attempts after that, so a message that couldn't be sent while the connection was down isn't sent twice once it's back. One that was already written to a connection that stopped answering can't be taken back. If that connection recovers after about 30 seconds, the message can arrive twice, and the receiving service's [inbox](/guide/outbox) handles it once.
+
 ## Topology
 
 For a service queue called `<queue>`, the transport uses:

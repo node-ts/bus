@@ -15,7 +15,8 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   retry,
-  TransportHeaderReserved
+  TransportHeaderReserved,
+  TransportSendOptions
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
@@ -1409,6 +1410,60 @@ describe('AzureServiceBusTransport', () => {
         'after-reconnect',
         'held'
       ])
+    })
+  })
+
+  describe('when messages are sent while the connection is down', () => {
+    const queueName = `${resourcePrefix}-send-limit`
+    let error: unknown
+    let received: string[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName)
+      const { client: proxiedClient, proxy } =
+        await createProxiedEmulatorClient({
+          // By default each attempt takes up to 60 seconds, with 30 seconds between them
+          retryOptions: {
+            timeoutInMs: 2_000,
+            retryDelayInMs: 100,
+            maxRetries: 1_000
+          }
+        })
+      const sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          serialize: message => JSON.stringify(message),
+          deserialize: body => JSON.parse(body) as Message
+        }
+      })
+      await sut.connect({ concurrency: 1 })
+      const send = async (value: string, options?: TransportSendOptions) =>
+        sut.sendToAddress(queueName, new TestCommand(value), undefined, options)
+
+      await send('before')
+      proxy.takeDown()
+      const waiting = send('without a time limit')
+      error = await send('with a time limit', { timeoutMs: 1_000 }).catch(
+        (e: unknown) => e
+      )
+      proxy.restore()
+      await waiting
+      received = (await receiveAll(client, queueName)).map(
+        message => (readBody(message) as TestCommand).value
+      )
+      await sut.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should make no more attempts to send a message once its time limit is up', () => {
+      expect(error).toMatchObject({ name: 'AbortError' })
+    })
+
+    it('should only send the one without a time limit once the connection is back', () => {
+      expect(received).toEqual(['before', 'without a time limit'])
     })
   })
 

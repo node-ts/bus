@@ -1,6 +1,7 @@
 import {
   ServiceBusAdministrationClient,
-  ServiceBusClient
+  ServiceBusClient,
+  ServiceBusClientOptions
 } from '@azure/service-bus'
 import { startTcpProxy, TcpProxy } from './tcp-proxy'
 
@@ -31,14 +32,18 @@ export const createEmulatorClient = () =>
 
 /**
  * Creates a client that reaches the emulator through a proxy, so a test can cut its connection
+ * @param options the client's options, such as to have it retry sooner than after 30 seconds
  */
-export const createProxiedEmulatorClient = async (): Promise<{
+export const createProxiedEmulatorClient = async (
+  options?: ServiceBusClientOptions
+): Promise<{
   client: ServiceBusClient
   proxy: TcpProxy
 }> => {
   const proxy = await startTcpProxy(EMULATOR_HOST, Number(EMULATOR_AMQP_PORT))
   const client = new ServiceBusClient(
-    emulatorConnectionString(String(proxy.port), 'localhost')
+    emulatorConnectionString(String(proxy.port), 'localhost'),
+    options
   )
   return { client, proxy }
 }

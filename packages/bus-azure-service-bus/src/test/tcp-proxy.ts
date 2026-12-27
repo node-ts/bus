@@ -9,6 +9,11 @@ export interface TcpProxy {
    * Drops every open connection. New ones are still accepted.
    */
   cut(): void
+  /**
+   * Drops every open connection, and new ones too, until `restore()`
+   */
+  takeDown(): void
+  restore(): void
   close(): Promise<void>
 }
 
@@ -23,7 +28,12 @@ export const startTcpProxy = async (
 ): Promise<TcpProxy> => {
   const clients = new Set<Socket>()
   const cut = () => clients.forEach(client => client.destroy())
+  let isDown = false
   const server = createServer(client => {
+    if (isDown) {
+      client.destroy()
+      return
+    }
     const upstream = connect(port, host)
     clients.add(client)
     client.pipe(upstream).pipe(client)
@@ -42,6 +52,13 @@ export const startTcpProxy = async (
   return {
     port: (server.address() as AddressInfo).port,
     cut,
+    takeDown: () => {
+      isDown = true
+      cut()
+    },
+    restore: () => {
+      isDown = false
+    },
     close: async () => {
       cut()
       await new Promise(resolve => server.close(resolve))

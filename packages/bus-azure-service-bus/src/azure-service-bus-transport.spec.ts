@@ -1,4 +1,5 @@
 import {
+  OperationOptionsBase,
   ServiceBusAdministrationClient,
   ServiceBusClient,
   ServiceBusError,
@@ -417,7 +418,7 @@ describe('AzureServiceBusTransport', () => {
     beforeAll(async () => {
       const { sut, sender } = await startedTransport()
       sender
-        .setup(s => s.sendMessages(It.isAny()))
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
         .returns(async () =>
           Promise.reject(serviceBusError('MessagingEntityNotFound'))
         )
@@ -438,7 +439,7 @@ describe('AzureServiceBusTransport', () => {
     beforeAll(async () => {
       const { sut, sender } = await startedTransport()
       sender
-        .setup(s => s.sendMessages(It.isAny()))
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
         .returns(async () =>
           Promise.reject(serviceBusError('MessageSizeExceeded'))
         )
@@ -845,6 +846,47 @@ describe('AzureServiceBusTransport', () => {
       await jest.advanceTimersByTimeAsync(10_000)
       expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
       sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
+    })
+
+    it('should have the client not try to send a message whose topic is only created after its time limit', async () => {
+      const { client, sender } = await startedTransport()
+      const outOfTime: (boolean | undefined)[] = []
+      sender
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+        .callback((_, options: OperationOptionsBase) =>
+          outOfTime.push(options.abortSignal?.aborted)
+        )
+        .returns(async () => undefined)
+      const administrationClient = Mock.ofType<ServiceBusAdministrationClient>()
+      let createTopic: () => void
+      administrationClient
+        .setup(a => a.createTopic(It.isAny()))
+        .returns(
+          async () =>
+            new Promise(resolve => {
+              createTopic = () => resolve(undefined as any)
+            })
+        )
+      const sut = new AzureServiceBusTransport(
+        configuration,
+        client.object,
+        administrationClient.object
+      )
+      prepare(sut)
+      await sut.initialize({
+        ...handledMessages,
+        sendOnly: false,
+        isHandled: () => false,
+        verifyResources: false,
+        autoProvision: true
+      })
+      const published = sut.publish(new TestEvent(), undefined, {
+        timeoutMs: 1_000
+      })
+      await jest.advanceTimersByTimeAsync(1_000)
+      createTopic!()
+      await published
+      expect(outOfTime).toEqual([true])
     })
 
     it('should disconnect without it', async () => {

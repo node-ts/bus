@@ -40,6 +40,7 @@ import {
 } from '@node-ts/bus-messages'
 import { EventEmitter } from 'node:events'
 import { assertPropertiesSendable } from './assert-sendable'
+import { attemptsWithin } from './attempts-within'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
 import {
   resolveTopicName as defaultResolveTopicName,
@@ -965,12 +966,20 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     const topicName = this.resolveTopicName(message.$name)
+    // Creating the topic counts towards the time limit too
+    const abortSignal = attemptsWithin(sendOptions?.timeoutMs)
     if (this.autoProvision && !this.knownTopics.has(topicName)) {
       await this.createTopic(topicName)
       this.knownTopics.add(topicName)
     }
     try {
-      await this.sendTo(topicName, message, messageAttributes, sendOptions)
+      await this.sendTo(
+        topicName,
+        message,
+        messageAttributes,
+        sendOptions,
+        abortSignal
+      )
     } catch (error) {
       if (isEntityMissing(error)) {
         throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
@@ -991,7 +1000,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       attributes: {},
       stickyAttributes: {}
     },
-    sendOptions: TransportSendOptions = {}
+    sendOptions: TransportSendOptions = {},
+    abortSignal = attemptsWithin(sendOptions.timeoutMs)
   ): Promise<void> {
     const properties = toSendableProperties(
       message.$name,
@@ -1014,7 +1024,9 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       messageId: messageAttributes.messageId
     })
     try {
-      await this.senderFor(entityName).sendMessages(serviceBusMessage)
+      await this.senderFor(entityName).sendMessages(serviceBusMessage, {
+        abortSignal
+      })
     } catch (error) {
       if (isMessageTooLarge(error)) {
         throw new AzureServiceBusMessageTooLarge(
