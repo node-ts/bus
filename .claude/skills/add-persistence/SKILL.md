@@ -34,7 +34,7 @@ An interface with JSDoc on every field. The README repeats these docs.
   - Create the outgoing messages storage if it stores outgoing messages.
   - Running it more than once, and from several processes at once, must be safe.
   - Don't drop indexes it didn't create.
-- `initialize?({ workflows, verifyResources })` and `dispose?()`: open and close connections. `initialize()` creates nothing: when `verifyResources` is set, check with read-only calls that everything `provision()` creates exists and throw `ResourcesNotProvisioned('<Name>Persistence', missing)` naming each missing resource (`bus-postgres`'s `findMissingResources`).
+- `initialize?({ workflows, verifyResources })` and `dispose?({ signal })`: open and close connections. Once `signal` is aborted, `dispose()` must destroy them, even while other calls wait (`closeOrDestroy()` from bus-core). `initialize()` creates nothing: when `verifyResources` is set, check with read-only calls that everything `provision()` creates exists and throw `ResourcesNotProvisioned('<Name>Persistence', missing)` naming each missing resource (`bus-postgres`'s `findMissingResources`).
 - `getWorkflowState({ workflowStateType, field, value, includeCompleted })`:
   - Return every state of the type whose `field` has the `value`. The bus runs the lookup, and only queries with a string, number or boolean. Match the type too: `5` must not find `'5'`, nor a list that contains it. `workflowStateRoundTripTests` checks this.
   - Return only `$status === 'running'` unless `includeCompleted` is true.

@@ -140,7 +140,8 @@ export interface TransportTestOptions {
  * calls `initialize()` with messages that aren't provisioned, which must throw `ResourcesNotProvisioned`, and must not
  * stop the transport from being initialized afterwards. One of them was only provisioned in a dry run.
  *
- * It doesn't check that `dispose()` closes the transport's connections, only that it can be called twice.
+ * It doesn't check that `dispose()` closes the transport's connections, only that it can be called twice. Run
+ * `transportConnectionTests` too, which does.
  *
  * The transport must implement `sendToAddress`, so handlers can reply with `ctx.reply()`. The suite checks that a
  * message sent to the transport's own return address is received without a subscription to it, and that every

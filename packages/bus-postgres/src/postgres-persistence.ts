@@ -1,5 +1,7 @@
 import {
   ClaimOutgoingMessagesOptions,
+  closeOrDestroy,
+  DisposeOptions,
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
@@ -23,6 +25,7 @@ import {
   PostgresPersistenceTransaction,
   TransactionOperations
 } from './postgres-persistence-transaction'
+import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
   checkOutTransactionClient,
@@ -297,6 +300,7 @@ export class PostgresPersistence implements Persistence {
   readonly durable = true
   private logger: Logger
   private readonly postgres: Pool
+  private readonly sockets = new PostgresSockets()
 
   /**
    * @param configuration the schema and connection
@@ -306,7 +310,8 @@ export class PostgresPersistence implements Persistence {
     private readonly configuration: PostgresConfiguration,
     postgres?: Pool
   ) {
-    this.postgres = postgres ?? new Pool(configuration.connection)
+    this.postgres =
+      postgres ?? new Pool(this.sockets.track(configuration.connection))
     if (!postgres) {
       // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
       logIdleConnectionErrors(this.postgres, () => this.logger)
@@ -447,9 +452,21 @@ export class PostgresPersistence implements Persistence {
     return plan
   }
 
-  async dispose(): Promise<void> {
+  /**
+   * Ends the pool, including one that was passed in
+   * @param options once its signal is aborted, it destroys the connections of a pool it made. It can't destroy those of one
+   * that was passed in, so it only stops waiting for them.
+   */
+  async dispose(options?: DisposeOptions): Promise<void> {
     this.logger.info('Disposing postgres persistence...')
-    await this.postgres.end()
+    await closeOrDestroy(
+      async () => {
+        await this.postgres.end()
+        await this.sockets.closed()
+      },
+      () => this.sockets.destroy(),
+      options?.signal
+    )
     this.logger.info('Postgres persistence disposed')
   }
 

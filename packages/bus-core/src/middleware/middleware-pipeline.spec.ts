@@ -1,5 +1,6 @@
 import { MessageAttributes } from '@node-ts/bus-messages'
 import { IMock, It, Mock, Times } from 'typemoq'
+import { WorkInProgress } from '../service-bus/work-in-progress'
 import { TestCommand, TestEvent } from '../test'
 import { BusMiddleware, MiddlewareStage } from './bus-middleware'
 import { MiddlewareNextCalledTwice } from './error'
@@ -90,7 +91,7 @@ describe('MiddlewarePipeline', () => {
       }
 
     beforeAll(async () => {
-      const sut = new MiddlewarePipeline([
+      const sut = new MiddlewarePipeline(new WorkInProgress(), [
         { incoming: record('incoming-1'), outgoing: record('outgoing-1') },
         { handler: record('handler-1') },
         { incoming: record('incoming-2'), handler: record('handler-2') }
@@ -131,7 +132,7 @@ describe('MiddlewarePipeline', () => {
     beforeAll(async () => {
       terminal = Mock.ofType<() => Promise<void>>()
       terminal.setup(t => t()).returns(async () => undefined)
-      const sut = new MiddlewarePipeline()
+      const sut = new MiddlewarePipeline(new WorkInProgress())
       await sut.runOutgoing(outgoingContext(), terminal.object)
     })
 
@@ -147,7 +148,7 @@ describe('MiddlewarePipeline', () => {
     beforeAll(async () => {
       terminal = Mock.ofType<() => Promise<void>>()
       inner = Mock.ofType<Middleware<IncomingContext>>()
-      const sut = new MiddlewarePipeline([
+      const sut = new MiddlewarePipeline(new WorkInProgress(), [
         { incoming: async () => undefined },
         { incoming: inner.object }
       ])
@@ -166,7 +167,7 @@ describe('MiddlewarePipeline', () => {
     let error: unknown
 
     beforeAll(async () => {
-      const sut = new MiddlewarePipeline([
+      const sut = new MiddlewarePipeline(new WorkInProgress(), [
         {
           handler: async (_, next) => {
             try {
@@ -206,7 +207,7 @@ describe('MiddlewarePipeline', () => {
           await next()
           await next()
         }
-        const sut = new MiddlewarePipeline([
+        const sut = new MiddlewarePipeline(new WorkInProgress(), [
           { [stage]: twice } as BusMiddleware
         ])
         const terminal = async () => {

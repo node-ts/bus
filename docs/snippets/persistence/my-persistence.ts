@@ -1,5 +1,7 @@
 import {
   ClassConstructor,
+  closeOrDestroy,
+  DisposeOptions,
   Logger,
   Persistence,
   PersistenceDependencies,
@@ -45,8 +47,13 @@ export class MyPersistence implements Persistence {
     }
   }
 
-  async dispose(): Promise<void> {
-    await this.store.close()
+  // Destroys the connections once the bus' time to close is up
+  async dispose({ signal }: DisposeOptions): Promise<void> {
+    await closeOrDestroy(
+      async () => this.store.close(),
+      () => this.store.destroy(),
+      signal
+    )
   }
 
   // Create somewhere to store each workflow state, indexed by the fields its messages are looked up by. Run at

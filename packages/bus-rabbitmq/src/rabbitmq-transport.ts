@@ -1,7 +1,9 @@
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
+  DisposeOptions,
   Logger,
   MessageFailure,
   MessageNotSendable,
@@ -143,12 +145,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.definition.queueName,
       this.connection,
       {
-        serviceQueueExists: async () => this.topology.serviceQueueExists(),
+        serviceQueueError: async () => this.topology.serviceQueueError(),
         restoreServiceQueue: async () => this.topology.restoreServiceQueue(),
         queueMayBeMissing: () => this.topology.queueMayBeMissing(),
         // So a copy that's held for one of its messages is given up
         channelLost: () => this.publisher.topologyChanged(),
-        isQueueInDoubt: () => this.isQueueInDoubt(),
         keepUnread: async message => this.keepUnread(message)
       },
       this.logger
@@ -201,8 +202,15 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         topologyRefusal: message => this.topologyRefusalFor(message)
       }
     )
-    await this.connection.open(this.publisher)
-    await this.consumer.open(options.concurrency)
+    try {
+      await this.connection.open(this.publisher)
+      await this.consumer.open(options.concurrency)
+    } catch (error) {
+      // The bus may connect again, so nothing may be left of this attempt
+      this.connection.startClosing()
+      await this.connection.close(Date.now() + this.limits.stopTimeoutMs)
+      throw error
+    }
     this.logger.info('Connected to RabbitMQ')
   }
 
@@ -326,13 +334,31 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    *
    * It waits a few seconds at most, unless the broker has stopped reading from the connection because it's low on memory
    * or disk. Closing the connection would then lose what was sent, so it waits until the broker reads again.
+   * @param options once its signal is aborted, it only waits in that last case
    */
-  async dispose(): Promise<void> {
+  async dispose(options?: DisposeOptions): Promise<void> {
+    const closing = this.close(
+      options?.signal.aborted ? 0 : this.limits.stopTimeoutMs
+    )
+    await closeOrDestroy(
+      async () => closing,
+      () => {
+        if (!this.publisher?.isBlocked) {
+          this.connection.destroy()
+        }
+      },
+      options?.signal
+    )
+    if (this.publisher?.isBlocked) {
+      await closing
+    }
+  }
+
+  private async close(timeoutMs: Milliseconds): Promise<void> {
     await this.consumer.unreadKept()
     this.stopPeriod.freeze()
     this.connection.startClosing()
-    const deadline =
-      (await this.publisher?.close(this.limits.stopTimeoutMs)) ?? Date.now()
+    const deadline = (await this.publisher?.close(timeoutMs)) ?? Date.now()
     if (!this.publisher?.isBlocked) {
       await this.consumer.close(deadline)
     }
@@ -663,7 +689,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       ? this.isQueueInDoubt() &&
         routingKey !== this.definition.deadLetterQueueName
       : exchange === DEFAULT_EXCHANGE
-        ? refusal.isTemporary && routingKey === refusal.queueName
+        ? this.topology.declaresAtRuntime &&
+          refusal.isTemporary &&
+          routingKey === refusal.queueName
         : this.topology.isHandled(exchange)
     if (!isAffected) {
       return undefined

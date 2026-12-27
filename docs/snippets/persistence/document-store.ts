@@ -10,6 +10,7 @@ export interface StoredWorkflowState {
 export interface DocumentStore {
   connect(): Promise<void>
   close(): Promise<void>
+  destroy(): void
   createCollection(name: string, indexedFields: string[]): Promise<void>
   collectionExists(name: string): Promise<boolean>
   find(

@@ -878,9 +878,8 @@ describe('RabbitMqTransport', () => {
         await bus.send(new TestCommand('while-missing'))
       })
 
-      it('should receive once it is restarted with the queue back', async () => {
+      it('should receive once it is started again with the queue back', async () => {
         await provision(transport)
-        await bus.stop()
         await bus.start()
         const handled = once(received, 'after-restart')
         await bus.send(new TestCommand('after-restart'))

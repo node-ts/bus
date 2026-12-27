@@ -1,5 +1,7 @@
 import {
   ClaimOutgoingMessagesOptions,
+  closeOrDestroy,
+  DisposeOptions,
   INBOX_RETENTION_MS,
   Logger,
   OutgoingMessage,
@@ -225,9 +227,17 @@ export class MongodbPersistence implements Persistence {
     return plan
   }
 
-  async dispose(): Promise<void> {
+  /**
+   * Closes the client, which rejects the operations that are waiting for an answer
+   * @param options once its signal is aborted, it doesn't wait for the client to tell the server that its sessions ended
+   */
+  async dispose(options?: DisposeOptions): Promise<void> {
     this.logger.info('Disposing Mongodb persistence...')
-    await this.client.close()
+    await closeOrDestroy(
+      async () => this.client.close(),
+      () => undefined,
+      options?.signal
+    )
     this.logger.info('Mongodb persistence disposed')
   }
 

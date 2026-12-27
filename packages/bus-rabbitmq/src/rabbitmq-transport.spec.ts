@@ -1316,7 +1316,9 @@ describe('RabbitMqTransport', () => {
 
   describe('when it stops while a queue of the topology cannot be found', () => {
     const queueNotFound = () =>
-      Object.assign(new Error('NOT_FOUND - home node is down'), { code: 404 })
+      Object.assign(new Error("NOT_FOUND - no queue 'orders' in vhost '/'"), {
+        code: 404
+      })
 
     /**
      * A channel to a broker that can't find the service queue once `isNodeDown` is set, and refuses what's sent to the
@@ -1329,6 +1331,7 @@ describe('RabbitMqTransport', () => {
           refuses: string[]
           sent: { queue: string; headers: Record<string, unknown> }[]
           settled: string[]
+          consumerTag?: string
           deliver?: (message: ConsumeMessage | null) => void
         }
       ) {
@@ -1347,8 +1350,10 @@ describe('RabbitMqTransport', () => {
       }
       consume = async (
         _queue: string,
-        deliver: (message: ConsumeMessage | null) => void
+        deliver: (message: ConsumeMessage | null) => void,
+        { consumerTag }: { consumerTag: string }
       ) => {
+        this.broker.consumerTag = consumerTag
         this.broker.deliver = deliver
       }
       publish = (
@@ -1407,7 +1412,7 @@ describe('RabbitMqTransport', () => {
       await sut.start()
       broker.deliver!({
         content: Buffer.from('{}'),
-        fields: { consumerTag: 'received' },
+        fields: { consumerTag: broker.consumerTag },
         properties: { headers, messageId: 'received' }
       } as any as ConsumeMessage)
       broker.isNodeDown = true
@@ -1471,7 +1476,7 @@ describe('RabbitMqTransport', () => {
           hasStopped: true
         })
         expect((waiting as Error).message).toContain('The bus stopped')
-        expect((waiting as Error).message).toContain('home node is down')
+        expect((waiting as Error).message).toContain("no queue 'orders'")
         expect(broker.sent).toHaveLength(0)
       })
 

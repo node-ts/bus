@@ -1,6 +1,8 @@
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
+  DisposeOptions,
   EndpointNotFound,
   FAILURE_HEADER,
   Logger,
@@ -29,6 +31,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
 import { InvalidTransportDuration } from './error'
+import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
   createIfMissing,
@@ -177,6 +180,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * Whether the pool was made by the transport, so it's the transport's to end
    */
   private readonly ownsPool: boolean
+  private readonly sockets = new PostgresSockets()
   private readonly visibilityTimeoutMs: Milliseconds
   private readonly pollIntervalMs: Milliseconds
   private readonly channel: string
@@ -220,7 +224,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   ) {
     this.endpointName = configuration.queueName
     this.ownsPool = !postgres
-    this.postgres = postgres ?? new Pool(configuration.connection)
+    this.postgres =
+      postgres ?? new Pool(this.sockets.track(configuration.connection))
     if (this.ownsPool) {
       // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
       logIdleConnectionErrors(this.postgres, () => this.logger)
@@ -569,14 +574,23 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
 
   /**
    * Ends the pool if the transport made it
+   * @param options once its signal is aborted, it destroys the transport's connections. One of a pool that was passed in
+   * is left to its owner.
    */
-  async dispose(): Promise<void> {
-    await this.stop()
-    if (this.ownsPool) {
-      // A pool throws if it's ended twice, as it would be when the bus is disposed twice
-      this.poolEnded ??= this.postgres.end()
-      await this.poolEnded
-    }
+  async dispose(options?: DisposeOptions): Promise<void> {
+    await closeOrDestroy(
+      async () => {
+        await this.stop()
+        if (this.ownsPool) {
+          // A pool throws if it's ended twice, as it would be when the bus is disposed twice
+          this.poolEnded ??= this.postgres.end()
+          await this.poolEnded
+        }
+        await this.sockets.closed()
+      },
+      () => this.sockets.destroy(),
+      options?.signal
+    )
   }
 
   private async sendToSubscribers(
@@ -821,7 +835,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       ? this.configuration.connection
       : this.postgres.options
     const client = new Client({
-      ...settings,
+      ...this.sockets.track(settings),
       // pg-pool keeps the password non-enumerable, so spreading its options leaves it out
       password: settings.password,
       // stop() waits for a connection being made, so it mustn't wait forever on a database that doesn't answer

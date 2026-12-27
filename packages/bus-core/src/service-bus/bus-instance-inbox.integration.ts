@@ -566,7 +566,8 @@ describe('BusInstance inbox', () => {
         const stopping = bus.stop().then(() => {
           hasStopped = true
         })
-        await jest.advanceTimersByTimeAsync(60_000)
+        // Under the 25 s that stop() gives a database
+        await jest.advanceTimersByTimeAsync(20_000)
         stoppedWhileRemoving = hasStopped
         finishRemoval()
         await jest.advanceTimersByTimeAsync(0)
