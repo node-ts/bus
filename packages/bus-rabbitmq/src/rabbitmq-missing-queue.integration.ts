@@ -11,8 +11,8 @@ import {
   deleteUser,
   messageTypes,
   setPermissions,
-  TestCommand,
-  TestTask
+  TestMissingQueueCommand,
+  TestMissingQueueTask
 } from './test'
 
 const connectionString =
@@ -35,8 +35,8 @@ describe('RabbitMqTransport', () => {
   })
 
   afterAll(async () => {
-    await channel.deleteExchange(TestCommand.NAME)
-    await channel.deleteExchange(TestTask.NAME)
+    await channel.deleteExchange(TestMissingQueueCommand.NAME)
+    await channel.deleteExchange(TestMissingQueueTask.NAME)
     await connection.close()
   })
 
@@ -100,7 +100,7 @@ describe('RabbitMqTransport', () => {
         .withLogger(() => busLogger)
         .withHandler(
           handlerFor(
-            TestCommand,
+            TestMissingQueueCommand,
             async ({ value, holdHandler }, _attributes, ctx) => {
               received.emit(value)
               if (holdHandler) {
@@ -158,9 +158,9 @@ describe('RabbitMqTransport', () => {
         await channel.assertQueue(sentQueueName)
         await channel.purgeQueue(sentQueueName)
         await channel.purgeQueue(deadLetterQueueName)
-        await channel.bindQueue(sentQueueName, TestCommand.NAME, '')
-        await channel.assertExchange(TestTask.NAME, 'fanout')
-        await channel.bindQueue(sentQueueName, TestTask.NAME, '')
+        await channel.bindQueue(sentQueueName, TestMissingQueueCommand.NAME, '')
+        await channel.assertExchange(TestMissingQueueTask.NAME, 'fanout')
+        await channel.bindQueue(sentQueueName, TestMissingQueueTask.NAME, '')
         await bus.initialize()
         await bus.start()
       },
@@ -190,12 +190,11 @@ describe('RabbitMqTransport', () => {
       },
       sendAndReceive: async (value: string) => {
         const handled = once(received, value)
-        await bus.send(new TestCommand(value))
+        await bus.send(new TestMissingQueueCommand(value))
         await handled
       },
       /**
-       * Whether RabbitMQ has routed a message with this value since it was last called. Other tests can publish to the
-       * same exchanges at the same time.
+       * Whether RabbitMQ has routed a message with this value since it was last called
        */
       wasSent: async (value: string) => {
         let found = false
@@ -257,7 +256,7 @@ describe('RabbitMqTransport', () => {
     afterAll(sut.dispose)
 
     it('should keep sending', async () => {
-      await sut.bus.send(new TestCommand('while-missing'))
+      await sut.bus.send(new TestMissingQueueCommand('while-missing'))
       expect(await sut.wasSent('while-missing')).toEqual(true)
     })
 
@@ -295,7 +294,7 @@ describe('RabbitMqTransport', () => {
       await closeConnections(sut.queueName)
       await disconnected
       waiting = sut.bus
-        .send(new TestCommand('waiting'))
+        .send(new TestMissingQueueCommand('waiting'))
         .catch((e: unknown) => e)
       await sut.outlastRetries()
     })
@@ -313,13 +312,13 @@ describe('RabbitMqTransport', () => {
 
     it('should reject a message it handles that is sent later, rather than lose it', async () => {
       await expect(
-        sut.bus.send(new TestCommand('while-refused'))
+        sut.bus.send(new TestMissingQueueCommand('while-refused'))
       ).rejects.toBeInstanceOf(RabbitMqTopologyRefused)
       expect(await sut.wasSent('while-refused')).toEqual(false)
     })
 
     it('should keep sending messages it does not handle', async () => {
-      await sut.bus.send(new TestTask('task-while-refused'))
+      await sut.bus.send(new TestMissingQueueTask('task-while-refused'))
       expect(await sut.wasSent('task-while-refused')).toEqual(true)
     })
 
@@ -356,7 +355,7 @@ describe('RabbitMqTransport', () => {
 
     it('should reject a message it handles, rather than lose it', async () => {
       await expect(
-        sut.bus.send(new TestCommand('while-refused'))
+        sut.bus.send(new TestMissingQueueCommand('while-refused'))
       ).rejects.toBeInstanceOf(RabbitMqTopologyRefused)
     })
   })
@@ -368,7 +367,7 @@ describe('RabbitMqTransport', () => {
     beforeAll(async () => {
       await sut.start()
       const handling = sut.handling()
-      await sut.bus.send(new TestCommand('retried', true))
+      await sut.bus.send(new TestMissingQueueCommand('retried', true))
       await handling
       await Promise.all([
         channel.deleteQueue(sut.queueName),
@@ -420,7 +419,7 @@ describe('RabbitMqTransport', () => {
 
     it('should reject a message it handles, naming the queue and the fix', async () => {
       const error = await sut.bus
-        .send(new TestCommand('while-refused'))
+        .send(new TestMissingQueueCommand('while-refused'))
         .catch((e: unknown) => e)
       expect(error).toBeInstanceOf(RabbitMqTopologyRefused)
       const { message, help } = error as RabbitMqTopologyRefused
@@ -429,7 +428,7 @@ describe('RabbitMqTransport', () => {
     })
 
     it('should keep sending messages it does not handle', async () => {
-      await sut.bus.send(new TestTask('task-while-refused'))
+      await sut.bus.send(new TestMissingQueueTask('task-while-refused'))
       expect(await sut.wasSent('task-while-refused')).toEqual(true)
     })
 
@@ -447,7 +446,7 @@ describe('RabbitMqTransport', () => {
     beforeAll(async () => {
       await sut.start()
       const handling = sut.handling()
-      await sut.bus.send(new TestCommand('dead-letter', true))
+      await sut.bus.send(new TestMissingQueueCommand('dead-letter', true))
       await handling
       await Promise.all([
         channel.deleteQueue(sut.queueName),
@@ -520,7 +519,7 @@ describe('RabbitMqTransport', () => {
     afterAll(sut.dispose)
 
     it('should keep sending', async () => {
-      await sut.bus.send(new TestCommand('while-refused'))
+      await sut.bus.send(new TestMissingQueueCommand('while-refused'))
       expect(await sut.wasSent('while-refused')).toEqual(true)
     })
 
