@@ -385,4 +385,20 @@ describe('BusInstance pruning', () => {
       })
     })
   })
+
+  describe('when the bus is pruned and then initialized', () => {
+    let sut: BusInstance
+
+    beforeAll(async () => {
+      sut = configure().build()
+      await sut.prune()
+      await sut.initialize()
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should connect the transport only once', () => {
+      expect(transport.calls).toEqual(['transport.connect', 'transport.prune'])
+    })
+  })
 })

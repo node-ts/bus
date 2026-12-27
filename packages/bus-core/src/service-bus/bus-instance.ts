@@ -21,16 +21,14 @@ import {
 } from '../outgoing-message'
 import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
 import { MessageSender } from '../outgoing-message/message-sender'
-import { isOutgoingMessageStore } from '../outgoing-message/outgoing-message-dispatcher'
 import { TransportSender } from '../outgoing-message/transport-sender'
 import {
   ProvisioningPlan,
   ProvisionOptions,
-  PruneIncomplete,
   PruneOptions,
-  PruneRefused,
   PruningPlan
 } from '../provisioning'
+import { BusProvisioner } from '../provisioning/bus-provisioner'
 import { Receiver } from '../receiver'
 import { BatchReceiver } from '../receiver/batch-receiver'
 import { RecoverabilityPolicy } from '../recoverability'
@@ -48,7 +46,6 @@ import {
   removePersistenceUser
 } from '../workflow/persistence/persistence-users'
 import { WorkflowRegistry } from '../workflow/registry'
-import { WorkflowState } from '../workflow/workflow-state'
 import { BusState } from './bus-state'
 import { InvalidBusState, InvalidOperation } from './error'
 import { MessageProcessor } from './message-processor'
@@ -58,32 +55,6 @@ import { MessageProcessor } from './message-processor'
  * straight away when it has no messages doesn't spin
  */
 const EMPTY_QUEUE_SLEEP_MS = 500
-
-/**
- * Whether the class of a message type is a workflow state, which is stored rather than sent. A class that extends
- * the `WorkflowState` of another copy of @node-ts/bus-core isn't an `instanceof` this one, so the names of its base
- * classes are checked too.
- */
-const isWorkflowStateClass = (
-  messageTypeClass: (new (...args: any[]) => object) | undefined
-): boolean => {
-  if (!messageTypeClass) {
-    return false
-  }
-  if (messageTypeClass.prototype instanceof WorkflowState) {
-    return true
-  }
-  for (
-    let base: unknown = Object.getPrototypeOf(messageTypeClass);
-    typeof base === 'function';
-    base = Object.getPrototypeOf(base)
-  ) {
-    if ((base as { name?: string }).name === WorkflowState.name) {
-      return true
-    }
-  }
-  return false
-}
 
 interface InterruptSignalListener {
   signal: NodeJS.Signals
@@ -123,6 +94,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private runningWorkerCount = 0
   private logger: Logger
   private isInitialized = false
+  private readonly provisioner: BusProvisioner
   private readonly delayedDelivery: DelayedDelivery
   private stopInProgress: Promise<void> | undefined
   private interruptSignalListeners: InterruptSignalListener[] = []
@@ -131,11 +103,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly messageSettler: MessageSettler<TTransportMessage>
   private readonly messageProcessor: MessageProcessor<TTransportMessage>
   private readonly batchReceiver: BatchReceiver<TTransportMessage> | undefined
-  /**
-   * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
-   */
-  private workflowRegistration: Promise<void> | undefined
-  private isTransportConnected = false
   private hasReleasedPersistence = false
   /**
    * The persistence, when the bus is configured with `withOutbox()`
@@ -161,7 +128,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly scheduler: boolean,
     outbox: boolean,
     unitOfWorkContext: UnitOfWorkContext,
-    private readonly provisioning: {
+    provisioning: {
       autoProvision: boolean
       verifyResources: boolean
     } = { autoProvision: false, verifyResources: true }
@@ -173,6 +140,22 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.outboxPersistence =
       outbox && isOutboxPersistence(persistence) ? persistence : undefined
     addPersistenceUser(persistence)
+    this.provisioner = new BusProvisioner(
+      transport,
+      persistence,
+      workflowRegistry,
+      handlerRegistry,
+      container,
+      coreDependencies.messageTypes,
+      {
+        sendOnly,
+        scheduler,
+        outbox: !!this.outboxPersistence,
+        concurrency,
+        ...provisioning
+      },
+      this.logger
+    )
     const transportSender = new TransportSender(
       transport,
       coreDependencies.messageSerializer
@@ -312,7 +295,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       throw new InvalidOperation('Bus has already been initialized')
     }
 
-    await this.registerWorkflows()
+    await this.provisioner.registerWorkflows()
     if (!this.sendOnly) {
       assertMessageTypesConfigured(
         this.coreDependencies.messageTypes,
@@ -329,33 +312,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
     }
 
-    const { autoProvision } = this.provisioning
-    if (autoProvision) {
-      await this.provision()
-    }
-    // There's no need to check what's just been provisioned
-    const verifyResources = this.provisioning.verifyResources && !autoProvision
-
-    if (this.usesPersistence() && this.persistence.initialize) {
-      this.logger.info('Initializing persistence...')
-      await this.persistence.initialize({
-        workflows: this.workflowRegistry.getPersistedWorkflows(),
-        verifyResources,
-        outbox: !!this.outboxPersistence
-      })
-    }
-
-    await this.connectTransport()
-    if (this.transport.initialize) {
-      // A scheduler only sends, so its transport doesn't set up a queue to receive from
-      await this.transport.initialize({
-        handlerRegistry: this.handlerRegistry,
-        sendOnly: this.sendOnly || this.scheduler,
-        messageNames: this.getMessageNames(),
-        verifyResources,
-        autoProvision
-      })
-    }
+    await this.provisioner.initializeResources()
 
     this.delayedDelivery.warnIfOutboxIsNeverDispatched()
     this.subscribeToInterruptSignals(this.coreDependencies.interruptSignals)
@@ -388,53 +345,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * }
    */
   async provision(options: ProvisionOptions = {}): Promise<ProvisioningPlan[]> {
-    const dryRun = options.dryRun ?? false
-    this.logger.info(
-      dryRun ? 'Planning provisioning' : 'Provisioning resources...'
-    )
-    await this.registerWorkflows()
-
-    const plans: ProvisioningPlan[] = []
-    if (this.usesPersistence() && this.persistence.provision) {
-      plans.push(
-        await this.persistence.provision({
-          workflows: this.workflowRegistry.getPersistedWorkflows(),
-          dryRun
-        })
-      )
-    }
-    if (this.transport.provision) {
-      const messageNames = this.getMessageNames()
-      if (this.sendOnly && messageNames.length === 0) {
-        this.logger.warn(
-          'The send-only bus has no message types, so no topic or exchange is provisioned for what it sends, and its runtime permissions allow sending nothing. Pass the message types it sends to withMessageTypes().'
-        )
-      }
-      if (!dryRun) {
-        await this.connectTransport()
-      }
-      plans.push(
-        await this.transport.provision({
-          handlerRegistry: this.handlerRegistry,
-          sendOnly: this.sendOnly || this.scheduler,
-          messageNames,
-          // A scheduler sends the stored messages of every service that shares its persistence
-          sendsAnyMessage: this.scheduler,
-          dryRun
-        })
-      )
-    }
-
-    this.logger.info(
-      dryRun ? 'Provisioning planned' : 'Resources provisioned',
-      {
-        resources: plans.reduce(
-          (count, plan) => count + plan.resources.length,
-          0
-        )
-      }
-    )
-    return plans
+    return this.provisioner.provision(options)
   }
 
   /**
@@ -473,126 +384,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * }
    */
   async prune(options: PruneOptions = {}): Promise<PruningPlan[]> {
-    const apply = options.apply ?? false
-    if (this.sendOnly || this.scheduler) {
-      throw new PruneRefused(
-        this.transport.endpointName,
-        this.sendOnly ? 'send-only' : 'scheduler'
-      )
-    }
-    await this.registerWorkflows()
-    const handlesNothing =
-      this.handlerRegistry.getMessageNames().length === 0 &&
-      this.handlerRegistry.getExternallyManagedTopicIdentifiers().length === 0
-    if (handlesNothing && !options.allowEmpty) {
-      throw new PruneRefused(this.transport.endpointName, 'handles-nothing')
-    }
-    // Its queue may be subscribed by hand, to a topic the bus doesn't know, so that subscription would look orphaned
-    if (
-      !options.allowCustomHandlersWithoutTopic &&
-      this.handlerRegistry
-        .getResolvers()
-        .some(({ topicIdentifier }) => !topicIdentifier)
-    ) {
-      throw new PruneRefused(
-        this.transport.endpointName,
-        'custom-handler-without-topic'
-      )
-    }
-    if (!this.transport.prune) {
-      return []
-    }
-
-    this.logger.info(
-      apply ? 'Pruning resources...' : 'Finding resources to prune'
-    )
-    await this.connectTransport()
-    const plan = await this.transport.prune({
-      handlerRegistry: this.handlerRegistry,
-      sendOnly: false,
-      messageNames: this.getMessageNames(),
-      sendsAnyMessage: false,
-      apply,
-      only: options.only,
-      keep: options.keep ?? [],
-      allowMissing: options.allowMissing ?? false
-    })
-    this.logger.info(apply ? 'Resources pruned' : 'Resources to prune found', {
-      adapter: plan.adapter,
-      resources: plan.resources.length,
-      removed: plan.removed.length,
-      failed: plan.failed.length,
-      notFound: plan.notFound.length
-    })
-    if (plan.failed.length) {
-      throw new PruneIncomplete(this.transport.endpointName, [plan])
-    }
-    return [plan]
-  }
-
-  /**
-   * Registers the handlers of the bus' workflows, once, so provisioning and initializing know every message the
-   * bus handles and every workflow state it stores. A send-only bus has no workflows. Registering is only tried
-   * once: if it failed, calling this again rejects with the same error rather than skipping it.
-   */
-  private async registerWorkflows(): Promise<void> {
-    if (this.sendOnly) {
-      return
-    }
-    this.workflowRegistration ??= this.workflowRegistry.initialize(
-      this.handlerRegistry,
-      this.container
-    )
-    await this.workflowRegistration
-  }
-
-  /**
-   * Whether the bus stores anything in its persistence: workflow state, or messages sent later
-   */
-  private usesPersistence(): boolean {
-    return (
-      this.workflowRegistry.getPersistedWorkflows().length > 0 ||
-      isOutgoingMessageStore(this.persistence)
-    )
-  }
-
-  /**
-   * Connects the transport, once, whether the bus is provisioning or initializing first
-   */
-  private async connectTransport(): Promise<void> {
-    if (this.isTransportConnected) {
-      return
-    }
-    this.isTransportConnected = true
-    if (this.transport.connect) {
-      await this.transport.connect({
-        concurrency: this.concurrency
-      })
-    }
-  }
-
-  /**
-   * Gets the `$name` of every message the bus handles or has message types for, leaving out workflow state, which
-   * is never sent
-   */
-  private getMessageNames(): string[] {
-    const { messageTypes } = this.coreDependencies
-    const workflowStateNames = new Set(
-      this.workflowRegistry.getWorkflowStateNames()
-    )
-    const typedMessageNames = Object.entries(messageTypes.messages)
-      .filter(
-        ([name, typeKey]) =>
-          !workflowStateNames.has(name) &&
-          !isWorkflowStateClass(messageTypes.types[typeKey]?.class)
-      )
-      .map(([name]) => name)
-    return [
-      ...new Set([
-        ...this.handlerRegistry.getMessageNames(),
-        ...typedMessageNames
-      ])
-    ]
+    return this.provisioner.prune(options)
   }
 
   /**
