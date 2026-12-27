@@ -690,6 +690,7 @@ describe('BusInstance provisioning', () => {
         .withLogger(() => Mock.ofType<Logger>().object)
         .withTransport(transport)
         .withPersistence(new ProvisioningPersistence(transport.calls))
+        .withMessageTypes()
         .withHandler(handlerFor(TestEvent, () => undefined))
         .withAutoProvision()
         .build()

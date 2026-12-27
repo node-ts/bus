@@ -1,12 +1,8 @@
 import { Bus } from '@node-ts/bus-core'
 import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
 import { ReserveRoom } from './messages'
 
-const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
-  .withHandler(reserveRoomHandler)
-  .build()
+const bus = Bus.configure().withHandler(reserveRoomHandler).build()
 
 await bus.initialize()
 // Start the bus to begin handling messages

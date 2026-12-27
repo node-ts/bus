@@ -1,6 +1,8 @@
 import {
   Bus,
+  BusConfigurationWithMessageTypes,
   ClassConstructor,
+  handlerFor,
   JsonSerializer,
   Serializer
 } from '@node-ts/bus-core'
@@ -16,12 +18,29 @@ const received = JSON.parse(JSON.stringify(charged))
 console.log(typeof received.chargedAt) // 'string'
 // #endregion problem
 
+const creditCardChargedHandler = handlerFor(CreditCardCharged, async event =>
+  console.log(event.chargedAt.toISOString())
+)
+
 // #region message-types
 const bus = Bus.configure()
   // Restores the Dates, Maps, Sets, bigints and classes in received messages
   .withMessageTypes(messageTypes)
+  .withHandler(creditCardChargedHandler)
   .build()
 // #endregion message-types
+
+// #region steps
+const configuration = Bus.configure().withMessageTypes(messageTypes)
+configuration.withHandler(creditCardChargedHandler)
+// #endregion steps
+
+// #region helper
+const registerPayments = (configuration: BusConfigurationWithMessageTypes) =>
+  configuration.withHandler(creditCardChargedHandler)
+
+registerPayments(Bus.configure().withMessageTypes(messageTypes))
+// #endregion helper
 
 // #region custom
 /**

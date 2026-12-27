@@ -37,6 +37,7 @@ import { BatchReceiver } from '../receiver/batch-receiver'
 import { RecoverabilityPolicy } from '../recoverability'
 import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
+import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
 import { Transport, TransportMessage } from '../transport'
 import { serializeError, sleep } from '../util'
 import {
@@ -196,6 +197,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.delayedDelivery,
       this.outboxRunner,
       transportSender,
+      new UnrestoredValueWarning(dependencies, this.logger),
       !sendOnly && !scheduler,
       this.logger
     )
@@ -286,8 +288,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * indexes the bus needs exist, without creating anything. Provision them first with `bus provision` from
    * @node-ts/bus-cli or `bus.provision()`, or configure the bus with `withAutoProvision()` to provision them here.
    * @throws InvalidOperation if the bus has already been initialized
-   * @throws MessageTypesMissing if the bus receives messages, but a handled message or a workflow state has no
-   * entry in the message types passed to `withMessageTypes()`
+   * @throws MessageTypesMissing if `withMessageTypes()` was called and the bus receives messages, but a handled message
+   * or a workflow state has no entry in the message types passed to it
    * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
    * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
@@ -302,11 +304,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
     await this.provisioner.registerWorkflows()
     if (!this.sendOnly) {
-      assertMessageTypesConfigured(
-        this.dependencies.messageTypes,
-        this.handlerRegistry,
-        this.workflowRegistry
-      )
+      if (this.dependencies.hasMessageTypes) {
+        assertMessageTypesConfigured(
+          this.dependencies.messageTypes,
+          this.handlerRegistry,
+          this.workflowRegistry
+        )
+      }
       await assertContainerResolvesClasses(
         this.container,
         this.handlerRegistry,

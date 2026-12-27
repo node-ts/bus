@@ -5,7 +5,7 @@ description: Generate the message types that restore Dates, Maps, Sets, bigints 
 
 # Generating message types
 
-`bus generate-message-types`, from `@node-ts/bus-cli`, reads the TypeScript types of your messages and workflow state, and writes a file that tells the bus how to restore every field that JSON can't hold. This page covers running it, what it reads, the types it supports and its limits.
+`bus generate-message-types`, from `@node-ts/bus-cli`, reads the TypeScript types of your messages and workflow state, and writes a file that tells the bus how to restore every field that JSON can't hold. You only need it for messages with such fields: see [When you need message types](/guide/serializers#when-you-need-message-types). This page covers running it, what it reads, the types it supports and its limits.
 
 ## Installation
 
@@ -33,7 +33,7 @@ Pass it to every bus that receives these messages, with `withMessageTypes()`:
 - **A message library**, a package of messages that several services share: re-export the file from the library's entry, with `export * from './message-types.generated'`, so the services that use the library can pass its `messageTypes` to their bus.
 - **Messages declared in the service that runs the bus**: import `messageTypes` from the generated file where the bus is configured.
 
-The generator warns if nothing in the project imports the generated file, since it then can't reach a bus. How the bus merges the message types of several libraries is covered in [Serializers](/guide/serializers#the-default-serializer-and-message-types).
+The generator warns if nothing in the project imports the generated file, since it then can't reach a bus. How the bus merges the message types of several libraries is covered in [Serializers](/guide/serializers#generated-message-types).
 
 ## Options
 
@@ -97,6 +97,19 @@ Anything else with a `$name` is skipped with a warning that says why, so a messa
 | `unknown`, `any`                                            | itself              | as parsed                                |
 
 Generation fails, listing every problem, for anything else, such as functions, symbols, `RegExp` and other built-in classes, generic classes, tuples that contain types that need restoring, two interfaces with the same `$name`, `Map` keys that aren't strings or numbers, unions of types that are restored differently (`Date | string`), interfaces with methods, fields typed as an abstract class, classes that aren't exported by name or are declared outside the project, types that can't be resolved, and a `$name` that can't be worked out without running the code. A `$name` must be a string literal, or a static property or constant that is one, such as `$name = PlaceOrder.NAME`, and `defineCommand` and `defineEvent` must be given a string literal. Leave a file that can't be generated out with `--exclude`.
+
+### Types it refuses
+
+Some types that the compiler says need message types can't be generated either. Change the field:
+
+| Field type                                                                    | Use instead                                                        |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| A union of objects where some variants have a `Date` or another restored type | An optional field for each variant, or ISO strings in the variants |
+| A tuple with a restored type, such as `[Date, Date]`                          | An object, such as `{ from: Date; to: Date }`                      |
+| `Uint8Array`, `Buffer`                                                        | A base64 string                                                    |
+| `Date \| string`                                                              | One of them                                                        |
+| A generic class, such as `Page<Order>`                                        | A generic interface, or a class for each type                      |
+| `URL`, `RegExp` and other built-in classes, or classes from other packages    | A string, or a class of your own                                   |
 
 ## Known limits
 

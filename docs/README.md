@@ -72,7 +72,7 @@ Every TypeScript code block comes from a file in `snippets/`, so that `pnpm docs
 
 - Write snippets the way an app would: import from the package roots, and import messages from `snippets/messages`. `snippets/services` and the `*-client.ts`/`*-store.ts` files are stand-ins that pages don't show.
 - Show a whole file with `<<< @/snippets/file.ts`, or part of one with `<<< @/snippets/file.ts#region`, marking the part with `// #region name` and `// #endregion name`. Add `[Label]` after it to title it in a code group.
-- A bus that receives messages needs `.withMessageTypes(messageTypes)`. After adding or changing a message or workflow state in `snippets/`, run `pnpm --filter bus-docs run generate:message-types` and commit `snippets/message-types.generated.ts`.
+- A bus that receives messages with Dates or classes needs `.withMessageTypes(messageTypes)` before its handlers. After adding or changing a message or workflow state in `snippets/`, run `pnpm --filter bus-docs run generate:message-types` and commit `snippets/message-types.generated.ts`.
 - Snippets are linted and formatted like the rest of the repo.
 
 ## Package READMEs

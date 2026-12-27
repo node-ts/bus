@@ -39,7 +39,7 @@ Name the class in the mapper's type. `WorkflowMapper<FulfilmentWorkflowState, th
 
 ## Registering the workflow
 
-Register the workflow with `withWorkflow()`. The bus needs message types for the workflow state as well as its messages, so generate them from the file that declares the state too. `initialize()` checks that every workflow state has an entry.
+Register the workflow with `withWorkflow()`. If its state or messages have fields that JSON can't restore, such as a `Date`, the bus needs [message types](/guide/serializers#when-you-need-message-types), so call `withMessageTypes()` first. Generate them from the file that declares the state too: `initialize()` checks that every workflow state has an entry.
 
 <<< @/snippets/workflows/creating.ts#register
 

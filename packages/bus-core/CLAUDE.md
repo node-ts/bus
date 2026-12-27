@@ -36,7 +36,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 ## Startup
 
 - `initialize()` keeps this order, so mistakes fail before anything is touched: register workflows, check message types, the container and that a scheduler can dispatch, auto-provision, initialize the persistence, connect and initialize the transport.
-- Message types must cover every handled `$name` and workflow state (`MessageTypesMissing`). Send-only buses and custom-handler messages are exempt.
+- Once `withMessageTypes()` is called, message types must cover every handled `$name` and workflow state (`MessageTypesMissing`). Send-only buses and custom-handler messages are exempt.
 - `provision()` and `prune()` never resolve anything from the container, since they run at deploy time.
 - Workflows are registered and the transport connected once, by whichever of `provision()`, `prune()` and `initialize()` runs first. A failed registration is rethrown, never skipped.
 - Send-only buses use their persistence too, to store delayed messages.
@@ -101,6 +101,8 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 
 ## Handlers and containers
 
+- Without message types, `withHandler`, `withCustomHandler` and `withWorkflow` reject fields JSON can't restore at compile time: `serialization/unrestored-fields.ts` is the rule, `service-bus/needs-message-types.ts` applies it to registrations. `withMessageTypes()` returns `BusConfigurationWithMessageTypes`, whose registrations aren't checked. `needs-message-types.spec.ts` pins the compiler's error text. Measure `tsc --extendedDiagnostics` when changing these types.
+- `UnrestoredValueWarning` covers what the types can't see: it warns once for each `$name` sent to itself, or saved as state, with such a value.
 - `withHandler` rejects what the bus can't call (`HandlerNotRecognized`) without constructing it. A class whose `messageType` is a field, not a getter, is then constructed once just to read it.
 - Without a container, classes are constructed with `new`, so `build()` rejects constructors with arguments.
 - Scope per-message containers on `ContainerContext.transportMessage`, not `message`: every delivery gets a new one, while `InMemoryQueue` reuses the message object (#353). Transports must return a new `TransportMessage` for each read.
@@ -112,6 +114,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - `testWorkflow()` shares `applyWorkflowStateChange` with the registry, so tests merge state as the bus does. It keeps `$workflowId`, `$version` and `$name` whatever a handler returns.
 - Without a custom lookup, `when` matches the `workflowId` sticky attribute, which every message sent or published from a workflow handler carries, so replies find their instance.
 - Lookups match by value and type. One that returns nothing usable finds no instance and warns, rather than failing the message's other handlers.
+- `FunctionWorkflow`'s second type parameter collects the messages it handles. It's used in an invariant phantom property (`[handledMessages]`), or `[workflowA, workflowB]` in a variable would keep only one type, and lose the other's Date.
 - **Types:** returned fields are checked against the state at any depth (`CheckedWorkflowHandler`), except when the handler annotates its return type. Both type parameters of `WorkflowMapper` are `out`; without either, an unrelated workflow's mapper is accepted. So store handler names as `string`, and write argument checks in terms of `THandlerName`: anything else typed by the workflow's keys breaks the variance (TS2636).
 
 ## Conventions here

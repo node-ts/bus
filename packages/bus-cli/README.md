@@ -32,6 +32,7 @@ This writes `src/message-types.generated.ts`, a plain TypeScript file that expor
 const bus = Bus.configure()
   // Restores the Dates, Maps, Sets, bigints and classes in received messages
   .withMessageTypes(messageTypes)
+  .withHandler(creditCardChargedHandler)
   .build()
 ```
 

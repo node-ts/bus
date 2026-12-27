@@ -628,6 +628,35 @@ describe('BusModule', () => {
     })
   })
 
+  describe('when the messages only have JSON fields, and the bus has no message types', () => {
+    const queue = new InMemoryQueue()
+    let app: TestingModule
+    let recorder: Recorder
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration => configuration.withTransport(queue)
+          })
+        ],
+        providers: [ChargeCreditCardHandler]
+      })
+      recorder = app.get(Recorder)
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should handle them', () => {
+      expect(
+        recorder.by(ChargeCreditCardHandler.name).map(({ message }) => message)
+      ).toEqual([new ChargeCreditCard('order-1', 10)])
+    })
+  })
+
   describe('when the application fails to start', () => {
     const startFails = async (
       metadata: Parameters<typeof Test.createTestingModule>[0]

@@ -12,13 +12,6 @@ Requires Node.js 24 or later.
 
 ```sh
 npm i @node-ts/bus-core @node-ts/bus-messages
-npm i -D @node-ts/bus-cli typescript
-```
-
-A bus that receives messages needs the message types of every message it handles, generated from your TypeScript source by `bus generate-message-types`:
-
-```sh
-npx bus generate-message-types --entry 'src/**/*.ts'
 ```
 
 ## Usage
@@ -76,20 +69,16 @@ export const reserveRoomHandler = handlerFor(
 )
 ```
 
-Configure the bus with the generated message types and the handler, start it, and send the command:
+Configure the bus with the handler, start it, and send the command:
 
 <!-- <<< @/snippets/handling-messages.ts -->
 
 ```ts
 import { Bus } from '@node-ts/bus-core'
 import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
 import { ReserveRoom } from './messages'
 
-const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
-  .withHandler(reserveRoomHandler)
-  .build()
+const bus = Bus.configure().withHandler(reserveRoomHandler).build()
 
 await bus.initialize()
 // Start the bus to begin handling messages
@@ -105,7 +94,7 @@ await bus.send(
 
 The example uses top-level `await`, so it runs as an ES module. In CommonJS, wrap it in an `async` function.
 
-Messages travel as JSON. The bus restores the Dates, Maps, Sets, bigints and classes in them from the generated message types, with no decorators.
+Messages travel as JSON. To use Dates, Maps, Sets, bigints or classes in them, [generate message types](https://node-ts.github.io/bus/guide/serializers), which restore them with no decorators. A handler for a message that needs them doesn't compile until the bus has them, and the error names the fields.
 
 The in-memory transport and persistence lose everything when the process stops. In production, use a transport, [@node-ts/bus-rabbitmq](https://www.npmjs.com/package/@node-ts/bus-rabbitmq) or [@node-ts/bus-sqs](https://www.npmjs.com/package/@node-ts/bus-sqs), and for workflows a persistence, [@node-ts/bus-postgres](https://www.npmjs.com/package/@node-ts/bus-postgres) or [@node-ts/bus-mongodb](https://www.npmjs.com/package/@node-ts/bus-mongodb).
 

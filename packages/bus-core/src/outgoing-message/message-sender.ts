@@ -25,6 +25,7 @@ import {
   snapshotOutgoing
 } from '../outbox/outboxed-message'
 import { FAILURE_HEADER } from '../recoverability'
+import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
 import {
   Transport,
   TransportHeaderReserved,
@@ -80,6 +81,7 @@ export class MessageSender {
       TransportSender,
       'dispatchToTransport'
     >,
+    private readonly unrestoredValueWarning: UnrestoredValueWarning,
     private readonly readsItsQueue: boolean,
     private readonly logger: Logger
   ) {}
@@ -295,6 +297,9 @@ export class MessageSender {
             )
             throw error
           }
+        }
+        if (this.readsItsQueue) {
+          this.unrestoredValueWarning.checkSentMessage(outgoingMessage.message)
         }
         if (delayedUntil) {
           outgoingMessage.dueAt = delayedUntil
