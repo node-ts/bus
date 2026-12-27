@@ -67,7 +67,8 @@ export interface DeadLetteredMessage {
 }
 
 /**
- * Sticky attributes at the limits of a transport's broker, for messages sent with `send()` and `publish()`. Give each
+ * Sticky attributes at the limits of a transport's broker. `accepted` and `refused` are for messages sent with `send()`
+ * and `publish()`, and for replies unless they're given limits of their own. Give each
  * limit a pair of them, one just within it and one just over.
  */
 export interface TransportAttributeLimits {
@@ -79,6 +80,11 @@ export interface TransportAttributeLimits {
    * Sticky attributes the broker refuses, for which `assertSendable()` must throw `MessageNotSendable`
    */
   refused: MessageAttributeMap[]
+  /**
+   * The same for a reply, which a transport may send another way, with other limits
+   * @default the `accepted` and `refused` above
+   */
+  replies?: Pick<TransportAttributeLimits, 'accepted' | 'refused'>
 }
 
 /**
@@ -127,6 +133,10 @@ export const transportTests = (
     string,
     (ctx: HandlerContext) => Promise<void>
   >()
+  /**
+   * What `next()` rejected with in the outgoing middleware, for each message the transport refused
+   */
+  const refusals: unknown[] = []
   // What the bus stamps as replyTo on the messages it sends
   const returnAddress = () => transport.returnAddress || transport.endpointName
   const replyRequestAttributes: MessageAttributes[] = []
@@ -223,6 +233,14 @@ export const transportTests = (
           })
         )
         .withMiddleware({
+          outgoing: async (_context, next) => {
+            try {
+              await next()
+            } catch (error) {
+              refusals.push(error)
+              throw error
+            }
+          },
           incoming: async (context, next) => {
             if (context.message.$name === TestPoisonedMessage.NAME) {
               poisonedTransportMessages.push(context.transportMessage)
@@ -565,69 +583,104 @@ export const transportTests = (
       })
     })
 
-    attributeLimits.accepted.forEach((stickyAttributes, index) =>
-      describe(`when a handler sends a message with accepted sticky attributes ${index}`, () => {
-        const request = new TestLimitsRequest(randomUUID())
-        let received: MessageAttributes
+    const testAccepted = (
+      method: string,
+      accepted: MessageAttributeMap[],
+      send: (
+        ctx: HandlerContext,
+        command: TestLimitsCommand,
+        stickyAttributes: MessageAttributeMap
+      ) => Promise<void>
+    ) =>
+      accepted.forEach((stickyAttributes, index) =>
+        describe(`when a handler calls ${method} with accepted sticky attributes ${index}`, () => {
+          const request = new TestLimitsRequest(randomUUID())
+          let received: MessageAttributes
 
-        beforeAll(async () => {
-          limitsHandlers.set(request.id, async ctx =>
-            ctx.send(new TestLimitsCommand(request.id), { stickyAttributes })
-          )
-          const arrived = once(testLimitsEmitter, request.id)
-          await bus.send(request)
-          ;[received] = (await arrived) as [MessageAttributes]
-        })
-
-        it('should receive it with them', () => {
-          expect(received.stickyAttributes).toEqual(stickyAttributes)
-        })
-      })
-    )
-
-    attributeLimits.refused.forEach((stickyAttributes, index) =>
-      describe(`when a handler sends messages with refused sticky attributes ${index}`, () => {
-        const request = new TestLimitsRequest(randomUUID())
-        const results: PromiseSettledResult<void>[] = []
-        let deadMessages: DeadLetteredMessage[]
-
-        beforeAll(async () => {
-          limitsHandlers.set(request.id, async ctx => {
-            const sends = [
-              ctx.send(new TestLimitsCommand(request.id), { stickyAttributes }),
-              ctx.publish(new TestEvent(), { stickyAttributes }),
-              ctx.send(new TestLimitsCommand(request.id), {
-                stickyAttributes,
-                deliverAfter: 1
-              })
-            ]
-            results.push(...(await Promise.allSettled(sends)))
-            await Promise.all(sends)
+          beforeAll(async () => {
+            limitsHandlers.set(request.id, async ctx =>
+              send(ctx, new TestLimitsCommand(request.id), stickyAttributes)
+            )
+            const arrived = once(testLimitsEmitter, request.id)
+            await bus.send(request)
+            ;[received] = (await arrived) as [MessageAttributes]
           })
-          await bus.send(request)
-          deadMessages = await readAllFromDeadLetterQueue()
-        })
 
-        it('should reject every send before anything is sent', () => {
-          expect(results).toHaveLength(3 * MAX_ATTEMPTS)
-          results.forEach(result =>
-            expect(result).toEqual({
-              status: 'rejected',
-              reason: expect.any(MessageNotSendable)
+          it('should receive it with them', () => {
+            expect(received.stickyAttributes).toEqual(stickyAttributes)
+          })
+        })
+      )
+
+    const testRefused = (
+      methods: string,
+      refused: MessageAttributeMap[],
+      sendEach: ((
+        ctx: HandlerContext,
+        command: TestLimitsCommand,
+        stickyAttributes: MessageAttributeMap
+      ) => Promise<void>)[]
+    ) =>
+      refused.forEach((stickyAttributes, index) =>
+        describe(`when a handler calls ${methods} with refused sticky attributes ${index}`, () => {
+          const request = new TestLimitsRequest(randomUUID())
+          let deadMessages: DeadLetteredMessage[]
+
+          beforeAll(async () => {
+            refusals.length = 0
+            limitsHandlers.set(request.id, async ctx => {
+              for (const send of sendEach) {
+                await send(
+                  ctx,
+                  new TestLimitsCommand(request.id),
+                  stickyAttributes
+                )
+              }
             })
-          )
-        })
+            await bus.send(request)
+            deadMessages = await readAllFromDeadLetterQueue()
+          })
 
-        it('should retry the message being handled, then dead-letter it', () => {
-          expect(deadMessages).toHaveLength(1)
-          expect(deadMessages[0].message).toMatchObject({ ...request })
-          expect(deadMessages[0].failure).toMatchObject({
-            error: { name: 'MessageNotSendable' },
-            failedAttempts: MAX_ATTEMPTS
+          it('should refuse each message before any is sent', () => {
+            expect(refusals).toHaveLength(sendEach.length * MAX_ATTEMPTS)
+            refusals.forEach(refusal =>
+              expect(refusal).toBeInstanceOf(MessageNotSendable)
+            )
+          })
+
+          it('should retry the message being handled, then dead-letter it', () => {
+            expect(deadMessages).toHaveLength(1)
+            expect(deadMessages[0].message).toMatchObject({ ...request })
+            expect(deadMessages[0].failure).toMatchObject({
+              error: { name: 'MessageNotSendable' },
+              failedAttempts: MAX_ATTEMPTS
+            })
           })
         })
-      })
+      )
+
+    const { accepted, refused, replies = attributeLimits } = attributeLimits
+    testAccepted('ctx.send()', accepted, async (ctx, command, attributes) =>
+      ctx.send(command, { stickyAttributes: attributes })
     )
+    testAccepted(
+      'ctx.reply()',
+      replies.accepted,
+      async (ctx, command, attributes) =>
+        ctx.reply(command, { stickyAttributes: attributes })
+    )
+    testRefused('ctx.send() and ctx.publish()', refused, [
+      async (ctx, command, stickyAttributes) =>
+        ctx.send(command, { stickyAttributes }),
+      async (ctx, _command, stickyAttributes) =>
+        ctx.publish(new TestEvent(), { stickyAttributes }),
+      async (ctx, command, stickyAttributes) =>
+        ctx.send(command, { stickyAttributes, deliverAfter: 1 })
+    ])
+    testRefused('ctx.reply()', replies.refused, [
+      async (ctx, command, stickyAttributes) =>
+        ctx.reply(command, { stickyAttributes })
+    ])
 
     describe('when a message has no handler', () => {
       const unhandledMessage = new TestUnhandledMessage(randomUUID())

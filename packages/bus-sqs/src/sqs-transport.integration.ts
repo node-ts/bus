@@ -187,7 +187,12 @@ describe('SqsTransport', () => {
         { large: 'x'.repeat(MAX_MESSAGE_SIZE) },
         { emoji: '😀' },
         { number: NaN }
-      ]
+      ],
+      // Not published to SNS, so its rules don't apply
+      replies: {
+        accepted: [{ 'a b': '😀', control: '\u0001' }],
+        refused: [{ text: '\uffff' }, { large: 'x'.repeat(1_048_576) }]
+      }
     }
   )
 
