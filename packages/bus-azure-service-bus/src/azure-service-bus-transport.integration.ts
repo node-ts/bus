@@ -33,7 +33,10 @@ import { setTimeout as elapse } from 'node:timers/promises'
 import { It, Mock, Times } from 'typemoq'
 import { AzureServiceBusTransport } from './azure-service-bus-transport'
 import { resolveTopicName } from './entity-names'
-import { AzureServiceBusMessageTooLarge } from './error'
+import {
+  AzureServiceBusMessageTooLarge,
+  AzureServiceBusTransportDisposed
+} from './error'
 import { toMessageAttributes } from './message-properties'
 import {
   amqpBinaryId,
@@ -1847,6 +1850,63 @@ describe('AzureServiceBusTransport', () => {
       await proxy.allClosed()
       await proxy.close()
       await administrationClient.deleteQueue(queueName)
+    })
+  })
+
+  describe('when a transport that was given its client is disposed, and its time to close is up', () => {
+    const queueName = `${resourcePrefix}-given-client`
+    let pendingError: unknown
+    let laterError: unknown
+    let received: string[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName)
+      const { client: proxiedClient, proxy } =
+        await createProxiedEmulatorClient()
+      const createTransport = async () => {
+        const transportOnClient = new AzureServiceBusTransport(
+          { queueName },
+          proxiedClient
+        )
+        transportOnClient.prepare(plainDependencies())
+        await transportOnClient.connect({ concurrency: 1 })
+        return transportOnClient
+      }
+      const sut = await createTransport()
+      const other = await createTransport()
+      const send = async (from: AzureServiceBusTransport, value: string) =>
+        from.sendToAddress(queueName, new TestCommand(value))
+      const errorOf = async (sending: Promise<void>) =>
+        sending.catch((e: unknown) => e)
+
+      await send(sut, 'before')
+      proxy.stall()
+      const pending = errorOf(send(sut, 'pending'))
+      await sut.dispose({ signal: AbortSignal.abort() })
+      pendingError = await pending
+      laterError = await errorOf(send(sut, 'later'))
+      proxy.resume()
+      await send(other, 'from another transport')
+      received = (await receiveAll(client, queueName)).map(
+        message => (readBody(message) as TestCommand).value
+      )
+      await other.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should reject what it was still sending', () => {
+      expect(pendingError).toMatchObject({ name: 'AbortError' })
+    })
+
+    it('should reject what it is asked to send later', () => {
+      expect(laterError).toBeInstanceOf(AzureServiceBusTransportDisposed)
+      expect(received).not.toContain('later')
+    })
+
+    it('should leave the client open for others', () => {
+      expect(received).toContain('from another transport')
     })
   })
 

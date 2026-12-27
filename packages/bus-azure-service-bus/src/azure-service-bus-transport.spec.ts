@@ -1051,7 +1051,7 @@ describe('AzureServiceBusTransport', () => {
         .setup(c => c.createReceiver(It.isAny()))
         .returns(() => receiver.object)
       receiver
-        .setup(r => r.peekMessages(It.isAny()))
+        .setup(r => r.peekMessages(It.isAny(), It.isAny()))
         .returns(async () =>
           Promise.reject(serviceBusError('UnauthorizedAccess'))
         )

@@ -3,6 +3,8 @@ import {
   ServiceBusClient,
   ServiceBusClientOptions
 } from '@azure/service-bus'
+import { once } from 'node:events'
+import { AddressInfo, connect, createServer } from 'node:net'
 import { startTcpProxy, TcpProxy } from './tcp-proxy'
 
 // Overridable so CI and contributors can point at an emulator elsewhere. The defaults match docker-compose.yml.
@@ -14,7 +16,7 @@ const EMULATOR_MANAGEMENT_PORT =
 /**
  * The emulator's fixed development connection string, for the given port
  */
-const emulatorConnectionString = (port: string, host = EMULATOR_HOST) =>
+export const emulatorConnectionString = (port: string, host = EMULATOR_HOST) =>
   `Endpoint=sb://${host}:${port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`
 
 /**
@@ -42,6 +44,41 @@ export const startEmulatorProxy = async (): Promise<{
   return {
     proxy,
     connectionString: emulatorConnectionString(String(proxy.port), 'localhost')
+  }
+}
+
+/**
+ * Starts a server that passes connections on to the emulator's AMQP port or its management port, depending on what the
+ * client sends first. Azure has both at one address, so what goes wrong there goes wrong for both.
+ */
+export const startEmulatorOnOnePort = async (): Promise<{
+  port: number
+  close(): Promise<void>
+}> => {
+  const server = createServer({ allowHalfOpen: true }, client => {
+    client.on('error', () => client.destroy())
+    client.once('data', data => {
+      const isAmqp = data.toString('latin1', 0, 4) === 'AMQP'
+      const upstream = connect({
+        host: EMULATOR_HOST,
+        port: Number(isAmqp ? EMULATOR_AMQP_PORT : EMULATOR_MANAGEMENT_PORT),
+        allowHalfOpen: true
+      })
+      upstream.on('error', () => client.destroy())
+      upstream.on('close', () => client.destroy())
+      client.on('close', () => upstream.destroy())
+      upstream.write(data)
+      client.pipe(upstream).pipe(client)
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: async () => {
+      server.close()
+      await once(server, 'close')
+    }
   }
 }
 

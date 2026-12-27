@@ -12,26 +12,40 @@ export const OPERATION_TIMEOUT_MS: Milliseconds = 10 * 1000
  * ignored.
  * @param operation what the operation does, for the error, such as `complete the message`
  * @param timeoutMs how long to wait for it, in milliseconds
- * @param run starts the operation, with a signal that's aborted at the limit
+ * @param closed aborted once the transport's time to close is up, which ends the operation too
+ * @param run starts the operation, with a signal that's aborted when it's ended
  * @throws AzureServiceBusOperationTimedOut if it takes longer
+ * @throws AzureServiceBusTransportDisposed if the transport is closed first
  */
 export const withTimeLimit = async <TResult>(
   operation: string,
   timeoutMs: Milliseconds,
+  closed: AbortSignal,
   run: (abortSignal: AbortSignal) => Promise<TResult>
 ): Promise<TResult> => {
   const abortController = new AbortController()
   let timer: NodeJS.Timeout | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new AzureServiceBusOperationTimedOut(operation, timeoutMs))
+  let onClosed: () => void = () => undefined
+  const ended = new Promise<never>((_, reject) => {
+    const end = (error: Error) => {
+      reject(error)
       abortController.abort()
-    }, timeoutMs)
+    }
+    timer = setTimeout(
+      () => end(new AzureServiceBusOperationTimedOut(operation, timeoutMs)),
+      timeoutMs
+    )
+    onClosed = () => end(closed.reason as Error)
+    closed.addEventListener('abort', onClosed)
+    if (closed.aborted) {
+      onClosed()
+    }
   })
   try {
-    return await Promise.race([run(abortController.signal), timeout])
+    return await Promise.race([ended, run(abortController.signal)])
   } finally {
     clearTimeout(timer)
+    closed.removeEventListener('abort', onClosed)
   }
 }
 
@@ -41,10 +55,11 @@ export const withTimeLimit = async <TResult>(
 export const closeWithinLimit = async (
   operation: string,
   closeable: { close(): Promise<void> } | undefined,
-  logger: Logger
+  logger: Logger,
+  closed: AbortSignal
 ): Promise<void> => {
   try {
-    await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
+    await withTimeLimit(operation, OPERATION_TIMEOUT_MS, closed, async () =>
       closeable?.close()
     )
   } catch (error) {

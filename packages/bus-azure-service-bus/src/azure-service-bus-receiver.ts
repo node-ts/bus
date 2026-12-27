@@ -82,7 +82,12 @@ export class AzureServiceBusReceiver {
     // being handled settle by their lock tokens, which doesn't need the receiver they came from.
     // They don't use up the new receiver's concurrency either.
     this.releaseAll()
-    await this.receiver?.close()
+    await withTimeLimit(
+      'close the previous link',
+      OPERATION_TIMEOUT_MS,
+      this.clients.closed,
+      async () => this.receiver?.close()
+    )
     this.isStarted = true
     this.concurrency = concurrency
     this.receiver = this.clients
@@ -120,7 +125,12 @@ export class AzureServiceBusReceiver {
   async stop(): Promise<void> {
     this.isStarted = false
     this.receivedEvents.emit(ReceivedEvent.Stopped)
-    await closeWithinLimit('stop receiving', this.subscription, this.logger)
+    await closeWithinLimit(
+      'stop receiving',
+      this.subscription,
+      this.logger,
+      this.clients.closed
+    )
     const unread = this.receivedMessages.splice(0)
     await Promise.all(
       unread.map(async message =>
@@ -142,7 +152,12 @@ export class AzureServiceBusReceiver {
   async close(): Promise<void> {
     // Settled messages have released their callbacks, so this only frees callbacks of messages that weren't settled
     this.releaseAll()
-    await closeWithinLimit('close the link', this.receiver, this.logger)
+    await closeWithinLimit(
+      'close the link',
+      this.receiver,
+      this.logger,
+      this.clients.closed
+    )
     this.receiver = undefined
     this.subscription = undefined
   }
@@ -226,8 +241,11 @@ export class AzureServiceBusReceiver {
    * @throws ServiceBusError if the lock is lost
    */
   async renewLock(message: ServiceBusReceivedMessage): Promise<void> {
-    await withTimeLimit('renew the lock', OPERATION_TIMEOUT_MS, async () =>
-      this.receiver!.renewMessageLock(message)
+    await withTimeLimit(
+      'renew the lock',
+      OPERATION_TIMEOUT_MS,
+      this.clients.closed,
+      async () => this.receiver!.renewMessageLock(message)
     )
   }
 
@@ -339,8 +357,11 @@ export class AzureServiceBusReceiver {
     await this.settlementTurn()
     if (isLinkOpen(message)) {
       try {
-        await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
-          dispose(message)
+        await withTimeLimit(
+          operation,
+          OPERATION_TIMEOUT_MS,
+          this.clients.closed,
+          async () => dispose(message)
         )
         return
       } catch (error) {
@@ -349,8 +370,11 @@ export class AzureServiceBusReceiver {
         }
       }
     }
-    await withTimeLimit(operation, OPERATION_TIMEOUT_MS, async () =>
-      dispose(withoutLink(message))
+    await withTimeLimit(
+      operation,
+      OPERATION_TIMEOUT_MS,
+      this.clients.closed,
+      async () => dispose(withoutLink(message))
     )
   }
 

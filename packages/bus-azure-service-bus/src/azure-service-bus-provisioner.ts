@@ -125,7 +125,7 @@ export class AzureServiceBusProvisioner {
   private async queueExists(queueName: string): Promise<boolean> {
     const receiver = this.clients.getClient().createReceiver(queueName)
     try {
-      await receiver.peekMessages(1)
+      await receiver.peekMessages(1, { abortSignal: this.clients.closed })
       return true
     } catch (error) {
       if (isEntityMissing(error)) {

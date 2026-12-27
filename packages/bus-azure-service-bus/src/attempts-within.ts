@@ -19,20 +19,21 @@ type AbortListener = Parameters<AbortSignalLike['addEventListener']>[1]
  *
  * The client listens for `abort` once for the answer, but twice while it waits for the link: for the attempt, and inside
  * that for its turn. So a listener that's added while there's another is one waiting for the link.
+ *
+ * Once the transport is closed, `abort` is emitted whatever it's doing, since no answer can come any more.
  * @param timeoutMs the bus' time limit, or undefined for a message that nothing else sends, which has none
+ * @param closed aborted once the transport is closed
  * @param send sends the message, with the `abortSignal` to give the client
  * @returns what `send` returns. It can settle after the limit.
  */
 export const attemptsWithin = async <TResult>(
   timeoutMs: Milliseconds | undefined,
-  send: (abortSignal: OperationOptionsBase['abortSignal']) => Promise<TResult>
+  closed: AbortSignal,
+  send: (abortSignal: AbortSignalLike) => Promise<TResult>
 ): Promise<TResult> => {
-  if (timeoutMs === undefined) {
-    return send(undefined)
-  }
   const listeners = new Set<AbortListener>()
   const waitingForLink = new Set<AbortListener>()
-  let isAborted = false
+  let isAborted = closed.aborted
   const abortSignal: AbortSignalLike = {
     get aborted() {
       return isAborted
@@ -48,16 +49,23 @@ export const attemptsWithin = async <TResult>(
       waitingForLink.delete(listener)
     }
   }
-  // Not read from the clock, or a send could get its turn after the limit, but before it's told to give it up
-  const timer = setTimeout(() => {
+  const abort = (told: Set<AbortListener>) => {
     isAborted = true
-    ;[...waitingForLink].forEach(listener =>
+    ;[...told].forEach(listener =>
       listener.call(abortSignal, new Event('abort'))
     )
-  }, timeoutMs)
+  }
+  const onClosed = () => abort(listeners)
+  closed.addEventListener('abort', onClosed)
+  // Not read from the clock, or a send could get its turn after the limit, but before it's told to give it up
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => abort(waitingForLink), timeoutMs)
   try {
     return await send(abortSignal)
   } finally {
     clearTimeout(timer)
+    closed.removeEventListener('abort', onClosed)
   }
 }

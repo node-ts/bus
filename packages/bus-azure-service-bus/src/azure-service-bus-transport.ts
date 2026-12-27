@@ -7,8 +7,10 @@ import {
   ServiceBusSender
 } from '@azure/service-bus'
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
+  DisposeOptions,
   EndpointNotFound,
   FAILURE_HEADER,
   Logger,
@@ -194,14 +196,29 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
-   * Closes the receiver and senders, and the client if the transport created it. If Service Bus can't be reached it
-   * gives up after 20 seconds.
+   * Closes the receiver and senders, and the client if the transport created it. If Service Bus doesn't answer, that takes
+   * 20 seconds. Then, or as soon as the bus' time to close is up, whatever still waits for Service Bus rejects with
+   * `AzureServiceBusTransportDisposed`, and the connection is closed anyway, unless the client was given.
+   * @param options once its signal is aborted, the connection is closed at once
    */
-  async dispose(): Promise<void> {
+  async dispose(options?: DisposeOptions): Promise<void> {
+    await closeOrDestroy(
+      async () => this.close(),
+      () => this.clients.destroy(),
+      options?.signal
+    )
+  }
+
+  private async close(): Promise<void> {
     await Promise.all([
       this.receiver.close(),
       ...[...this.senders.values()].map(async sender =>
-        closeWithinLimit('close the link', sender, this.logger)
+        closeWithinLimit(
+          'close the link',
+          sender,
+          this.logger,
+          this.clients.closed
+        )
       )
     ])
     this.senders.clear()
@@ -332,14 +349,17 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     try {
-      await attemptsWithin(sendOptions?.timeoutMs, async abortSignal =>
-        this.sendTo(
-          address,
-          message,
-          abortSignal,
-          messageAttributes,
-          sendOptions
-        )
+      await attemptsWithin(
+        sendOptions?.timeoutMs,
+        this.clients.closed,
+        async abortSignal =>
+          this.sendTo(
+            address,
+            message,
+            abortSignal,
+            messageAttributes,
+            sendOptions
+          )
       )
     } catch (error) {
       if (isEntityMissing(error)) {
@@ -453,6 +473,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       await withTimeLimit(
         'schedule the retry',
         OPERATION_TIMEOUT_MS,
+        this.clients.closed,
         async abortSignal =>
           this.senderFor(this.endpointName).sendMessages(copy, { abortSignal })
       )
@@ -545,27 +566,31 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   ): Promise<void> {
     const topicName = this.topology.resolveTopicName(message.$name)
     // Creating the topic counts towards the time limit too
-    await attemptsWithin(sendOptions?.timeoutMs, async abortSignal => {
-      if (this.autoProvision) {
-        await this.provisioner.createTopicOnce(topicName)
-      }
-      try {
-        await this.sendTo(
-          topicName,
-          message,
-          abortSignal,
-          messageAttributes,
-          sendOptions
-        )
-      } catch (error) {
-        if (isEntityMissing(error)) {
-          throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
-            `Service Bus topic ${topicName}`
-          ])
+    await attemptsWithin(
+      sendOptions?.timeoutMs,
+      this.clients.closed,
+      async abortSignal => {
+        if (this.autoProvision) {
+          await this.provisioner.createTopicOnce(topicName)
         }
-        throw error
+        try {
+          await this.sendTo(
+            topicName,
+            message,
+            abortSignal,
+            messageAttributes,
+            sendOptions
+          )
+        } catch (error) {
+          if (isEntityMissing(error)) {
+            throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
+              `Service Bus topic ${topicName}`
+            ])
+          }
+          throw error
+        }
       }
-    })
+    )
   }
 
   /**
