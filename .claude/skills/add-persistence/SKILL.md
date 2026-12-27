@@ -27,7 +27,7 @@ An interface with JSDoc on every field. The README repeats these docs.
 
 `export class <Name>Persistence implements Persistence`. The constructor takes the configuration and an optional pre-built client or pool for tests.
 
-- `prepare(coreDependencies)`: create the logger with `loggerFactory('@node-ts/bus-persistence:<name>-persistence')` (existing persistence packages use this shared prefix).
+- `prepare({ loggerFactory })`: create the logger with `loggerFactory('@node-ts/bus-persistence:<name>-persistence')` (existing persistence packages use this shared prefix).
 - `provision?({ workflows, dryRun })` (deploy time, `bus provision`, or `withAutoProvision()`; see `docs/guide/provisioning.md`): returns a `ProvisioningPlan` (`adapter`, `resources` of `{ type, name, properties? }` with kebab `<database>-<kind>` types, and `runtimePermissions` in the database's native form). Unless `dryRun`, connect and:
   - Create one table or collection per workflow state (`workflows[].workflowStateType`), named from `new workflowStateType().$name`, normalised the same way as bus-postgres.
   - Index `(id, version)`, plus each of `workflows[].lookupFields`, which has no duplicates.
@@ -36,7 +36,7 @@ An interface with JSDoc on every field. The README repeats these docs.
   - Don't drop indexes it didn't create.
 - `initialize?({ workflows, verifyResources })` and `dispose?()`: open and close connections. `initialize()` creates nothing: when `verifyResources` is set, check with read-only calls that everything `provision()` creates exists and throw `ResourcesNotProvisioned('<Name>Persistence', missing)` naming each missing resource (`bus-postgres`'s `findMissingResources`).
 - `getWorkflowState({ workflowStateType, field, value, includeCompleted })`:
-  - Return every state of the type whose `field` has the `value`. The bus runs the lookup, and never queries without a value.
+  - Return every state of the type whose `field` has the `value`. The bus runs the lookup, and only queries with a string, number or boolean. Match the type too: `5` must not find `'5'`, nor a list that contains it. `workflowStateRoundTripTests` checks this.
   - Return only `$status === 'running'` unless `includeCompleted` is true.
   - Return the stored state as it was saved. Don't convert it with a serializer: the bus restores its classes with its own serializer and message types, so one persistence can be shared by several buses.
   - Always bind values as parameters. Validate or escape `field` before putting it in a query.

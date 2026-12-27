@@ -290,6 +290,11 @@ export interface Transport<TransportMessageType = {}> {
    * Write `failure` on the dead-lettered copy as one header named `bus-failure` (`FAILURE_HEADER`), serialized with
    * `toFailureHeader()`, keeping the message's other headers and attributes. A transport should reserve that name, so
    * `assertSendable` rejects it.
+   *
+   * It must take any message that was read, including one `returnMessage()` refused with `MessageNotSendable`, although
+   * the header makes the message larger. When the copy would be too large, shorten the failure first, such as by leaving
+   * out the error's stack, then leave out headers a replay doesn't need. Never refuse the message: the bus has nothing
+   * else to call for it, so it would be delivered again and fail in the same way.
    * @param transportMessage the message to dead-letter, as it was read from the queue
    * @param failure why and where it failed
    */
@@ -301,6 +306,14 @@ export interface Transport<TransportMessageType = {}> {
   /**
    * Fetch the next message from the underlying queue. If there are no messages, then `undefined`
    * should be returned.
+   *
+   * The bus calls it again as soon as it has handled a message, and from as many loops at once as its concurrency
+   * (`withConcurrency()`), so concurrent calls must each return a different message. It can wait for a message to
+   * arrive, but not forever, and `stop()` must end the wait.
+   *
+   * Never throw for a message that can't be parsed, or whose attributes can't, since it would be delivered again and
+   * fail in the same way. Move it to the dead letter queue with a failure from `createMessageFailure()`, as `fail()`
+   * does, and return `undefined`.
    *
    * Return a new `TransportMessage` object for each delivery, including each retry of a message that was returned to
    * the queue. The bus freezes it while it's handled, and container adapters scope what they resolve to it.
@@ -358,7 +371,12 @@ export interface Transport<TransportMessageType = {}> {
   start?(): Promise<void>
 
   /**
-   * An optional method called on the transport when it should no longer consume messages.
+   * An optional method called on the transport when it should no longer consume messages. End the calls to
+   * `readNextMessage()` that are waiting, which return `undefined`, and give back to the queue what was received but not
+   * read.
+   *
+   * Keep the connection open: the messages being handled finish after it's called, so `deleteMessage()`,
+   * `returnMessage()`, `fail()` and the sends still have to work until `dispose()`. The bus may also be started again.
    */
   stop?(): Promise<void>
 
@@ -423,8 +441,12 @@ export interface Transport<TransportMessageType = {}> {
 
   /**
    * An optional function that closes what the transport opened, such as its connections. The bus calls it from
-   * `bus.dispose()`, after `stop()` if the bus was started, and never uses the transport again. It's also called on a
-   * bus that was never initialized, or only provisioned.
+   * `bus.dispose()`, after `stop()` if the bus was started. It's also called on a bus that was never initialized, or only
+   * provisioned.
+   *
+   * It's called again if the bus is disposed again, which must do nothing rather than throw. Code that still holds the
+   * bus can also send after it, which reaches the transport: reject the send if the connection it needs is closed, and
+   * don't open another.
    */
   dispose?(): Promise<void>
 }

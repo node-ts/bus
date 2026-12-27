@@ -2,6 +2,7 @@ import {
   CoreDependencies,
   createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
+  EndpointNotFound,
   FAILURE_HEADER,
   Logger,
   MessageFailure,
@@ -25,7 +26,11 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { BrokerClient, BrokerMessage } from './broker-client'
+import {
+  BrokerClient,
+  BrokerMessage,
+  QueueNotFoundError
+} from './broker-client'
 
 // The largest header the broker accepts
 const MAX_HEADER_BYTES = 32_768
@@ -74,28 +79,30 @@ export class MyTransport implements Transport<BrokerMessage> {
     await this.client.close()
   }
 
-  // Create the service queue, and subscribe it to every message the bus handles. Run at deploy time by
-  // `bus provision`, or at startup with withAutoProvision(). It must be safe to run again.
+  // Create a topic for every message the bus handles or sends, and the service queue, subscribed to those it handles.
+  // Run at deploy time by `bus provision`, or at startup with withAutoProvision(). It must be safe to run again.
   async provision({
     handledMessageNames,
     topicIdentifiers,
+    messageNames,
     sendOnly,
     dryRun
   }: TransportProvisionOptions): Promise<ProvisioningPlan> {
     const { queueName } = this.configuration
     const queues = sendOnly ? [] : [queueName, this.deadLetterQueueName]
-    const topics = sendOnly
+    const subscribedTopics = sendOnly
       ? []
       : [
           ...handledMessageNames,
-          // Topics of the messages handled by withCustomHandler
+          // Topics of the messages handled by withCustomHandler, which others create
           ...topicIdentifiers
         ]
     const plan: ProvisioningPlan = {
       adapter: 'MyTransport',
       resources: [
         ...queues.map(name => ({ type: 'queue', name })),
-        ...topics.map(topic => ({
+        ...messageNames.map(name => ({ type: 'topic', name })),
+        ...subscribedTopics.map(topic => ({
           type: 'subscription',
           name: `${topic} -> ${queueName}`
         }))
@@ -107,7 +114,10 @@ export class MyTransport implements Transport<BrokerMessage> {
     for (const queue of queues) {
       await this.client.createQueue(queue)
     }
-    for (const topic of topics) {
+    for (const topic of messageNames) {
+      await this.client.createTopic(topic)
+    }
+    for (const topic of subscribedTopics) {
       await this.client.subscribe(queueName, topic)
     }
     return plan
@@ -173,11 +183,18 @@ export class MyTransport implements Transport<BrokerMessage> {
     attributes?: MessageAttributes,
     sendOptions?: TransportSendOptions
   ): Promise<void> {
-    await this.client.sendToQueue(
-      address,
-      this.coreDependencies.messageSerializer.serialize(message),
-      this.toHeaders(message.$name, attributes, sendOptions)
-    )
+    try {
+      await this.client.sendToQueue(
+        address,
+        this.coreDependencies.messageSerializer.serialize(message),
+        this.toHeaders(message.$name, attributes, sendOptions)
+      )
+    } catch (error) {
+      // Retrying can't help, so the bus dead-letters the request
+      throw error instanceof QueueNotFoundError
+        ? new EndpointNotFound(address, 'MyTransport', error)
+        : error
+    }
   }
 
   async readNextMessage(): Promise<

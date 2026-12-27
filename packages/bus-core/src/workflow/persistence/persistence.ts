@@ -162,10 +162,14 @@ export interface Persistence {
   ): Promise<TWorkflowState[]>
 
   /**
-   * Saves a new workflow state model or updates an existing one. Persistence implementations should take care
-   * to observe the change in `$version` of the workflow state model when persisting to ensure race conditions
-   * don't occur.
+   * Saves a new workflow state, or updates one, if nothing else has saved it since it was read.
+   *
+   * A state whose `$version` is 0 is new, so insert it. Otherwise update the stored state with its `$workflowId`, only
+   * if that still has the same `$version`, in one atomic statement. Either way, store the state with `$version` one
+   * higher than it was given, and don't change the object it was given.
    * @param workflowState the workflow state as plain JSON values, ready to store as it is
+   * @throws an error such as `WorkflowStateVersionConflict` if no stored state has that `$workflowId` and `$version`, so that the
+   * message is retried with the latest state
    */
   saveWorkflowState<WorkflowStateType extends WorkflowState>(
     workflowState: WorkflowStateType
