@@ -157,7 +157,7 @@ export class RabbitMqTopologyKeeper {
   }
 
   /**
-   * Forgets what's known to exist, and declares the topology again when the bus provisioned at startup, in case the broker
+   * Forgets what was declared, and declares the topology again when the bus provisioned at startup, in case the broker
    * lost any of it. While the broker refuses it, `refusal` is set, and it's tried again in the background.
    * @param channel the channel to declare it on
    * @throws the broker's error if it's refused
