@@ -5,7 +5,7 @@ description: Scaffold a new @node-ts/bus workflow persistence adapter package (e
 
 # Add a persistence package
 
-Start from the skeleton in `docs/snippets/persistence/my-persistence.ts`, which stores workflow state only, and use `packages/bus-postgres` (its `postgres-persistence*.ts` files; the rest is a transport) as the template for the package and the optional parts. Before writing code, read `packages/bus-core/src/workflow/persistence/persistence.ts`, the contract, and `packages/bus-postgres/CLAUDE.md`. Follow the Conventions section of the root `CLAUDE.md`.
+Start from the skeleton in `docs/snippets/persistence/my-persistence.ts`, which stores workflow state only, and use `packages/bus-postgres` (its `postgres-persistence*.ts` files; the rest is a transport) as the template for the package and the optional parts. Before writing code, read `packages/bus-core/src/workflow/persistence/persistence.ts`, the contract, `packages/bus-core/CLAUDE.md`, for how the bus uses it, and `packages/bus-postgres/CLAUDE.md`. Follow the Conventions section of the root `CLAUDE.md`.
 
 ## 1. Package skeleton — `packages/bus-<name>/`
 
