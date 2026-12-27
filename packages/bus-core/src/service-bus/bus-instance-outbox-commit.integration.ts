@@ -10,7 +10,7 @@ import {
   OutgoingMessageDropReason
 } from '../middleware'
 import { OutgoingMessageClaim } from '../outgoing-message'
-import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher'
+import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher-options'
 import { deadLetter, MessageHandlingFailure, retry } from '../recoverability'
 import {
   RecordingInMemoryQueue,

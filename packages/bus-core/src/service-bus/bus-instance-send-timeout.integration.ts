@@ -4,7 +4,7 @@ import { Mock } from 'typemoq'
 import { HandlerContext, handlerFor } from '../handler'
 import { Logger } from '../logger'
 import { OutgoingMessage } from '../outgoing-message'
-import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher'
+import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher-options'
 import {
   messageTypesFor,
   RecordingInMemoryQueue,

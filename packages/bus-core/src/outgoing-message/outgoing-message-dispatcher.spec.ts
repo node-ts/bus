@@ -13,15 +13,13 @@ import { OutgoingMessage } from './outgoing-message'
 import { OutgoingMessageClaim } from './outgoing-message-claim'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-  isOutgoingMessageStore,
-  OutgoingMessageDispatcherOptions,
-  OutgoingMessageStore
-} from './outgoing-message-dispatcher'
+  OutgoingMessageDispatcherOptions
+} from './outgoing-message-dispatcher-options'
 import {
-  createDispatcher,
-  TestDispatcher,
-  TestDispatcherOptions
-} from './test/create-dispatcher'
+  isOutgoingMessageStore,
+  OutgoingMessageStore
+} from './outgoing-message-store'
+import { createDispatcher, TestDispatcher } from './test/create-dispatcher'
 
 interface Sender {
   send(outgoingMessage: OutgoingMessage): Promise<void>
@@ -129,7 +127,6 @@ describe('OutgoingMessageDispatcher', () => {
 
   const createSut = (
     options: Partial<OutgoingMessageDispatcherOptions> = {},
-    periodicTask?: TestDispatcherOptions['periodicTask'],
     replies = false
   ) => {
     store = Mock.ofType<OutgoingMessageStore>()
@@ -140,8 +137,7 @@ describe('OutgoingMessageDispatcher', () => {
       send: async message => sender.object.send(message),
       logger: logger.object,
       replies,
-      options,
-      periodicTask
+      options
     })
   }
 
@@ -1054,150 +1050,6 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
-  describe('when it is started with a periodic task', () => {
-    const intervalMs = 100
-    const jitterMs = 50
-    let runsBeforeJitterPassed: number
-    let runsAfterJitterPassed: number
-    let runsBeforeIntervalPassed: number
-    let runsAfterIntervalPassed: number
-
-    beforeAll(async () => {
-      // Fake timers and a fixed jitter, so what's asserted doesn't depend on how fast the machine is
-      jest.useFakeTimers()
-      jest.spyOn(Math, 'random').mockReturnValue(0.5)
-      let taskRuns = 0
-      createSut(
-        { pollIntervalMs: 10 },
-        {
-          name: 'test task',
-          intervalMs,
-          jitterMs,
-          run: async () => {
-            taskRuns++
-          }
-        }
-      )
-      claims()
-      sut.start()
-      await jest.advanceTimersByTimeAsync(jitterMs / 2 - 1)
-      runsBeforeJitterPassed = taskRuns
-      await jest.advanceTimersByTimeAsync(1)
-      runsAfterJitterPassed = taskRuns
-      await jest.advanceTimersByTimeAsync(intervalMs - 1)
-      runsBeforeIntervalPassed = taskRuns
-      await jest.advanceTimersByTimeAsync(1 + jitterMs / 2)
-      runsAfterIntervalPassed = taskRuns
-      await sut.stop()
-    })
-
-    afterAll(() => {
-      jest.restoreAllMocks()
-      jest.useRealTimers()
-    })
-
-    it('should run it within its jitter of starting', () => {
-      expect(runsBeforeJitterPassed).toEqual(0)
-      expect(runsAfterJitterPassed).toEqual(1)
-    })
-
-    it('should run it again once its interval has passed', () => {
-      expect(runsBeforeIntervalPassed).toEqual(1)
-      expect(runsAfterIntervalPassed).toEqual(2)
-    })
-  })
-
-  describe('when a periodic task runs for a long time', () => {
-    let claimsWhileRunning: number
-    let taskSignal: AbortSignal | undefined
-    let stopTookMs: number
-
-    beforeAll(async () => {
-      let claimCount = 0
-      createSut(
-        { pollIntervalMs: 10 },
-        {
-          name: 'test task',
-          intervalMs: 60_000,
-          jitterMs: 0,
-          // Runs until the dispatcher stops, like a cleanup with a large backlog that stops between batches
-          run: async signal => {
-            taskSignal = signal
-            while (!signal.aborted) {
-              await sleep(5)
-            }
-          }
-        }
-      )
-      store
-        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
-        .returns(async () => {
-          claimCount++
-          return []
-        })
-      sut.start()
-      await until(() => taskSignal !== undefined)
-      const claimsAtTaskStart = claimCount
-      await until(() => claimCount >= claimsAtTaskStart + 3)
-      claimsWhileRunning = claimCount - claimsAtTaskStart
-      const stoppingAt = Date.now()
-      await sut.stop()
-      stopTookMs = Date.now() - stoppingAt
-    })
-
-    it('should keep checking the store while it runs', () => {
-      expect(claimsWhileRunning).toBeGreaterThanOrEqual(3)
-    })
-
-    it('should abort it when stopped', () => {
-      expect(taskSignal?.aborted).toEqual(true)
-    })
-
-    it('should stop without waiting for it to finish on its own', () => {
-      expect(stopTookMs).toBeLessThan(500)
-    })
-  })
-
-  describe('when a periodic task fails', () => {
-    const taskError = new Error('Task failed')
-    let taskRuns: number
-
-    beforeAll(async () => {
-      taskRuns = 0
-      createSut(
-        { pollIntervalMs: 10 },
-        {
-          name: 'test task',
-          intervalMs: 20,
-          jitterMs: 0,
-          run: async () => {
-            taskRuns++
-            throw taskError
-          }
-        }
-      )
-      claims()
-      sut.start()
-      await until(() => taskRuns >= 2)
-      await sut.stop()
-    })
-
-    it('should log a warning', () => {
-      logger.verify(
-        l =>
-          l.warn(
-            It.is<string>(message => message.includes('test task')),
-            It.isAny()
-          ),
-        Times.atLeastOnce()
-      )
-    })
-
-    it('should run it again', () => {
-      expect(taskRuns).toBeGreaterThanOrEqual(2)
-    })
-  })
-
   describe('when it is stopped while sending is paused', () => {
     let stopTookMs: number
 
@@ -1555,7 +1407,7 @@ describe('OutgoingMessageDispatcher', () => {
       const due = reply('due')
 
       beforeAll(async () => {
-        createSut({}, undefined, true)
+        createSut({}, true)
         claims([due])
         await sut.dispatchDueMessages()
       })
@@ -1756,7 +1608,7 @@ describe('OutgoingMessageDispatcher', () => {
       const pauseMs = 1_000
 
       beforeAll(async () => {
-        createSut({ pauseMs }, undefined, true)
+        createSut({ pauseMs }, true)
         store
           .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
           .returns(async () => {

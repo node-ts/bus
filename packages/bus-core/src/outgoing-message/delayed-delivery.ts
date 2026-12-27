@@ -18,13 +18,11 @@ import {
   DelayedDeliveryNotSupported,
   DelayedDeliveryUnsupportedReason
 } from './error'
-import {
-  isOutgoingMessageStore,
-  OutgoingMessageSender
-} from './outgoing-message-dispatcher'
+import { isOutgoingMessageStore } from './outgoing-message-store'
 import { ReplyDispatcher } from './reply-dispatcher'
 import { ScheduledMessageDispatcher } from './scheduled-message-dispatcher'
 import { SendOptions } from './send-options'
+import { OutgoingMessageSender } from './stored-message-sender'
 import { TransportSender } from './transport-sender'
 
 /**

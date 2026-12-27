@@ -2,16 +2,23 @@ import { Logger } from '../logger'
 import { serializeError } from '../util'
 import { settleWithin } from '../util/settle-within'
 import { OutgoingMessage } from './outgoing-message'
-import type {
-  OutgoingMessageDispatcherOptions,
-  OutgoingMessageSender,
-  OutgoingMessageStore
-} from './outgoing-message-dispatcher'
+import type { OutgoingMessageDispatcherOptions } from './outgoing-message-dispatcher-options'
+import type { OutgoingMessageStore } from './outgoing-message-store'
 
 /**
  * How many claimed messages a dispatcher sends at once
  */
 export const SEND_CONCURRENCY = 10
+
+/**
+ * Sends one stored message on the transport
+ * @param outgoingMessage the message to send
+ * @param timeoutMs how long the dispatcher waits for it, after which the message is sent again later
+ */
+export type OutgoingMessageSender = (
+  outgoingMessage: OutgoingMessage,
+  timeoutMs: number
+) => Promise<void>
 
 export type SendResult = { sent: true } | { sent: false; error: unknown }
 
