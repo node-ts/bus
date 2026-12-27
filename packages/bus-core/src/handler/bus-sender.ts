@@ -19,7 +19,8 @@ import { SendOptions } from '../outgoing-message'
 export interface BusSender {
   /**
    * Sends a command to the transport. Inside a handler, the command is buffered and only sent once every handler
-   * of the message resolves, and is dropped if any of them fails.
+   * of the message resolves, and is dropped if any of them fails. A command the transport refuses then fails the
+   * message, rather than rejecting.
    * @param command The command to send
    * @param options Attributes to attach to the outgoing message, and when to send it. The `correlationId` and
    * `stickyAttributes` of the message being handled are added when sent from a handler. A new `messageId` and
@@ -29,6 +30,8 @@ export interface BusSender {
    * store messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws MessageNotSendable if the transport's broker would refuse the message, and it's sent outside a handler and
+   * the work of a `transaction()`
    * @example
    * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
    */
@@ -39,7 +42,8 @@ export interface BusSender {
 
   /**
    * Publishes an event to the transport. Inside a handler, the event is buffered and only published once every
-   * handler of the message resolves, and is dropped if any of them fails.
+   * handler of the message resolves, and is dropped if any of them fails. An event the transport refuses then fails
+   * the message, rather than rejecting.
    * @param event The event to publish
    * @param options Attributes to attach to the outgoing message, and when to publish it. The `correlationId` and
    * `stickyAttributes` of the message being handled are added when published from a handler. A new `messageId` and
@@ -49,6 +53,8 @@ export interface BusSender {
    * store messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws MessageNotSendable if the transport's broker would refuse the message, and it's sent outside a handler and
+   * the work of a `transaction()`
    * @example
    * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
    */

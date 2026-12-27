@@ -15,7 +15,7 @@ import {
   TestEvent2,
   testMessageTypes
 } from '../test'
-import { TransportSendOptions } from '../transport'
+import { TransportOutgoingMessage, TransportSendOptions } from '../transport'
 import {
   defineWorkflow,
   InMemoryPersistence,
@@ -47,7 +47,7 @@ class SendTimeoutWorkflowState extends WorkflowState {
  */
 class OptionsRecordingQueue extends RecordingInMemoryQueue {
   readonly sent = new Map<string, TransportSendOptions | undefined>()
-  readonly checked: TransportSendOptions[] = []
+  readonly checked: TransportOutgoingMessage[] = []
   readonly sends = new EventEmitter()
   failNextReply = false
 
@@ -61,9 +61,9 @@ class OptionsRecordingQueue extends RecordingInMemoryQueue {
     )
   }
 
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    this.checked.push(sendOptions)
-    super.assertSendOptions(sendOptions)
+  assertSendable(outgoing: TransportOutgoingMessage): void {
+    this.checked.push(outgoing)
+    super.assertSendable(outgoing)
   }
 
   async sendToAddress(
@@ -277,9 +277,10 @@ describe('BusInstance send timeout', () => {
         )
       })
 
-      it('should not pass it to assertSendOptions', () => {
-        expect(queue.checked).toStrictEqual(
-          new Array(4).fill(WITHOUT_LIMIT) as TransportSendOptions[]
+      it('should not pass it to assertSendable', () => {
+        expect(queue.checked).toHaveLength(4)
+        queue.checked.forEach(outgoing =>
+          expect(outgoing).not.toHaveProperty('timeoutMs')
         )
       })
 

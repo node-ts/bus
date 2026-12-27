@@ -9,6 +9,7 @@ import {
   handlerFor,
   InMemoryPersistence,
   MessageFailure,
+  MessageNotSendable,
   ResourcesNotProvisioned,
   retry
 } from '@node-ts/bus-core'
@@ -454,11 +455,7 @@ describe('RabbitMqPublisher', () => {
       release.resolve()
       await tasksReceived('handled')
 
-      expect(error).toBeInstanceOf(RabbitMqMessageNotConfirmed)
-      expect(error).toMatchObject({
-        reason: RabbitMqNotConfirmedReason.Refused,
-        mayArrive: false
-      })
+      expect(error).toBeInstanceOf(MessageNotSendable)
       expect(proxy.connectionCount).toEqual(connections)
       expect(handled).toEqual(['job'])
       expect(valuesOf(tasks)).not.toContain('large')

@@ -13,6 +13,7 @@ import {
   InMemoryQueueConfiguration,
   TransportHeaderReserved,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportSendOptions
 } from '../transport'
 import { Milliseconds } from '../util'
@@ -45,8 +46,8 @@ export class RecordingInMemoryQueue extends InMemoryQueue {
     super(configuration)
   }
 
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    const reserved = Object.keys(sendOptions.headers ?? {}).find(name =>
+  assertSendable({ headers }: TransportOutgoingMessage): void {
+    const reserved = Object.keys(headers).find(name =>
       this.reservedHeaders.includes(name)
     )
     if (reserved) {

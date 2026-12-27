@@ -5,9 +5,11 @@ import {
   createMessageFailure,
   deadLetter,
   DefaultHandlerRegistry,
+  defaultRecoverability,
   FAILURE_HEADER,
   fromFailureHeader,
   handlerFor,
+  InMemoryPersistence,
   JsonSerializer,
   Logger,
   MessageSerializer,
@@ -26,6 +28,7 @@ import {
 import {
   messageTypes as busTestMessageTypes,
   HandleChecker,
+  TestEvent,
   TestReply,
   TestReplyRequest,
   TestSystemMessage,
@@ -36,6 +39,7 @@ import { EventEmitter, once } from 'events'
 import { randomUUID } from 'node:crypto'
 import { It, Mock, Times } from 'typemoq'
 import { RabbitMqConnectionRecoveryFailed } from './error'
+import { MAX_SENT_HEADERS } from './headers-size'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import {
@@ -169,8 +173,106 @@ describe('RabbitMqTransport', () => {
     rabbitMqTransport,
     publishSystemMessage,
     systemMessageTopicIdentifier,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    {
+      // The message's other headers take about a hundred bytes
+      accepted: [
+        { large: 'x'.repeat(MAX_SENT_HEADERS - 200) },
+        { 'a b/é': '😀', 'x\n': '\u0001' }
+      ],
+      refused: [{ large: 'x'.repeat(MAX_SENT_HEADERS) }]
+    }
   )
+
+  describe('when a request on the queue has a sticky attribute too large to send', () => {
+    const queueName = '@node-ts/bus-rabbitmq-sendable-test'
+    const deadLetterQueueName = `${queueName}-dead-letter`
+    const maxAttempts = 2
+    const logger = Mock.ofType<Logger>()
+    let bus: BusInstance
+    let dead: ConsumeMessage
+    let numScheduled = 0
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      bus = Bus.configure()
+        .withAutoProvision()
+        .withLogger(() => logger.object)
+        .withMessageTypes(busTestMessageTypes)
+        .withTransport(
+          new RabbitMqTransport({
+            queueName,
+            deadLetterQueueName,
+            connectionString: configuration.connectionString
+          })
+        )
+        .withPersistence(new InMemoryPersistence())
+        .withOutbox()
+        .withRecoverability(defaultRecoverability({ maxAttempts, delay: 1 }))
+        .withHandler(
+          handlerFor(TestReplyRequest, async ({ id }, _attributes, ctx) =>
+            ctx.reply(new TestReply(id))
+          )
+        )
+        .withHandler(
+          handlerFor(TestEvent, () => {
+            numScheduled++
+            events.emit('scheduled')
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const died = new Promise<ConsumeMessage>((resolve, reject) => {
+        channel
+          .consume(deadLetterQueueName, m => resolve(m!), { noAck: true })
+          .catch(reject)
+      })
+      const scheduled = once(events, 'scheduled')
+      await bus.publish(new TestEvent(), { deliverAfter: 500 })
+      // Few enough bytes for it to be received and dead-lettered, but more than the transport sends
+      channel.sendToQueue(
+        queueName,
+        Buffer.from(JSON.stringify(new TestReplyRequest(randomUUID()))),
+        {
+          messageId: randomUUID(),
+          replyTo: queueName,
+          headers: {
+            stickyAttributes: JSON.stringify({ large: 'x'.repeat(58_000) })
+          }
+        }
+      )
+      dead = await died
+      await scheduled
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      await channel.deleteQueue(queueName)
+      await channel.deleteQueue(deadLetterQueueName)
+    })
+
+    it('should dead-letter the request, naming the attribute', () => {
+      const failure = fromFailureHeader(
+        dead.properties.headers?.[FAILURE_HEADER]
+      )!
+      expect(failure.failedAttempts).toEqual(maxAttempts)
+      expect(failure.error.name).toEqual('MessageNotSendable')
+      expect(failure.error.message).toContain('its sticky attribute "large"')
+    })
+
+    it('should not pause scheduled messages', () => {
+      expect(numScheduled).toEqual(1)
+      logger.verify(
+        l =>
+          l.warn(
+            It.is<string>(warning => warning.startsWith('Paused')),
+            It.isAny()
+          ),
+        Times.never()
+      )
+    })
+  })
 
   describe('when reading the endpoint name', () => {
     it('should be the queue name', () => {

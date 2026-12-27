@@ -16,6 +16,7 @@ import {
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
@@ -369,11 +370,11 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
 
   /**
    * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * @param outgoing the message that will be sent, with its headers
    * @throws TransportHeaderReserved if a header is named `bus-failure`
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({ headers }: TransportOutgoingMessage): void {
+    assertHeadersNotReserved(headers)
   }
 
   /**

@@ -3,8 +3,10 @@ import {
   fromFailureHeader,
   InMemoryMessage,
   MessageFailure,
+  MessageNotSendable,
   TransportInitializationOptions,
-  TransportMessage
+  TransportMessage,
+  TransportOutgoingMessage
 } from '@node-ts/bus-core'
 import { Event, Message } from '@node-ts/bus-messages'
 import { EventEmitter, once } from 'node:events'
@@ -17,7 +19,8 @@ import { SerializingInMemoryQueue } from './serializing-in-memory-queue'
  * A serializing in-memory queue with the callbacks `transportTests` needs. It also queues
  * `TestSystemMessage`, which only has a custom handler, like a broker delivering a message from a topic the bus
  * subscribes to, and `TestUnhandledMessage`, which has no handler, like a broker delivering a message sent straight to
- * the queue. `InMemoryQueue` discards any other message without a registered handler.
+ * the queue. `InMemoryQueue` discards any other message without a registered handler. It can't send a sticky attribute
+ * with a space in its name, like SNS.
  */
 export class TransportTestInMemoryQueue extends SerializingInMemoryQueue {
   private readonly deadLetterEvents = new EventEmitter()
@@ -37,6 +40,20 @@ export class TransportTestInMemoryQueue extends SerializingInMemoryQueue {
         }
       }) as typeof handlerRegistry
     })
+  }
+
+  assertSendable(outgoing: TransportOutgoingMessage): void {
+    super.assertSendable(outgoing)
+    const refused = Object.keys(outgoing.attributes.stickyAttributes).find(
+      name => name.includes(' ')
+    )
+    if (refused) {
+      throw new MessageNotSendable(
+        outgoing.message.$name,
+        'TransportTestInMemoryQueue',
+        `the name of its sticky attribute ${JSON.stringify(refused)} has a space`
+      )
+    }
   }
 
   async fail(

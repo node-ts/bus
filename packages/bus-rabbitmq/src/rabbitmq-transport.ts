@@ -18,6 +18,7 @@ import {
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
   TransportSendOptions
@@ -37,11 +38,13 @@ import {
   ConsumeMessage,
   GetMessage,
   IllegalOperationError,
+  Options,
   Message as RabbitMqMessage,
   RecoveringChannelModel
 } from 'amqplib'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
+import { assertOptionsSendable } from './assert-sendable'
 import {
   DEAD_LETTER_PENDING_HEADER,
   DROPPED_HEADERS_HEADER,
@@ -100,6 +103,37 @@ const assertHeadersNotReserved = (headers: TransportHeaders): void => {
   if (reservedHeader) {
     throw new TransportHeaderReserved(reservedHeader, 'RabbitMqTransport')
   }
+}
+
+/**
+ * Writes the attributes and native headers of a message being sent as AMQP properties and headers
+ * @throws TransportHeaderReserved if a native header has a name the transport or broker writes
+ * @throws MessageNotSendable if amqplib or the broker would refuse them
+ */
+const toPublishOptions = (
+  messageName: string,
+  attributes: MessageAttributes,
+  nativeHeaders: TransportHeaders
+): Options.Publish => {
+  assertHeadersNotReserved(nativeHeaders)
+  const options: Options.Publish = {
+    correlationId: attributes.correlationId,
+    replyTo: attributes.replyTo,
+    // The bus always sets a messageId. This only covers the transport being called directly
+    messageId: attributes.messageId ?? randomUUID(),
+    headers: {
+      ...nativeHeaders,
+      [SENT_AT_HEADER]: attributes.sentAt,
+      attributes: attributes.attributes
+        ? JSON.stringify(attributes.attributes)
+        : undefined,
+      stickyAttributes: attributes.stickyAttributes
+        ? JSON.stringify(attributes.stickyAttributes)
+        : undefined
+    }
+  }
+  assertOptionsSendable(messageName, options, attributes, nativeHeaders)
+  return options
 }
 
 /**
@@ -813,13 +847,19 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * Checks RabbitMQ accepts a message's attributes and headers before the bus buffers, stores or sends it
+   * @param outgoing the message that will be sent, with its attributes and headers
    * @throws TransportHeaderReserved if a header is named `attributes`, `stickyAttributes`, `sentAt`,
    * `failedAttempts`, `bus-failure`, `droppedHeaders`, `deadLetterPending` or `x-death`, or starts with `x-first-death-` or `x-last-death-`
+   * @throws MessageNotSendable if the headers, with the attributes, are over 57,343 bytes, the name of a header or the
+   * `correlationId`, `messageId` or `replyTo` is over 255 bytes, or a header is a number AMQP can't hold
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({
+    message,
+    attributes,
+    headers
+  }: TransportOutgoingMessage): void {
+    toPublishOptions(message.$name, attributes, headers)
   }
 
   /**
@@ -827,7 +867,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @param event the event to publish
    * @param messageAttributes the attributes to publish it with, written as JSON headers
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
-   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendable`)
+   * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed
    * @throws RabbitMqTopologyRefused if this service handles the message, and RabbitMQ refuses to let a bus that uses
@@ -851,7 +892,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @param command the command to send
    * @param messageAttributes the attributes to send it with, written as JSON headers
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
-   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendable`)
+   * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed
    * @throws RabbitMqTopologyRefused if this service handles the message, and RabbitMQ refuses to let a bus that uses
@@ -878,7 +920,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @param message the command or event to send
    * @param messageAttributes the attributes to send it with, written as for `send`
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
-   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendable`)
+   * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
    * @throws EndpointNotFound if the queue doesn't exist
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed
@@ -2547,8 +2590,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     },
     sendOptions: TransportSendOptions = {}
   ): Promise<void> {
-    const nativeHeaders = sendOptions.headers ?? {}
-    assertHeadersNotReserved(nativeHeaders)
+    const options = toPublishOptions(
+      message.$name,
+      messageOptions,
+      sendOptions.headers ?? {}
+    )
     const payload = this.coreDependencies.messageSerializer.serialize(message)
     const isToQueue = exchange === DEFAULT_EXCHANGE
 
@@ -2559,23 +2605,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         routingKey,
         content: Buffer.from(payload),
         options: {
-          correlationId: messageOptions.correlationId,
-          replyTo: messageOptions.replyTo,
-          // The bus always sets a messageId. This only covers the transport being called directly
-          messageId: messageOptions.messageId ?? randomUUID(),
+          ...options,
           persistent: this.persistentMessages,
           // An event with no subscribers is fine, but a reply always has a queue
-          mandatory: isToQueue,
-          headers: {
-            ...nativeHeaders,
-            [SENT_AT_HEADER]: messageOptions.sentAt,
-            attributes: messageOptions.attributes
-              ? JSON.stringify(messageOptions.attributes)
-              : undefined,
-            stickyAttributes: messageOptions.stickyAttributes
-              ? JSON.stringify(messageOptions.stickyAttributes)
-              : undefined
-          }
+          mandatory: isToQueue
         },
         ensureExchange: isToQueue
           ? undefined

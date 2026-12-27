@@ -51,6 +51,7 @@ import {
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
   TransportSendOptions
@@ -62,6 +63,13 @@ import {
   MessageAttributeMap,
   MessageAttributes
 } from '@node-ts/bus-messages'
+import {
+  assertPublishable,
+  assertReplySendable,
+  DEFAULT_MAX_MESSAGE_SIZE,
+  isRefusedBySns,
+  toNotSendable
+} from './assert-sendable'
 import { SnsEnvelopeMissing } from './error'
 import { generatePolicy } from './generate-policy'
 import { parseQueueAddress, QueueAddress } from './queue-address'
@@ -396,13 +404,26 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * Checks SNS accepts a message sent or published, or SQS a reply, before the bus buffers, stores or sends it
+   * @param outgoing the message that will be sent, with its attributes and headers
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
+   * @throws MessageNotSendable if the name of an attribute isn't one SNS allows, its value is empty, a number that
+   * isn't finite or has a character over #xFFFF, or the message is over `maxMessageSize`. For a reply, if it has a
+   * character SQS doesn't allow or is over 1 MiB.
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({
+    message,
+    attributes,
+    headers,
+    destination
+  }: TransportOutgoingMessage): void {
+    const attributeMap = toAttributeMap(attributes, headers)
+    if (destination === undefined) {
+      this.toPublishedBody(message, attributeMap)
+    } else {
+      this.toReplyBody(message, attributeMap)
+    }
   }
 
   /**
@@ -415,6 +436,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * SNS raw message delivery, doesn't apply.
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
+   * @throws MessageNotSendable if SNS would refuse the event, however often it's sent (see `assertSendable`)
    */
   async publish<EventType extends Event>(
     event: EventType,
@@ -434,6 +456,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * SNS raw message delivery, doesn't apply.
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
+   * @throws MessageNotSendable if SNS would refuse the command, however often it's sent (see `assertSendable`)
    */
   async send<CommandType extends Command>(
     command: CommandType,
@@ -459,6 +482,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws TransportHeaderReserved if a header has a name the transport writes message attributes under
    * @throws EndpointNotFound if SQS reports that the queue doesn't exist
    * @throws ReturnAddressInvalid if the address isn't the name or URL of a standard SQS queue
+   * @throws MessageNotSendable if SQS would refuse the message, however often it's sent (see `assertSendable`)
    */
   async sendToAddress(
     address: string,
@@ -472,19 +496,12 @@ export class SqsTransport implements Transport<SQSMessage> {
     // A transport that only sends, such as a scheduler's, didn't load it when it was initialized
     await this.loadClientEndpoint()
     const { queueUrl, region } = this.parseReturnAddress(address)
-    const attributeMap = {
-      ...toHeaderAttributeMap(sendOptions.headers ?? {}),
-      ...toMessageAttributeMap(messageAttributes)
-    }
-    const envelope: SQSMessageBody = {
-      Type: 'Notification',
-      Subject: message.$name,
-      Message: this.coreDependencies.messageSerializer.serialize(message),
-      MessageAttributes: toEnvelopeAttributes(attributeMap)
-    }
     const command = new SendMessageCommand({
       QueueUrl: queueUrl,
-      MessageBody: JSON.stringify(envelope)
+      MessageBody: this.toReplyBody(
+        message,
+        toAttributeMap(messageAttributes, sendOptions.headers)
+      )
     })
     this.logger.debug('Sending message straight to sqs queue', { command })
     try {
@@ -493,8 +510,48 @@ export class SqsTransport implements Transport<SQSMessage> {
       if (isQueueMissing(error)) {
         throw new EndpointNotFound(queueUrl, 'SqsTransport', error)
       }
+      if (isMessageInvalid(error)) {
+        throw toNotSendable(message.$name, 'SQS', error)
+      }
       throw error
     }
+  }
+
+  /**
+   * Serializes a message to publish to SNS
+   * @throws MessageNotSendable if SNS would refuse it with its attributes
+   */
+  private toPublishedBody(
+    message: Message,
+    attributeMap: SnsMessageAttributeMap
+  ): string {
+    const body = this.coreDependencies.messageSerializer.serialize(message)
+    assertPublishable(
+      message.$name,
+      body,
+      attributeMap,
+      this.sqsConfiguration.maxMessageSize ?? DEFAULT_MAX_MESSAGE_SIZE
+    )
+    return body
+  }
+
+  /**
+   * Writes a reply and its attributes as the SNS envelope that a subscribed queue would receive
+   * @throws MessageNotSendable if SQS would refuse it
+   */
+  private toReplyBody(
+    message: Message,
+    attributeMap: SnsMessageAttributeMap
+  ): string {
+    const envelope: SQSMessageBody = {
+      Type: 'Notification',
+      Subject: message.$name,
+      Message: this.coreDependencies.messageSerializer.serialize(message),
+      MessageAttributes: toEnvelopeAttributes(attributeMap)
+    }
+    const body = JSON.stringify(envelope)
+    assertReplySendable(message.$name, body, envelope.Message, attributeMap)
+    return body
   }
 
   /**
@@ -1704,7 +1761,8 @@ export class SqsTransport implements Transport<SQSMessage> {
     },
     sendOptions: TransportSendOptions = {}
   ): Promise<void> {
-    const headerMap = toHeaderAttributeMap(sendOptions.headers ?? {})
+    const attributeMap = toAttributeMap(messageAttributes, sendOptions.headers)
+    const body = this.toPublishedBody(message, attributeMap)
     if (this.autoProvision) {
       await this.assertSnsTopic(message)
     }
@@ -1717,22 +1775,25 @@ export class SqsTransport implements Transport<SQSMessage> {
     )
     this.logger.trace('Publishing message to sns', { message, topicArn })
 
-    const attributeMap = {
-      ...headerMap,
-      ...toMessageAttributeMap(messageAttributes)
-    }
     this.logger.debug('Resolved message attributes', { attributeMap })
 
     const command = new PublishCommand({
       TopicArn: topicArn,
       Subject: message.$name,
-      Message: this.coreDependencies.messageSerializer.serialize(message),
+      Message: body,
       MessageAttributes: attributeMap
     })
 
     this.logger.debug('Sending message to SNS', { command })
 
-    await this.sns.send(command)
+    try {
+      await this.sns.send(command)
+    } catch (error) {
+      if (isRefusedBySns(error)) {
+        throw toNotSendable(message.$name, 'SNS', error)
+      }
+      throw error
+    }
   }
 
   /**
@@ -1972,7 +2033,8 @@ export function toMessageAttributeMap(
   }
   Object.entries(topLevelAttributes).forEach(([name, value]) => {
     if (value) {
-      map[name] = { DataType: 'String', StringValue: value }
+      // The attributes of a received message are whatever JSON its sender wrote in the envelope
+      map[name] = { DataType: 'String', StringValue: String(value) }
     }
   })
   return map
@@ -2027,6 +2089,18 @@ export function toHeaderAttributeMap(
   })
   return map
 }
+
+/**
+ * Converts the attributes and headers of a message being sent to SNS message attributes
+ * @throws TransportHeaderReserved if a header has a name message attributes are written under
+ */
+const toAttributeMap = (
+  attributes: MessageAttributes,
+  headers: TransportHeaders = {}
+): SnsMessageAttributeMap => ({
+  ...toHeaderAttributeMap(headers),
+  ...toMessageAttributeMap(attributes)
+})
 
 /**
  * Works out how many times handling an SQS message has failed from how many times it has been received

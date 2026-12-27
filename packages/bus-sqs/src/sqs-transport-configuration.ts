@@ -102,6 +102,16 @@ export interface SqsTransportConfiguration extends Omit<
   maxReceiveCount?: number
 
   /**
+   * The most bytes a message sent or published can have: its body, and the name, type and value of each of its
+   * attributes. A larger one is refused with `MessageNotSendable` when it's sent. It's what SNS accepts by default, so
+   * set it if you've raised the `MaximumMessageSize` of every topic the service sends to, which can be up to 1 MiB
+   * (1,048,576). Give services that share a persistence the same value. Replies don't go through SNS, so they can
+   * always have 1 MiB.
+   * @default 262144 (256 KiB)
+   */
+  maxMessageSize?: number
+
+  /**
    * The wait time on sqs.receiveMessage, setting it to 0 will essentially turn it to short polling.
    *
    * It also has a impact on shutdown duration because sqs,receiveMessage is a non interruptible action.

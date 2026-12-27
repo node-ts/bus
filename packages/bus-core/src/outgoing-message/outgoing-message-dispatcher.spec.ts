@@ -1,7 +1,11 @@
 import { IMock, It, Mock, Times } from 'typemoq'
 import { Logger } from '../logger'
 import { TestCommand } from '../test/test-command'
-import { EndpointNotFound, ReturnAddressInvalid } from '../transport/error'
+import {
+  EndpointNotFound,
+  MessageNotSendable,
+  ReturnAddressInvalid
+} from '../transport/error'
 import { CoreDependencies, sleep } from '../util'
 import { InMemoryPersistence, Persistence } from '../workflow/persistence'
 import { ClaimOutgoingMessagesOptions } from './claim-outgoing-messages-options'
@@ -1162,6 +1166,92 @@ describe('OutgoingMessageDispatcher', () => {
         Times.once()
       )
       expect(sut.paused).toEqual(false)
+    })
+  })
+
+  describe('when the transport can not send some messages', () => {
+    const errorLogIntervalMs = 60_000
+    const notSendable = Array.from({ length: 50 }, (_, i) => `refused-${i}`)
+    const rejection = new MessageNotSendable('Test', 'MyTransport', 'too large')
+    let persistence: RecordingPersistence
+    let errors: { failuresSinceLastLog: number }[]
+    let sent: string[]
+    let isBrokerDown: boolean
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+      persistence = new RecordingPersistence()
+      logger = Mock.ofType<Logger>()
+      errors = []
+      sent = []
+      isBrokerDown = false
+      logger
+        .setup(l => l.error(It.isAnyString(), It.isAny()))
+        .callback((_message: string, context: (typeof errors)[number]) =>
+          errors.push(context)
+        )
+      sut = new OutgoingMessageDispatcher(
+        persistence,
+        async ({ id }) => {
+          if (notSendable.includes(id)) {
+            throw rejection
+          }
+          if (isBrokerDown) {
+            throw new Error('ECONNREFUSED')
+          }
+          sent.push(id)
+        },
+        logger.object,
+        false,
+        { ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS, errorLogIntervalMs }
+      )
+    })
+
+    afterEach(async () => {
+      await stopOnFakeClock(sut)
+      jest.useRealTimers()
+    })
+
+    it('should not pause, send the others, keep them and log them together', async () => {
+      await persistence.storeOutgoingMessages(
+        [...notSendable, 'good'].map(id => outgoingMessage(id))
+      )
+      await sut.dispatchDueMessages()
+
+      expect(sut.paused).toEqual(false)
+      expect(sent).toEqual(['good'])
+      expect(persistence.storedIds()).toEqual(notSendable)
+      expect(errors).toHaveLength(1)
+    })
+
+    it('should still pause when two others fail in a row', async () => {
+      isBrokerDown = true
+      await persistence.storeOutgoingMessages(
+        ['down-1', ...notSendable.slice(0, 5), 'down-2'].map(id =>
+          outgoingMessage(id)
+        )
+      )
+      await sut.dispatchDueMessages()
+
+      expect(sut.paused).toEqual(true)
+    })
+
+    it('should not let them hold up a probe once the broker is back', async () => {
+      isBrokerDown = true
+      await persistence.storeOutgoingMessages(
+        ['down-1', 'down-2'].map(id => outgoingMessage(id))
+      )
+      await sut.dispatchDueMessages()
+      expect(sut.paused).toEqual(true)
+
+      isBrokerDown = false
+      await persistence.storeOutgoingMessages(
+        [...notSendable, 'good'].map(id => outgoingMessage(id))
+      )
+      await sut.dispatchDueMessages()
+
+      expect(sut.paused).toEqual(false)
+      expect(sent).toEqual(['good'])
     })
   })
 

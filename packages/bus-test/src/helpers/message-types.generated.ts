@@ -9,6 +9,8 @@ import { TestEvent } from './test-event.js'
 import { TestFailMessage } from './test-fail-message.js'
 import { TestFunctionRoundTripWorkflowState } from './test-function-round-trip-workflow-state.js'
 import { TestGeoPoint } from './test-geo-point.js'
+import { TestLimitsCommand } from './test-limits-command.js'
+import { TestLimitsRequest } from './test-limits-request.js'
 import { TestOrderLine } from './test-order-line.js'
 import { TestOutboxCommand } from './test-outbox-command.js'
 import { TestOutboxEvent } from './test-outbox-event.js'
@@ -38,6 +40,10 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-test/src/helpers/test-continue-round-trip-workflow#TestContinueRoundTripWorkflow',
     '@node-ts/bus-test/test-function-round-trip-workflow-state':
       '@node-ts/bus-test/src/helpers/test-function-round-trip-workflow-state#TestFunctionRoundTripWorkflowState',
+    '@node-ts/bus-test/test-limits-command':
+      '@node-ts/bus-test/src/helpers/test-limits-command#TestLimitsCommand',
+    '@node-ts/bus-test/test-limits-request':
+      '@node-ts/bus-test/src/helpers/test-limits-request#TestLimitsRequest',
     '@node-ts/bus-test/test-outbox-command':
       '@node-ts/bus-test/src/helpers/test-outbox-command#TestOutboxCommand',
     '@node-ts/bus-test/test-outbox-event':
@@ -125,6 +131,14 @@ export const messageTypes: MessageTypes = {
       fields: {
         surveyedAt: 'Date'
       }
+    },
+    '@node-ts/bus-test/src/helpers/test-limits-command#TestLimitsCommand': {
+      class: TestLimitsCommand,
+      fields: {}
+    },
+    '@node-ts/bus-test/src/helpers/test-limits-request#TestLimitsRequest': {
+      class: TestLimitsRequest,
+      fields: {}
     },
     '@node-ts/bus-test/src/helpers/test-order-line#TestOrderLine': {
       class: TestOrderLine,
