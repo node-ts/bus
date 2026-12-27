@@ -43,7 +43,10 @@ export const transportConnectionTests = (
     let transport: Transport
     let bus: BusInstance
     let handled: EventEmitter
-    let holdHandler: Promise<void> | undefined
+    /**
+     * Holds up the handler of one message. Others may be left over from an earlier test, since they share a queue.
+     */
+    let held: { value: string; until: Promise<void> } | undefined
 
     const build = (address: ServerAddress) => {
       transport = createTransport(address)
@@ -60,8 +63,10 @@ export const transportConnectionTests = (
         }))
         .withHandler(
           handlerFor(TestCommand, async ({ value }) => {
-            handled.emit('handling', value)
-            await holdHandler
+            if (value === held?.value) {
+              handled.emit('held')
+              await held.until
+            }
             handled.emit(value)
           })
         )
@@ -84,7 +89,7 @@ export const transportConnectionTests = (
 
     beforeEach(async () => {
       handled = new EventEmitter()
-      holdHandler = undefined
+      held = undefined
       server = new UnreliableServer(broker)
       bus = build(await server.listen())
     })
@@ -180,9 +185,9 @@ export const transportConnectionTests = (
       await bus.initialize()
       await bus.start()
       let release: () => void = () => undefined
-      holdHandler = new Promise(resolve => (release = resolve))
       const value = randomUUID()
-      const handling = once(handled, 'handling')
+      held = { value, until: new Promise(resolve => (release = resolve)) }
+      const handling = once(handled, 'held')
       await bus.send(new TestCommand(value, new Date()))
       await handling
       server.mode = 'frozen'
@@ -196,7 +201,7 @@ export const transportConnectionTests = (
       // As when the process ends, so the broker sees that the connection is gone
       await server.close()
 
-      holdHandler = undefined
+      held = undefined
       server = new UnreliableServer(broker)
       bus = build(await server.listen())
       await bus.initialize()
