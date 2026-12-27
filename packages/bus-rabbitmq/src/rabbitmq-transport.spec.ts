@@ -7,7 +7,6 @@ import {
   PruningPlan,
   TransportHeaderReserved,
   TransportOutgoingMessage,
-  TransportProvisionOptions,
   TransportPruneOptions
 } from '@node-ts/bus-core'
 import { connect, ConsumeMessage } from 'amqplib'
@@ -46,12 +45,6 @@ const connectTo = <TConnection extends object>(connection: TConnection) => {
   jest.mocked(connect).mockResolvedValue(connected as any)
   return connected
 }
-
-const handling = (...messageNames: string[]) =>
-  ({
-    getMessageNames: () => messageNames,
-    getExternallyManagedTopicIdentifiers: () => []
-  }) as any as TransportProvisionOptions['handlerRegistry']
 
 const reservedHeaderNames = [
   'attributes',
@@ -149,10 +142,10 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when a dry run is provisioned', () => {
-    const handlerRegistry = {
-      getMessageNames: () => ['handled-message'],
-      getExternallyManagedTopicIdentifiers: () => ['external-topic']
-    } as any as TransportProvisionOptions['handlerRegistry']
+    const handledMessages = {
+      handledMessageNames: ['handled-message'],
+      topicIdentifiers: ['external-topic']
+    }
     let plan: ProvisioningPlan
 
     // A dry run doesn't connect, so no broker is needed
@@ -161,7 +154,7 @@ describe('RabbitMqTransport', () => {
         queueName: 'orders',
         connectionString: 'amqp://guest:guest@0.0.0.0'
       }).provision({
-        handlerRegistry,
+        ...handledMessages,
         sendOnly: false,
         messageNames: ['handled-message', 'sent.message'],
         sendsAnyMessage: false,
@@ -335,9 +328,10 @@ describe('RabbitMqTransport', () => {
     } as any
 
     const initializationOptions = (verifyResources: boolean) => ({
-      handlerRegistry: handling(),
+      handledMessageNames: [],
+      topicIdentifiers: [],
       sendOnly: false,
-      messageNames: [],
+      isHandled: () => false,
       verifyResources,
       autoProvision: false
     })
@@ -406,7 +400,8 @@ describe('RabbitMqTransport', () => {
         queueName: '',
         connectionString: 'amqp://guest:guest@0.0.0.0'
       }).provision({
-        handlerRegistry: {} as TransportProvisionOptions['handlerRegistry'],
+        handledMessageNames: [],
+        topicIdentifiers: [],
         sendOnly: true,
         messageNames: ['sent-message'],
         sendsAnyMessage: false,
@@ -441,7 +436,8 @@ describe('RabbitMqTransport', () => {
         queueName: '',
         connectionString: 'amqp://guest:guest@0.0.0.0'
       }).provision({
-        handlerRegistry: {} as TransportProvisionOptions['handlerRegistry'],
+        handledMessageNames: [],
+        topicIdentifiers: [],
         sendOnly: true,
         messageNames: [],
         sendsAnyMessage: true,
@@ -675,7 +671,7 @@ describe('RabbitMqTransport', () => {
         await settle()
       })
 
-      afterAll(async () => sut.disconnect())
+      afterAll(async () => sut.dispose())
 
       it('should only consume once more, on another channel', () => {
         expect(channel.consumers).toHaveLength(1)
@@ -756,7 +752,7 @@ describe('RabbitMqTransport', () => {
         await settle()
       })
 
-      afterAll(async () => sut.disconnect())
+      afterAll(async () => sut.dispose())
 
       it('should consume again, on another channel', () => {
         expect(consumedOn()).toHaveLength(3)
@@ -787,7 +783,7 @@ describe('RabbitMqTransport', () => {
         await settle()
       })
 
-      afterAll(async () => sut.disconnect())
+      afterAll(async () => sut.dispose())
 
       it('should consume on another channel', () => {
         expect(current.consumers).toHaveLength(1)
@@ -815,7 +811,7 @@ describe('RabbitMqTransport', () => {
         for (let elapsed = 0; elapsed < 125_000; elapsed += 200) {
           await jest.advanceTimersByTimeAsync(200)
         }
-        await started.sut.disconnect()
+        await started.sut.dispose()
       })
 
       afterAll(() => {
@@ -849,7 +845,7 @@ describe('RabbitMqTransport', () => {
         await settle()
       })
 
-      afterAll(async () => sut.disconnect())
+      afterAll(async () => sut.dispose())
 
       it('should log an error naming the queue', () => {
         logger.verify(
@@ -891,7 +887,7 @@ describe('RabbitMqTransport', () => {
           await jest.advanceTimersByTimeAsync(50)
           await settle()
         }
-        await sut.disconnect()
+        await sut.dispose()
       })
 
       afterAll(() => {
@@ -997,7 +993,7 @@ describe('RabbitMqTransport', () => {
           await restarted
           await jest.advanceTimersByTimeAsync(1_000)
           await settle()
-          await sut.disconnect()
+          await sut.dispose()
         })
 
         afterAll(() => {
@@ -1038,7 +1034,7 @@ describe('RabbitMqTransport', () => {
           await restarted
           await jest.advanceTimersByTimeAsync(1_000)
           await settle()
-          await sut.disconnect()
+          await sut.dispose()
         })
 
         afterAll(() => {
@@ -1080,7 +1076,7 @@ describe('RabbitMqTransport', () => {
         attempts = 0
         await jest.advanceTimersByTimeAsync(1_000)
         await settle()
-        await started.sut.disconnect()
+        await started.sut.dispose()
       })
 
       afterAll(() => {
@@ -1168,7 +1164,7 @@ describe('RabbitMqTransport', () => {
         await settle()
         await jest.advanceTimersByTimeAsync(200)
         await settle()
-        await started.sut.disconnect()
+        await started.sut.dispose()
       })
 
       afterAll(() => {
@@ -1238,7 +1234,8 @@ describe('RabbitMqTransport', () => {
       connectTo({ createChannel: open, createConfirmChannel: open })
       await sut.connect({ concurrency: 1 })
       await sut.provision({
-        handlerRegistry: handling(TestCommand.NAME),
+        handledMessageNames: [TestCommand.NAME],
+        topicIdentifiers: [],
         sendOnly: false,
         messageNames: ['not-handled'],
         sendsAnyMessage: false,
@@ -1271,7 +1268,7 @@ describe('RabbitMqTransport', () => {
 
     afterAll(async () => {
       jest.useRealTimers()
-      await sut.disconnect()
+      await sut.dispose()
     })
 
     it('should send what does not need the queue', () => {
@@ -1390,7 +1387,8 @@ describe('RabbitMqTransport', () => {
       connectTo({ createChannel: open, createConfirmChannel: open })
       await sut.connect({ concurrency: 1 })
       await sut.provision({
-        handlerRegistry: handling(TestCommand.NAME),
+        handledMessageNames: [TestCommand.NAME],
+        topicIdentifiers: [],
         sendOnly: false,
         messageNames: [],
         sendsAnyMessage: false,
@@ -1539,7 +1537,7 @@ describe('RabbitMqTransport', () => {
       it('should dead-letter it before it disconnects', async () => {
         const { sut, broker } = await startStopping()
         await sut.stop()
-        const disconnected = sut.disconnect()
+        const disconnected = sut.dispose()
         await passStopDeadline()
         await disconnected
         expect(queuesOf(broker)).toEqual(['dead-letter'])
@@ -1551,7 +1549,7 @@ describe('RabbitMqTransport', () => {
         await sut.stop()
         expect(broker.settled).toEqual(['nack'])
         expect(broker.sent).toHaveLength(0)
-        await sut.disconnect()
+        await sut.dispose()
       })
     })
   })
@@ -1659,10 +1657,10 @@ describe('RabbitMqTransport', () => {
       }
     }
 
-    const handlerRegistry = {
-      getMessageNames: () => ['handled-message'],
-      getExternallyManagedTopicIdentifiers: () => ['external-topic']
-    } as any as TransportPruneOptions['handlerRegistry']
+    const handledMessages = {
+      handledMessageNames: ['handled-message'],
+      topicIdentifiers: ['external-topic']
+    }
     const binding = (
       source: string,
       overrides: Partial<RabbitMqManagementBinding> = {}
@@ -1764,10 +1762,8 @@ describe('RabbitMqTransport', () => {
       }
       const result = await sut
         .prune({
-          handlerRegistry,
-          sendOnly: false,
+          ...handledMessages,
           messageNames: ['handled-message', 'sent-message'],
-          sendsAnyMessage: false,
           apply: false,
           keep: [],
           allowMissing: false,
@@ -2070,23 +2066,6 @@ describe('RabbitMqTransport', () => {
         expect((error as RabbitMqManagementUrlMissing).help).toContain(
           'managementUrl'
         )
-      })
-    })
-
-    describe('a send-only transport', () => {
-      let plan: PruningPlan | undefined
-      let management: IMock<RabbitMqManagementClient>
-
-      beforeAll(async () => {
-        ;({ plan, management } = await pruneTransport(
-          { managementUrl: undefined },
-          { sendOnly: true, apply: true }
-        ))
-      })
-
-      it('should find nothing, without calling the management API', () => {
-        expect(plan?.resources).toEqual([])
-        management.verify(m => m.getQueueBindings(It.isAny()), Times.never())
       })
     })
   })

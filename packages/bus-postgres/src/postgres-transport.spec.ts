@@ -77,7 +77,8 @@ describe('PostgresTransport', () => {
       sut = new PostgresTransport(configuration, pool.object)
       prepare()
       plan = await sut.provision({
-        handlerRegistry: new DefaultHandlerRegistry(),
+        handledMessageNames: [],
+        topicIdentifiers: [],
         sendOnly: true,
         messageNames: [TestTransportCommand.NAME],
         sendsAnyMessage: false,
@@ -154,9 +155,10 @@ describe('PostgresTransport', () => {
       prepare()
       try {
         await sut.initialize({
-          handlerRegistry: new DefaultHandlerRegistry(),
+          handledMessageNames: [],
+          topicIdentifiers: [],
           sendOnly: false,
-          messageNames: [],
+          isHandled: () => false,
           verifyResources: true,
           autoProvision: false
         })

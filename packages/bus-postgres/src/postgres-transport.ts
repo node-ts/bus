@@ -914,14 +914,13 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * The message names the bus' queue is subscribed to: those it handles and the topics of its custom handlers
    */
   private subscribedMessageNames({
-    handlerRegistry
-  }: Pick<TransportProvisionOptions, 'handlerRegistry'>): string[] {
-    return [
-      ...new Set([
-        ...handlerRegistry.getMessageNames(),
-        ...handlerRegistry.getExternallyManagedTopicIdentifiers()
-      ])
-    ]
+    handledMessageNames,
+    topicIdentifiers
+  }: Pick<
+    TransportProvisionOptions,
+    'handledMessageNames' | 'topicIdentifiers'
+  >): string[] {
+    return [...new Set([...handledMessageNames, ...topicIdentifiers])]
   }
 
   /**

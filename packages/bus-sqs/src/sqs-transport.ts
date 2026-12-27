@@ -55,10 +55,7 @@ import {
 } from './sqs-message-attributes'
 import { SqsProvisioner } from './sqs-provisioner'
 import { SqsResourceNames } from './sqs-resource-names'
-import {
-  emptyPruningPlan,
-  SqsSubscriptionPruner
-} from './sqs-subscription-pruner'
+import { SqsSubscriptionPruner } from './sqs-subscription-pruner'
 import { describeProvisioning, planResources } from './sqs-topology'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
 
@@ -792,11 +789,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
-    // A send-only transport has no queue, so nothing is subscribed to anything
-    if (options.sendOnly) {
-      return emptyPruningPlan()
-    }
-    this.resolveNames(options.sendOnly)
+    this.resolveNames(false)
     return this.pruner.prune(
       planResources(this.names, this.sqsConfiguration, options),
       options

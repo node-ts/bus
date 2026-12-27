@@ -67,12 +67,12 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 import { isolateAwsEnvironment, onFirstSend } from './test'
 
 /**
- * The handler registry of a bus that handles `test-message`
+ * What a bus with a handler for `test-message` passes the transport
  */
-const testHandlerRegistry = {
-  getMessageNames: () => ['test-message'],
-  getExternallyManagedTopicIdentifiers: () => []
-} as any as TransportProvisionOptions['handlerRegistry']
+const handledMessages = {
+  handledMessageNames: ['test-message'],
+  topicIdentifiers: []
+}
 
 class TestUnprovisionedEvent extends Event {
   static NAME = 'test-unprovisioned-event'
@@ -1377,11 +1377,9 @@ describe('sqs-transport', () => {
       const initialize = async (sut: SqsTransport, verifyResources: boolean) =>
         sut.initialize({
           sendOnly: false,
-          handlerRegistry: {
-            getMessageNames: () => [],
-            getExternallyManagedTopicIdentifiers: () => []
-          } as any as TransportInitializationOptions['handlerRegistry'],
-          messageNames: [],
+          handledMessageNames: [],
+          topicIdentifiers: [],
+          isHandled: () => false,
           verifyResources,
           autoProvision: false
         })
@@ -1850,7 +1848,7 @@ describe('sqs-transport', () => {
       } as any as CoreDependencies)
       const plan = await sut.provision({
         sendOnly: false,
-        handlerRegistry: testHandlerRegistry,
+        ...handledMessages,
         messageNames: ['test-message', 'sent-message'],
         sendsAnyMessage: false,
         dryRun: false,
@@ -2379,10 +2377,8 @@ describe('sqs-transport', () => {
 
       beforeAll(async () => {
         ;({ sns, plan } = await provisionTransport({}, undefined, {
-          handlerRegistry: {
-            getMessageNames: () => ['test-message'],
-            getExternallyManagedTopicIdentifiers: () => [externalTopicArn]
-          } as any as TransportProvisionOptions['handlerRegistry']
+          handledMessageNames: ['test-message'],
+          topicIdentifiers: [externalTopicArn]
         }))
       })
 
@@ -2452,8 +2448,8 @@ describe('sqs-transport', () => {
         ;({ sut, sns } = await provisionTransport({}))
         await sut.initialize({
           sendOnly: false,
-          handlerRegistry: testHandlerRegistry,
-          messageNames: ['test-message', 'sent-message'],
+          ...handledMessages,
+          isHandled: () => false,
           verifyResources: false,
           autoProvision: true
         })
@@ -2565,11 +2561,9 @@ describe('sqs-transport', () => {
       const error = await sut
         .initialize({
           sendOnly: false,
-          handlerRegistry: {
-            getMessageNames: () => ['test-message'],
-            getExternallyManagedTopicIdentifiers: () => [externalTopicArn]
-          } as any as TransportInitializationOptions['handlerRegistry'],
-          messageNames: ['test-message', 'sent-message'],
+          handledMessageNames: ['test-message'],
+          topicIdentifiers: [externalTopicArn],
+          isHandled: () => false,
           verifyResources: true,
           autoProvision: false,
           ...options
@@ -2693,10 +2687,8 @@ describe('sqs-transport', () => {
       beforeAll(async () => {
         ;({ error } = await initializeTransport(
           {
-            handlerRegistry: {
-              getMessageNames: () => [],
-              getExternallyManagedTopicIdentifiers: () => topicArns
-            } as any as TransportInitializationOptions['handlerRegistry']
+            handledMessageNames: [],
+            topicIdentifiers: topicArns
           },
           [],
           {},
@@ -2956,10 +2948,10 @@ describe('sqs-transport', () => {
       Endpoint: endpoint,
       SubscriptionArn: subscriptionArn
     })
-    const handlerRegistry = {
-      getMessageNames: () => ['test-message'],
-      getExternallyManagedTopicIdentifiers: () => [topicArn('external-topic')]
-    } as any as TransportPruneOptions['handlerRegistry']
+    const handledMessages = {
+      handledMessageNames: ['test-message'],
+      topicIdentifiers: [topicArn('external-topic')]
+    }
 
     // The first page has the bus' own subscriptions and other queues'; the second the orphaned ones
     const pages = [
@@ -3053,10 +3045,8 @@ describe('sqs-transport', () => {
         loggerFactory: () => Mock.ofType<Logger>().object
       } as any as CoreDependencies)
       const plan = await sut.prune({
-        handlerRegistry,
-        sendOnly: false,
+        ...handledMessages,
         messageNames: ['test-message', 'sent-message'],
-        sendsAnyMessage: false,
         apply: false,
         keep: [],
         allowMissing: false,
@@ -3322,13 +3312,9 @@ describe('sqs-transport', () => {
         } as any as CoreDependencies)
         const result = await sut
           .prune({
-            handlerRegistry: {
-              getMessageNames: () => handled,
-              getExternallyManagedTopicIdentifiers: () => external
-            } as any as TransportPruneOptions['handlerRegistry'],
-            sendOnly: false,
+            handledMessageNames: handled,
+            topicIdentifiers: external,
             messageNames: handled,
-            sendsAnyMessage: false,
             apply: true,
             keep: [],
             allowMissing: false,
@@ -3869,20 +3855,6 @@ describe('sqs-transport', () => {
             Times.once()
           )
         })
-      })
-    })
-
-    describe('a send-only transport', () => {
-      let sns: IMock<SNSClient>
-      let plan: PruningPlan
-
-      beforeAll(async () => {
-        ;({ sns, plan } = await pruneTransport({ sendOnly: true, apply: true }))
-      })
-
-      it('should find nothing, without calling SNS', () => {
-        expect(plan.resources).toEqual([])
-        sns.verify(s => s.send(It.isAny()), Times.never())
       })
     })
   })

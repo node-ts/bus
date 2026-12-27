@@ -193,10 +193,10 @@ describe('BusInstance provisioning', () => {
       expect(persistence.initializationOptions?.outbox).toEqual(false)
     })
 
-    it('should pass the transport every message handled or typed, without the state of its workflows', () => {
-      const messageNames = transport.initializationOptions!.messageNames
-      expect(messageNames).toContain(TestEvent.NAME)
-      expect(messageNames).not.toContain(TestFunctionWorkflowState.NAME)
+    it('should pass the transport every message handled, without the state of its workflows', () => {
+      const { handledMessageNames } = transport.initializationOptions!
+      expect(handledMessageNames).toContain(TestEvent.NAME)
+      expect(handledMessageNames).not.toContain(TestFunctionWorkflowState.NAME)
     })
   })
 

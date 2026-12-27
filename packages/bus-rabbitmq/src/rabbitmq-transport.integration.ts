@@ -920,13 +920,13 @@ describe('RabbitMqTransport', () => {
             messageId: undefined
           })
         )
-        await sut.disconnect()
+        await sut.dispose()
         deadLetterCount = (await channel.checkQueue(deadLetterQueueName!))
           .messageCount
       })
 
       afterAll(async () => {
-        await sut.disconnect()
+        await sut.dispose()
         await channel.deleteQueue(deadLetterQueueName!)
       })
 
@@ -1053,7 +1053,7 @@ describe('RabbitMqTransport', () => {
       messageCountAfterStop = await messageCount()
 
       await sut.deleteMessage(beingHandled!)
-      await sut.disconnect()
+      await sut.dispose()
       messageCountAfterClose = (await channel.checkQueue(queueName))
         .messageCount
     })
@@ -1112,7 +1112,7 @@ describe('RabbitMqTransport', () => {
 
       next = (await sut.readNextMessage())!
       await sut.deleteMessage(next)
-      await sut.disconnect()
+      await sut.dispose()
       messageCountAfterClose = (await channel.checkQueue(queueName))
         .messageCount
     })

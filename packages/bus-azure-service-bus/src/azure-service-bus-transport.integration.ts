@@ -971,7 +971,7 @@ describe('AzureServiceBusTransport', () => {
 
     afterEach(async () => {
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
       await proxiedClient.close()
       await proxy.close()
       await administrationClient.deleteQueue(queueName)
@@ -1064,7 +1064,7 @@ describe('AzureServiceBusTransport', () => {
       await sut.deleteMessage(message!)
       error = await sut.returnMessage(message!, 0).catch((e: unknown) => e)
       await sut.stop()
-      await sut.disconnect()
+      await sut.dispose()
       copies = await receiveAll(client, queueName)
     })
 

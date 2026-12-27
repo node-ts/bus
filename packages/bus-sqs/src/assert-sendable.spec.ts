@@ -96,9 +96,10 @@ describe('SqsTransport sendable messages', () => {
       )
     } as unknown as CoreDependencies)
     await sut.initialize({
-      handlerRegistry: new DefaultHandlerRegistry(),
+      handledMessageNames: [],
+      topicIdentifiers: [],
       sendOnly: false,
-      messageNames: [],
+      isHandled: () => false,
       verifyResources: false,
       autoProvision: false
     })

@@ -68,11 +68,10 @@ describe('InMemoryQueue', () => {
     sut = new InMemoryQueue({ receiveTimeoutMs: 1000 })
     sut.prepare(buildCoreDependencies(handlerRegistry))
 
-    handlerRegistry.register(TestEvent, () => undefined)
-    handlerRegistry.register(TestCommand, () => undefined)
-    handlerRegistry.register(TestEvent2, () => undefined)
-
-    await sut.initialize()
+    await sut.initialize({
+      handledMessageNames: [TestEvent.NAME, TestCommand.NAME, TestEvent2.NAME],
+      isHandled: () => false
+    })
   })
 
   describe('when reading the endpoint name', () => {
@@ -226,13 +225,10 @@ describe('InMemoryQueue', () => {
 
   describe('when sending a message that a custom handler resolves to its own endpoint', () => {
     beforeEach(async () => {
-      const registry = new DefaultHandlerRegistry()
-      registry.registerCustom(() => undefined, {
-        resolveWith: (message: { $name: string }) =>
-          message.$name === TestCommand2.NAME
+      await sut.initialize({
+        handledMessageNames: [],
+        isHandled: ({ $name }) => $name === TestCommand2.NAME
       })
-      sut.prepare(buildCoreDependencies(registry))
-      await sut.initialize()
       await sut.sendToAddress('in-memory', command2, messageOptions)
     })
 

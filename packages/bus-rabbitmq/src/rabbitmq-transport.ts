@@ -321,7 +321,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * It waits a few seconds at most, unless the broker has stopped reading from the connection because it's low on memory
    * or disk. Closing the connection would then lose what was sent, so it waits until the broker reads again.
    */
-  async disconnect(): Promise<void> {
+  async dispose(): Promise<void> {
     await this.consumer.unreadKept()
     this.stopPeriod.freeze()
     this.connection.startClosing()

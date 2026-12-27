@@ -645,9 +645,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     } else if ([BusState.Started, BusState.Starting].includes(this.state)) {
       await this.stop()
     }
-    if (this.transport.disconnect) {
-      await this.transport.disconnect()
-    }
     if (this.transport.dispose) {
       await this.transport.dispose()
     }
