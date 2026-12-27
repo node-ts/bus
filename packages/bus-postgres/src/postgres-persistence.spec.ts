@@ -76,6 +76,7 @@ describe('PostgresPersistence', () => {
           'postgres-schema workflows',
           'postgres-table "workflows"."outgoing_messages"',
           'postgres-index outgoing_messages_available_at_idx',
+          'postgres-index outgoing_messages_replies_available_at_idx',
           'postgres-table "workflows"."inbox"',
           'postgres-index inbox_processed_at_idx',
           'postgres-table "workflows"."testworkflowstate"',
@@ -83,6 +84,24 @@ describe('PostgresPersistence', () => {
           'postgres-index workflows_testworkflowstate_property1_idx'
         ]
       )
+    })
+
+    it('should plan an index for each kind of message it claims', () => {
+      const predicates = plan.resources
+        .filter(({ name }) => name.startsWith('outgoing_messages_'))
+        .map(({ properties }) => properties)
+      expect(predicates).toEqual([
+        {
+          table: '"workflows"."outgoing_messages"',
+          keys: 'available_at',
+          predicate: "kind <> 'reply'"
+        },
+        {
+          table: '"workflows"."outgoing_messages"',
+          keys: 'available_at',
+          predicate: "kind = 'reply'"
+        }
+      ])
     })
 
     it('should plan the inbox index on when each record was made', () => {

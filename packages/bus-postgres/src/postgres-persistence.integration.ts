@@ -880,6 +880,168 @@ describe('PostgresPersistence', () => {
     })
   })
 
+  describe('when claiming from many outgoing messages of both kinds', () => {
+    const schemaName = 'workflows_claim_indexes'
+    let claimPool: Pool
+    let plans: { sends: string; replies: string }
+
+    /**
+     * Claims messages, and returns the plan Postgres makes for the statement it claimed them with
+     */
+    const explainClaim = async (
+      persistence: PostgresPersistence,
+      replies: boolean
+    ): Promise<string> => {
+      const query = jest.spyOn(claimPool, 'query')
+      await persistence.claimDueOutgoingMessages({
+        replies,
+        limit: 10,
+        leaseMs: 1_000,
+        maxLeaseMs: 1_000
+      })
+      const [sql, values] = query.mock.calls[0] as unknown as [
+        string,
+        unknown[]
+      ]
+      query.mockRestore()
+      const result = await claimPool.query(`explain ${sql}`, values)
+      return (result.rows as { 'QUERY PLAN': string }[])
+        .map(row => row['QUERY PLAN'])
+        .join('\n')
+    }
+
+    beforeAll(async () => {
+      claimPool = new Pool(configuration.connection)
+      await claimPool.query(`drop schema if exists "${schemaName}" cascade`)
+      const persistence = new PostgresPersistence(
+        { ...configuration, schemaName },
+        claimPool
+      )
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      } as unknown as CoreDependencies)
+      await provision(persistence)
+      await claimPool.query(`
+        insert into "${schemaName}"."outgoing_messages"
+          (id, kind, message, attributes, headers, due_at, available_at)
+        select kind || i, kind, '{}', '{}', '{}', now(), now() - interval '1 hour'
+        from generate_series(1, 5000) as i, unnest(array['send', 'reply']) as kind;
+      `)
+      await claimPool.query(`analyze "${schemaName}"."outgoing_messages"`)
+      plans = {
+        sends: await explainClaim(persistence, false),
+        replies: await explainClaim(persistence, true)
+      }
+    })
+
+    afterAll(async () => {
+      await claimPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await claimPool.end()
+    })
+
+    it('should claim sends and publishes through their own index', () => {
+      expect(plans.sends).toContain(
+        'Index Scan using outgoing_messages_available_at_idx'
+      )
+    })
+
+    it('should claim replies through their own index', () => {
+      expect(plans.replies).toContain(
+        'Index Scan using outgoing_messages_replies_available_at_idx'
+      )
+    })
+  })
+
+  describe('when the outgoing messages were provisioned before replies had an index of their own', () => {
+    const schemaName = 'workflows_without_replies_index'
+    let upgradedPool: Pool
+    let error: unknown
+    let claimedBeforeProvisioning: string[]
+    let claimedAfterProvisioning: string[]
+    let indexes: string[]
+
+    beforeAll(async () => {
+      upgradedPool = new Pool(configuration.connection)
+      await upgradedPool.query(`drop schema if exists "${schemaName}" cascade`)
+      const persistence = new PostgresPersistence(
+        { ...configuration, schemaName },
+        upgradedPool
+      )
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      } as unknown as CoreDependencies)
+      await provision(persistence)
+      await upgradedPool.query(`
+        drop index if exists "${schemaName}"."outgoing_messages_replies_available_at_idx";
+        drop index "${schemaName}"."outgoing_messages_available_at_idx";
+        create index "outgoing_messages_available_at_idx"
+          on "${schemaName}"."outgoing_messages" (available_at);
+        insert into "${schemaName}"."outgoing_messages"
+          (id, kind, message, attributes, headers, due_at, available_at)
+        select kind || i, kind, '{}', '{}', '{}', now(), now()
+        from generate_series(1, 2) as i, unnest(array['send', 'reply']) as kind;
+      `)
+      const initialize = async () =>
+        persistence
+          .initialize({ workflows: [], verifyResources: true })
+          .catch((e: unknown) => e)
+      const claimOneOfEach = async () =>
+        (
+          await Promise.all(
+            [false, true].map(async replies =>
+              persistence.claimDueOutgoingMessages({
+                replies,
+                limit: 1,
+                leaseMs: 60_000,
+                maxLeaseMs: 60_000
+              })
+            )
+          )
+        ).map(([{ kind }]) => kind)
+
+      error = await initialize()
+      claimedBeforeProvisioning = await claimOneOfEach()
+      await provision(persistence)
+      await persistence.initialize({ workflows: [], verifyResources: true })
+      claimedAfterProvisioning = await claimOneOfEach()
+      const result = await upgradedPool.query(
+        `select indexname from pg_indexes
+          where schemaname = $1 and tablename = 'outgoing_messages' order by indexname`,
+        [schemaName]
+      )
+      indexes = (result.rows as { indexname: string }[]).map(
+        ({ indexname }) => indexname
+      )
+    })
+
+    afterAll(async () => {
+      await upgradedPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await upgradedPool.end()
+    })
+
+    it('should fail at startup naming the index that is missing', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect(error).toMatchObject({
+        missingResources: [
+          `Postgres index "${schemaName}"."outgoing_messages_replies_available_at_idx"`
+        ]
+      })
+    })
+
+    it('should still claim each kind of message without it', () => {
+      expect(claimedBeforeProvisioning).toEqual(['send', 'reply'])
+    })
+
+    it('should create it, and keep what is stored, when provisioned again', () => {
+      expect(indexes).toEqual([
+        'outgoing_messages_available_at_idx',
+        'outgoing_messages_pkey',
+        'outgoing_messages_replies_available_at_idx'
+      ])
+      expect(claimedAfterProvisioning).toEqual(['send', 'reply'])
+    })
+  })
+
   workflowStateRoundTripTests(
     new PostgresPersistence({
       ...configuration,

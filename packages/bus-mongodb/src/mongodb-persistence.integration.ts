@@ -190,6 +190,133 @@ describe('MongodbPersistence', () => {
     })
   })
 
+  describe('when claiming from many outgoing messages of both kinds', () => {
+    const databaseName = 'workflows_claim_indexes'
+    let explained: { sends: Document; replies: Document }
+
+    beforeAll(async () => {
+      await client.db(databaseName).dropDatabase()
+      const claimClient = new MongoClient(configuration.connection, {
+        monitorCommands: true
+      })
+      const commands: Document[] = []
+      claimClient.on('commandStarted', ({ commandName, command }) => {
+        if (commandName === 'findAndModify') {
+          commands.push(command)
+        }
+      })
+      const persistence = new MongodbPersistence(
+        { ...configuration, databaseName },
+        claimClient
+      )
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      } as unknown as CoreDependencies)
+      await persistence.provision({ workflows: [], dryRun: false })
+      await client
+        .db(databaseName)
+        .collection<{ _id: string }>('outgoingmessages')
+        .insertMany(
+          ['send', 'publish', 'reply'].flatMap(kind =>
+            Array.from({ length: 500 }, (_, i) => ({
+              _id: `${kind}-${i}`,
+              kind,
+              message: {},
+              attributes: {},
+              headers: {},
+              dueAt: new Date(i),
+              availableAt: new Date(i),
+              attempts: 0
+            }))
+          )
+        )
+
+      /**
+       * Claims a message, and returns the plan MongoDB makes for the command it claimed it with
+       */
+      const explainClaim = async (replies: boolean): Promise<Document> => {
+        commands.length = 0
+        await persistence.claimDueOutgoingMessages({
+          replies,
+          limit: 1,
+          leaseMs: 1_000,
+          maxLeaseMs: 1_000
+        })
+        const { findAndModify, query, sort, update } = commands[0]
+        return client.db(databaseName).command({
+          explain: { findAndModify, query, sort, update },
+          verbosity: 'queryPlanner'
+        })
+      }
+      explained = {
+        sends: await explainClaim(false),
+        replies: await explainClaim(true)
+      }
+      await persistence.dispose()
+    })
+
+    afterAll(async () => client.db(databaseName).dropDatabase())
+
+    it('should claim each kind through the index on kind', () => {
+      const indexName = '"outgoingmessages_kind_availableAt_idx"'
+      expect(new Set(collectIndexNames(explained.sends))).toEqual(
+        new Set([indexName])
+      )
+      expect(collectIndexNames(explained.replies)).toEqual([indexName])
+    })
+
+    it('should not sort them in memory', () => {
+      const stages = JSON.stringify([
+        explained.sends.queryPlanner.winningPlan,
+        explained.replies.queryPlanner.winningPlan
+      ])
+      expect(stages).not.toContain('"stage":"SORT"')
+    })
+  })
+
+  describe('when the outgoing messages index is missing at startup', () => {
+    const databaseName = 'workflows_without_kind_index'
+    let error: unknown
+
+    beforeAll(async () => {
+      await client.db(databaseName).dropDatabase()
+      const persistence = new MongodbPersistence({
+        ...configuration,
+        databaseName
+      })
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      } as unknown as CoreDependencies)
+      await persistence.provision({ workflows: [], dryRun: false })
+      // As it was provisioned before replies were claimed separately
+      const outgoingMessages = client
+        .db(databaseName)
+        .collection('outgoingmessages')
+      await outgoingMessages.dropIndexes()
+      await outgoingMessages.createIndex(
+        { availableAt: 1 },
+        { name: '"outgoingmessages_availableAt_idx"' }
+      )
+      error = await persistence
+        .initialize({ workflows: [], verifyResources: true })
+        .catch((e: unknown) => e)
+      await persistence.provision({ workflows: [], dryRun: false })
+      await persistence.initialize({ workflows: [], verifyResources: true })
+      await persistence.dispose()
+    })
+
+    afterAll(async () => client.db(databaseName).dropDatabase())
+
+    it('should fail naming it, until it is provisioned again', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect(error).toMatchObject({
+        missingResources: [
+          `MongoDB index "outgoingmessages_kind_availableAt_idx" on ${databaseName}.outgoingmessages`
+        ]
+      })
+    })
+  })
+
   describe('when provisioning a workflow again', () => {
     const userIndexName = 'user_event_value_idx'
     let indexes: Document[]
@@ -416,7 +543,7 @@ describe('MongodbPersistence', () => {
       expect(plan.resources.map(({ type, name }) => `${type} ${name}`)).toEqual(
         [
           `mongodb-collection ${databaseName}.outgoingmessages`,
-          'mongodb-index "outgoingmessages_availableAt_idx"',
+          'mongodb-index "outgoingmessages_kind_availableAt_idx"',
           `mongodb-collection ${databaseName}.inbox`,
           'mongodb-index "inbox_endpoint_messageId_idx"',
           'mongodb-index "inbox_processedAt_idx"',
