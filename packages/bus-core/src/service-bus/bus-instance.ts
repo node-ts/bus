@@ -430,6 +430,30 @@ const inboxCleanup = (persistence: OutboxPersistence): PeriodicTask => ({
 })
 
 /**
+ * What a bus is constructed with, in the order of its constructor's parameters
+ */
+type BusInstanceArguments<TTransportMessage> = [
+  transport: Transport<TTransportMessage>,
+  concurrency: number,
+  workflowRegistry: WorkflowRegistry,
+  coreDependencies: CoreDependencies,
+  middlewarePipeline: MiddlewarePipeline,
+  handlerRegistry: HandlerRegistry,
+  container: ContainerAdapter | undefined,
+  sendOnly: boolean,
+  receiver: Receiver | undefined,
+  messageHandlingContext: MessageHandlingContext,
+  messageLifecycleContext: MessageLifecycleContext,
+  recoverability: RecoverabilityPolicy,
+  persistence: Persistence,
+  delayedDelivery: Required<DelayedDeliveryOptions>,
+  scheduler: boolean,
+  outbox: boolean,
+  unitOfWorkContext: UnitOfWorkContext,
+  provisioning: { autoProvision: boolean; verifyResources: boolean }
+]
+
+/**
  * A bus built by `Bus.configure().build()`. It sends and publishes messages, and unless it's send-only, receives
  * them and dispatches them to handlers.
  */
@@ -459,7 +483,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    */
   private readonly outboxPersistence: OutboxPersistence | undefined
 
-  constructor(
+  // Private, so its parameters aren't in the public types. BusConfiguration calls create() instead.
+  private constructor(
     private readonly transport: Transport<TTransportMessage>,
     private readonly concurrency: number,
     private readonly workflowRegistry: WorkflowRegistry,
@@ -503,6 +528,16 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         this.inboxCleanupFor(persistence, scheduler)
       )
     }
+  }
+
+  /**
+   * Constructs a bus for `BusConfiguration.build()`, which calls it as `BusInstance['create']`: TypeScript allows
+   * that for a private member and still checks the arguments
+   */
+  private static create<TTransportMessage>(
+    ...args: BusInstanceArguments<TTransportMessage>
+  ): BusInstance<TTransportMessage> {
+    return new BusInstance(...args)
   }
 
   /**

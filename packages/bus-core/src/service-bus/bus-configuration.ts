@@ -169,7 +169,7 @@ export class BusConfiguration {
     transport.prepare(coreDependencies)
     TRANSPORTS_IN_USE.add(transport)
 
-    this.busInstance = new BusInstance(
+    this.busInstance = BusInstance['create'](
       transport,
       this.concurrency,
       this.workflowRegistry,
