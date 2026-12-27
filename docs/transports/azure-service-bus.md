@@ -138,6 +138,15 @@ The native message id and correlation id are always read as strings, and a binar
 
 A message, with its application properties, can be at most 256 KB on the Standard tier, or 1 MB by default on Premium. Service Bus rejects a larger one, and the transport throws `AzureServiceBusMessageTooLarge`, naming the message. Keep large payloads elsewhere, such as in blob storage, and send a reference to them.
 
+Its attributes and headers have limits of their own. The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message with any of these, with `MessageNotSendable`, before anything is sent or stored:
+
+- Attributes and headers over **56 KB** in all. Service Bus allows 64 KB, and the rest is room for the failure if the message is dead-lettered. A failure over 7,000 bytes, such as one with a long error in Chinese, is shortened to fit.
+- An attribute or header that's text over **32,767 bytes**, or whose name is, with its prefix.
+- One that isn't a string, number or boolean, or is a whole number that doesn't fit in 64 bits.
+- A `messageId` over **128 characters**.
+
+They include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. `AzureServiceBusMessageTooLarge` is a `MessageNotSendable` too.
+
 ## Replies
 
 A [reply](/guide/workflows/request-reply) from `ctx.reply()` is sent straight to the requester's queue, not to the reply's topic, so no other service receives it. The queue is the request's return address, its `replyTo` field, which is the `queueName` of the bus that sent it, in the same namespace. A reply to a queue that doesn't exist throws `EndpointNotFound`, which the default recoverability policy dead-letters at once.

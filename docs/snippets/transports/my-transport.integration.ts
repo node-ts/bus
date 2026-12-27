@@ -47,7 +47,12 @@ describe('MyTransport', () => {
     transport,
     publishSystemMessage,
     systemMessageTopic,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    // Just within, and just over, the 32 KiB the broker accepts, with `{"large":""}`
+    {
+      accepted: [{ large: 'x'.repeat(32_756) }],
+      refused: [{ large: 'x'.repeat(32_757) }]
+    }
   )
 })
 // #endregion suite

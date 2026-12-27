@@ -15,7 +15,7 @@ Handlers and workflows are plain functions, so a unit test calls them directly, 
 - `sentOf(Type)`, `publishedOf(Type)` and `repliedOf(Type)` narrow them to one message type, typed as that type, so a test can read their fields.
 - `messageFailed` and `messageReturned` say whether the handler called `failMessage()` or `returnMessage()`.
 
-It checks what the bus checks. `send()` and `publish()` throw `InvalidDeliveryOptions` for a `deliverAfter` that isn't a number of 0 or more, a `deliverAt` that isn't a valid date, or both. `reply()` throws `DelayedReplyNotSupported` when it's given either, and `ReturnAddressMissing` when the message being handled has no return address.
+It checks what the bus checks. `send()` and `publish()` throw `InvalidDeliveryOptions` for a `deliverAfter` that isn't a number of 0 or more, a `deliverAt` that isn't a valid date, or both. `reply()` throws `DelayedReplyNotSupported` when it's given either, and `ReturnAddressMissing` when the message being handled has no return address. On a bus, `reply()` doesn't throw that one: the message [fails with it](/guide/workflows/request-reply#the-return-address) once its handlers finish.
 
 Call a function handler's `messageHandler` with the message, its attributes and the context. `messageAttributes()` from `@node-ts/bus-messages` fills in empty attributes.
 

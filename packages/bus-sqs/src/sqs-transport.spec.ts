@@ -40,6 +40,7 @@ import {
   TransportHeaderReserved,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions
 } from '@node-ts/bus-core'
@@ -75,6 +76,15 @@ class TestUnprovisionedEvent extends Event {
   static NAME = 'test-unprovisioned-event'
   $name = TestUnprovisionedEvent.NAME
   $version = 0
+}
+
+/**
+ * A message to check, before a test sets its headers
+ */
+const outgoing: TransportOutgoingMessage = {
+  message: { $name: '@node-ts/bus-sqs/test-message', $version: 0 },
+  attributes: { attributes: {}, stickyAttributes: {} },
+  headers: {}
 }
 
 describe('sqs-transport', () => {
@@ -322,7 +332,7 @@ describe('sqs-transport', () => {
         queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
       } as SqsTransportConfiguration)
       try {
-        sut.assertSendOptions({ headers: { [headerName]: 'value' } })
+        sut.assertSendable({ ...outgoing, headers: { [headerName]: 'value' } })
       } catch (e) {
         error = e
       }

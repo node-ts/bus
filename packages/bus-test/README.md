@@ -77,10 +77,17 @@ describe('MyTransport', () => {
     transport,
     publishSystemMessage,
     systemMessageTopic,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    // Just within, and just over, the 32 KiB the broker accepts, with `{"large":""}`
+    {
+      accepted: [{ large: 'x'.repeat(32_756) }],
+      refused: [{ large: 'x'.repeat(32_757) }]
+    }
   )
 })
 ```
+
+The last argument is optional. For each `accepted` one the suite checks that the message arrives, and for each `refused` one that the transport's `assertSendable()` throws `MessageNotSendable`, and nothing is sent. Replies are checked with the same ones. If the transport sends replies another way, with other limits, give them their own with `replies: { accepted, refused }`.
 
 The suite builds its own bus around the transport, provisions it with `bus.provision()`, then initializes it without provisioning, so your transport's `initialize()` checks what its `provision()` created. It disposes the bus when it's done. Create anything else the suite needs, such as the system message topic, before it runs, and remove what it creates afterwards. The other suites provision their buses the same way.
 

@@ -6,6 +6,9 @@ import { BusSender } from '../handler'
  * the persistence's transaction from it with the persistence's accessor, such as `postgresTransaction(ctx)` from
  * `@node-ts/bus-postgres`.
  *
+ * If the transport refuses one of its messages, the call that sent it doesn't reject. `bus.transaction()` does, with the
+ * transport's error, once the work has finished.
+ *
  * It's an interface so code that takes it can be unit tested with a plain object.
  * @example
  * await bus.transaction(async ctx => {

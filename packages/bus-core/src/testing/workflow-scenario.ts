@@ -51,7 +51,7 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
    *
    * The message's return address (`replyTo`) is `TEST_RETURN_ADDRESS` unless `attributes` set one, so replies are
    * recorded with it as their `destination`. Pass `replyTo: undefined` to test a message without one, whose replies
-   * throw `ReturnAddressMissing`, as on a bus.
+   * throw `ReturnAddressMissing`. On a bus, the message fails with it once its handlers finish.
    * @param message the message to deliver
    * @param attributes the attributes it arrived with. `attributes` and `stickyAttributes` default to `{}`.
    * @returns what the handler did, and the state after it
