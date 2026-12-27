@@ -1,28 +1,12 @@
-import {
-  Command,
-  Event,
-  Message,
-  MessageAttributes
-} from '@node-ts/bus-messages'
+import { Command, Event } from '@node-ts/bus-messages'
 import throat from 'throat'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
-import { ClassHandlerNotResolved } from '../error'
-import {
-  BusSender,
-  FunctionHandler,
-  Handler,
-  HandlerContext,
-  HandlerDefinition,
-  HandlerDispatchRejected,
-  HandlerNotRegistered,
-  HandlerRegistry,
-  isClassHandler
-} from '../handler'
+import { BusSender, HandlerRegistry } from '../handler'
+import { HandlerDispatcher } from '../handler/handler-dispatcher'
 import { Logger } from '../logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
-import { HandlerInvocationContext, IncomingContext } from '../middleware'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { OutboxNotEnabled, TransactionContext } from '../outbox'
 import {
@@ -50,15 +34,10 @@ import {
 } from '../provisioning'
 import { ReceivedMessageFailure, Receiver } from '../receiver'
 import { RecoverabilityPolicy } from '../recoverability'
-import { MessageSettler, Settlement } from '../recoverability/message-settler'
+import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import { Transport, TransportMessage } from '../transport'
-import {
-  ClassConstructor,
-  CoreDependencies,
-  serializeError,
-  sleep
-} from '../util'
+import { CoreDependencies, serializeError, sleep } from '../util'
 import {
   Persistence,
   PersistenceNotConfigured,
@@ -72,6 +51,7 @@ import { WorkflowRegistry } from '../workflow/registry'
 import { WorkflowState } from '../workflow/workflow-state'
 import { BusState } from './bus-state'
 import { InvalidBusState, InvalidOperation } from './error'
+import { MessageProcessor } from './message-processor'
 
 /**
  * The least time between two reads of an application loop that both come back empty, so a transport that returns
@@ -116,22 +96,6 @@ interface InterruptSignalListener {
 const MAX_CONCURRENT_DELETES = 10
 
 /**
- * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
- * name, and the workflow registry names the handlers it registers after their workflow.
- */
-const handlerNameOf = (handler: HandlerDefinition): string =>
-  handler.name || 'anonymous'
-
-/**
- * What recording a received message in the inbox found
- */
-enum InboxResult {
-  Recorded = 'recorded',
-  AlreadyHandled = 'already-handled',
-  NoMessageId = 'no-message-id'
-}
-
-/**
  * What a bus is constructed with, in the order of its constructor's parameters
  */
 type BusInstanceArguments<TTransportMessage> = [
@@ -170,16 +134,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly outboxRunner: OutboxRunner
   private readonly messageSender: MessageSender
   private readonly messageSettler: MessageSettler<TTransportMessage>
+  private readonly messageProcessor: MessageProcessor<TTransportMessage>
   /**
    * Registers the workflows' handlers, started by the first `provision()` or `initialize()`
    */
   private workflowRegistration: Promise<void> | undefined
   private isTransportConnected = false
   private hasReleasedPersistence = false
-  /**
-   * The messages this bus is handling right now, so a reply is only sent while its request is being handled
-   */
-  private readonly messagesBeingHandled = new Set<TransportMessage<unknown>>()
   /**
    * The persistence, when the bus is configured with `withOutbox()`
    */
@@ -191,19 +152,19 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly concurrency: number,
     private readonly workflowRegistry: WorkflowRegistry,
     private readonly coreDependencies: CoreDependencies,
-    private readonly middlewarePipeline: MiddlewarePipeline,
+    middlewarePipeline: MiddlewarePipeline,
     private readonly handlerRegistry: HandlerRegistry,
     private readonly container: ContainerAdapter | undefined,
     private readonly sendOnly: boolean,
     private readonly receiver: Receiver | undefined,
     private readonly messageHandlingContext: MessageHandlingContext,
-    private readonly messageLifecycleContext: MessageLifecycleContext,
+    messageLifecycleContext: MessageLifecycleContext,
     recoverability: RecoverabilityPolicy,
     private readonly persistence: Persistence,
     delayedDelivery: Required<DelayedDeliveryOptions>,
     private readonly scheduler: boolean,
     outbox: boolean,
-    private readonly unitOfWorkContext: UnitOfWorkContext,
+    unitOfWorkContext: UnitOfWorkContext,
     private readonly provisioning: {
       autoProvision: boolean
       verifyResources: boolean
@@ -242,11 +203,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       unitOfWorkContext,
       this.logger
     )
+    const messagesBeingHandled = new Set<TransportMessage<unknown>>()
     this.messageSender = new MessageSender(
       transport,
       middlewarePipeline,
       messageHandlingContext,
-      this.messagesBeingHandled,
+      messagesBeingHandled,
       this.delayedDelivery,
       this.outboxRunner,
       transportSender,
@@ -258,6 +220,26 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       recoverability,
       messageHandlingContext,
       messageLifecycleContext,
+      !!receiver,
+      this.logger
+    )
+    const handlerDispatcher = new HandlerDispatcher(
+      coreDependencies,
+      transport,
+      middlewarePipeline,
+      this.messageSender,
+      this.messageSettler,
+      this.outboxRunner,
+      unitOfWorkContext,
+      this.logger
+    )
+    this.messageProcessor = new MessageProcessor(
+      messageHandlingContext,
+      messageLifecycleContext,
+      middlewarePipeline,
+      handlerDispatcher,
+      this.messageSettler,
+      messagesBeingHandled,
       !!receiver,
       this.logger
     )
@@ -316,7 +298,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     // Throttle back to concurrency, since batch sizes can be far beyond this limit.
     const throttle = throat(this.concurrency)
     const handleMessage = (message: TransportMessage<TTransportMessage>) =>
-      throttle(() => this.handleReceivedMessage(message))
+      throttle(() => this.messageProcessor.handleReceivedMessage(message))
 
     if (!this.receiver.toReceiveResult) {
       await Promise.all(messagesToDispatch.map(handleMessage))
@@ -1021,7 +1003,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     try {
       const message = await this.transport.readNextMessage()
       if (message) {
-        await this.handleReceivedMessage(message)
+        await this.messageProcessor.handleReceivedMessage(message)
         return true
       }
     } catch (error) {
@@ -1031,76 +1013,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
     }
     return false
-  }
-
-  /**
-   * Handles a message and settles it on the transport exactly once, after the incoming middleware and handlers
-   * finish: deleted when handled, moved to the dead letter queue when failed with `failMessage()`, or retried or
-   * dead-lettered as the recoverability policy decides when handling failed or `returnMessage()` was called.
-   * @returns how the message was settled, or `undefined` if settling it failed
-   * @throws (with a Receiver) the handling error of a message that's being retried, so the host doesn't delete it,
-   * or the transport's error if it couldn't be dead-lettered
-   */
-  private async handleReceivedMessage(
-    message: TransportMessage<TTransportMessage>
-  ): Promise<Settlement | undefined> {
-    let settlement: Settlement
-    try {
-      if (message.readError) {
-        throw message.readError
-      }
-      Object.freeze(message)
-
-      this.logger.debug('Message read from transport', { message })
-
-      this.messagesBeingHandled.add(message)
-      settlement = await this.messageHandlingContext.run(
-        message,
-        async () =>
-          this.messageLifecycleContext.run(
-            { messageReturnedToQueue: false, messageFailed: false },
-            async () => {
-              let handlingFailure: { error: unknown } | undefined
-              try {
-                await this.middlewarePipeline.runIncoming(
-                  this.createIncomingContext(message),
-                  async () => this.dispatchMessageToHandlers(message)
-                )
-              } catch (error) {
-                handlingFailure = { error }
-              }
-
-              // Settled outside the incoming middleware, so the message is still deleted when a middleware
-              // doesn't call next()
-              return this.messageSettler.settleMessage(message, handlingFailure)
-            }
-          ),
-        true,
-        message
-      )
-    } catch (error) {
-      this.logger.error(
-        'Failed to handle and dispatch message from transport',
-        { error: serializeError(error) }
-      )
-      // Receivers expect the host to return the message to the queue for retry
-      if (this.receiver) {
-        throw error
-      }
-      return undefined
-    } finally {
-      this.messagesBeingHandled.delete(message)
-    }
-
-    if (settlement.outcome === 'retried' && this.receiver) {
-      // The receiver host deletes messages that succeed, so a retried message must be reported as failed
-      this.logger.debug(
-        'Message is being retried and will be reported to the receiver host as failed',
-        { message }
-      )
-      throw settlement.error
-    }
-    return settlement
   }
 
   /**
@@ -1148,181 +1060,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     )
   }
 
-  private async dispatchMessageToHandlers(
-    transportMessage: TransportMessage<TTransportMessage>
-  ): Promise<void> {
-    const message = transportMessage.domainMessage
-    const handlers = this.coreDependencies.handlerRegistry.get(
-      this.coreDependencies.loggerFactory,
-      message
-    )
-    if (handlers.length === 0) {
-      throw new HandlerNotRegistered(message.$name)
-    }
-
-    // The handlers share one outbox, so a handler that fails drops what the others sent too, rather than leaving it
-    // to be sent again when the message is retried
-    let isRecordedInInbox = false
-    const handled = await this.outboxRunner.runInOutbox(
-      message,
-      async outbox => {
-        // The inbox, first in the message's transaction, so the record is committed or rolled back with the handlers' work
-        if (outbox.transaction) {
-          const inbox = await this.recordInInbox(
-            transportMessage,
-            outbox.transaction
-          )
-          if (inbox === InboxResult.AlreadyHandled) {
-            return false
-          }
-          isRecordedInInbox = inbox === InboxResult.Recorded
-        }
-        const handlerResults = await Promise.allSettled(
-          handlers.map(async handler =>
-            this.dispatchMessageToHandler(transportMessage, handler)
-          )
-        )
-        const reasons = handlerResults
-          .filter(result => result.status === 'rejected')
-          .map(({ reason }) => reason as Error)
-        const refusals = outbox.finishWork() as Error[]
-        // Without a refusal, flushing the outbox reports what joined work threw when a handler caught it
-        if (refusals.length && outbox.joinedWorkError) {
-          const joinedWorkError = outbox.joinedWorkError.error as Error
-          if (!reasons.includes(joinedWorkError)) {
-            reasons.push(joinedWorkError)
-          }
-        }
-        reasons.push(...refusals)
-        if (reasons.length) {
-          throw new HandlerDispatchRejected(reasons)
-        }
-        return true
-      }
-    )
-    // runInOutbox also resolves when a handler failed or returned the message, after rolling the transaction back, so
-    // the record was only committed if neither was requested
-    if (isRecordedInInbox) {
-      this.messageSettler.inboxRecordCommitted()
-    }
-    if (!handled) {
-      return
-    }
-
-    this.logger.debug('Message dispatched to all handlers', {
-      message,
-      numHandlers: handlers.length
-    })
-  }
-
-  /**
-   * Records a received message in the inbox, in the message's transaction, so a copy of it isn't handled again by
-   * this endpoint. While another copy is being handled, it waits for that copy's transaction to end. A message with no
-   * `messageId`, such as one sent from outside the bus, can't be recognised, so it's always handled.
-   * @returns whether it was recorded, or this endpoint has already handled it, so its handlers are skipped and it's
-   * deleted, or it has no `messageId`
-   * @throws the persistence's error if the message can't be recorded, in which case it's retried
-   */
-  private async recordInInbox(
-    transportMessage: TransportMessage<TTransportMessage>,
-    transaction: PersistenceTransaction
-  ): Promise<InboxResult> {
-    const messageName = transportMessage.domainMessage.$name
-    const { messageId } = transportMessage.attributes
-    if (!messageId) {
-      this.logger.debug(
-        'Message has no messageId, so it is handled without checking the inbox for a copy that was handled before',
-        { messageName }
-      )
-      return InboxResult.NoMessageId
-    }
-    const recorded = await transaction.recordIncomingMessage(
-      this.transport.endpointName,
-      messageId
-    )
-    if (!recorded) {
-      this.logger.info(
-        'Message was already handled by this endpoint, so its handlers are skipped and it is deleted',
-        { messageName, messageId, endpoint: this.transport.endpointName }
-      )
-    }
-    return recorded ? InboxResult.Recorded : InboxResult.AlreadyHandled
-  }
-
-  /**
-   * Creates the context passed to a handler. Its methods delegate to this bus, so sends go through the handler's
-   * outbox and pick up the correlation and sticky attributes of the message being handled, including the
-   * workflow id when called from a workflow handler. Replies use the attributes the message arrived with instead.
-   */
-  private createHandlerContext(
-    transportMessage: TransportMessage<TTransportMessage>
-  ): HandlerContext {
-    return Object.freeze({
-      correlationId: transportMessage.attributes.correlationId,
-      // Only set inside the outbox of a message, so incoming middleware, which runs outside it, has none
-      transaction: this.outboxRunner.current()?.transaction,
-      send: async <TCommand extends Command>(
-        command: TCommand,
-        options?: SendOptions
-      ) => this.send(command, options),
-      publish: async <TEvent extends Event>(
-        event: TEvent,
-        options?: SendOptions
-      ) => this.publish(event, options),
-      reply: async <TMessage extends Message>(
-        message: TMessage,
-        messageAttributes?: Partial<MessageAttributes>
-      ) =>
-        this.messageSender.reply(transportMessage, message, messageAttributes),
-      failMessage: async () => this.failMessage(),
-      returnMessage: async () => this.returnMessage()
-    })
-  }
-
-  /**
-   * Creates the context passed to incoming middleware. It's frozen, like the message it describes.
-   */
-  private createIncomingContext(
-    transportMessage: TransportMessage<TTransportMessage>
-  ): IncomingContext {
-    return Object.freeze({
-      ...this.createHandlerContext(transportMessage),
-      message: transportMessage.domainMessage,
-      attributes: transportMessage.attributes,
-      transportMessage,
-      requestedSettlement: this.messageSettler.bindRequestedSettlement()
-    })
-  }
-
-  /**
-   * Calls one handler for a message, wrapped in the handler middleware, inside the outbox the message's handlers
-   * share
-   */
-  private async dispatchMessageToHandler(
-    transportMessage: TransportMessage<TTransportMessage>,
-    handler: HandlerDefinition
-  ): Promise<void> {
-    const { domainMessage: message, attributes } = transportMessage
-    const context = this.createHandlerContext(transportMessage)
-    const invocationContext: HandlerInvocationContext = Object.freeze({
-      ...context,
-      message,
-      attributes,
-      transportMessage,
-      requestedSettlement: this.messageSettler.bindRequestedSettlement(),
-      handlerName: handlerNameOf(handler)
-    })
-
-    // The workflow registry opens a scope of its own for each workflow instance the handler handles
-    await this.unitOfWorkContext.runInScope(
-      { name: handlerNameOf(handler) },
-      async () =>
-        this.middlewarePipeline.runHandler(invocationContext, async () =>
-          this.invokeHandler(transportMessage, handler, context)
-        )
-    )
-  }
-
   /**
    * Creates the context passed to the work of a `transaction()`. Its sends go through the transaction's outbox.
    */
@@ -1340,64 +1077,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         options?: SendOptions
       ) => this.publish(event, options)
     })
-  }
-
-  /**
-   * Resolves a class handler from the container, or constructs it, and calls it. A function handler is called as
-   * it is.
-   * @param transportMessage the delivery being handled, which the container is given so it can scope what it
-   * resolves to that delivery
-   * @throws ClassHandlerNotResolved if a class handler can't be resolved or constructed
-   */
-  private async invokeHandler(
-    transportMessage: TransportMessage<TTransportMessage>,
-    handler: HandlerDefinition,
-    context: HandlerContext
-  ): Promise<void> {
-    const { domainMessage: message, attributes } = transportMessage
-    if (!isClassHandler(handler)) {
-      const fnHandler = handler as FunctionHandler<Message>
-      await fnHandler(message, attributes, context)
-      return
-    }
-
-    const classHandler = handler as ClassConstructor<Handler<Message>>
-    const container = this.coreDependencies.container
-    let handlerInstance: Handler<Message> | undefined
-    if (!container) {
-      // Without a container, class handlers are constructed like class workflows are
-      try {
-        handlerInstance = new classHandler()
-      } catch (e) {
-        throw new ClassHandlerNotResolved(
-          classHandler.name,
-          e instanceof Error ? e.message : String(e),
-          e
-        )
-      }
-    } else {
-      try {
-        handlerInstance = await container.get(classHandler, {
-          message,
-          messageAttributes: attributes,
-          transportMessage
-        })
-      } catch (e) {
-        throw new ClassHandlerNotResolved(
-          classHandler.name,
-          e instanceof Error ? e.message : String(e),
-          e
-        )
-      }
-      if (!handlerInstance) {
-        throw new ClassHandlerNotResolved(
-          classHandler.name,
-          'Container failed to resolve an instance.'
-        )
-      }
-    }
-
-    await handlerInstance.handle(message, attributes, context)
   }
 
   /**
