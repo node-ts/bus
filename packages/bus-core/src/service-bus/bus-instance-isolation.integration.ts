@@ -1,14 +1,21 @@
 import { Event, MessageAttributes, MessageTypes } from '@node-ts/bus-messages'
 import { EventEmitter, once } from 'node:events'
-import { Mock } from 'typemoq'
+import { It, Mock, Times } from 'typemoq'
 import {
   FailMessageOutsideHandlingContext,
   ReturnMessageOutsideHandlingContext
 } from '../error'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
+import { deadLetter } from '../recoverability'
 import { JsonSerializer } from '../serialization'
-import { messageTypesFor, TestCommand, testMessageTypes } from '../test'
+import {
+  messageTypesFor,
+  RecordingInMemoryQueue,
+  TestCommand,
+  TestEvent,
+  testMessageTypes
+} from '../test'
 import { InMemoryQueue, TransportMessage } from '../transport'
 import { InMemoryPersistence, Workflow, WorkflowMapper } from '../workflow'
 import { WorkflowState } from '../workflow/workflow-state'
@@ -356,6 +363,102 @@ describe('BusInstance isolation', () => {
       expect((buildError as TransportAlreadyInUse).transportName).toEqual(
         'InMemoryQueue'
       )
+    })
+  })
+
+  describe('when two buses share a persistence and one is disposed', () => {
+    const persistence = new InMemoryPersistence()
+    const logger = Mock.ofType<Logger>()
+
+    beforeAll(async () => {
+      const [firstBus, lastBus] = [logger.object, silentLogger()].map(
+        busLogger =>
+          Bus.configure()
+            .withLogger(() => busLogger)
+            .withPersistence(persistence)
+            .build()
+      )
+      await firstBus.dispose()
+      await lastBus.dispose()
+    })
+
+    it('should log that another bus still uses the persistence', () => {
+      logger.verify(
+        l =>
+          l.debug(
+            'Persistence is still used by another bus, so it will not be disposed',
+            It.isObjectWith({ remainingUsers: 1 })
+          ),
+        Times.once()
+      )
+    })
+  })
+
+  describe('when another bus sends inside a handler that then fails', () => {
+    let busA: BusInstance
+    let busB: BusInstance
+    const sentByA: string[] = []
+    const sentByB: string[] = []
+    const transactions: Record<string, unknown> = {}
+
+    beforeAll(async () => {
+      const buildBus = (queue: RecordingInMemoryQueue) =>
+        Bus.configure()
+          .withLogger(silentLogger)
+          .withTransport(queue)
+          .withPersistence(new InMemoryPersistence())
+          .withOutbox()
+          .withRecoverability(() => deadLetter())
+      const queueA = new RecordingInMemoryQueue(({ $name }) =>
+        sentByA.push($name)
+      )
+      busB = buildBus(
+        new RecordingInMemoryQueue((_message, attributes) =>
+          sentByB.push(attributes!.messageId!)
+        )
+      ).build()
+      busA = buildBus(queueA)
+        .withMessageTypes(testMessageTypes)
+        .withHandler(
+          handlerFor(TestCommand, async (_message, _attributes, ctx) => {
+            transactions.a = ctx.transaction
+            await ctx.publish(new TestEvent())
+            await busB.publish(new AuditLogged(), { messageId: 'direct' })
+            await busB.transaction(async ctxOfB => {
+              transactions.b = ctxOfB.transaction
+              await ctxOfB.publish(new AuditLogged(), {
+                messageId: 'in-transaction'
+              })
+            })
+            throw new Error('Handler of bus A failed')
+          })
+        )
+        .build()
+      await busB.initialize()
+      await busA.initialize()
+      await busA.start()
+      const failed = once(queueA.settled, 'failed')
+      await busA.send(new TestCommand())
+      await failed
+    })
+
+    afterAll(async () => {
+      await busA.dispose()
+      await busB.dispose()
+    })
+
+    it('should drop what the handler sent with its own bus', () => {
+      expect(sentByA).toEqual([TestCommand.NAME])
+    })
+
+    it('should still send what it sent with the other bus', () => {
+      expect(sentByB).toEqual(['direct', 'in-transaction'])
+    })
+
+    it('should give a transaction() of the other bus a transaction of its own', () => {
+      expect(transactions.a).toBeDefined()
+      expect(transactions.b).toBeDefined()
+      expect(transactions.b).not.toBe(transactions.a)
     })
   })
 })

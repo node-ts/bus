@@ -3,7 +3,7 @@
 A `Receiver<SQSEvent, TransportMessage<SqsLambdaRecord>>` that feeds Lambda SQS events into the bus. Read the root `CLAUDE.md` first.
 
 - It unpacks each record's SNS envelope into a `TransportMessage`, using `fromMessageAttributeMap` from `@node-ts/bus-sqs`. Changes to the attribute format in bus-sqs must be matched here.
-- Host behaviour when a receiver is configured (`bus-core/src/service-bus/bus-instance.ts`):
+- Host behaviour when a receiver is configured (`bus-core/src/receiver/batch-receiver.ts` and `recoverability/message-settler.ts`):
   - `bus.receive(event)` handles records throttled to `concurrency`.
   - On success, messages are **not** deleted; Lambda deletes them, unless the receiver does with `batch.deleteMessages()` (below).
   - On error the recoverability policy decides. A retry calls `transport.returnMessage(message, delay)` (a visibility change) and rethrows, so Lambda/SQS retries. A dead-letter (or `failMessage()`) calls `transport.fail`, which copies the record to the DLQ and deletes it, and the record counts as handled. Receivers that implement `toReceiveResult` instead get every record handled (`Promise.allSettled`) and their result returned from `bus.receive()`.
