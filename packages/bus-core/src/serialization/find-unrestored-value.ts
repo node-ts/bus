@@ -43,9 +43,17 @@ const findNestedKind = (
   return undefined
 }
 
+const PLAIN_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+
+/** A message class with an index signature has data for keys, so only a plain identifier is named */
+const describeField = (name: string): string =>
+  PLAIN_IDENTIFIER.test(name)
+    ? name
+    : "a field whose name isn't a plain identifier"
+
 /**
- * Finds a value JSON can't restore in a message or workflow state. Only the message's own field is named, since the
- * keys further down can be data, such as the email addresses in a `Record`, which mustn't be logged.
+ * Finds a value JSON can't restore in a message or workflow state. Only the message's own field is named, and only if
+ * it's a plain identifier, since other keys can be data, such as email addresses, which mustn't be logged.
  * @param message the message or workflow state to look in
  * @returns the field and what it holds, such as `shippedAt (Date)`, or `lines (contains a Date)` when it's nested, or
  * `undefined` if there's none
@@ -55,12 +63,12 @@ export const findUnrestoredValue = (message: object): string | undefined => {
   for (const [name, value] of Object.entries(message) as [string, unknown][]) {
     const kind = unrestoredKind(value)
     if (kind) {
-      return `${name} (${kind})`
+      return `${describeField(name)} (${kind})`
     }
     if (typeof value === 'object' && value !== null && !seen.has(value)) {
       const nestedKind = findNestedKind(value, seen)
       if (nestedKind) {
-        return `${name} (contains ${nestedKind === 'Error' ? 'an' : 'a'} ${nestedKind})`
+        return `${describeField(name)} (contains ${nestedKind === 'Error' ? 'an' : 'a'} ${nestedKind})`
       }
     }
   }

@@ -162,3 +162,54 @@ describe('NeedsMessageTypes', () => {
     ).toEqual([])
   })
 })
+
+describe('Message', () => {
+  // Each compiles bus-core's source
+  jest.setTimeout(60_000)
+
+  const PLACE = `
+    export class Place extends Command {
+      static NAME = 'place'
+      $name = Place.NAME
+      $version = 0
+      id = ''
+    }
+  `
+
+  it.each([
+    ['a spread message to be exported', 'export const x = { ...new Place() }'],
+    [
+      'a mixin to be exported',
+      `
+      export const withTenant = <TBase extends new (...args: any[]) => Place>(Base: TBase) =>
+        class extends Base { tenant = '' }
+      export class TenantPlace extends withTenant(Place) {}
+      `
+    ],
+    [
+      'a class factory to be exported',
+      `
+      export const messageNamed = (name: string) =>
+        class extends Command { $name = name; $version = 0 }
+      `
+    ],
+    [
+      'a handler that returns a spread message to be exported',
+      'export const handler = handlerFor(Place, async p => ({ ...p }))'
+    ],
+    [
+      'a record with a value for each field',
+      "export const labels: Record<keyof Place, string> = { $name: '', $version: '', id: '' }"
+    ],
+    [
+      'every field to be required',
+      'export const required: Required<Place> = new Place()'
+    ],
+    [
+      'the key of a field to be a string',
+      'export const toName = (key: string) => { const s: string = key as keyof Place; return s }'
+    ]
+  ])('should allow %s', (_, example) => {
+    expect(compile(`${PLACE}${example}`, { declaration: true })).toEqual([])
+  })
+})

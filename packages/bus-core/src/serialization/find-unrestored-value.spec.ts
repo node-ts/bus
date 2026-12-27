@@ -36,6 +36,24 @@ describe('findUnrestoredValue', () => {
     ).toEqual('lastSeen (contains a Date)')
   })
 
+  it.each<[string, object, string]>([
+    [
+      'a value',
+      { 'someone@example.com': at },
+      "a field whose name isn't a plain identifier (Date)"
+    ],
+    [
+      'a nested value',
+      { 'someone@example.com': { at } },
+      "a field whose name isn't a plain identifier (contains a Date)"
+    ]
+  ])(
+    'should not name a key of the message that is not an identifier, holding %s',
+    (_, value, expected) => {
+      expect(findUnrestoredValue(value)).toEqual(expected)
+    }
+  )
+
   it('should find nothing in what JSON restores', () => {
     expect(
       findUnrestoredValue({

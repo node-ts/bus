@@ -126,7 +126,7 @@ export const generateMessageTypes = (
   options: GenerateMessageTypesOptions = {}
 ): GeneratedMessageTypes => {
   const cwd = resolve(options.cwd ?? process.cwd())
-  const { ts, isProjectVersion } = loadTypeScript(cwd)
+  const { ts, isProjectVersion, replacedVersion } = loadTypeScript(cwd)
   const configFile = resolve(cwd, options.project ?? 'tsconfig.json')
   const outFile = resolve(cwd, options.out ?? DEFAULT_MESSAGE_TYPES_FILE)
   const entry = options.entry ?? []
@@ -243,6 +243,12 @@ export const generateMessageTypes = (
     const specifier = `./${name}${importExtension === 'js' ? '.js' : ''}`
     warnings.push(
       `Nothing in the project imports ${toPosix(relative(cwd, outFile))}, so no bus gets its types. Pass its \`messageTypes\` to \`Bus.configure().withMessageTypes(messageTypes)\` where the bus is configured. In a message library, export it from the package's entry instead, with \`export * from '${specifier}'\`, so the services that use the library can pass it to their buses`
+    )
+  }
+
+  if (replacedVersion && warnings.length) {
+    warnings.push(
+      `The project was read with TypeScript ${ts.version}, since its TypeScript ${replacedVersion} has no compiler API`
     )
   }
 

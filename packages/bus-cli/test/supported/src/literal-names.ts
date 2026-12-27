@@ -1,9 +1,7 @@
-import { Command } from '@node-ts/bus-messages'
 import { Message } from './base.js'
 
-export class Ping extends Command {
-  static readonly NAME = 'fixture/ping'
-  readonly $name = Ping.NAME
+export class Ping extends Message {
+  readonly $name = 'fixture/ping'
   $version = 0
 }
 

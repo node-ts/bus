@@ -269,51 +269,6 @@ describe('BusConfiguration types', () => {
       })
     })
 
-    it('should reject one among class handlers in an array, or one or the other', () => {
-      compiles(() => {
-        // Paid has every field of Placed, so without help the compiler keeps only the type of PlacedOnlyHandler
-        class PlacedOnlyHandler implements Handler<Placed> {
-          get messageType() {
-            return Placed
-          }
-          handle(message: Placed) {
-            return message.orderId
-          }
-        }
-        class PaidOnlyHandler implements Handler<Paid> {
-          get messageType() {
-            return Paid
-          }
-          handle(message: Paid) {
-            return message.orderId
-          }
-        }
-        class WithoutFieldsHandler implements Handler<WithoutFields> {
-          get messageType() {
-            return WithoutFields
-          }
-          handle(message: WithoutFields) {
-            return message.$name
-          }
-        }
-        const handlers = [PlacedOnlyHandler, PaidOnlyHandler]
-        const besideOneWithoutFields = [WithoutFieldsHandler, PaidOnlyHandler]
-        const functions = [
-          handlerFor(Placed, () => undefined),
-          handlerFor(Paid, () => undefined)
-        ]
-        const either = handlers.length ? PlacedOnlyHandler : PaidOnlyHandler
-        // @ts-expect-error one of them has a Date
-        untyped().withHandler(...handlers)
-        // @ts-expect-error one of them has a Date
-        untyped().withHandler(...besideOneWithoutFields)
-        // @ts-expect-error one of them has a Date
-        untyped().withHandler(...functions)
-        // @ts-expect-error one or the other
-        untyped().withHandler(either)
-      })
-    })
-
     it('should keep apart messages whose $name is a literal, even with fields of the same names', () => {
       class Quoted extends Command {
         static readonly NAME = 'quoted'
@@ -327,6 +282,11 @@ describe('BusConfiguration types', () => {
         $version = 0
         room: { id: string; at: Date }
       }
+      class Pinged extends Command {
+        static readonly NAME = 'pinged'
+        readonly $name = Pinged.NAME
+        $version = 0
+      }
       compiles(() => {
         const handlers = [
           handlerFor(Quoted, () => undefined),
@@ -334,6 +294,33 @@ describe('BusConfiguration types', () => {
         ]
         // @ts-expect-error one of them has a Date
         untyped().withHandler(...handlers)
+        class QuotedHandler implements Handler<Quoted> {
+          get messageType() {
+            return Quoted
+          }
+          handle(_message: Quoted) {}
+        }
+        class BookedHandler implements Handler<Booked> {
+          get messageType() {
+            return Booked
+          }
+          handle(_message: Booked) {}
+        }
+        class PingedHandler implements Handler<Pinged> {
+          get messageType() {
+            return Pinged
+          }
+          handle(_message: Pinged) {}
+        }
+        const classes = [QuotedHandler, BookedHandler]
+        const besideOneWithoutFields = [PingedHandler, BookedHandler]
+        const either = classes.length ? QuotedHandler : BookedHandler
+        // @ts-expect-error class handlers too
+        untyped().withHandler(...classes)
+        // @ts-expect-error beside a message without fields
+        untyped().withHandler(...besideOneWithoutFields)
+        // @ts-expect-error one or the other
+        untyped().withHandler(either)
         let workflow = defineWorkflow(OrderState).startedBy(
           Quoted,
           () => undefined

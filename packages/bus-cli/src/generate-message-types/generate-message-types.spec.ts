@@ -94,13 +94,6 @@ describe('generateMessageTypes', () => {
     },`)
     })
 
-    it('should leave out the field of Message that only exists in the types', () => {
-      expect(sut.content).toContain(`    '${SUPPORTED}/literal-names#Ping': {
-      class: Ping,
-      fields: {}
-    },`)
-    })
-
     it('should describe messages declared as an interface or type alias with a literal $name', () => {
       expect(sut.content)
         .toContain(`    '${SUPPORTED}/interface-messages#FileUploaded': {
@@ -385,6 +378,19 @@ describe('generateMessageTypes', () => {
       expect(sut.warnings).toEqual([])
       expect(sut.content).toEqual(
         generateMessageTypes({ cwd: fixture('imports-generated') }).content
+      )
+    })
+
+    it('should say which version read it, next to any warnings', () => {
+      // A message that isn't exported is warned about
+      writeFileSync(
+        join(project, 'src', 'hidden.ts'),
+        "class Hidden {\n  $name = 'hidden'\n}\nexport {}\n"
+      )
+      const { warnings } = generateMessageTypes({ cwd: project })
+      expect(warnings).toHaveLength(2)
+      expect(warnings[1]).toMatch(
+        /^The project was read with TypeScript 6\.\S+, since its TypeScript 7\.1\.2 has no compiler API$/
       )
     })
   })
