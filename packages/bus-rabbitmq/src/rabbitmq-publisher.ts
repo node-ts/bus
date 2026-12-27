@@ -25,27 +25,15 @@ export const DEFAULT_EXCHANGE = ''
 export const MAX_UNCONFIRMED = 256
 
 /**
- * How many lost connections a message can be part of before it's a suspect
+ * How many suspects are sent together at first, which is few enough to find a bad one among `MAX_UNCONFIRMED` in at most
+ * 32 round trips
  */
-const LOSSES_BEFORE_SUSPECT = 3
+const SUSPECT_GROUP_SIZE = 16
 /**
- * How many times the connection can be lost while a message is alone before it's refused, when the broker gave no error
+ * How many times the broker can close the connection with an error for a message that's sent alone before it's refused.
+ * Once isn't enough, since something else on the connection can cause it.
  */
-const LOSSES_ALONE_BEFORE_REFUSED = 5
-/**
- * How many times the broker can close the connection with an error while a message is alone before it's refused. Once
- * isn't enough, since something else on the connection can cause it.
- */
-const ERRORS_ALONE_BEFORE_REFUSED = 2
-/**
- * How long a message that's sent alone holds up the others. The broker closes the connection straight away for one it
- * objects to, so one it still hasn't answered went to a queue that isn't confirming anything.
- */
-const ISOLATION_TIMEOUT_MS: Milliseconds = 3_000
-/**
- * How many stored messages' blame is kept between attempts to send them
- */
-const MAX_REMEMBERED = 1_000
+const MAX_CONNECTION_ERRORS = 2
 
 const WAITING_WARNING_INTERVAL_MS: Milliseconds = 60_000
 
@@ -114,46 +102,10 @@ export interface TopologyRefusal {
  */
 type SendKind = 'copy' | 'stored' | 'ordinary'
 
-/**
- * What a message was part of, for finding one that the broker or the network always closes the connection for
- */
-interface Blame {
-  /**
-   * The lost connections it was unconfirmed on
-   */
-  losses: number
-  /**
-   * Those where nothing else was unconfirmed
-   */
-  lossesAlone: number
-  /**
-   * Those of `lossesAlone` where the broker closed the connection with an error
-   */
-  errorsAlone: number
-  /**
-   * Whether it's sent on its own, since it may be why the channel or connection was closed
-   */
-  isSuspect: boolean
-  /**
-   * Whether it was cleared because another message to the same destination went unanswered. It's only done once, or a bad
-   * message to such a destination would never be found.
-   */
-  wasCleared: boolean
-}
-
-const noBlame = (): Blame => ({
-  losses: 0,
-  lossesAlone: 0,
-  errorsAlone: 0,
-  isSuspect: false,
-  wasCleared: false
-})
-
 interface Send {
   readonly kind: SendKind
   readonly message: OutgoingRabbitMqMessage
   readonly isNeeded: (() => boolean) | undefined
-  readonly blame: Blame
   readonly resolve: () => void
   readonly reject: (error: unknown) => void
   isSettled: boolean
@@ -167,9 +119,9 @@ interface Send {
    */
   wasLostWithConnection: boolean
   /**
-   * Whether the broker left it unanswered for so long that it doesn't hold up the others, or take the blame with them
+   * How many times the broker closed the connection with an error while it was sent alone
    */
-  isUnanswered: boolean
+  connectionErrors: number
   /**
    * Whether its exchange was checked again after the broker said it doesn't exist
    */
@@ -200,6 +152,11 @@ class SendQueue {
     return copy.size + stored.size + ordinary.size
   }
 
+  all(): Send[] {
+    const { copy, stored, ordinary } = this.sends
+    return [...copy, ...stored, ...ordinary]
+  }
+
   ofKind(kind: SendKind): Iterable<Send> {
     return this.sends[kind]
   }
@@ -223,10 +180,6 @@ class SendQueue {
   delete(send: Send): void {
     this.sends[send.kind].delete(send)
   }
-
-  has(send: Send): boolean {
-    return this.sends[send.kind].has(send)
-  }
 }
 
 /**
@@ -238,16 +191,23 @@ const toReturnKey = (routingKey: string, messageId: unknown): string =>
 const returnKeyOf = ({ message }: Send): string =>
   toReturnKey(message.routingKey, message.options.messageId)
 
-const hasSameDestination = (a: Send, b: Send): boolean =>
-  a.message.exchange === b.message.exchange &&
-  a.message.routingKey === b.message.routingKey
+/**
+ * Splits suspects into smaller groups, to find the one the broker refuses
+ */
+const splitSuspects = (sends: Send[]): Send[][] => {
+  const size = sends.length > SUSPECT_GROUP_SIZE ? SUSPECT_GROUP_SIZE : 1
+  return Array.from({ length: Math.ceil(sends.length / size) }, (_, i) =>
+    sends.slice(i * size, (i + 1) * size)
+  )
+}
 
 /**
  * Sends messages on a confirm channel of its own, and settles each send once the broker confirms it has the message.
  *
  * If the channel or connection is lost first, what wasn't confirmed is sent again with the same `messageId`. If the
- * broker closed it with an error, any of those messages may be why, so they're sent one at a time to find the one it
- * objects to, and only that one is rejected.
+ * broker closed it with an error, any of those messages may be why. So they're sent again in groups before anything
+ * else, each with a request after it that the broker only answers if it accepted the group. A group it closes for again
+ * is split into single messages, and one it closes for alone is rejected.
  *
  * A send never resolves unless the broker confirmed it.
  */
@@ -272,39 +232,30 @@ export class RabbitMqPublisher {
   private readonly unsettled = new Set<Send>()
   private readonly queue = new SendQueue()
   /**
-   * The suspects that aren't written yet
+   * What may be why the broker closed the channel or connection with an error, in the groups it's sent again in. Nothing
+   * else is sent until the broker has accepted them.
    */
-  private readonly suspectQueue = new SendQueue()
+  private suspects: Send[][] = []
   /**
-   * The suspects that haven't resolved or rejected. While there are any, sends are written one at a time.
+   * The suspects that are written, until the broker accepts them
    */
-  private readonly suspects = new Set<Send>()
+  private probed: Send[] | undefined
   /**
    * What was written on this channel and isn't confirmed yet
    */
   private readonly unconfirmed = new Set<Send>()
   /**
-   * The same, for sends that were rejected without waiting for it
-   */
-  private readonly abandoned = new Set<Send>()
-  /**
    * The unconfirmed mandatory messages, which the broker returns if their queue doesn't exist
    */
   private readonly returnable = new Map<string, Send>()
   /**
-   * The blame of stored messages by `messageId`, until they're confirmed, so it isn't forgotten between attempts
-   */
-  private readonly remembered = new Map<string, Blame>()
-  /**
    * Sends that wait for the broker to accept the topology. They're only held while there's a channel, and don't hold up
-   * the others, even those that are suspects.
+   * the others.
    */
   private readonly held = new Set<Send>()
   private readonly topologyRefusal: (
     message: OutgoingRabbitMqMessage
   ) => TopologyRefusal | undefined
-  private hasPassedSuspect = false
-  private isolationTimeout: NodeJS.Timeout | undefined
 
   /**
    * How long each send gets, once the bus is stopping
@@ -463,7 +414,6 @@ export class RabbitMqPublisher {
       }
       this.isClosing = true
     }
-    this.endIsolationTimeout()
     for (const send of [...this.unsettled]) {
       if (!this.unconfirmed.has(send)) {
         this.rejectStopped(send)
@@ -512,28 +462,20 @@ export class RabbitMqPublisher {
       )
     }
     return new Promise<void>((resolve, reject) => {
-      const blame =
-        kind === 'stored'
-          ? this.remembered.get(message.options.messageId!)
-          : undefined
       const send: Send = {
         kind,
         message,
         isNeeded,
-        blame: blame ?? noBlame(),
         resolve,
         reject,
         isSettled: false,
         wasLost: false,
         wasLostWithConnection: false,
-        isUnanswered: false,
+        connectionErrors: 0,
         wasRechecked: false,
         isReturned: false
       }
       this.unsettled.add(send)
-      if (send.blame.isSuspect) {
-        this.suspects.add(send)
-      }
       if (timeoutMs !== undefined) {
         send.timeout = setTimeout(() => {
           this.settle(
@@ -554,10 +496,10 @@ export class RabbitMqPublisher {
       const check = message.ensureExchange?.(false)
       if (check) {
         this.queueAfter(check, [send], waiting =>
-          waiting.forEach(s => this.queueFor(s).add(s))
+          waiting.forEach(s => this.queue.add(s))
         )
       } else {
-        this.queueFor(send).add(send)
+        this.queue.add(send)
         this.pump()
       }
     })
@@ -584,10 +526,6 @@ export class RabbitMqPublisher {
       )
   }
 
-  private queueFor(send: Send): SendQueue {
-    return this.suspects.has(send) ? this.suspectQueue : this.queue
-  }
-
   /**
    * Writes every send that can be written, or opens a channel to write them on
    */
@@ -596,137 +534,83 @@ export class RabbitMqPublisher {
       return
     }
     if (!this.channel) {
-      if (this.queue.size || this.suspectQueue.size) {
+      if (this.queue.size || this.suspects.length) {
         void this.open()
       }
       return
+    }
+    while (this.probed || this.suspects.length) {
+      if (this.probed || this.isConnectionBlocked || !this.probe()) {
+        return
+      }
     }
     let send = this.next()
     while (send && this.write(send)) {
       send = this.next()
     }
-    this.limitIsolation()
+  }
+
+  /**
+   * Writes the next group of suspects, and a request after it. The broker handles a channel's requests in order, so an
+   * answer means it accepted them, even if their queues never confirm them.
+   * @returns false if the channel is closing
+   */
+  private probe(): boolean {
+    const channel = this.channel!
+    const group = this.suspects.shift()!
+    if (!group.every(send => this.write(send))) {
+      this.suspects.unshift(group)
+      return false
+    }
+    // Others were settled, or wait for the topology
+    const probed = group.filter(send => this.unconfirmed.has(send))
+    if (!probed.length) {
+      return true
+    }
+    this.probed = probed
+    channel.prefetch(0).then(
+      () => {
+        if (channel === this.channel) {
+          this.probed = undefined
+          this.pump()
+        }
+      },
+      // The channel closed, which closed() deals with
+      () => undefined
+    )
+    return true
   }
 
   /**
    * The send to write next, or undefined if none can be written yet
    */
   private next(): Send | undefined {
-    if (this.suspects.size) {
-      // Only a message that's alone can be blamed
-      return this.awaitedWrites().length ? undefined : this.nextAlone()
-    }
-    const copy = this.firstWritable(this.queue, 'copy')
+    const copy = this.firstWritable('copy')
     if (copy || this.unconfirmed.size >= this.maxUnconfirmed) {
       return copy
     }
-    return (
-      this.firstWritable(this.queue, 'stored') ??
-      this.firstWritable(this.queue, 'ordinary')
-    )
+    return this.firstWritable('stored') ?? this.firstWritable('ordinary')
   }
 
-  /**
-   * What was written and isn't answered, other than what has been for too long to be why a connection is closed
-   */
-  private awaitedWrites(): Send[] {
-    return [...this.unconfirmed, ...this.abandoned].filter(
-      send => !send.isUnanswered
-    )
-  }
-
-  /**
-   * Limits how long an unanswered message holds up the others while there are suspects. A queue that never confirms,
-   * such as a quorum queue without a majority, would hold them up for good.
-   */
-  private limitIsolation(): void {
-    if (this.isolationTimeout || !this.suspects.size) {
-      return
-    }
-    const awaited = this.awaitedWrites()
-    if (!awaited.length) {
-      return
-    }
-    this.isolationTimeout = setTimeout(() => {
-      this.isolationTimeout = undefined
-      awaited.forEach(send => this.clearUnanswered(send))
-      this.pump()
-    }, ISOLATION_TIMEOUT_MS)
-  }
-
-  private endIsolationTimeout(): void {
-    clearTimeout(this.isolationTimeout)
-    this.isolationTimeout = undefined
-  }
-
-  private isDestinationUnanswered(send: Send): boolean {
-    return [...this.unconfirmed, ...this.abandoned].some(
-      other => other.isUnanswered && hasSameDestination(other, send)
-    )
-  }
-
-  /**
-   * Stops waiting for a message to be answered before sending others. Suspects with the same destination would go
-   * unanswered too, so they're no longer sent alone.
-   */
-  private clearUnanswered(send: Send): void {
-    send.isUnanswered = true
-    Object.assign(send.blame, noBlame())
-    this.suspects.delete(send)
-    const waiting = [...this.suspects].filter(
-      suspect =>
-        this.suspectQueue.has(suspect) &&
-        !suspect.blame.wasCleared &&
-        hasSameDestination(suspect, send)
-    )
-    for (const suspect of waiting) {
-      suspect.blame.isSuspect = false
-      suspect.blame.wasCleared = true
-      this.suspectQueue.delete(suspect)
-      this.suspects.delete(suspect)
-    }
-    this.queue.addFirst(waiting)
-  }
-
-  /**
-   * The next send while there are suspects. They go first, but a stored message has a time limit, so a new one can pass
-   * the ordinary suspects. It's only every other time, or a steady stream of them would hold the suspects back for good.
-   */
-  private nextAlone(): Send | undefined {
-    const urgent =
-      this.firstWritable(this.suspectQueue, 'copy') ??
-      this.firstWritable(this.suspectQueue, 'stored')
-    if (urgent) {
-      return urgent
-    }
-    const suspect = this.firstWritable(this.suspectQueue, 'ordinary')
-    const stored = this.firstWritable(this.queue, 'stored')
-    if (suspect && (!stored || this.hasPassedSuspect)) {
-      this.hasPassedSuspect = false
-      return suspect
-    }
-    this.hasPassedSuspect = !!suspect
-    return (
-      stored ??
-      this.firstWritable(this.queue, 'copy') ??
-      this.firstWritable(this.queue, 'ordinary')
-    )
-  }
-
-  private firstWritable(queue: SendQueue, kind: SendKind): Send | undefined {
+  private firstWritable(kind: SendKind): Send | undefined {
     if (this.isConnectionBlocked && kind !== 'ordinary') {
       return undefined
     }
-    for (const send of queue.ofKind(kind)) {
-      // A return could be matched to the wrong one of two messages with the same key
-      if (
-        !send.message.options.mandatory ||
-        !this.returnable.has(returnKeyOf(send))
-      ) {
+    for (const send of this.queue.ofKind(kind)) {
+      if (!this.isReturnKeyTaken(send)) {
         return send
       }
     }
     return undefined
+  }
+
+  /**
+   * Whether a return could be for another message, since one with the same key is unconfirmed
+   */
+  private isReturnKeyTaken(send: Send): boolean {
+    return (
+      !!send.message.options.mandatory && this.returnable.has(returnKeyOf(send))
+    )
   }
 
   /**
@@ -790,15 +674,9 @@ export class RabbitMqPublisher {
       return true
     }
     this.queue.delete(send)
-    this.suspectQueue.delete(send)
     this.unconfirmed.add(send)
-    send.isUnanswered =
-      this.suspects.size > 0 &&
-      !this.suspects.has(send) &&
-      this.isDestinationUnanswered(send)
     send.isReturned = false
-    this.endIsolationTimeout()
-    if (message.options.mandatory && !this.returnable.has(returnKeyOf(send))) {
+    if (message.options.mandatory && !this.isReturnKeyTaken(send)) {
       this.returnable.set(returnKeyOf(send), send)
     }
     return true
@@ -806,8 +684,6 @@ export class RabbitMqPublisher {
 
   private hold(send: Send): void {
     this.queue.delete(send)
-    this.suspectQueue.delete(send)
-    this.suspects.delete(send)
     this.held.add(send)
   }
 
@@ -817,12 +693,7 @@ export class RabbitMqPublisher {
   private releaseHeld(): void {
     const sends = [...this.held]
     this.held.clear()
-    for (const send of sends) {
-      if (send.blame.isSuspect) {
-        this.suspects.add(send)
-      }
-    }
-    this.requeue(sends)
+    this.queue.addFirst(sends)
   }
 
   private isTooLarge({ message }: Send): boolean {
@@ -842,11 +713,6 @@ export class RabbitMqPublisher {
     }
     const { message } = send
     this.unconfirmed.delete(send)
-    this.abandoned.delete(send)
-    this.endIsolationTimeout()
-    if (message.options.messageId) {
-      this.remembered.delete(message.options.messageId)
-    }
     if (this.returnable.get(returnKeyOf(send)) === send) {
       this.returnable.delete(returnKeyOf(send))
     }
@@ -887,10 +753,8 @@ export class RabbitMqPublisher {
       }
       this.use(channel)
     } catch (error) {
-      for (const send of [...this.unsettled]) {
-        if (this.queueFor(send).has(send)) {
-          this.settle(send, error)
-        }
+      for (const send of [...this.suspects.flat(), ...this.queue.all()]) {
+        this.settle(send, error)
       }
     } finally {
       this.isOpening = false
@@ -929,16 +793,12 @@ export class RabbitMqPublisher {
    */
   private closed(channelError: (Error & { code: number }) | undefined): void {
     const lost = [...this.unconfirmed]
-    const awaited = this.awaitedWrites()
-    // One that was unanswered for long is only to blame when nothing else was sent since
-    const blamed = awaited.length ? awaited : [...lost, ...this.abandoned]
-    const isAlone = blamed.length === 1
+    const { probed } = this
     const error = channelError ?? this.connectionError
     this.channel = undefined
+    this.probed = undefined
     this.unconfirmed.clear()
-    this.abandoned.clear()
     this.returnable.clear()
-    this.endIsolationTimeout()
     for (const send of lost) {
       send.wasLost = true
       send.wasLostWithConnection ||= !channelError
@@ -957,45 +817,31 @@ export class RabbitMqPublisher {
       }
     }
 
+    // Only these can be why, as the broker had accepted the rest
+    const doubted = probed ?? lost
     const recheck =
       channelError?.code === NOT_FOUND
-        ? lost.filter(
+        ? doubted.filter(
             ({ message, wasRechecked }) =>
               message.ensureExchange && !wasRechecked
           )
         : []
-    for (const send of blamed.filter(s => !recheck.includes(s))) {
-      this.blameSend(send, isAlone, channelError)
-      if (send.isSettled) {
-        continue
-      }
-      const { errorsAlone, lossesAlone, losses } = send.blame
-      if (
-        isAlone &&
-        // One that's too large is refused before it's written again
-        !this.isTooLarge(send) &&
-        (channelError ||
-          errorsAlone >= ERRORS_ALONE_BEFORE_REFUSED ||
-          lossesAlone >= LOSSES_ALONE_BEFORE_REFUSED)
-      ) {
-        this.settle(
-          send,
-          this.notConfirmed(
-            send.message,
-            RabbitMqNotConfirmedReason.Refused,
-            send.wasLostWithConnection,
-            error
-          )
-        )
-      } else if (error || losses >= LOSSES_BEFORE_SUSPECT) {
-        send.blame.isSuspect = true
-        this.suspects.add(send)
-      }
+    const suspects = doubted.filter(send => !recheck.includes(send))
+    if (error && probed?.length === 1 && suspects.length) {
+      this.blame(probed[0], error, !!channelError)
+    }
+    if (error || probed) {
+      const unsettled = suspects.filter(({ isSettled }) => !isSettled)
+      const groups = error ? splitSuspects(unsettled) : [unsettled]
+      this.suspects.unshift(...groups.filter(group => group.length))
     }
 
     // Before those that were written, so that they're queued after them
     this.releaseHeld()
-    this.requeue(lost.filter(s => !recheck.includes(s)))
+    const elsewhere = new Set([...recheck, ...this.suspects.flat()])
+    this.queue.addFirst(
+      lost.filter(send => !send.isSettled && !elsewhere.has(send))
+    )
     for (const sends of Map.groupBy(
       recheck,
       ({ message }) => message.exchange
@@ -1007,30 +853,22 @@ export class RabbitMqPublisher {
   }
 
   /**
-   * Counts a lost channel or connection against a message that was unconfirmed on it
+   * Refuses a message that the broker closed the channel or connection for while it was sent alone, unless something else
+   * on the connection could have been why
    */
-  private blameSend(
-    send: Send,
-    isAlone: boolean,
-    channelError: Error | undefined
-  ): void {
-    const { blame, message } = send
-    if (!channelError) {
-      blame.losses++
-      if (isAlone) {
-        blame.lossesAlone++
-        blame.errorsAlone += this.connectionError ? 1 : 0
-      }
-    }
-    if (send.kind !== 'stored' || !message.options.messageId) {
+  private blame(send: Send, error: Error, isChannelError: boolean): void {
+    if (!isChannelError && ++send.connectionErrors < MAX_CONNECTION_ERRORS) {
       return
     }
-    this.remembered.delete(message.options.messageId)
-    this.remembered.set(message.options.messageId, blame)
-    if (this.remembered.size > MAX_REMEMBERED) {
-      const [oldest] = this.remembered.keys()
-      this.remembered.delete(oldest)
-    }
+    this.settle(
+      send,
+      this.notConfirmed(
+        send.message,
+        RabbitMqNotConfirmedReason.Refused,
+        send.wasLostWithConnection,
+        error
+      )
+    )
   }
 
   /**
@@ -1040,16 +878,10 @@ export class RabbitMqPublisher {
     sends.forEach(send => (send.wasRechecked = true))
     const check = sends[0].message.ensureExchange?.(true)
     if (check) {
-      this.queueAfter(check, sends, waiting => this.requeue(waiting))
+      this.queueAfter(check, sends, waiting => this.queue.addFirst(waiting))
     } else {
-      this.requeue(sends)
+      this.queue.addFirst(sends)
     }
-  }
-
-  private requeue(sends: Send[]): void {
-    const waiting = sends.filter(send => !send.isSettled)
-    this.suspectQueue.addFirst(waiting.filter(send => this.suspects.has(send)))
-    this.queue.addFirst(waiting.filter(send => !this.suspects.has(send)))
   }
 
   private settle(send: Send, error?: unknown): void {
@@ -1061,12 +893,11 @@ export class RabbitMqPublisher {
     clearTimeout(send.stopTimeout)
     this.unsettled.delete(send)
     this.queue.delete(send)
-    this.suspectQueue.delete(send)
-    this.suspects.delete(send)
+    this.suspects = this.suspects
+      .map(group => group.filter(other => other !== send))
+      .filter(group => group.length)
     this.held.delete(send)
-    if (this.unconfirmed.delete(send)) {
-      this.abandoned.add(send)
-    }
+    this.unconfirmed.delete(send)
     if (error === undefined) {
       send.resolve()
     } else {
@@ -1162,7 +993,7 @@ export class RabbitMqPublisher {
   private isAnswerNeeded(): boolean {
     return this.isConnectionBlocked
       ? [...this.unconfirmed].some(({ kind }) => kind === 'ordinary')
-      : this.unconfirmed.size + this.abandoned.size > 0
+      : this.unconfirmed.size > 0
   }
 
   private notConfirmed(

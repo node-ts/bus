@@ -24,6 +24,7 @@ interface Written {
  */
 class FakeChannel extends EventEmitter {
   readonly written: Written[] = []
+  private answer: (() => void) | undefined
   isClosing = false
   isClosed = false
 
@@ -46,6 +47,10 @@ class FakeChannel extends EventEmitter {
     })
     return true
   }
+  /**
+   * The request after what may have closed the last channel, which the broker answers once it has accepted that
+   */
+  prefetch = async () => new Promise<void>(resolve => (this.answer = resolve))
   close = async () => {
     this.lose()
   }
@@ -60,6 +65,15 @@ class FakeChannel extends EventEmitter {
 
   confirmAll(): void {
     this.written.forEach(({ confirm }) => confirm())
+  }
+
+  /**
+   * Accepts what was written, whether or not it's confirmed
+   */
+  async accept(): Promise<void> {
+    this.answer?.()
+    this.answer = undefined
+    await settle()
   }
 
   return(routingKey: string, messageId: string): void {
@@ -302,7 +316,7 @@ describe('RabbitMqPublisher', () => {
       await settle()
       expect(channel().values).toEqual(['a'])
       channel().confirm('a')
-      await settle()
+      await channel().accept()
       expect(results.get('a')).toEqual('resolved')
       expect(results.get(large)).toMatchObject({
         reason: RabbitMqNotConfirmedReason.Refused,
@@ -484,15 +498,17 @@ describe('RabbitMqPublisher', () => {
 
     it('should send what was unconfirmed one at a time, before anything newer', async () => {
       send('new')
+      sendStored('stored')
+      sendCopy('copy')
       expect(channel().values).toEqual(['a'])
-      channel().confirm('a')
+      await channel().accept()
       expect(channel().values).toEqual(['a', 'bad'])
     })
 
     it('should reject the message that fails alone, and send the rest', async () => {
       send('new')
       send('newer')
-      channel().confirm('a')
+      await channel().accept()
       channel().lose(brokerError(403))
       await settle()
       expect(results.get('bad')).toMatchObject({
@@ -500,9 +516,35 @@ describe('RabbitMqPublisher', () => {
         mayArrive: false,
         error: { code: 403 }
       })
-      channel().confirm('c')
-      expect(channel().values).toEqual(['c', 'new', 'newer'])
+      expect(results.size).toEqual(1)
+      await channel().accept()
+      expect(channel().values).toEqual(['c', 'a', 'new', 'newer'])
       expect(channels).toHaveLength(3)
+    })
+  })
+
+  describe('when the broker closes the channel for one of many messages', () => {
+    const values = Array.from({ length: 256 }, (_, i) => `${i}`)
+
+    beforeEach(async () => {
+      values.forEach(value => send(value))
+      channel().lose(brokerError(403))
+      await settle()
+    })
+
+    it('should find it in at most 32 round trips', async () => {
+      let roundTrips = 0
+      while (!results.size) {
+        roundTrips++
+        if (channel().values.includes('255')) {
+          channel().lose(brokerError(403))
+          await settle()
+        } else {
+          await channel().accept()
+        }
+      }
+      expect(results.get('255')).toBeInstanceOf(RabbitMqMessageNotConfirmed)
+      expect(roundTrips).toEqual(32)
     })
   })
 
@@ -511,7 +553,7 @@ describe('RabbitMqPublisher', () => {
       send('a')
       send('bad')
       await loseConnection(brokerError(541))
-      channel().confirm('a')
+      await channel().accept()
       await loseConnection(brokerError(541))
       expect(results.has('bad')).toEqual(false)
       expect(channel().values).toEqual(['bad'])
@@ -527,7 +569,7 @@ describe('RabbitMqPublisher', () => {
       send('a')
       await loseConnection(brokerError(541))
       channel().confirm('a')
-      await settle()
+      await channel().accept()
       expect(results.get('a')).toEqual('resolved')
     })
 
@@ -553,28 +595,24 @@ describe('RabbitMqPublisher', () => {
   })
 
   describe('when the connection is lost without an error', () => {
-    it('should send a message alone from its third time', async () => {
+    it('should send everything again together, however often that happens', async () => {
       send('a')
       send('b')
-      await loseConnection()
-      expect(channel().values).toEqual(['a', 'b'])
-      await loseConnection()
-      expect(channel().values).toEqual(['a', 'b'])
-      await loseConnection()
-      expect(channel().values).toEqual(['a'])
-    })
-
-    it('should reject one that was alone the fifth time, not before', async () => {
-      send('a')
-      for (let losses = 0; losses < 4; losses++) {
+      for (let losses = 0; losses < 20; losses++) {
         await loseConnection()
       }
+      expect(channel().values).toEqual(['a', 'b'])
       expect(results.size).toEqual(0)
-      await loseConnection()
-      expect(results.get('a')).toMatchObject({
-        reason: RabbitMqNotConfirmedReason.Refused,
-        mayArrive: true
-      })
+    })
+
+    it('should not blame a message that is being sent alone', async () => {
+      send('a')
+      await loseConnection(brokerError(541))
+      for (let losses = 0; losses < 20; losses++) {
+        await loseConnection()
+      }
+      expect(channel().values).toEqual(['a'])
+      expect(results.size).toEqual(0)
     })
 
     it('should not take the code of a socket error for one of the broker', async () => {
@@ -589,176 +627,15 @@ describe('RabbitMqPublisher', () => {
     })
   })
 
-  describe('when a stored message times out as a suspect', () => {
-    beforeEach(async () => {
-      sendStored('bad', 100)
+  describe('when what the broker closed the connection for times out first', () => {
+    it('should send the others once it is accepted', async () => {
+      sendStored('slow', 100)
       await loseConnection(brokerError(541))
-      await jest.advanceTimersByTimeAsync(100)
-      // It's still unanswered, so this counts against it too
-      await loseConnection()
-    })
-
-    it('should send it alone from the start of its next attempt', async () => {
-      sendStored('bad')
-      sendStored('b')
-      await settle()
-      expect(channels).toHaveLength(3)
-      expect(channel().values).toEqual(['bad'])
-    })
-
-    it('should add to what it was blamed for', async () => {
-      results.clear()
-      sendStored('bad')
-      await settle()
-      await loseConnection(brokerError(541))
-      expect(results.get('bad')).toMatchObject({
-        reason: RabbitMqNotConfirmedReason.Refused
-      })
-    })
-
-    it('should forget that once it is confirmed', async () => {
-      sendStored('bad')
-      await settle()
-      channel().confirm('bad')
-      sendStored('bad')
-      sendStored('b')
-      expect(channel().values).toEqual(['bad', 'bad', 'b'])
-    })
-  })
-
-  describe('when a stored message was part of one lost connection, and then times out', () => {
-    it('should not be a suspect at its next attempt', async () => {
-      sendStored('a', 100)
-      await loseConnection()
-      await jest.advanceTimersByTimeAsync(100)
-      sendStored('a')
-      send('b')
-      sendCopy('copy')
-      expect(channel().values).toEqual(['a', 'a', 'b', 'copy'])
-    })
-  })
-
-  describe('when a suspect is never answered', () => {
-    const stuck = { exchange: 'stuck' }
-    const waitPasses = async () => jest.advanceTimersByTimeAsync(3_000)
-
-    it('should wait for it for a few seconds, then send the others', async () => {
-      send('stuck', stuck)
       send('a')
-      await loseConnection(brokerError(541))
-      sendCopy('copy')
-      await jest.advanceTimersByTimeAsync(2_999)
-      expect(channel().values).toEqual(['stuck'])
-      await jest.advanceTimersByTimeAsync(1)
-      expect(channel().values).toEqual(['stuck', 'a'])
-      channel().confirm('a')
-      send('b')
-      expect(channel().values).toEqual(['stuck', 'a', 'copy', 'b'])
-      expect(results.has('stuck')).toEqual(false)
-      channel().confirm('stuck')
-      await settle()
-      expect(results.get('stuck')).toEqual('resolved')
-    })
-
-    it('should wait once for all the suspects with the same destination', async () => {
-      const values = Array.from({ length: 100 }, (_, i) => `stuck-${i}`)
-      values.forEach(value => send(value, stuck))
-      send('a')
-      await loseConnection(brokerError(541))
-      await waitPasses()
-      expect(channel().values).toEqual(['stuck-0', 'a'])
-      channel().confirm('a')
-      expect(channel().values).toEqual(['stuck-0', 'a', ...values.slice(1)])
-    })
-
-    it('should still find the message the broker closes the connection for', async () => {
-      send('stuck', stuck)
-      send('bad')
-      await loseConnection(brokerError(541))
-      await waitPasses()
-      expect(channel().values).toEqual(['stuck', 'bad'])
-      await loseConnection(brokerError(541))
-      expect(channel().values).toEqual(['bad'])
-      await loseConnection(brokerError(541))
-      expect(results.get('bad')).toMatchObject({
-        reason: RabbitMqNotConfirmedReason.Refused
-      })
-      expect(channel().values).toEqual(['stuck'])
-      expect(results.has('stuck')).toEqual(false)
-    })
-
-    it('should still find it when both go to the same queue', async () => {
-      const values = ['stuck-1', 'stuck-2', 'bad']
-      values.forEach(value => send(value, stuck))
-      for (let passes = 0; passes < 20 && !results.has('bad'); passes++) {
-        await waitPasses()
-        // The broker closes the connection as soon as it's sent
-        while (channel().values.includes('bad')) {
-          await loseConnection(brokerError(541))
-        }
-        if (!passes) {
-          send('a')
-        }
-      }
-      expect(results.get('bad')).toMatchObject({
-        reason: RabbitMqNotConfirmedReason.Refused
-      })
-      await waitPasses()
-      await waitPasses()
-      expect(channel().values.toSorted()).toEqual(['a', 'stuck-1', 'stuck-2'])
-      expect(results.size).toEqual(1)
-    })
-
-    it('should not wait again for each stored message to the same queue', async () => {
-      send('stuck', stuck)
-      ;['a', 'b', 'c'].forEach(value => send(value))
-      await loseConnection(brokerError(541))
-      ;['1', '2', '3'].forEach(value =>
-        track(
-          `stored-${value}`,
-          sut.publish(message(`stored-${value}`, stuck), 10_000)
-        )
-      )
-      // One of them passes the first suspect
-      await waitPasses()
-      await waitPasses()
-      for (const value of ['a', 'b', 'c']) {
-        channel().confirm(value)
-      }
-      await settle()
-      expect(['a', 'b', 'c'].map(value => results.get(value))).toEqual([
-        'resolved',
-        'resolved',
-        'resolved'
-      ])
-    })
-
-    it('should not refuse it for the connections that are lost while it waits', async () => {
-      send('stuck', stuck)
-      for (let losses = 0; losses < 20; losses++) {
-        await waitPasses()
-        await loseConnection()
-      }
-      expect(results.size).toEqual(0)
-    })
-
-    it('should not let one that timed out hold up a later suspect', async () => {
-      sendStored('bad', 100)
-      await loseConnection(brokerError(541))
       await jest.advanceTimersByTimeAsync(100)
-      channel().confirm('bad')
-      sendStored('suspect', 100)
-      await loseConnection(brokerError(541))
-      await jest.advanceTimersByTimeAsync(100)
-      await loseConnection()
-      track('stuck', sut.publish(message('stuck', stuck), 100))
-      await jest.advanceTimersByTimeAsync(100)
-      sendStored('suspect')
-      send('a')
-      await waitPasses()
-      expect(channel().values).toEqual(['stuck', 'suspect'])
-      channel().confirm('suspect')
-      expect(channel().values).toEqual(['stuck', 'suspect', 'a'])
+      expect(channel().values).toEqual(['slow'])
+      await channel().accept()
+      expect(channel().values).toEqual(['slow', 'a'])
     })
   })
 
@@ -778,6 +655,8 @@ describe('RabbitMqPublisher', () => {
     })
 
     it('should say that it may arrive when the channel closes for it', async () => {
+      channel().lose(brokerError(403))
+      await settle()
       channel().lose(brokerError(403))
       await settle()
       expect(results.get('a')).toMatchObject({
@@ -839,8 +718,8 @@ describe('RabbitMqPublisher', () => {
       sut.limitSends(STOP_LIMIT)
       for (let i = 0; i < 3; i++) {
         channel().written.at(-1)!.confirm()
+        await channel().accept()
       }
-      await settle()
       expect(results.size).toEqual(3)
       expect(jest.getTimerCount()).toEqual(0)
     })
@@ -874,28 +753,6 @@ describe('RabbitMqPublisher', () => {
       send('c')
       await jest.advanceTimersByTimeAsync(100)
       expect(channel().values).toEqual(['a', 'b', 'c'])
-    })
-  })
-
-  describe('when stored messages are sent while ordinary ones are suspects', () => {
-    it('should send the stored suspects first, then let a new one pass every other suspect', async () => {
-      ;['a', 'b', 'c'].forEach(value => send(value))
-      sendStored('stored')
-      channel().lose(brokerError(403))
-      await settle()
-      ;['new-1', 'new-2', 'new-3'].forEach(value => sendStored(value))
-      for (let i = 0; i < 7; i++) {
-        channel().written.at(-1)!.confirm()
-      }
-      expect(channel().values).toEqual([
-        'stored',
-        'new-1',
-        'a',
-        'new-2',
-        'b',
-        'new-3',
-        'c'
-      ])
     })
   })
 
@@ -1180,16 +1037,15 @@ describe('RabbitMqPublisher', () => {
       })
     })
 
-    describe('and a message that waits is a suspect', () => {
+    describe('and the broker may have closed the connection for a message that waits', () => {
       beforeEach(async () => {
-        sendHandled('suspect')
+        sendHandled('waiting')
         await settle()
         refusal = waiting
         send('b')
         await settle()
         await loseConnection(brokerError(501))
-        channel().confirmAll()
-        await settle()
+        await channel().accept()
       })
 
       it('should not hold up the others', async () => {
@@ -1197,14 +1053,6 @@ describe('RabbitMqPublisher', () => {
         send('d')
         await settle()
         expect(channel().values).toEqual(['b', 'c', 'd'])
-      })
-
-      it('should be sent alone again once the topology is accepted', async () => {
-        refusal = undefined
-        sut.topologyChanged()
-        send('c')
-        await settle()
-        expect(channel().values).toEqual(['b', 'suspect'])
       })
     })
   })
