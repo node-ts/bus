@@ -540,11 +540,11 @@ export class OutgoingMessageDispatcher {
    */
   private async claim(limit: number): Promise<OutgoingMessage[] | undefined> {
     try {
-      return await this.store.claimDueOutgoingMessages(
+      return await this.store.claimDueOutgoingMessages({
         limit,
-        this.options.leaseMs,
-        this.options.maxLeaseMs
-      )
+        leaseMs: this.options.leaseMs,
+        maxLeaseMs: this.options.maxLeaseMs
+      })
     } catch (error) {
       if (this.isPaused) {
         this.logWhilePaused('Failed to claim scheduled messages again', {

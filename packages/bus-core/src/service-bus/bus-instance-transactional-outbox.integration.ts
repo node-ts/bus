@@ -103,12 +103,12 @@ class CountingPersistence extends InMemoryPersistence {
    */
   async storedMessages(): Promise<OutgoingMessage[]> {
     const farFuture = new Date(Date.now() + 24 * 60 * 60_000)
-    const claimed = await this.claimDueOutgoingMessages(
-      100,
-      60_000,
-      60_000,
-      farFuture
-    )
+    const claimed = await this.claimDueOutgoingMessages({
+      limit: 100,
+      leaseMs: 60_000,
+      maxLeaseMs: 60_000,
+      now: farFuture
+    })
     await this.releaseOutgoingMessages(
       claimed.map(({ id, attempts }) => ({ id, attempts: attempts! }))
     )

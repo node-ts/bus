@@ -4,7 +4,11 @@ import {
   TransactionNotActive,
   TransactionNotActiveReason
 } from '../../outbox/error'
-import { OutgoingMessage, OutgoingMessageClaim } from '../../outgoing-message'
+import {
+  ClaimOutgoingMessagesOptions,
+  OutgoingMessage,
+  OutgoingMessageClaim
+} from '../../outgoing-message'
 import { ClassConstructor, CoreDependencies } from '../../util'
 import { hasLookupValue } from '../has-lookup-value'
 import { MessageWorkflowMapping } from '../message-workflow-mapping'
@@ -178,12 +182,12 @@ export class InMemoryPersistence implements Persistence {
   /**
    * Claims due messages, comparing times with this process' clock
    */
-  async claimDueOutgoingMessages(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
+  async claimDueOutgoingMessages({
+    limit,
+    leaseMs,
+    maxLeaseMs,
     now = new Date()
-  ): Promise<OutgoingMessage[]> {
+  }: ClaimOutgoingMessagesOptions): Promise<OutgoingMessage[]> {
     const nowMs = now.getTime()
     const claimed = [...this.outgoingMessages.values()]
       .filter(({ availableAt }) => availableAt <= nowMs)

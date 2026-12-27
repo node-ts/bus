@@ -296,7 +296,12 @@ describe('InMemoryPersistence', () => {
     })
 
     const claimAll = async () =>
-      sut.claimDueOutgoingMessages(100, 1_000, 1_000, new Date(1_000))
+      sut.claimDueOutgoingMessages({
+        limit: 100,
+        leaseMs: 1_000,
+        maxLeaseMs: 1_000,
+        now: new Date(1_000)
+      })
 
     beforeEach(async () => {
       await sut.initialize({
@@ -475,17 +480,17 @@ describe('InMemoryPersistence', () => {
           { ...createOutgoingMessage('leased'), leaseMs }
         ])
         await transaction.commit()
-        claimedDuringLease = await sut.claimDueOutgoingMessages(
-          100,
-          1_000,
-          1_000
-        )
-        claimedAfterLease = await sut.claimDueOutgoingMessages(
-          100,
-          1_000,
-          1_000,
-          new Date(Date.now() + leaseMs)
-        )
+        claimedDuringLease = await sut.claimDueOutgoingMessages({
+          limit: 100,
+          leaseMs: 1_000,
+          maxLeaseMs: 1_000
+        })
+        claimedAfterLease = await sut.claimDueOutgoingMessages({
+          limit: 100,
+          leaseMs: 1_000,
+          maxLeaseMs: 1_000,
+          now: new Date(Date.now() + leaseMs)
+        })
       })
 
       it('should not claim it once it is committed until the lease ends', () => {

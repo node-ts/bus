@@ -1,4 +1,5 @@
 import {
+  ClaimOutgoingMessagesOptions,
   ClassConstructor,
   CoreDependencies,
   hasLookupValue,
@@ -266,12 +267,12 @@ export class MongodbPersistence implements Persistence {
   /**
    * Claims due messages, comparing times with the database's clock unless `now` is given
    */
-  async claimDueOutgoingMessages(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
-    now?: Date
-  ): Promise<OutgoingMessage[]> {
+  async claimDueOutgoingMessages({
+    limit,
+    leaseMs,
+    maxLeaseMs,
+    now
+  }: ClaimOutgoingMessagesOptions): Promise<OutgoingMessage[]> {
     const claimAt = now ?? (await this.databaseTime())
     const claimed: OutgoingMessage[] = []
     // Each findOneAndUpdate claims one message atomically, so concurrent claims never return the same one

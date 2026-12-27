@@ -1,4 +1,5 @@
 import {
+  ClaimOutgoingMessagesOptions,
   ClassConstructor,
   CoreDependencies,
   hasLookupValue,
@@ -158,10 +159,7 @@ const insertOutgoingMessages = async (
 const claimOutgoingMessages = async (
   postgres: Queryable,
   table: string,
-  limit: number,
-  leaseMs: number,
-  maxLeaseMs: number,
-  now: Date | undefined
+  { limit, leaseMs, maxLeaseMs, now }: ClaimOutgoingMessagesOptions
 ): Promise<OutgoingMessage[]> => {
   // skip locked lets several processes claim at once without waiting on, or returning, each other's rows. Leased
   // rows have a later available_at, so they don't slow the index scan down as they pile up.
@@ -477,18 +475,12 @@ export class PostgresPersistence implements Persistence {
    * Claims due messages, comparing times with the database's clock unless `now` is given
    */
   async claimDueOutgoingMessages(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
-    now?: Date
+    options: ClaimOutgoingMessagesOptions
   ): Promise<OutgoingMessage[]> {
     const claimed = await claimOutgoingMessages(
       this.postgres,
       this.outgoingMessagesTable(),
-      limit,
-      leaseMs,
-      maxLeaseMs,
-      now
+      options
     )
     if (claimed.length > 0) {
       this.logger.debug('Claimed due outgoing messages', {

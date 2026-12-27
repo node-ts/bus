@@ -79,10 +79,8 @@ describe('OutgoingMessageDispatcher', () => {
     let claim = 0
     claimLimits = []
     store
-      .setup(async s =>
-        s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-      )
-      .returns(async limit => {
+      .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+      .returns(async ({ limit }) => {
         claimLimits.push(limit)
         return batches[claim++] ?? []
       })
@@ -111,7 +109,10 @@ describe('OutgoingMessageDispatcher', () => {
       const { claimLimit, leaseMs, maxLeaseMs } =
         DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
       store.verify(
-        async s => s.claimDueOutgoingMessages(claimLimit, leaseMs, maxLeaseMs),
+        async s =>
+          s.claimDueOutgoingMessages(
+            It.isValue({ limit: claimLimit, leaseMs, maxLeaseMs })
+          ),
         Times.once()
       )
     })
@@ -585,10 +586,8 @@ describe('OutgoingMessageDispatcher', () => {
       createSut({ pauseMs: 20, maxPauseMs: 1_000 })
       claimTimes = []
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
-        .returns(async limit => {
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+        .returns(async ({ limit }) => {
           claimTimes.push(Date.now())
           return limit === 1
             ? [outgoingMessage(`rejected-${claimTimes.length}`)]
@@ -626,9 +625,7 @@ describe('OutgoingMessageDispatcher', () => {
       claimTimes = []
       let claim = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimTimes.push(Date.now())
           return claim++ === 0
@@ -670,9 +667,7 @@ describe('OutgoingMessageDispatcher', () => {
       })
       claimTimes = []
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimTimes.push(Date.now())
           return [outgoingMessage(`message-${claimTimes.length}`)]
@@ -719,9 +714,7 @@ describe('OutgoingMessageDispatcher', () => {
       createSut({ sendTimeoutMs, pauseMs: 10 })
       let claim = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claim++
           return claim === 1
@@ -760,10 +753,8 @@ describe('OutgoingMessageDispatcher', () => {
       createSut({ pollIntervalMs: 10, pauseMs: 10, maxPauseMs: 80 })
       let claim = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
-        .returns(async limit => {
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+        .returns(async ({ limit }) => {
           claim++
           if (claim === 1) {
             return [outgoingMessage('fresh-1'), outgoingMessage('fresh-2')]
@@ -812,9 +803,7 @@ describe('OutgoingMessageDispatcher', () => {
     beforeAll(async () => {
       createSut({ pauseMs: 5, maxPauseMs: 10, errorLogIntervalMs: 60_000 })
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           failures++
           throw new Error('database is down')
@@ -896,9 +885,7 @@ describe('OutgoingMessageDispatcher', () => {
       createSut()
       let claimCount = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimCount++
           return []
@@ -932,9 +919,7 @@ describe('OutgoingMessageDispatcher', () => {
       createSut({ pollIntervalMs: 20 })
       let claimCount = 0
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimCount++
           return []
@@ -1028,9 +1013,7 @@ describe('OutgoingMessageDispatcher', () => {
         }
       )
       store
-        .setup(async s =>
-          s.claimDueOutgoingMessages(It.isAny(), It.isAny(), It.isAny())
-        )
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
         .returns(async () => {
           claimCount++
           return []
@@ -1316,12 +1299,12 @@ describe('OutgoingMessageDispatcher', () => {
       sut.start()
       await until(() => rejectedAttempts.length >= 3 && delivered.length === 2)
       await sut.stop()
-      stillStored = await persistence.claimDueOutgoingMessages(
-        10,
-        1,
-        1,
-        END_OF_TIME
-      )
+      stillStored = await persistence.claimDueOutgoingMessages({
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
     })
 
     it('should send the other messages', () => {

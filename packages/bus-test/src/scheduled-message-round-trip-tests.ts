@@ -125,7 +125,12 @@ export const scheduledMessageRoundTripTests = (
   }
 
   const claimAt = async (now: Date) =>
-    store().claimDueOutgoingMessages(100, LEASE_MS, MAX_LEASE_MS, now)
+    store().claimDueOutgoingMessages({
+      limit: 100,
+      leaseMs: LEASE_MS,
+      maxLeaseMs: MAX_LEASE_MS,
+      now
+    })
 
   const configureBus = () =>
     Bus.configure()
@@ -485,12 +490,12 @@ export const scheduledMessageRoundTripTests = (
 
       beforeAll(async () => {
         await store().storeOutgoingMessages(outgoingMessages)
-        claimed = await store().claimDueOutgoingMessages(
-          2,
-          LEASE_MS,
-          MAX_LEASE_MS,
-          at(10)
-        )
+        claimed = await store().claimDueOutgoingMessages({
+          limit: 2,
+          leaseMs: LEASE_MS,
+          maxLeaseMs: MAX_LEASE_MS,
+          now: at(10)
+        })
       })
 
       afterAll(async () =>
@@ -515,12 +520,12 @@ export const scheduledMessageRoundTripTests = (
         await store().storeOutgoingMessages(outgoingMessages)
         const claims = await Promise.all(
           [1, 2, 3, 4].map(async () =>
-            store().claimDueOutgoingMessages(
-              10,
-              LEASE_MS,
-              MAX_LEASE_MS,
-              at(100)
-            )
+            store().claimDueOutgoingMessages({
+              limit: 10,
+              leaseMs: LEASE_MS,
+              maxLeaseMs: MAX_LEASE_MS,
+              now: at(100)
+            })
           )
         )
         const storedIds = new Set(outgoingMessages.map(m => m.id))

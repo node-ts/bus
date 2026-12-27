@@ -4,6 +4,7 @@ import { It, Mock, Times } from 'typemoq'
 import { HandlerContext, handlerFor } from '../handler'
 import { Logger } from '../logger'
 import {
+  ClaimOutgoingMessagesOptions,
   DelayedDeliveryNotSupported,
   DelayedDeliveryUnsupportedReason,
   InvalidDeliveryOptions,
@@ -59,15 +60,12 @@ class ClaimCountingPersistence extends InMemoryPersistence {
   claims = 0
 
   async claimDueOutgoingMessages(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
-    now?: Date
+    options: ClaimOutgoingMessagesOptions
   ): Promise<OutgoingMessage[]> {
-    if (!now) {
+    if (!options.now) {
       this.claims++
     }
-    return super.claimDueOutgoingMessages(limit, leaseMs, maxLeaseMs, now)
+    return super.claimDueOutgoingMessages(options)
   }
 }
 
@@ -279,7 +277,12 @@ describe('BusInstance delayed delivery', () => {
       const deadLettered = once(queue.settled, 'failed')
       await bus.send(new TestCommand())
       await deadLettered
-      stored = await persistence.claimDueOutgoingMessages(10, 1, 1, END_OF_TIME)
+      stored = await persistence.claimDueOutgoingMessages({
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
     })
 
     afterAll(async () => bus.dispose())
@@ -580,7 +583,12 @@ describe('BusInstance delayed delivery', () => {
         deliverAfter: 60_000,
         messageId: 'same-id'
       })
-      stored = await persistence.claimDueOutgoingMessages(10, 1, 1, END_OF_TIME)
+      stored = await persistence.claimDueOutgoingMessages({
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
     })
 
     afterAll(async () => bus.dispose())
@@ -672,7 +680,12 @@ describe('BusInstance delayed delivery', () => {
       await bus.start()
       await bus.send(new TestCommand(), { deliverAfter: 50 })
       await sleep(1_200)
-      stored = await persistence.claimDueOutgoingMessages(10, 1, 1, END_OF_TIME)
+      stored = await persistence.claimDueOutgoingMessages({
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
       await scheduler.dispose()
     })
 

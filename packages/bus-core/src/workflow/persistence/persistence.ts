@@ -1,5 +1,9 @@
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
-import { OutgoingMessage, OutgoingMessageClaim } from '../../outgoing-message'
+import {
+  ClaimOutgoingMessagesOptions,
+  OutgoingMessage,
+  OutgoingMessageClaim
+} from '../../outgoing-message'
 import { ProvisioningPlan } from '../../provisioning'
 import { ClassConstructor, CoreDependencies } from '../../util'
 import { MessageWorkflowMapping } from '../message-workflow-mapping'
@@ -178,18 +182,12 @@ export interface Persistence {
    * Times are compared with the store's own clock, such as the database's, so processes whose clocks differ agree on
    * when a message is due and when its lease ends. Claims from several processes at once must never return the same
    * message while its lease holds.
-   * @param limit the most messages to return
-   * @param leaseMs how long the caller has to send and delete a message claimed for the first time
-   * @param maxLeaseMs the longest a message is leased for, however many times it's been claimed
-   * @param now the time to claim at instead of the store's clock, such as in a test
+   * @param options how many messages to claim, and how long to lease them for
    * @returns up to `limit` claimed messages, choosing those that have been claimable longest, ordered by `dueAt`.
    * Each is as it was stored, with its `attempts`.
    */
   claimDueOutgoingMessages?(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
-    now?: Date
+    options: ClaimOutgoingMessagesOptions
   ): Promise<OutgoingMessage[]>
 
   /**
