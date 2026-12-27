@@ -5,7 +5,8 @@ import { Serializer } from '../serialization'
 import { CoreDependencies } from '../util'
 
 /**
- * What the parts of one bus share. Its transport and persistence only get the `CoreDependencies`.
+ * What the parts of one bus share. Its transport only gets the `CoreDependencies`, and its persistence the
+ * `PersistenceDependencies`.
  */
 export interface BusDependencies extends CoreDependencies {
   handlerRegistry: HandlerRegistry

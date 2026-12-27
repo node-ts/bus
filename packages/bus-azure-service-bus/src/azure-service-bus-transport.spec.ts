@@ -8,14 +8,13 @@ import {
   ServiceBusSender
 } from '@azure/service-bus'
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   FAILURE_HEADER,
   fromFailureHeader,
   JsonSerializer,
   Logger,
   MessageFailure,
-  MessageSerializer,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   TransportMessage,
@@ -65,12 +64,12 @@ const provisionOptions = (
 const prepare = (sut: AzureServiceBusTransport) =>
   sut.prepare({
     loggerFactory: () => Mock.ofType<Logger>().object,
-    messageSerializer: new MessageSerializer(
+    messageSerializer: new DefaultMessageSerializer(
       new JsonSerializer(),
       new DefaultHandlerRegistry(),
       { messages: {}, types: {} }
     )
-  } as unknown as CoreDependencies)
+  })
 
 const serviceBusError = (code: ServiceBusError['code']) =>
   new ServiceBusError('rejected', code)

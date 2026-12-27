@@ -1,11 +1,10 @@
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   EndpointNotFound,
   FAILURE_HEADER,
   JsonSerializer,
   Logger,
-  MessageSerializer,
   ProvisioningPlan,
   TransportHeaderReserved,
   TransportMessage,
@@ -61,12 +60,12 @@ describe('PostgresTransport', () => {
     logger = Mock.ofType<Logger>()
     sut.prepare({
       loggerFactory: () => logger.object,
-      messageSerializer: new MessageSerializer(
+      messageSerializer: new DefaultMessageSerializer(
         new JsonSerializer(),
         new DefaultHandlerRegistry(),
         { messages: {}, types: {} }
       )
-    } as unknown as CoreDependencies)
+    })
   }
 
   describe('when a send-only bus provisions as a dry run', () => {

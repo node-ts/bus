@@ -1,10 +1,9 @@
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   FAILURE_HEADER,
   JsonSerializer,
   Logger,
-  MessageSerializer,
   ProvisioningPlan,
   TransportHeaderReserved,
   TransportOutgoingMessage
@@ -44,12 +43,12 @@ describe('RedisTransport', () => {
   const prepare = () => {
     sut.prepare({
       loggerFactory: () => Mock.ofType<Logger>().object,
-      messageSerializer: new MessageSerializer(
+      messageSerializer: new DefaultMessageSerializer(
         new JsonSerializer(),
         new DefaultHandlerRegistry(),
         { messages: {}, types: {} }
       )
-    } as unknown as CoreDependencies)
+    })
   }
 
   describe('when a receiving bus provisions as a dry run', () => {

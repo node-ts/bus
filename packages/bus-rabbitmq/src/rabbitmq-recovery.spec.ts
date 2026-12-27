@@ -1,9 +1,18 @@
-import { CoreDependencies, TransportMessage } from '@node-ts/bus-core'
+import { MessageSerializer, TransportMessage } from '@node-ts/bus-core'
+import { Message } from '@node-ts/bus-messages'
 import { connect, ConsumeMessage, Message as RabbitMqMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { EventLogger, TestCommand } from './test'
+
+/**
+ * Writes and reads messages as plain JSON
+ */
+const messageSerializer: MessageSerializer = {
+  serialize: message => JSON.stringify(message),
+  deserialize: body => JSON.parse(body) as Message
+}
 
 jest.mock('amqplib', () => ({
   ...jest.requireActual<object>('amqplib'),
@@ -216,8 +225,8 @@ describe('RabbitMqTransport', () => {
     })
     sut.prepare({
       loggerFactory: () => logger,
-      messageSerializer: { serialize: () => '{}', deserialize: () => ({}) }
-    } as any as CoreDependencies)
+      messageSerializer
+    })
     await sut.connect({ concurrency: 1 })
     if (autoProvision) {
       await sut.provision({

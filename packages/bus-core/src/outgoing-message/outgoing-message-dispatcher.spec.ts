@@ -6,7 +6,7 @@ import {
   MessageNotSendable,
   ReturnAddressInvalid
 } from '../transport/error'
-import { CoreDependencies, sleep } from '../util'
+import { sleep } from '../util'
 import { InMemoryPersistence, Persistence } from '../workflow/persistence'
 import { ClaimOutgoingMessagesOptions } from './claim-outgoing-messages-options'
 import { OutgoingMessage } from './outgoing-message'
@@ -52,7 +52,7 @@ class RecordingPersistence extends InMemoryPersistence {
     super()
     this.prepare({
       loggerFactory: () => Mock.ofType<Logger>().object
-    } as unknown as CoreDependencies)
+    })
   }
 
   async storeOutgoingMessages(messages: OutgoingMessage[]): Promise<string[]> {
@@ -114,7 +114,7 @@ const preparedInMemoryPersistence = () => {
   const persistence = new InMemoryPersistence()
   persistence.prepare({
     loggerFactory: () => Mock.ofType<Logger>().object
-  } as unknown as CoreDependencies)
+  })
   return persistence
 }
 

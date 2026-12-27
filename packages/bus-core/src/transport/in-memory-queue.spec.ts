@@ -10,7 +10,7 @@ import {
   fromFailureHeader,
   MessageFailure
 } from '../recoverability'
-import { JsonSerializer, MessageSerializer } from '../serialization'
+import { DefaultMessageSerializer, JsonSerializer } from '../serialization'
 import { Bus } from '../service-bus/bus'
 import {
   TestCommand,
@@ -39,7 +39,7 @@ describe('InMemoryQueue', () => {
     stickyAttributes: {}
   }
 
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     new JsonSerializer(),
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }

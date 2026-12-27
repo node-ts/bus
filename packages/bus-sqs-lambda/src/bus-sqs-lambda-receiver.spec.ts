@@ -1,5 +1,4 @@
 import {
-  JsonSerializer,
   MessageSerializer,
   ReceivedMessageFailure,
   TransportMessage
@@ -53,27 +52,12 @@ const attributePayload = {
   ]
 }
 
-class TestMessageSerializer extends MessageSerializer {
-  serialize<MessageType extends Message>(message: MessageType): string {
-    return JSON.stringify(message)
-  }
-  deserialize<MessageType extends Message>(
-    serializedMessage: string
-  ): MessageType {
-    return JSON.parse(serializedMessage)
-  }
-}
-
 describe('BusSqsLambdaReceiver', () => {
   const receiver = new BusSqsLambdaReceiver()
-  const serializer = new TestMessageSerializer(
-    new JsonSerializer(),
-    {} as any,
-    {
-      messages: {},
-      types: {}
-    }
-  )
+  const serializer: MessageSerializer = {
+    serialize: message => JSON.stringify(message),
+    deserialize: body => JSON.parse(body) as Message
+  }
 
   describe('when lambda receives a message with attributes', () => {
     let attributes: MessageAttributes

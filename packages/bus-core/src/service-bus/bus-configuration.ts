@@ -25,8 +25,11 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { DelayedDeliveryOptions } from '../outgoing-message'
 import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
-import { JsonSerializer, Serializer } from '../serialization'
-import { MessageSerializer } from '../serialization/message-serializer'
+import {
+  DefaultMessageSerializer,
+  JsonSerializer,
+  Serializer
+} from '../serialization'
 import { InMemoryQueue, Transport } from '../transport'
 import { ClassConstructor, CoreDependencies } from '../util'
 import {
@@ -142,10 +145,11 @@ export class BusConfiguration {
     const messageLifecycleContext = new MessageLifecycleContext()
     const unitOfWorkContext = new UnitOfWorkContext()
 
+    // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
+    const loggerFactory = createNonThrowingLoggerFactory(this.loggerFactory)
     const coreDependencies: CoreDependencies = {
-      // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
-      loggerFactory: createNonThrowingLoggerFactory(this.loggerFactory),
-      messageSerializer: new MessageSerializer(
+      loggerFactory,
+      messageSerializer: new DefaultMessageSerializer(
         serializer,
         this.handlerRegistry,
         messageTypes
@@ -161,7 +165,7 @@ export class BusConfiguration {
     }
 
     // Send-only buses use the persistence too, to store messages sent with deliverAfter or deliverAt
-    this.persistence.prepare(coreDependencies)
+    this.persistence.prepare({ loggerFactory })
     if (!this.sendOnly) {
       this.workflowRegistry.prepare(
         busDependencies,
@@ -180,9 +184,7 @@ export class BusConfiguration {
       this.concurrency,
       this.workflowRegistry,
       busDependencies,
-      new MiddlewarePipeline(
-        this.buildMiddleware(coreDependencies.loggerFactory)
-      ),
+      new MiddlewarePipeline(this.buildMiddleware(loggerFactory)),
       this.handlerRegistry,
       this.container,
       this.sendOnly,

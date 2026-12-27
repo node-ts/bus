@@ -2,11 +2,11 @@ import { LoggerFactory } from '../logger'
 import { MessageSerializer } from '../serialization'
 
 /**
- * What a bus gives its transport and persistence through `prepare()`
+ * What a bus gives its transport through `prepare()`
  */
 export interface CoreDependencies {
   /**
-   * Creates the adapter's logger, named after the package and component that logs
+   * Creates the transport's logger, named after the package and component that logs
    * @example
    * coreDependencies.loggerFactory('@node-ts/bus-sqs:sqs-transport')
    */

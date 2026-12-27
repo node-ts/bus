@@ -1,12 +1,11 @@
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns'
 import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs'
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   JsonSerializer,
   Logger,
-  MessageNotSendable,
-  MessageSerializer
+  MessageNotSendable
 } from '@node-ts/bus-core'
 import { Command, MessageAttributes } from '@node-ts/bus-messages'
 import { It, Mock } from 'typemoq'
@@ -89,12 +88,12 @@ describe('SqsTransport sendable messages', () => {
     )
     sut.prepare({
       loggerFactory: logger,
-      messageSerializer: new MessageSerializer(
+      messageSerializer: new DefaultMessageSerializer(
         new JsonSerializer(),
         new DefaultHandlerRegistry(),
         { messages: {}, types: {} }
       )
-    } as unknown as CoreDependencies)
+    })
     await sut.initialize({
       handledMessageNames: [],
       topicIdentifiers: [],

@@ -1,8 +1,8 @@
 import {
   ClassConstructor,
-  CoreDependencies,
   Logger,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceProvisionOptions,
   ProvisioningPlan,
@@ -20,8 +20,8 @@ export class MyPersistence implements Persistence {
   constructor(private readonly store: DocumentStore) {}
 
   // Called by each bus that uses the persistence
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory('my-org:my-persistence')
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory('my-org:my-persistence')
   }
 
   // Connect, and create nothing: only check that what provision() creates exists

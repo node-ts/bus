@@ -1,7 +1,6 @@
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   defineWorkflow,
   handlerFor,
   InMemoryQueue,
@@ -421,7 +420,7 @@ describe('PostgresPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       return persistence
     }
 
@@ -583,7 +582,7 @@ describe('PostgresPersistence', () => {
         )
         persistence.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
+        })
         return persistence
       })
       const lookupFields = ['property1', 'eventValue']
@@ -656,7 +655,7 @@ describe('PostgresPersistence', () => {
         )
         sharedSut.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
+        })
         await provision(
           sharedSut,
           {
@@ -720,7 +719,7 @@ describe('PostgresPersistence', () => {
       )
       unprovisionedSut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       const initialize = async () =>
         unprovisionedSut
           .initialize({ workflows: [workflow], verifyResources: true })
@@ -773,7 +772,7 @@ describe('PostgresPersistence', () => {
       )
       withoutInboxSut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await provision(withoutInboxSut)
       await withoutInboxPool.query(`drop table "${schemaName}"."inbox"`)
       error = await withoutInboxSut
@@ -838,7 +837,7 @@ describe('PostgresPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await provision(persistence)
       await claimPool.query(`
         insert into "${schemaName}"."outgoing_messages"
@@ -888,7 +887,7 @@ describe('PostgresPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await provision(persistence)
       await upgradedPool.query(`
         drop index if exists "${schemaName}"."outgoing_messages_replies_available_at_idx";

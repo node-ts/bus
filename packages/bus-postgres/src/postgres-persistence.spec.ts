@@ -1,5 +1,4 @@
 import {
-  CoreDependencies,
   Logger,
   ProvisioningPlan,
   ResourcesNotProvisioned
@@ -13,7 +12,7 @@ import { PostgresPersistence } from './postgres-persistence'
 
 const coreDependencies = {
   loggerFactory: () => Mock.ofType<Logger>().object
-} as unknown as CoreDependencies
+}
 
 const testWorkflow = {
   workflowStateType: TestWorkflowState,
@@ -402,7 +401,7 @@ describe('PostgresPersistence', () => {
       beforeAll(async () => {
         sut.prepare({
           loggerFactory: () => logger.object
-        } as unknown as CoreDependencies)
+        })
         await sut.dispose()
         // As pg-pool does, it carries the client, which holds the connection settings
         const error = Object.assign(new Error('lost'), {
@@ -488,7 +487,7 @@ describe('PostgresPersistence', () => {
       )
       sut.prepare({
         loggerFactory: () => logger.object
-      } as unknown as CoreDependencies)
+      })
       const transaction = await sut.beginTransaction()
       await transaction.rollback()
     })

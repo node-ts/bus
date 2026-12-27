@@ -2,7 +2,6 @@ import { ServiceBusClient, ServiceBusReceivedMessage } from '@azure/service-bus'
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   deadLetter,
   defaultRecoverability,
   EndpointNotFound,
@@ -961,9 +960,10 @@ describe('AzureServiceBusTransport', () => {
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
         messageSerializer: {
-          deserialize: (body: string) => JSON.parse(body) as Message
+          serialize: message => JSON.stringify(message),
+          deserialize: body => JSON.parse(body) as Message
         }
-      } as unknown as CoreDependencies)
+      })
       await sut.connect({ concurrency: 1 })
       await sut.start()
       await deliver('held')
@@ -1055,7 +1055,7 @@ describe('AzureServiceBusTransport', () => {
           serialize: (message: Message) => JSON.stringify(message),
           deserialize: (body: string) => JSON.parse(body) as Message
         }
-      } as unknown as CoreDependencies)
+      })
       await sut.connect({ concurrency: 1 })
       await sut.start()
       await sut.sendToAddress(queueName, new TestCommand('lost'))

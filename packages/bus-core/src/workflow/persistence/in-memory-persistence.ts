@@ -8,7 +8,7 @@ import {
   OutgoingMessage,
   OutgoingMessageClaim
 } from '../../outgoing-message'
-import { ClassConstructor, CoreDependencies } from '../../util'
+import { ClassConstructor } from '../../util'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
 import {
   OutgoingMessageStoredConcurrently,
@@ -20,6 +20,7 @@ import {
   PersistenceInitializationOptions,
   WorkflowStateQuery
 } from './persistence'
+import { PersistenceDependencies } from './persistence-dependencies'
 import { PersistenceTransaction } from './persistence-transaction'
 
 interface WorkflowStorage {
@@ -103,8 +104,8 @@ export class InMemoryPersistence implements Persistence {
   private heldIncomingMessages = new Map<string, Promise<void>>()
   private logger: Logger
 
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory(
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory(
       '@node-ts/bus-core:in-memory-persistence'
     )
   }

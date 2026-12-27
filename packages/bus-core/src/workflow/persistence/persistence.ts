@@ -4,8 +4,9 @@ import {
   OutgoingMessageClaim
 } from '../../outgoing-message'
 import { ProvisioningPlan } from '../../provisioning'
-import { ClassConstructor, CoreDependencies } from '../../util'
+import { ClassConstructor } from '../../util'
 import { WorkflowState } from '../workflow-state'
+import { PersistenceDependencies } from './persistence-dependencies'
 import { PersistenceTransaction } from './persistence-transaction'
 
 /**
@@ -110,9 +111,9 @@ export interface Persistence {
   /**
    * Gives the persistence the logger factory of a bus that uses it. The bus calls it once, from `build()`, before
    * anything else. A persistence shared by several buses is prepared by each of them.
-   * @param coreDependencies what the persistence needs from the bus that's preparing it
+   * @param dependencies what the persistence needs from the bus that's preparing it
    */
-  prepare(coreDependencies: CoreDependencies): void
+  prepare(dependencies: PersistenceDependencies): void
 
   /**
    * If provided, initializes the persistence implementation. This is where database connections are started. It

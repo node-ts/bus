@@ -6,6 +6,7 @@ export {
   OutgoingMessageStoredConcurrently,
   PersistedWorkflow,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceNotConfigured,
   PersistenceProvisionOptions,

@@ -1,10 +1,9 @@
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   JsonSerializer,
   Logger,
   MessageNotSendable,
-  MessageSerializer,
   TransportHeaders
 } from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
@@ -22,12 +21,12 @@ describe('RabbitMqTransport sendable messages', () => {
   beforeAll(() =>
     sut.prepare({
       loggerFactory: () => Mock.ofType<Logger>().object,
-      messageSerializer: new MessageSerializer(
+      messageSerializer: new DefaultMessageSerializer(
         new JsonSerializer(),
         new DefaultHandlerRegistry(),
         { messages: {}, types: {} }
       )
-    } as unknown as CoreDependencies)
+    })
   )
 
   const check = (

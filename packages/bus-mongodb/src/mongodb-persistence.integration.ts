@@ -1,7 +1,6 @@
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   INBOX_RETENTION_MS,
   Logger,
   ProvisioningPlan,
@@ -209,7 +208,7 @@ describe('MongodbPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await persistence.provision({ workflows: [], dryRun: false })
       await client
         .db(databaseName)
@@ -284,7 +283,7 @@ describe('MongodbPersistence', () => {
       })
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await persistence.provision({ workflows: [], dryRun: false })
       // As it was provisioned before replies were claimed separately
       const outgoingMessages = client
@@ -371,7 +370,7 @@ describe('MongodbPersistence', () => {
         })
         persistence.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
+        })
         return persistence
       })
       try {
@@ -426,7 +425,7 @@ describe('MongodbPersistence', () => {
       })
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       try {
         error = await persistence
           .initialize({
@@ -468,7 +467,7 @@ describe('MongodbPersistence', () => {
       })
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       try {
         await persistence.provision({ workflows: [], dryRun: false })
         // Made by hand without the TTL, so records would never be removed
@@ -509,7 +508,7 @@ describe('MongodbPersistence', () => {
       })
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       plan = await persistence.provision({
         workflows: [
           {

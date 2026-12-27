@@ -1,7 +1,7 @@
 import {
-  CoreDependencies,
   createMessageFailure,
   Logger,
+  MessageSerializer,
   ProvisioningPlan,
   PruneResourcesMissing,
   PruningPlan,
@@ -9,6 +9,7 @@ import {
   TransportOutgoingMessage,
   TransportPruneOptions
 } from '@node-ts/bus-core'
+import { Message } from '@node-ts/bus-messages'
 import { connect, ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { IMock, It, Mock, Times } from 'typemoq'
@@ -27,6 +28,14 @@ import {
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import { TestCommand } from './test'
+
+/**
+ * Writes and reads messages as plain JSON
+ */
+const messageSerializer: MessageSerializer = {
+  serialize: message => JSON.stringify(message),
+  deserialize: body => JSON.parse(body) as Message
+}
 
 jest.mock('amqplib', () => ({
   ...jest.requireActual<object>('amqplib'),
@@ -285,8 +294,9 @@ describe('RabbitMqTransport', () => {
         )
       )
       transport.prepare({
-        loggerFactory: () => logger.object
-      } as any as CoreDependencies)
+        loggerFactory: () => logger.object,
+        messageSerializer
+      })
       let checks = 0
       const channel = Object.assign(new EventEmitter(), {
         close: async () => undefined,
@@ -558,8 +568,8 @@ describe('RabbitMqTransport', () => {
       })
       sut.prepare({
         loggerFactory: () => logger.object,
-        messageSerializer: { serialize: () => '{}', deserialize: () => ({}) }
-      } as any as CoreDependencies)
+        messageSerializer
+      })
       // The second is the one start() checks the queue on
       const channels = [channel, new FakeChannel(), ...nextChannels]
       const opened: FakeChannel[] = []
@@ -1228,8 +1238,8 @@ describe('RabbitMqTransport', () => {
       })
       sut.prepare({
         loggerFactory: () => logger.object,
-        messageSerializer: { serialize: () => '{}' }
-      } as any as CoreDependencies)
+        messageSerializer
+      })
       const open = async () => new ClusterChannel(cluster)
       connectTo({ createChannel: open, createConfirmChannel: open })
       await sut.connect({ concurrency: 1 })
@@ -1378,11 +1388,8 @@ describe('RabbitMqTransport', () => {
       })
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: {
-          serialize: () => '{}',
-          deserialize: () => ({})
-        }
-      } as any as CoreDependencies)
+        messageSerializer
+      })
       const open = async () => new StoppingChannel(broker)
       connectTo({ createChannel: open, createConfirmChannel: open })
       await sut.connect({ concurrency: 1 })
@@ -1587,8 +1594,9 @@ describe('RabbitMqTransport', () => {
         connectionString: 'amqp://guest:guest@0.0.0.0'
       })
       transport.prepare({
-        loggerFactory: () => logger.object
-      } as any as CoreDependencies)
+        loggerFactory: () => logger.object,
+        messageSerializer
+      })
       await transport.connect({ concurrency: 1 })
       await transport.start()
       const read = transport.readNextMessage()
@@ -1748,8 +1756,9 @@ describe('RabbitMqTransport', () => {
         management.object
       )
       sut.prepare({
-        loggerFactory: () => Mock.ofType<Logger>().object
-      } as any as CoreDependencies)
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
       if (connection) {
         connectTo({
           ...connection,

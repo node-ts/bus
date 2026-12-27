@@ -50,9 +50,9 @@ export class SerializingInMemoryQueue extends InMemoryQueue {
   }
 
   private roundTrip<TMessage extends Message>(message: TMessage): TMessage {
-    return this.messageSerializer.deserialize<TMessage>(
+    return this.messageSerializer.deserialize(
       this.messageSerializer.serialize(message)
-    )
+    ) as TMessage
   }
 }
 

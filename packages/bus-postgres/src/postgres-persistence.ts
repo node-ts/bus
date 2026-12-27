@@ -1,11 +1,11 @@
 import {
   ClaimOutgoingMessagesOptions,
-  CoreDependencies,
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
   PersistedWorkflow,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceProvisionOptions,
   PersistenceTransaction,
@@ -313,8 +313,8 @@ export class PostgresPersistence implements Persistence {
     }
   }
 
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory(
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory(
       '@node-ts/bus-persistence:postgres-persistence'
     )
   }

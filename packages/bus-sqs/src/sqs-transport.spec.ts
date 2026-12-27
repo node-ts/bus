@@ -23,9 +23,9 @@ import {
   SQSClient
 } from '@aws-sdk/client-sqs'
 import {
-  CoreDependencies,
   DebugLogger,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -65,6 +65,14 @@ import {
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
 import { isolateAwsEnvironment, onFirstSend } from './test'
+
+/**
+ * Writes and reads messages as plain JSON
+ */
+const messageSerializer: MessageSerializer = {
+  serialize: message => JSON.stringify(message),
+  deserialize: body => JSON.parse(body)
+}
 
 /**
  * What a bus with a handler for `test-message` passes the transport
@@ -387,12 +395,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       sut.deadLetterQueueUrl = deadLetterQueueUrl
 
       let requestedAttributes: string[] | undefined
@@ -653,8 +661,9 @@ describe('sqs-transport', () => {
       )
 
       sut.prepare({
-        loggerFactory: (name: string) => new DebugLogger(name)
-      } as any as CoreDependencies)
+        loggerFactory: (name: string) => new DebugLogger(name),
+        messageSerializer
+      })
 
       sqs
         .setup(s =>
@@ -705,12 +714,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       let sent: SendMessageCommand | undefined
       sqs
         .setup(s => s.config)
@@ -860,12 +869,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
 
       await sut.sendToAddress(euQueueUrl, reply)
       await sut.sendToAddress(euQueueUrl, reply)
@@ -1009,12 +1018,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       return sut
     }
 
@@ -1148,12 +1157,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       await sut.sendToAddress(
         'https://sqs.eu-west-1.amazonaws.com/87654321/orders-service',
         { $name: 'my-app/reply', $version: 0 } as BusMessage
@@ -1238,12 +1247,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       const reply = { $name: 'my-app/reply', $version: 0 } as BusMessage
       try {
         for (const region of ['us-west-2', 'eu-west-1']) {
@@ -1350,12 +1359,12 @@ describe('sqs-transport', () => {
         )
         sut.prepare({
           loggerFactory: () => logger,
-          messageSerializer: new MessageSerializer(
+          messageSerializer: new DefaultMessageSerializer(
             new JsonSerializer(),
             new DefaultHandlerRegistry(),
             { messages: {}, types: {} }
           )
-        } as any as CoreDependencies)
+        })
         return {
           sut,
           logged,
@@ -1664,8 +1673,9 @@ describe('sqs-transport', () => {
         sqs.object
       )
       sut.prepare({
-        loggerFactory: () => Mock.ofType<Logger>().object
-      } as any as CoreDependencies)
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
       sut.deadLetterQueueUrl = 'dead-letter-queue-url'
       sqs.setup(s => s.send(It.isAny())).returns(async () => ({}) as any)
 
@@ -1840,12 +1850,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: (name: string) => logger ?? new DebugLogger(name),
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       const plan = await sut.provision({
         sendOnly: false,
         ...handledMessages,
@@ -2552,12 +2562,12 @@ describe('sqs-transport', () => {
       )
       sut.prepare({
         loggerFactory: (name: string) => new DebugLogger(name),
-        messageSerializer: new MessageSerializer(
+        messageSerializer: new DefaultMessageSerializer(
           new JsonSerializer(),
           new DefaultHandlerRegistry(),
           { messages: {}, types: {} }
         )
-      } as any as CoreDependencies)
+      })
       const error = await sut
         .initialize({
           sendOnly: false,
@@ -2908,8 +2918,9 @@ describe('sqs-transport', () => {
         sqs.object
       )
       sut.prepare({
-        loggerFactory: (name: string) => new DebugLogger(name)
-      } as any as CoreDependencies)
+        loggerFactory: (name: string) => new DebugLogger(name),
+        messageSerializer
+      })
 
       await sut.returnMessage(
         { raw: {} } as TransportMessage<Message>,
@@ -3042,8 +3053,9 @@ describe('sqs-transport', () => {
         sns.object
       )
       sut.prepare({
-        loggerFactory: () => Mock.ofType<Logger>().object
-      } as any as CoreDependencies)
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
       const plan = await sut.prune({
         ...handledMessages,
         messageNames: ['test-message', 'sent-message'],
@@ -3308,8 +3320,9 @@ describe('sqs-transport', () => {
           sns.object
         )
         sut.prepare({
-          loggerFactory: () => logger.object
-        } as any as CoreDependencies)
+          loggerFactory: () => logger.object,
+          messageSerializer
+        })
         const result = await sut
           .prune({
             handledMessageNames: handled,

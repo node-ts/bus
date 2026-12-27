@@ -1,10 +1,10 @@
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   createMessageFailure,
   deadLetter,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   defaultRecoverability,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -12,7 +12,6 @@ import {
   InMemoryPersistence,
   JsonSerializer,
   Logger,
-  MessageSerializer,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   retry,
@@ -78,7 +77,7 @@ describe('RabbitMqTransport', () => {
   const rabbitMqTransport = new RabbitMqTransport(configuration)
   let connection: ChannelModel
   let channel: Channel
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     new JsonSerializer(),
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }
@@ -897,7 +896,7 @@ describe('RabbitMqTransport', () => {
         sut.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object,
           messageSerializer
-        } as any as CoreDependencies)
+        })
         await channel.assertQueue(queueName)
         await channel.assertQueue(deadLetterQueueName!)
         channel.sendToQueue(
@@ -1028,7 +1027,7 @@ describe('RabbitMqTransport', () => {
       sut.prepare({
         loggerFactory: () => logger.object,
         messageSerializer
-      } as any as CoreDependencies)
+      })
       await channel.assertQueue(queueName)
       await channel.purgeQueue(queueName)
       const payload = Buffer.from(JSON.stringify(new TestCommand('buffered')))
@@ -1091,7 +1090,7 @@ describe('RabbitMqTransport', () => {
       sut.prepare({
         loggerFactory: () => logger.object,
         messageSerializer
-      } as any as CoreDependencies)
+      })
       await channel.assertQueue(queueName)
       await channel.purgeQueue(queueName)
       const payload = Buffer.from(JSON.stringify(new TestCommand('buffered')))

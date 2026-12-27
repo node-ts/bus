@@ -1,12 +1,12 @@
 import {
   ClaimOutgoingMessagesOptions,
-  CoreDependencies,
   INBOX_RETENTION_MS,
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
   PersistedWorkflow,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceProvisionOptions,
   PersistenceTransaction,
@@ -123,8 +123,8 @@ export class MongodbPersistence implements Persistence {
     private client: MongoClient = new MongoClient(configuration.connection)
   ) {}
 
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory(
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory(
       '@node-ts/bus-persistence:mongodb-persistence'
     )
   }
