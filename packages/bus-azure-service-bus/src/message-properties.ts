@@ -8,6 +8,7 @@ import {
   TransportHeaders
 } from '@node-ts/bus-core'
 import { MessageAttributeMap, MessageAttributes } from '@node-ts/bus-messages'
+import { isUtf8 } from 'node:buffer'
 
 /**
  * The application properties of a Service Bus message
@@ -113,20 +114,142 @@ export const toApplicationProperties = (
 }
 
 /**
- * Reads an application property value back as an attribute value. Dates, which other senders may write, become
- * ISO 8601 strings, or numbers when the client has already converted them to milliseconds since the epoch.
+ * The AMQP type codes of the values the client gives as their bytes that can't be told apart by their length
  */
-const toAttributeValue = (
-  value: ApplicationProperties[string]
-): string | number | boolean | undefined => {
-  if (value === null || value === undefined) {
-    return undefined
+const ULONG_TYPE_CODE = 0x80
+const DECIMAL128_TYPE_CODE = 0x94
+
+/**
+ * The most digits a .NET `decimal` has after its point
+ */
+const MAX_DECIMAL_SCALE = 28
+
+/**
+ * Reads the bytes of an AMQP `decimal128`, which Service Bus sends a .NET `decimal` as: a sign bit, an exponent biased
+ * by 6176, and in the last 12 bytes a whole number. Service Bus doesn't pack the high bits of the exponent as AMQP
+ * says to, but they're the same for every .NET `decimal`, so only its low 7 bits are read.
+ * @returns the decimal, or the bytes as base64 if it's outside the range of a .NET `decimal`
+ */
+const decimalToString = (bytes: Buffer): string => {
+  const scale = (6176 % 128) - (bytes[1] >> 1)
+  if (scale < 0 || scale > MAX_DECIMAL_SCALE) {
+    return bytes.toString('base64')
+  }
+  const sign = bytes[0] & 0x80 ? '-' : ''
+  const digits = BigInt(`0x${bytes.toString('hex', 4)}`)
+    .toString()
+    .padStart(scale + 1, '0')
+  const point = digits.length - scale
+  return `${sign}${digits.slice(0, point)}${scale ? `.${digits.slice(point)}` : ''}`
+}
+
+/**
+ * Writes 16 bytes as a uuid
+ */
+const uuidToString = (bytes: Buffer): string =>
+  bytes
+    .toString('hex')
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+
+/**
+ * Whether bytes the client gives are an AMQP `binary` value, which follows its length in the message: 1 byte, or 4
+ * for over 255 bytes. No type code of a value with a fixed length is that length, so the two can't be confused.
+ */
+const isBinary = (bytes: Buffer): boolean => {
+  const lengthSize = bytes.length > 255 ? 4 : 1
+  return (
+    bytes.byteOffset >= lengthSize &&
+    Buffer.from(
+      bytes.buffer,
+      bytes.byteOffset - lengthSize,
+      lengthSize
+    ).readUIntBE(0, lengthSize) === bytes.length
+  )
+}
+
+/**
+ * Reads a value the client gives as its bytes: a binary id, a 64-bit integer, a uuid or a decimal. The client doesn't
+ * say which it was, but the bytes are a view of the message as it arrived. A binary value follows its length there,
+ * and is read as text, or as base64 if it isn't UTF-8. Any other follows its AMQP type code. If neither is there, 8
+ * bytes are read as a `long` and 16 as a uuid, the likeliest types of their length.
+ */
+const bytesToString = (bytes: Buffer): string => {
+  if (isBinary(bytes)) {
+    return bytes.toString(isUtf8(bytes) ? 'utf8' : 'base64')
+  }
+  const typeCode = new Uint8Array(bytes.buffer)[bytes.byteOffset - 1]
+  if (bytes.length === 8) {
+    return typeCode === ULONG_TYPE_CODE
+      ? bytes.readBigUInt64BE().toString()
+      : bytes.readBigInt64BE().toString()
+  }
+  if (bytes.length === 16) {
+    return typeCode === DECIMAL128_TYPE_CODE
+      ? decimalToString(bytes)
+      : uuidToString(bytes)
+  }
+  return bytes.toString('base64')
+}
+
+/**
+ * Converts a property value as the client gives it to one the client can send again, and that reads the same once it
+ * has been. Senders on other platforms write types JavaScript has none for, which become strings:
+ *
+ * - a 64-bit integer the client gives as bytes, a uuid and a decimal, in their usual form
+ * - a binary message id or correlation id, as its text, or as base64 if it isn't UTF-8
+ * - a number that's `NaN`, or whole and over 2^53, which the client would send as another type or refuse to send
+ *
+ * A date becomes milliseconds since the epoch, and a described value, such as a .NET `TimeSpan`, what it describes.
+ * @param value the value of an application property, or a native message id or correlation id
+ */
+export const toPropertyValue = (
+  value: unknown
+): string | number | boolean | null => {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (typeof value === 'string' || typeof value === 'boolean') {
+    return value
+  }
+  if (typeof value === 'number') {
+    return Number.isNaN(value) ||
+      (Number.isInteger(value) && !Number.isSafeInteger(value))
+      ? String(value)
+      : value
   }
   if (value instanceof Date) {
-    return value.toISOString()
+    return toPropertyValue(value.getTime())
   }
-  return value
+  if (Buffer.isBuffer(value)) {
+    return bytesToString(value)
+  }
+  if (typeof value === 'object' && 'descriptor' in value && 'value' in value) {
+    return toPropertyValue(value.value)
+  }
+  return JSON.stringify(value)
 }
+
+/**
+ * Converts the application properties, native message id and correlation id of a received message with
+ * `toPropertyValue`, in place. It's done once, before anything reads them, so handlers, middleware and the retry copy
+ * all get the same values, on every attempt. Dead-lettering a message doesn't send its properties again, so it keeps
+ * the types it has in Service Bus.
+ * @param message the message as the client delivered it
+ */
+export const convertProperties = (message: ServiceBusReceivedMessage): void => {
+  message.applicationProperties = Object.fromEntries(
+    Object.entries(message.applicationProperties ?? {}).map(([name, value]) => [
+      name,
+      toPropertyValue(value)
+    ])
+  )
+  message.messageId = toNativeId(message.messageId)
+  message.correlationId = toNativeId(message.correlationId)
+}
+
+const toNativeId = (
+  id: ServiceBusReceivedMessage['messageId']
+): string | undefined => toPropertyValue(id)?.toString()
 
 /**
  * Reads the bus' attributes of a received message from its native fields and application properties
@@ -143,10 +266,11 @@ export const toMessageAttributes = (
   const stickyAttributes: MessageAttributeMap = {}
   Object.entries(properties).forEach(([name, value]) => {
     if (name.startsWith(ATTRIBUTES_PREFIX)) {
-      attributes[name.slice(ATTRIBUTES_PREFIX.length)] = toAttributeValue(value)
+      attributes[name.slice(ATTRIBUTES_PREFIX.length)] =
+        toPropertyValue(value) ?? undefined
     } else if (name.startsWith(STICKY_ATTRIBUTES_PREFIX)) {
       stickyAttributes[name.slice(STICKY_ATTRIBUTES_PREFIX.length)] =
-        toAttributeValue(value)
+        toPropertyValue(value) ?? undefined
     }
   })
   const messageAttributes: MessageAttributes = { attributes, stickyAttributes }
@@ -160,7 +284,7 @@ export const toMessageAttributes = (
   if (typeof messageId === 'string') {
     messageAttributes.messageId = messageId
   }
-  const sentAt = toAttributeValue(properties[SENT_AT_PROPERTY])
+  const sentAt = properties[SENT_AT_PROPERTY]
   if (typeof sentAt === 'string') {
     messageAttributes.sentAt = sentAt
   }
