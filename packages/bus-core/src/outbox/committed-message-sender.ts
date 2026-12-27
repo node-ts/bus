@@ -4,6 +4,7 @@ import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
 import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher'
 import { TransportSender } from '../outgoing-message/transport-sender'
 import { serializeError } from '../util'
+import { settleWithin } from '../util/settle-within'
 import { OutboxPersistence } from './outbox-persistence'
 import { OutboxedMessage } from './outboxed-message'
 
@@ -155,24 +156,19 @@ export class CommittedMessageSender {
     onSentLate: () => Promise<void>
   ): Promise<boolean> {
     const { sendTimeoutMs } = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
-    let timeout: NodeJS.Timeout | undefined
-    const timedOut = new Promise<false>(resolve => {
-      timeout = setTimeout(() => resolve(false), sendTimeoutMs)
-    })
-    // race() handles a rejection that comes after the timeout, so it's never unhandled
-    const sent = this.transportSender
-      .dispatchToTransport(outboxedMessage, sendTimeoutMs)
-      .then(() => true)
-    try {
-      const isSentInTime = await Promise.race([sent, timedOut])
-      if (!isSentInTime) {
-        // Not awaited, since the message being handled doesn't wait for it. If the bus is disposed first, the message
-        // may stay stored, and is sent again. A failure was already handled as a timeout.
-        void sent.then(onSentLate, () => undefined)
-      }
-      return isSentInTime
-    } finally {
-      clearTimeout(timeout)
+    let sending: Promise<void> | undefined
+    const { inTime } = await settleWithin(async () => {
+      sending = this.transportSender.dispatchToTransport(
+        outboxedMessage,
+        sendTimeoutMs
+      )
+      return sending
+    }, sendTimeoutMs)
+    if (!inTime) {
+      // Not awaited, since the message being handled doesn't wait for it. If the bus is disposed first, the message
+      // may stay stored, and is sent again. A failure was already handled as a timeout.
+      void sending!.then(onSentLate, () => undefined)
     }
+    return inTime
   }
 }
