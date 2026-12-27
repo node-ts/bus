@@ -2,6 +2,7 @@ import {
   CoreDependencies,
   createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
+  DisposeOptions,
   Logger,
   MessageFailure,
   MessageNotSendable,
@@ -196,8 +197,15 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         topologyRefusal: message => this.topologyRefusalFor(message)
       }
     )
-    await this.connection.open(this.publisher)
-    await this.consumer.open(options.concurrency)
+    try {
+      await this.connection.open(this.publisher)
+      await this.consumer.open(options.concurrency)
+    } catch (error) {
+      // The bus may connect again, so nothing may be left of this attempt
+      this.connection.startClosing()
+      await this.connection.close(Date.now() + this.limits.stopTimeoutMs)
+      throw error
+    }
     this.logger.info('Connected to RabbitMQ')
   }
 
@@ -321,13 +329,16 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    *
    * It waits a few seconds at most, unless the broker has stopped reading from the connection because it's low on memory
    * or disk. Closing the connection would then lose what was sent, so it waits until the broker reads again.
+   * @param options once its signal is aborted, it only waits in that last case
    */
-  async dispose(): Promise<void> {
+  async dispose(options?: DisposeOptions): Promise<void> {
     await this.consumer.unreadKept()
     this.stopPeriod.freeze()
     this.connection.startClosing()
     const deadline =
-      (await this.publisher?.close(this.limits.stopTimeoutMs)) ?? Date.now()
+      (await this.publisher?.close(
+        options?.signal.aborted ? 0 : this.limits.stopTimeoutMs
+      )) ?? Date.now()
     if (!this.publisher?.isBlocked) {
       await this.consumer.close(deadline)
     }

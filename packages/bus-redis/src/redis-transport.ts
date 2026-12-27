@@ -1,6 +1,7 @@
 import {
   CoreDependencies,
   createMessageFailure,
+  DisposeOptions,
   EndpointNotFound,
   FAILURE_HEADER,
   Logger,
@@ -222,6 +223,15 @@ const settleWithin = async <T>(
 }
 
 /**
+ * Closes a client at once, if it's open or connecting, so that whatever waits on it rejects
+ */
+const destroyClient = (client: RedisClient): void => {
+  if (client.isOpen) {
+    client.destroy()
+  }
+}
+
+/**
  * Closes a client cleanly, or at once if that takes longer than `DISCONNECT_TIMEOUT_MS`, such as when its connection
  * stopped answering
  */
@@ -314,6 +324,10 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private readonly consumerName = `${hostname()}-${process.pid}-${randomUUID()}`
   private client: RedisClient | undefined
   private reader: RedisClient | undefined
+  /**
+   * The clients that are connecting. The Redis client goes on trying until it can, so `dispose()` has to end them.
+   */
+  private readonly connecting = new Set<RedisClient>()
   private isStarted = false
   /**
    * Whether the transport has received as a consumer of the queue's group, so it leaves the group when it disconnects
@@ -397,9 +411,24 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     }
     this.logger.info('Connecting redis transport')
     const client = this.createMainClient()
-    await client.connect()
+    await this.open(client)
     this.client = client
     this.startWatchdog()
+  }
+
+  /**
+   * Connects a client, and leaves none open if that fails or the transport is disposed first
+   */
+  private async open(client: RedisClient): Promise<void> {
+    this.connecting.add(client)
+    try {
+      await client.connect()
+    } catch (error) {
+      destroyClient(client)
+      throw error
+    } finally {
+      this.connecting.delete(client)
+    }
   }
 
   /**
@@ -592,7 +621,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     }
     this.getClient()
     const reader = this.createReader()
-    await reader.connect()
+    await this.open(reader)
     this.reader = reader
     this.isStarted = true
     this.hasStarted = true
@@ -725,10 +754,23 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   /**
    * Stops receiving and closes the connections to Redis. If the transport received messages and nothing is pending to
    * it any more, it's removed from the queue's consumer group first, so stopped processes don't leave consumers behind.
+   * @param options once its signal is aborted, it only closes the connections
    */
-  async dispose(): Promise<void> {
-    await this.stop()
+  async dispose(options?: DisposeOptions): Promise<void> {
+    this.connecting.forEach(destroyClient)
     this.stopWatchdog()
+    if (options?.signal.aborted) {
+      this.isStarted = false
+      for (const client of [this.reader, this.client]) {
+        if (client) {
+          destroyClient(client)
+        }
+      }
+      this.reader = undefined
+      this.client = undefined
+      return
+    }
+    await this.stop()
     if (this.hasStarted) {
       // The bus disposes it once its workers have settled the messages they were handling
       await settleWithin(this.leaveConsumerGroup(), DISCONNECT_TIMEOUT_MS)

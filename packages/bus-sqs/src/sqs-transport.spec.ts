@@ -407,7 +407,7 @@ describe('sqs-transport', () => {
       const deadLettered: SendMessageCommand['input'][] = []
       const deletedReceiptHandles: (string | undefined)[] = []
       sqs
-        .setup(s => s.send(It.isAny()))
+        .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(async (command: unknown): Promise<any> => {
           if (command instanceof ReceiveMessageCommand) {
             requestedAttributes = command.input.MessageSystemAttributeNames
@@ -671,7 +671,8 @@ describe('sqs-transport', () => {
             It.is(
               (command: ChangeMessageVisibilityCommand) =>
                 command.input.VisibilityTimeout === 3
-            )
+            ),
+            It.isAny()
           )
         )
         .returns(() => ({ promise: async () => undefined }) as any)
@@ -731,7 +732,7 @@ describe('sqs-transport', () => {
             }) as any
         )
       sqs
-        .setup(s => s.send(It.isAny()))
+        .setup(s => s.send(It.isAny(), It.isAny()))
         .callback((command: SendMessageCommand) => {
           sent = command
         })
@@ -829,7 +830,9 @@ describe('sqs-transport', () => {
       protected createRegionalClient(region: string): SQSClient {
         this.createdRegions.push(region)
         const client = Mock.ofType<SQSClient>()
-        client.setup(c => c.send(It.isAny())).returns(async () => ({}) as any)
+        client
+          .setup(c => c.send(It.isAny(), It.isAny()))
+          .returns(async () => ({}) as any)
         this.regionalMocks.set(region, client)
         return client.object
       }
@@ -858,7 +861,9 @@ describe('sqs-transport', () => {
               isCustomEndpoint: false
             }) as any
         )
-      sqs.setup(s => s.send(It.isAny())).returns(async () => ({}) as any)
+      sqs
+        .setup(s => s.send(It.isAny(), It.isAny()))
+        .returns(async () => ({}) as any)
       sut = new RegionRecordingSqsTransport(
         {
           awsAccountId: '12345678',
@@ -886,18 +891,17 @@ describe('sqs-transport', () => {
 
     it("should send through a client for the queue's region, so the request is signed for it", () => {
       expect(sut.createdRegions).toEqual(['eu-west-1'])
-      sut.regionalMocks
-        .get('eu-west-1')!
-        .verify(
-          c =>
-            c.send(
-              It.is(
-                (command: SendMessageCommand) =>
-                  command.input.QueueUrl === euQueueUrl
-              )
+      sut.regionalMocks.get('eu-west-1')!.verify(
+        c =>
+          c.send(
+            It.is(
+              (command: SendMessageCommand) =>
+                command.input.QueueUrl === euQueueUrl
             ),
-          Times.exactly(2)
-        )
+            It.isAny()
+          ),
+        Times.exactly(2)
+      )
     })
 
     it("should send to a queue in the transport's own region with its own client", () => {
@@ -908,7 +912,8 @@ describe('sqs-transport', () => {
               (command: SendMessageCommand) =>
                 command.input.QueueUrl ===
                 'https://sqs.us-west-2.amazonaws.com/87654321/orders-service'
-            )
+            ),
+            It.isAny()
           ),
         Times.once()
       )
@@ -981,7 +986,7 @@ describe('sqs-transport', () => {
         this.created.push(region)
         const client = Mock.ofType<SQSClient>()
         client
-          .setup(c => c.send(It.isAny()))
+          .setup(c => c.send(It.isAny(), It.isAny()))
           .returns(async () => {
             if (this.slow.has(region)) {
               await new Promise<void>(resolve => this.held.set(region, resolve))
@@ -1150,7 +1155,9 @@ describe('sqs-transport', () => {
               isCustomEndpoint: true
             }) as any
         )
-      sqs.setup(s => s.send(It.isAny())).returns(async () => ({}) as any)
+      sqs
+        .setup(s => s.send(It.isAny(), It.isAny()))
+        .returns(async () => ({}) as any)
       sut = new SqsTransport(
         { awsAccountId: '12345678', awsRegion: 'us-east-1' },
         sqs.object
@@ -1170,7 +1177,7 @@ describe('sqs-transport', () => {
     })
 
     it('should send with its own client, which sends everything to the endpoint', () => {
-      sqs.verify(s => s.send(It.isAny()), Times.once())
+      sqs.verify(s => s.send(It.isAny(), It.isAny()), Times.once())
     })
   })
 
@@ -1677,7 +1684,9 @@ describe('sqs-transport', () => {
         messageSerializer
       })
       sut.deadLetterQueueUrl = 'dead-letter-queue-url'
-      sqs.setup(s => s.send(It.isAny())).returns(async () => ({}) as any)
+      sqs
+        .setup(s => s.send(It.isAny(), It.isAny()))
+        .returns(async () => ({}) as any)
 
       await sut.fail({ raw: sqsMessage } as TransportMessage<Message>, failure)
     })
@@ -1699,7 +1708,8 @@ describe('sqs-transport', () => {
                       ?.StringValue
                   )
                 ) === JSON.stringify(failure)
-            )
+            ),
+            It.isAny()
           ),
         Times.once()
       )
@@ -1713,7 +1723,8 @@ describe('sqs-transport', () => {
               (command: DeleteMessageCommand) =>
                 command instanceof DeleteMessageCommand &&
                 command.input.ReceiptHandle === sqsMessage.ReceiptHandle
-            )
+            ),
+            It.isAny()
           ),
         Times.once()
       )
@@ -1820,7 +1831,7 @@ describe('sqs-transport', () => {
       const sns = Mock.ofType<SNSClient>()
 
       sqs
-        .setup(s => s.send(It.isAny()))
+        .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(
           async (command: any) =>
             (command instanceof GetQueueAttributesCommand
@@ -1828,7 +1839,7 @@ describe('sqs-transport', () => {
               : {}) as any
         )
       sns
-        .setup(s => s.send(It.isAny()))
+        .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(async (command: any): Promise<any> => {
           if (command instanceof CreateTopicCommand) {
             return {
@@ -1896,7 +1907,8 @@ describe('sqs-transport', () => {
                   (command: any) =>
                     command instanceof CreateTopicCommand &&
                     command.input.Name === name
-                )
+                ),
+                It.isAny()
               ),
             Times.once()
           )
@@ -1912,7 +1924,8 @@ describe('sqs-transport', () => {
                   (command: any) =>
                     command instanceof CreateQueueCommand &&
                     command.input.QueueName === name
-                )
+                ),
+                It.isAny()
               ),
             Times.once()
           )
@@ -1928,7 +1941,8 @@ describe('sqs-transport', () => {
                   command instanceof SubscribeCommand &&
                   command.input.TopicArn === topicArn &&
                   command.input.Endpoint === queueArn
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -1939,7 +1953,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof SubscribeCommand &&
                   command.input.TopicArn === sentTopicArn
-              )
+              ),
+              It.isAny()
             ),
           Times.never()
         )
@@ -1956,7 +1971,8 @@ describe('sqs-transport', () => {
                     .Statement?.[0]?.Condition?.StringLike?.[
                     'aws:SourceArn'
                   ] === 'arn:aws:sns:us-west-2:123456789012:*'
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -1973,7 +1989,8 @@ describe('sqs-transport', () => {
                     'VisibilityTimeout'
                   ) &&
                   !!command.input.AttributeNames?.includes('RedrivePolicy')
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -1987,7 +2004,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof SetQueueAttributesCommand &&
                   command.input.Attributes?.Policy === undefined
-              )
+              ),
+              It.isAny()
             ),
           Times.never()
         )
@@ -2086,7 +2104,8 @@ describe('sqs-transport', () => {
                   command instanceof SetQueueAttributesCommand &&
                   command.input.Attributes?.VisibilityTimeout === '30' &&
                   command.input.Attributes?.RedrivePolicy === undefined
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2114,7 +2133,8 @@ describe('sqs-transport', () => {
                   command instanceof CreateQueueCommand &&
                   command.input.QueueName === 'test-queue' &&
                   command.input.Attributes?.VisibilityTimeout === '0'
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2128,7 +2148,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof ReceiveMessageCommand &&
                   command.input.WaitTimeSeconds === 0
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2151,7 +2172,8 @@ describe('sqs-transport', () => {
                   command instanceof CreateQueueCommand &&
                   command.input.QueueName === 'dlq' &&
                   command.input.Attributes?.MessageRetentionPeriod === '60'
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2175,7 +2197,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof SetQueueAttributesCommand &&
                   command.input.Attributes?.Policy === queuePolicy
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2201,8 +2224,8 @@ describe('sqs-transport', () => {
       })
 
       it('should not call SQS or SNS', () => {
-        sqs.verify(s => s.send(It.isAny()), Times.never())
-        sns.verify(s => s.send(It.isAny()), Times.never())
+        sqs.verify(s => s.send(It.isAny(), It.isAny()), Times.never())
+        sns.verify(s => s.send(It.isAny(), It.isAny()), Times.never())
       })
 
       it('should return the plan', () => {
@@ -2227,18 +2250,20 @@ describe('sqs-transport', () => {
         sns.verify(
           s =>
             s.send(
-              It.is((command: any) => command instanceof CreateTopicCommand)
+              It.is((command: any) => command instanceof CreateTopicCommand),
+              It.isAny()
             ),
           Times.exactly(2)
         )
       })
 
       it('should create no queue or subscription', () => {
-        sqs.verify(s => s.send(It.isAny()), Times.never())
+        sqs.verify(s => s.send(It.isAny(), It.isAny()), Times.never())
         sns.verify(
           s =>
             s.send(
-              It.is((command: any) => command instanceof SubscribeCommand)
+              It.is((command: any) => command instanceof SubscribeCommand),
+              It.isAny()
             ),
           Times.never()
         )
@@ -2400,7 +2425,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof SubscribeCommand &&
                   command.input.TopicArn === externalTopicArn
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2414,7 +2440,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof CreateTopicCommand &&
                   command.input.Name === 'partner-events'
-              )
+              ),
+              It.isAny()
             ),
           Times.never()
         )
@@ -2476,7 +2503,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof CreateTopicCommand &&
                   command.input.Name === 'sent-message'
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2508,7 +2536,7 @@ describe('sqs-transport', () => {
       const sns = Mock.ofType<SNSClient>()
 
       sqs
-        .setup(s => s.send(It.isAny()))
+        .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(async (command: any): Promise<any> => {
           if (
             command instanceof GetQueueUrlCommand &&
@@ -2522,7 +2550,7 @@ describe('sqs-transport', () => {
           return {}
         })
       sns
-        .setup(s => s.send(It.isAny()))
+        .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(async (command: any): Promise<any> => {
           if (command instanceof ListSubscriptionsByTopicCommand) {
             if (listSubscriptions) {
@@ -2616,7 +2644,8 @@ describe('sqs-transport', () => {
                     command instanceof GetQueueUrlCommand &&
                     command.input.QueueName === queueName &&
                     command.input.QueueOwnerAWSAccountId === '123456789012'
-                )
+                ),
+                It.isAny()
               ),
             Times.once()
           )
@@ -2628,7 +2657,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command instanceof ListSubscriptionsByTopicCommand &&
                   command.input.TopicArn === topicArn
-              )
+              ),
+              It.isAny()
             ),
           Times.once()
         )
@@ -2642,7 +2672,8 @@ describe('sqs-transport', () => {
                 (command: any) =>
                   command.input?.TopicArn ===
                   'arn:aws:sns:us-west-2:123456789012:sent-message'
-              )
+              ),
+              It.isAny()
             ),
           Times.never()
         )
@@ -2650,11 +2681,19 @@ describe('sqs-transport', () => {
 
       it('should create or change nothing', () => {
         sqs.verify(
-          s => s.send(It.is((command: any) => isProvisioningCommand(command))),
+          s =>
+            s.send(
+              It.is((command: any) => isProvisioningCommand(command)),
+              It.isAny()
+            ),
           Times.never()
         )
         sns.verify(
-          s => s.send(It.is((command: any) => isProvisioningCommand(command))),
+          s =>
+            s.send(
+              It.is((command: any) => isProvisioningCommand(command)),
+              It.isAny()
+            ),
           Times.never()
         )
       })
@@ -2756,8 +2795,8 @@ describe('sqs-transport', () => {
 
       it('should check nothing', () => {
         expect(error).toBeUndefined()
-        sqs.verify(s => s.send(It.isAny()), Times.never())
-        sns.verify(s => s.send(It.isAny()), Times.never())
+        sqs.verify(s => s.send(It.isAny(), It.isAny()), Times.never())
+        sns.verify(s => s.send(It.isAny(), It.isAny()), Times.never())
       })
     })
 
@@ -2810,8 +2849,8 @@ describe('sqs-transport', () => {
 
       it('should not call SQS or SNS', () => {
         expect(error).toBeUndefined()
-        sqs.verify(s => s.send(It.isAny()), Times.never())
-        sns.verify(s => s.send(It.isAny()), Times.never())
+        sqs.verify(s => s.send(It.isAny(), It.isAny()), Times.never())
+        sns.verify(s => s.send(It.isAny(), It.isAny()), Times.never())
       })
     })
 
@@ -2829,7 +2868,8 @@ describe('sqs-transport', () => {
           sns.verify(
             s =>
               s.send(
-                It.is((command: any) => command instanceof CreateTopicCommand)
+                It.is((command: any) => command instanceof CreateTopicCommand),
+                It.isAny()
               ),
             Times.never()
           )
@@ -2857,7 +2897,8 @@ describe('sqs-transport', () => {
                   (command: any) =>
                     command instanceof CreateTopicCommand &&
                     command.input.Name === 'test-unprovisioned-event'
-                )
+                ),
+                It.isAny()
               ),
             Times.once()
           )
@@ -2878,7 +2919,7 @@ describe('sqs-transport', () => {
           let creations = 0
           sns.reset()
           sns
-            .setup(s => s.send(It.isAny()))
+            .setup(s => s.send(It.isAny(), It.isAny()))
             .returns(async (command: any): Promise<any> => {
               if (command instanceof CreateTopicCommand && ++creations === 1) {
                 throw creationError
@@ -2898,7 +2939,8 @@ describe('sqs-transport', () => {
           sns.verify(
             s =>
               s.send(
-                It.is((command: any) => command instanceof CreateTopicCommand)
+                It.is((command: any) => command instanceof CreateTopicCommand),
+                It.isAny()
               ),
             Times.exactly(2)
           )
@@ -2937,7 +2979,8 @@ describe('sqs-transport', () => {
                 command instanceof ChangeMessageVisibilityCommand &&
                 command.input.VisibilityTimeout ===
                   MAX_SQS_VISIBILITY_TIMEOUT_SECONDS
-            )
+            ),
+            It.isAny()
           ),
         Times.once()
       )
@@ -3021,7 +3064,7 @@ describe('sqs-transport', () => {
     ) => {
       const sns = Mock.ofType<SNSClient>()
       sns
-        .setup(s => s.send(It.isAny()))
+        .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(async (command: any): Promise<any> => {
           if (command instanceof ListSubscriptionsCommand) {
             return command.input.NextToken === 'page-2' ? pages[1] : pages[0]
@@ -3113,7 +3156,8 @@ describe('sqs-transport', () => {
         sns.verify(
           s =>
             s.send(
-              It.is((command: any) => command instanceof UnsubscribeCommand)
+              It.is((command: any) => command instanceof UnsubscribeCommand),
+              It.isAny()
             ),
           Times.never()
         )
@@ -3139,7 +3183,8 @@ describe('sqs-transport', () => {
                   (command: any) =>
                     command instanceof UnsubscribeCommand &&
                     command.input.SubscriptionArn === orphaned.SubscriptionArn
-                )
+                ),
+                It.isAny()
               ),
             Times.once()
           )
@@ -3150,7 +3195,8 @@ describe('sqs-transport', () => {
         sns.verify(
           s =>
             s.send(
-              It.is((command: any) => command instanceof UnsubscribeCommand)
+              It.is((command: any) => command instanceof UnsubscribeCommand),
+              It.isAny()
             ),
           Times.exactly(2)
         )
@@ -3194,7 +3240,8 @@ describe('sqs-transport', () => {
         sns.verify(
           s =>
             s.send(
-              It.is((command: any) => command instanceof UnsubscribeCommand)
+              It.is((command: any) => command instanceof UnsubscribeCommand),
+              It.isAny()
             ),
           Times.once()
         )
@@ -3219,7 +3266,8 @@ describe('sqs-transport', () => {
         sns.verify(
           s =>
             s.send(
-              It.is((command: any) => command instanceof UnsubscribeCommand)
+              It.is((command: any) => command instanceof UnsubscribeCommand),
+              It.isAny()
             ),
           Times.exactly(2)
         )
@@ -3286,7 +3334,7 @@ describe('sqs-transport', () => {
         const unsubscribed: string[] = []
         const sns = Mock.ofType<SNSClient>()
         sns
-          .setup(s => s.send(It.isAny()))
+          .setup(s => s.send(It.isAny(), It.isAny()))
           .returns(async (command: any): Promise<any> => {
             if (command instanceof ListSubscriptionsCommand) {
               const page = Number(command.input.NextToken ?? 0)

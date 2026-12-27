@@ -65,6 +65,11 @@ export const abandonChannel = (channel: Channel): void => {
  */
 export class RabbitMqConnection {
   private connection: ChannelModel | RecoveringChannelModel | undefined
+  /**
+   * Destroys every socket it opened when it's aborted, including one that's still connecting. amqplib passes its signal to
+   * Node.js.
+   */
+  private sockets = new AbortController()
   private hasStartedClosing = false
   private gaveUpWith: RabbitMqConnectionRecoveryFailed | undefined
   /**
@@ -116,6 +121,7 @@ export class RabbitMqConnection {
   async open(watcher: RabbitMqConnectionWatcher): Promise<void> {
     this.hasStartedClosing = false
     this.gaveUpWith = undefined
+    this.sockets = new AbortController()
     this.connection = await this.connect(watcher)
   }
 
@@ -128,7 +134,8 @@ export class RabbitMqConnection {
   }
 
   /**
-   * Closes the connection, if there is one
+   * Closes the connection, if there is one. If the broker doesn't answer in time, or is still being connected to, its
+   * socket is destroyed, since it would keep the process running.
    * @param deadline when to stop waiting for the broker, as a timestamp in milliseconds
    */
   async close(deadline: number): Promise<void> {
@@ -138,6 +145,7 @@ export class RabbitMqConnection {
         deadline
       )
     }
+    this.sockets.abort()
   }
 
   async createChannel(): Promise<Channel> {
@@ -227,6 +235,7 @@ export class RabbitMqConnection {
     watcher: RabbitMqConnectionWatcher
   ): Promise<ChannelModel | RecoveringChannelModel> {
     const socketOptions = {
+      signal: this.sockets.signal,
       clientProperties: { connection_name: this.configuration.queueName }
     }
 

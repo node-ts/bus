@@ -1,0 +1,192 @@
+import { Bus, BusInstance, handlerFor, Transport } from '@node-ts/bus-core'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
+import { messageTypes, TestCommand } from './helpers'
+import { ServerAddress, UnreliableServer } from './unreliable-server'
+
+/**
+ * What the transport can't be tested for
+ */
+export interface TransportConnectionTestOptions {
+  /**
+   * Whether `connect()` goes on trying while the broker can't be reached, rather than reject
+   * @default false
+   */
+  keepsConnecting?: boolean
+}
+
+/**
+ * A suite of tests of what a transport does when its broker goes away or stops answering, and when the bus is stopped or
+ * disposed meanwhile. It runs the transport through a TCP proxy, which it takes down and freezes.
+ *
+ * It checks that:
+ *   - the bus can connect again after `connect()` fails, and that a failed attempt leaves no connection open
+ *   - a bus that's started while it's stopping receives messages
+ *   - `dispose()` settles and closes every connection once its signal is aborted, whatever the transport is waiting for,
+ *     and that all of it then rejects or settles
+ *   - a message that couldn't be settled is delivered again
+ * @param broker where the broker listens
+ * @param createTransport Creates a transport that connects to the address it's given instead, which is a new one each time.
+ * They all use the same queue. For a transport that hides a message while it's handled, that shouldn't take over a few
+ * seconds.
+ * @param options What the transport can't be tested for
+ */
+export const transportConnectionTests = (
+  broker: ServerAddress,
+  createTransport: (address: ServerAddress) => Transport,
+  { keepsConnecting = false }: TransportConnectionTestOptions = {}
+): void => {
+  jest.setTimeout(60_000)
+
+  describe('when the broker is not reliable', () => {
+    let server: UnreliableServer
+    let transport: Transport
+    let bus: BusInstance
+    let handled: EventEmitter
+    let holdHandler: Promise<void> | undefined
+
+    const build = (address: ServerAddress) => {
+      transport = createTransport(address)
+      return Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(transport)
+        .withLogger(() => ({
+          debug: () => undefined,
+          trace: () => undefined,
+          info: () => undefined,
+          warn: () => undefined,
+          error: () => undefined,
+          fatal: () => undefined
+        }))
+        .withHandler(
+          handlerFor(TestCommand, async ({ value }) => {
+            handled.emit('handling', value)
+            await holdHandler
+            handled.emit(value)
+          })
+        )
+        .withAutoProvision()
+        .build()
+    }
+
+    /**
+     * Closes the transport as the bus does once its time to close is up
+     */
+    const disposeOutOfTime = async () =>
+      transport.dispose!({ signal: AbortSignal.abort() })
+
+    const isReceiving = async () => {
+      const value = randomUUID()
+      const received = once(handled, value)
+      await bus.send(new TestCommand(value, new Date()))
+      await received
+    }
+
+    beforeEach(async () => {
+      handled = new EventEmitter()
+      holdHandler = undefined
+      server = new UnreliableServer(broker)
+      bus = build(await server.listen())
+    })
+
+    afterEach(async () => {
+      await bus.dispose()
+      await server.close()
+    })
+
+    it('should connect again after it could not', async () => {
+      server.mode = 'down'
+      const initializing = bus.initialize()
+      if (keepsConnecting) {
+        server.mode = 'up'
+        await initializing
+      } else {
+        await expect(initializing).rejects.toBeInstanceOf(Error)
+        await server.allClosed()
+        server.mode = 'up'
+        await bus.initialize()
+      }
+      await bus.start()
+      await isReceiving()
+    })
+
+    it('should connect when it is provisioned and initialized at once', async () => {
+      await Promise.all([bus.provision(), bus.initialize()])
+      await bus.start()
+      await isReceiving()
+    })
+
+    it('should receive when it is started while it stops', async () => {
+      await bus.initialize()
+      await bus.start()
+      await Promise.all([bus.stop(), bus.start()])
+      await isReceiving()
+    })
+
+    it('should close its connections when it is disposed', async () => {
+      await bus.initialize()
+      await bus.start()
+      await isReceiving()
+      await bus.dispose()
+      await server.allClosed()
+    })
+
+    it('should stop connecting to a broker that never answers', async () => {
+      server.mode = 'frozen'
+      const initializing = expect(bus.initialize()).rejects.toBeInstanceOf(
+        Error
+      )
+      await server.connected()
+      await disposeOutOfTime()
+      await initializing
+      await server.allClosed()
+    })
+
+    it('should close when the broker stops answering before it starts', async () => {
+      await bus.initialize()
+      server.mode = 'frozen'
+      await disposeOutOfTime()
+      await server.allClosed()
+    })
+
+    it('should close when the broker stops answering while it waits for a message', async () => {
+      await bus.initialize()
+      await bus.start()
+      await isReceiving()
+      server.mode = 'frozen'
+      const stopping = bus.stop()
+      await disposeOutOfTime()
+      await stopping
+      await server.allClosed()
+    })
+
+    it('should close when the broker stops answering while a message is handled, which is delivered again', async () => {
+      await bus.initialize()
+      await bus.start()
+      let release: () => void = () => undefined
+      holdHandler = new Promise(resolve => (release = resolve))
+      const value = randomUUID()
+      const handling = once(handled, 'handling')
+      await bus.send(new TestCommand(value, new Date()))
+      await handling
+      server.mode = 'frozen'
+      const stopping = bus.stop()
+      const finished = once(handled, value)
+      release()
+      await finished
+      await disposeOutOfTime()
+      await stopping
+      await server.allClosed()
+      // As when the process ends, so the broker sees that the connection is gone
+      await server.close()
+
+      holdHandler = undefined
+      server = new UnreliableServer(broker)
+      bus = build(await server.listen())
+      await bus.initialize()
+      const deliveredAgain = once(handled, value)
+      await bus.start()
+      await expect(deliveredAgain).resolves.toBeDefined()
+    })
+  })
+}
