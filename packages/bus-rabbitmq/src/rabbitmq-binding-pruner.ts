@@ -11,7 +11,7 @@ import {
   RabbitMqManagementBinding,
   RabbitMqManagementClient
 } from './rabbitmq-management-client'
-import { DEFAULT_EXCHANGE } from './rabbitmq-publisher'
+import { DEFAULT_EXCHANGE } from './rabbitmq-message-format'
 import { RabbitMqTopologyDefinition } from './rabbitmq-topology'
 
 /**

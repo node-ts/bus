@@ -10,7 +10,6 @@ import { EventEmitter } from 'events'
 import { ignoreIllegalOperation } from './broker-error'
 import { RabbitMqConnectionRecoveryFailed } from './error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
-import { RabbitMqPublisher } from './rabbitmq-publisher'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import { settleBy } from './settle-by'
 
@@ -44,10 +43,11 @@ const assertConnectionOpen = async (
 /**
  * What's told when the connection is lost or blocked: the publisher that sends on it
  */
-export type RabbitMqConnectionWatcher = Pick<
-  RabbitMqPublisher,
-  'connectionClosedByBroker' | 'setBlocked' | 'connectionLost'
->
+export interface RabbitMqConnectionWatcher {
+  connectionClosedByBroker(error: Error & { code: number }): void
+  setBlocked(isBlocked: boolean): void
+  connectionLost(): void
+}
 
 /**
  * Closes a channel without waiting, since amqplib never settles that if the connection is lost or blocked meanwhile

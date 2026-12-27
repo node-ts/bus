@@ -7,11 +7,9 @@ import {
   RabbitMqNotConfirmedReason,
   RabbitMqTopologyRefused
 } from './error'
-import {
-  OutgoingRabbitMqMessage,
-  RabbitMqPublisher,
-  TopologyRefusal
-} from './rabbitmq-publisher'
+import { OutgoingRabbitMqMessage } from './rabbitmq-message-format'
+import { RabbitMqPublisher } from './rabbitmq-publisher'
+import { RabbitMqServiceQueue, TopologyRefusal } from './rabbitmq-service-queue'
 
 interface Written {
   value: string
@@ -198,10 +196,10 @@ describe('RabbitMqPublisher', () => {
       },
       logger.object,
       {
-        maxUnconfirmed,
-        topologyRefusal: ({ exchange }) =>
+        refusalFor: ({ exchange }: OutgoingRabbitMqMessage) =>
           exchange === 'handled' ? refusal : undefined
-      }
+      } as RabbitMqServiceQueue,
+      maxUnconfirmed
     )
   }
 
