@@ -14,11 +14,14 @@ import { OutgoingMessageClaim } from './outgoing-message-claim'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   isOutgoingMessageStore,
-  OutgoingMessageDispatcher,
   OutgoingMessageDispatcherOptions,
-  OutgoingMessageStore,
-  PeriodicTask
+  OutgoingMessageStore
 } from './outgoing-message-dispatcher'
+import {
+  createDispatcher,
+  TestDispatcher,
+  TestDispatcherOptions
+} from './test/create-dispatcher'
 
 interface Sender {
   send(outgoingMessage: OutgoingMessage): Promise<void>
@@ -40,17 +43,28 @@ const reply = (id: string, dueAt = new Date()): OutgoingMessage => ({
 })
 
 /**
- * An in-memory persistence that records the replies claimed from it, and any messages released to it
+ * An in-memory persistence that records what it holds, the replies claimed from it, and any messages released to it
  */
 class RecordingPersistence extends InMemoryPersistence {
   readonly released: string[] = []
   readonly claimedReplies: string[] = []
+  private readonly stored = new Set<string>()
 
   constructor() {
     super()
     this.prepare({
       loggerFactory: () => Mock.ofType<Logger>().object
     } as unknown as CoreDependencies)
+  }
+
+  async storeOutgoingMessages(messages: OutgoingMessage[]): Promise<string[]> {
+    messages.forEach(({ id }) => this.stored.add(id))
+    return super.storeOutgoingMessages(messages)
+  }
+
+  async deleteOutgoingMessages(ids: string[]): Promise<void> {
+    await super.deleteOutgoingMessages(ids)
+    ids.forEach(id => this.stored.delete(id))
   }
 
   async claimDueOutgoingMessages(
@@ -69,7 +83,7 @@ class RecordingPersistence extends InMemoryPersistence {
   }
 
   storedIds(): string[] {
-    return [...this['outgoingMessages'].keys()]
+    return [...this.stored]
   }
 }
 
@@ -77,7 +91,7 @@ class RecordingPersistence extends InMemoryPersistence {
  * Stops dispatchers on the fake clock, giving sends that hang the time to be given up on
  */
 const stopOnFakeClock = async (
-  ...dispatchers: OutgoingMessageDispatcher[]
+  ...dispatchers: TestDispatcher[]
 ): Promise<void> => {
   const stopped = Promise.all(dispatchers.map(async d => d.stop()))
   await jest.advanceTimersByTimeAsync(30_000)
@@ -107,7 +121,7 @@ const preparedInMemoryPersistence = () => {
 }
 
 describe('OutgoingMessageDispatcher', () => {
-  let sut: OutgoingMessageDispatcher
+  let sut: TestDispatcher
   let store: IMock<OutgoingMessageStore>
   let sender: IMock<Sender>
   let logger: IMock<Logger>
@@ -115,20 +129,20 @@ describe('OutgoingMessageDispatcher', () => {
 
   const createSut = (
     options: Partial<OutgoingMessageDispatcherOptions> = {},
-    periodicTask?: PeriodicTask,
+    periodicTask?: TestDispatcherOptions['periodicTask'],
     replies = false
   ) => {
     store = Mock.ofType<OutgoingMessageStore>()
     sender = Mock.ofType<Sender>()
     logger = Mock.ofType<Logger>()
-    sut = new OutgoingMessageDispatcher(
-      store.object,
-      async message => sender.object.send(message),
-      logger.object,
+    sut = createDispatcher({
+      store: store.object,
+      send: async message => sender.object.send(message),
+      logger: logger.object,
       replies,
-      { ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS, ...options },
+      options,
       periodicTask
-    )
+    })
   }
 
   /**
@@ -358,22 +372,16 @@ describe('OutgoingMessageDispatcher', () => {
         outgoingMessage('failing-1', new Date(1)),
         outgoingMessage('failing-2', new Date(2))
       ])
-      sut = new OutgoingMessageDispatcher(
-        persistence,
-        async ({ id }, timeoutMs) => {
+      sut = createDispatcher({
+        store: persistence,
+        send: async ({ id }, timeoutMs) => {
           timeouts.set(id, timeoutMs)
           if (id !== 'probe') {
             throw new Error('broker is unreachable')
           }
         },
-        Mock.ofType<Logger>().object,
-        false,
-        {
-          ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-          sendTimeoutMs,
-          pauseMs: 10
-        }
-      )
+        options: { sendTimeoutMs, pauseMs: 10 }
+      })
       sut.start()
       // Both fail, which pauses sending, so the next message is sent as a probe
       await until(() => sut.paused)
@@ -454,15 +462,15 @@ describe('OutgoingMessageDispatcher', () => {
       const persistence = new RecordingPersistence()
       let sends = 0
       logger = Mock.ofType<Logger>()
-      sut = new OutgoingMessageDispatcher(
-        persistence,
-        async () => {
+      sut = createDispatcher({
+        store: persistence,
+        send: async () => {
           sends++
           await sleep(sendTimeoutMs + 1_000)
         },
-        logger.object,
+        logger: logger.object,
         replies
-      )
+      })
       await persistence.storeOutgoingMessages([slow])
       return { persistence, sendCount: () => sends }
     }
@@ -923,6 +931,43 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
+  describe('when it is told a message was scheduled while it checks the store', () => {
+    const dueInMs = 200
+    let claimsBeforeDue: number
+    let claimsWhenDue: number
+
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      createSut()
+      let claimCount = 0
+      store
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+        .returns(async () => {
+          claimCount++
+          await sleep(100)
+          return []
+        })
+      sut.start()
+      await jest.advanceTimersByTimeAsync(50)
+      sut.scheduled(new Date(Date.now() + dueInMs))
+      await jest.advanceTimersByTimeAsync(dueInMs - 1)
+      claimsBeforeDue = claimCount
+      // The wake timer is set a millisecond late on purpose, in case a timer fires before the clock reaches its time
+      await jest.advanceTimersByTimeAsync(2)
+      claimsWhenDue = claimCount
+      await stopOnFakeClock(sut)
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    it('should check it again when the message is due, and not before', () => {
+      expect(claimsBeforeDue).toEqual(1)
+      expect(claimsWhenDue).toEqual(2)
+    })
+  })
+
   describe('when it is stopped', () => {
     let claimsAfterStop: number
 
@@ -1190,9 +1235,9 @@ describe('OutgoingMessageDispatcher', () => {
         .callback((_message: string, context: (typeof errors)[number]) =>
           errors.push(context)
         )
-      sut = new OutgoingMessageDispatcher(
-        persistence,
-        async ({ id }) => {
+      sut = createDispatcher({
+        store: persistence,
+        send: async ({ id }) => {
           if (notSendable.includes(id)) {
             throw rejection
           }
@@ -1201,10 +1246,9 @@ describe('OutgoingMessageDispatcher', () => {
           }
           sent.push(id)
         },
-        logger.object,
-        false,
-        { ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS, errorLogIntervalMs }
-      )
+        logger: logger.object,
+        options: { errorLogIntervalMs }
+      })
     })
 
     afterEach(async () => {
@@ -1274,26 +1318,23 @@ describe('OutgoingMessageDispatcher', () => {
           outgoingMessage(`later-${i}`, new Date(laterDueAt))
         )
       ])
-      sut = new OutgoingMessageDispatcher(
-        persistence,
-        async message => {
+      sut = createDispatcher({
+        store: persistence,
+        send: async message => {
           pausedAtAnyPoint ||= sut.paused
           if (message.id === 'rejected') {
             throw new Error('message too large')
           }
           deliveredAt.set(message.id, Date.now())
         },
-        Mock.ofType<Logger>().object,
-        false,
-        {
-          ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+        options: {
           pollIntervalMs: 20,
           claimLimit: 10,
           leaseMs: 200,
           maxLeaseMs: 400,
           sendTimeoutMs: 50
         }
-      )
+      })
       sut.start()
       await until(() => deliveredAt.size === 70)
       await sut.stop()
@@ -1325,19 +1366,16 @@ describe('OutgoingMessageDispatcher', () => {
         outgoingMessage('rejected-2', earlier)
       ])
       let rejections = 0
-      sut = new OutgoingMessageDispatcher(
-        persistence,
-        async message => {
+      sut = createDispatcher({
+        store: persistence,
+        send: async message => {
           if (message.id.startsWith('rejected')) {
             rejections++
             throw new Error('message too large')
           }
           sentAt = Date.now()
         },
-        Mock.ofType<Logger>().object,
-        false,
-        {
-          ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+        options: {
           pollIntervalMs: 20,
           pauseMs,
           maxPauseMs: 3_000,
@@ -1345,7 +1383,7 @@ describe('OutgoingMessageDispatcher', () => {
           maxLeaseMs: 200,
           sendTimeoutMs: 50
         }
-      )
+      })
       sut.start()
       // Both have been retried a few times by now
       await until(() => rejections >= 8)
@@ -1376,26 +1414,23 @@ describe('OutgoingMessageDispatcher', () => {
         outgoingMessage('a'),
         outgoingMessage('b')
       ])
-      sut = new OutgoingMessageDispatcher(
-        persistence,
-        async message => {
+      sut = createDispatcher({
+        store: persistence,
+        send: async message => {
           if (message.id === 'rejected') {
             rejectedAttempts.push(Date.now())
             throw new Error('message too large')
           }
           delivered.push(message.id)
         },
-        Mock.ofType<Logger>().object,
-        false,
-        {
-          ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+        options: {
           pollIntervalMs: 10,
           pauseMs: 10,
           leaseMs: 100,
           maxLeaseMs: 150,
           sendTimeoutMs: 50
         }
-      )
+      })
       sut.start()
       await until(() => rejectedAttempts.length >= 3 && delivered.length === 2)
       await sut.stop()
@@ -1438,12 +1473,12 @@ describe('OutgoingMessageDispatcher', () => {
     ) => {
       persistence = new RecordingPersistence()
       logger = Mock.ofType<Logger>()
-      sut = new OutgoingMessageDispatcher(
-        persistence,
+      sut = createDispatcher({
+        store: persistence,
         send,
-        logger.object,
-        true
-      )
+        logger: logger.object,
+        replies: true
+      })
     }
 
     // On the fake clock, so the real leases and timeouts pass at once
@@ -1898,8 +1933,8 @@ describe('OutgoingMessageDispatcher', () => {
 
   describe('when one dispatcher sends replies and another sends the other messages of a store', () => {
     let persistence: RecordingPersistence
-    let sends: OutgoingMessageDispatcher
-    let replies: OutgoingMessageDispatcher
+    let sends: TestDispatcher
+    let replies: TestDispatcher
     /**
      * What each dispatcher tried to send, and when each message was sent
      */
@@ -1920,9 +1955,9 @@ describe('OutgoingMessageDispatcher', () => {
       triedByReplies = []
       sentAt = new Map()
       const create = (sendsReplies: boolean, tried: OutgoingMessage[]) =>
-        new OutgoingMessageDispatcher(
-          persistence,
-          async message => {
+        createDispatcher({
+          store: persistence,
+          send: async message => {
             tried.push(message)
             await send(message)
             sentAt.set(message.id, [
@@ -1930,9 +1965,8 @@ describe('OutgoingMessageDispatcher', () => {
               Date.now()
             ])
           },
-          Mock.ofType<Logger>().object,
-          sendsReplies
-        )
+          replies: sendsReplies
+        })
       sends = create(false, triedBySends)
       replies = create(true, triedByReplies)
       await persistence.storeOutgoingMessages(stored)
