@@ -10,6 +10,7 @@ import {
 } from '../outbox/outboxed-message'
 import { Serializer } from '../serialization'
 import { CoreDependencies } from '../util'
+import { PeriodicTaskRunner } from '../util/periodic-task'
 import { Persistence } from '../workflow/persistence'
 import { isPersistenceShared } from '../workflow/persistence/persistence-users'
 import { assertDeliveryOptions } from './assert-delivery-options'
@@ -20,8 +21,7 @@ import {
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   isOutgoingMessageStore,
-  OutgoingMessageDispatcher,
-  PeriodicTask
+  OutgoingMessageDispatcher
 } from './outgoing-message-dispatcher'
 import { SendOptions } from './send-options'
 import { TransportSender } from './transport-sender'
@@ -59,6 +59,10 @@ export class DelayedDelivery {
    * Sends stored replies, separately so that ones that can't be delivered don't hold up or pause other messages
    */
   private readonly replyDispatcher: OutgoingMessageDispatcher | undefined
+  /**
+   * Removes old inbox records, on a timer of its own so it never delays sending
+   */
+  private readonly inboxCleanup: PeriodicTaskRunner | undefined
   private readonly serializer: Serializer
   private hasWarnedOfNonDurableDelivery = false
 
@@ -71,24 +75,27 @@ export class DelayedDelivery {
   ) {
     this.serializer = serializer
     if (isOutgoingMessageStore(persistence) && options.dispatch) {
-      const createDispatcher = (
-        replies: boolean,
-        periodicTask?: PeriodicTask
-      ) =>
+      const dispatcherLogger = loggerFactory(
+        '@node-ts/bus-core:outgoing-message-dispatcher'
+      )
+      const createDispatcher = (replies: boolean) =>
         new OutgoingMessageDispatcher(
           persistence,
           async (outgoingMessage, timeoutMs) =>
             transportSender.sendStoredMessage(outgoingMessage, timeoutMs),
-          loggerFactory('@node-ts/bus-core:outgoing-message-dispatcher'),
+          dispatcherLogger,
           replies,
-          DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-          periodicTask
+          DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
         )
-      this.outgoingMessageDispatcher = createDispatcher(
-        false,
-        inboxCleanupFor(persistence, options.outbox, options.scheduler)
-      )
+      this.outgoingMessageDispatcher = createDispatcher(false)
       this.replyDispatcher = createDispatcher(true)
+      const cleanup = inboxCleanupFor(
+        persistence,
+        options.outbox,
+        options.scheduler
+      )
+      this.inboxCleanup =
+        cleanup && new PeriodicTaskRunner(cleanup, dispatcherLogger)
     }
   }
 
@@ -100,20 +107,22 @@ export class DelayedDelivery {
   }
 
   /**
-   * Starts sending the stored messages that are due, if this bus does that
+   * Starts sending the stored messages that are due, and the inbox cleanup, if this bus does that
    */
   start(): void {
     this.outgoingMessageDispatcher?.start()
     this.replyDispatcher?.start()
+    this.inboxCleanup?.start()
   }
 
   /**
-   * Stops sending stored messages, and waits for the sends that have started
+   * Stops sending stored messages and the inbox cleanup, and waits for the sends and the batch that have started
    */
   async stop(): Promise<void> {
     await Promise.all([
       this.outgoingMessageDispatcher?.stop(),
-      this.replyDispatcher?.stop()
+      this.replyDispatcher?.stop(),
+      this.inboxCleanup?.stop()
     ])
   }
 

@@ -1,12 +1,12 @@
 import { Mock } from 'typemoq'
 import { Logger } from '../../logger'
+import { PeriodicTask, PeriodicTaskRunner } from '../../util/periodic-task'
 import {
   DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   OutgoingMessageDispatcher,
   OutgoingMessageDispatcherOptions,
   OutgoingMessageSender,
-  OutgoingMessageStore,
-  PeriodicTask
+  OutgoingMessageStore
 } from '../outgoing-message-dispatcher'
 
 /**
@@ -49,12 +49,30 @@ export const createDispatcher = ({
   replies = false,
   options,
   periodicTask
-}: TestDispatcherOptions): TestDispatcher =>
-  new OutgoingMessageDispatcher(
+}: TestDispatcherOptions): TestDispatcher => {
+  const dispatcher = new OutgoingMessageDispatcher(
     store,
     send,
     logger,
     replies,
-    { ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS, ...options },
-    periodicTask
+    { ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS, ...options }
   )
+  if (!periodicTask) {
+    return dispatcher
+  }
+  const runner = new PeriodicTaskRunner(periodicTask, logger)
+  return {
+    start: () => {
+      dispatcher.start()
+      runner.start()
+    },
+    stop: async () => {
+      await Promise.all([dispatcher.stop(), runner.stop()])
+    },
+    scheduled: dueAt => dispatcher.scheduled(dueAt),
+    dispatchDueMessages: async () => dispatcher.dispatchDueMessages(),
+    get paused() {
+      return dispatcher.paused
+    }
+  }
+}

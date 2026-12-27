@@ -6,7 +6,7 @@ import { serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
 import type { Persistence } from '../workflow/persistence'
 import { OutgoingMessage } from './outgoing-message'
-import { OutgoingMessageClaim } from './outgoing-message-claim'
+import { SEND_CONCURRENCY, StoredMessageSender } from './stored-message-sender'
 
 /**
  * How the dispatcher paces itself. Every bus uses the defaults; tests shorten them.
@@ -69,12 +69,6 @@ export const DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS: OutgoingMessageDispatc
 const PROBE_SENDS = 3
 
 /**
- * How many claimed messages are sent at once. Replies are only claimed when they can be sent, so it's also the most
- * replies claimed at a time.
- */
-const SEND_CONCURRENCY = 10
-
-/**
  * A persistence that stores messages to send later
  */
 export type OutgoingMessageStore = Required<
@@ -115,16 +109,6 @@ const hasFailedBefore = (outgoingMessage: OutgoingMessage): boolean =>
   (outgoingMessage.attempts ?? 1) > 1
 
 /**
- * What identifies the claim that returned a message, to release it
- */
-const toClaim = ({ id, attempts }: OutgoingMessage): OutgoingMessageClaim => ({
-  id,
-  attempts: attempts ?? 1
-})
-
-type SendResult = { sent: true } | { sent: false; error: unknown }
-
-/**
  * Whether a send failed because of the message itself, which says nothing about whether the broker is working
  */
 const isNotSendable = (error: unknown): boolean =>
@@ -136,32 +120,6 @@ const isNotSendable = (error: unknown): boolean =>
 interface FailureLog {
   lastLoggedAt: number
   failuresSinceLastLog: number
-}
-
-/**
- * Upkeep of the store that the dispatcher runs on a timer of its own, such as removing old inbox records, so it never
- * delays sending
- */
-export interface PeriodicTask {
-  /**
-   * Names the task in logs
-   */
-  name: string
-  /**
-   * How long after the task last finished it runs again
-   */
-  intervalMs: number
-  /**
-   * Up to this long is added at random to each wait, including the wait for the first run after the dispatcher
-   * starts, so processes started together don't run it at once
-   */
-  jitterMs: number
-  /**
-   * Does the task. If it throws, the error is logged and it runs again after `intervalMs`.
-   * @param signal aborted when the dispatcher stops. `stop()` waits for the task, so stop at the next chance, such
-   * as between batches.
-   */
-  run: (signal: AbortSignal) => Promise<void>
 }
 
 /**
@@ -190,9 +148,6 @@ export interface PeriodicTask {
  * is retried when the lease ends. Failures are logged together, at most once per `errorLogIntervalMs`, as a warning, or
  * separately as an error for addresses the transport doesn't send to (`ReturnAddressInvalid`). Only a failed claim
  * pauses replies, and the first claim that works resumes them.
- *
- * It can also run a periodic task on a timer of its own while it runs, such as removing the inbox records a bus
- * configured with `withOutbox()` no longer needs.
  */
 export class OutgoingMessageDispatcher {
   private isRunning = false
@@ -240,38 +195,30 @@ export class OutgoingMessageDispatcher {
    * What it sends, as its logs name them
    */
   private readonly sendsKind: 'stored replies' | 'scheduled messages'
-  /**
-   * Sends that timed out but haven't finished, which `stop()` waits a while for
-   */
-  private readonly abandonedSends = new Set<Promise<unknown>>()
-  private periodicTaskTimer: NodeJS.Timeout | undefined
-  /**
-   * The run of the periodic task in progress, which `stop()` waits for
-   */
-  private periodicTaskRun: Promise<void> | undefined
-  /**
-   * Aborted by `stop()`, so the periodic task in progress stops early
-   */
-  private periodicTaskAbort = new AbortController()
-
+  private readonly sender: StoredMessageSender
   /**
    * @param store where the messages are stored
    * @param sendMessage sends one stored message on the transport
    * @param logger the logger of the bus that runs the dispatcher
    * @param replies whether it sends the stored replies, rather than the sends and publishes. A bus runs one of each.
    * @param options how the dispatcher paces itself
-   * @param periodicTask upkeep of the store to run on a timer while the dispatcher runs, if any
    */
   constructor(
     private readonly store: OutgoingMessageStore,
-    private readonly sendMessage: OutgoingMessageSender,
+    sendMessage: OutgoingMessageSender,
     private readonly logger: Logger,
     private readonly replies: boolean,
-    private readonly options: OutgoingMessageDispatcherOptions = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-    private readonly periodicTask?: PeriodicTask
+    private readonly options: OutgoingMessageDispatcherOptions = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
   ) {
     this.pauseMs = options.pauseMs
     this.sendsKind = replies ? 'stored replies' : 'scheduled messages'
+    this.sender = new StoredMessageSender(
+      store,
+      sendMessage,
+      logger,
+      this.sendsKind,
+      options
+    )
   }
 
   /**
@@ -291,8 +238,6 @@ export class OutgoingMessageDispatcher {
     this.isRunning = true
     this.isStopping = false
     this.loop = this.run()
-    this.periodicTaskAbort = new AbortController()
-    this.schedulePeriodicTask(0)
   }
 
   /**
@@ -306,14 +251,10 @@ export class OutgoingMessageDispatcher {
     this.isRunning = false
     this.isStopping = true
     this.wake?.()
-    clearTimeout(this.periodicTaskTimer)
-    this.periodicTaskTimer = undefined
-    this.periodicTaskAbort.abort()
-    await this.periodicTaskRun
     await this.loop
     this.loop = undefined
     await Promise.all(this.repliesBeingSent)
-    await this.waitForAbandonedSends()
+    await this.sender.waitForLateSends()
   }
 
   /**
@@ -384,8 +325,8 @@ export class OutgoingMessageDispatcher {
       if (wasPaused) {
         this.resume()
       }
-      if (this.isStopping || Date.now() > this.sendBefore(claimedAt)) {
-        await this.release(claimed.map(toClaim))
+      if (this.isStopping || Date.now() > this.sender.sendBefore(claimedAt)) {
+        await this.sender.release(claimed)
         return
       }
       claimed.forEach(reply => this.startSendingReply(reply))
@@ -399,7 +340,7 @@ export class OutgoingMessageDispatcher {
    * Sends a claimed reply without waiting for it, and has the store checked for more once it's done
    */
   private startSendingReply(reply: OutgoingMessage): void {
-    const sending = this.send(reply).then(result => {
+    const sending = this.sender.send(reply).then(result => {
       this.repliesBeingSent.delete(sending)
       if (!result.sent) {
         this.replyFailed(result.error, reply)
@@ -407,14 +348,6 @@ export class OutgoingMessageDispatcher {
       this.scheduled(new Date())
     })
     this.repliesBeingSent.add(sending)
-  }
-
-  /**
-   * When, by this process' clock, messages claimed at a time can no longer start to be sent, since a send could then
-   * outlive their lease
-   */
-  private sendBefore(claimedAt: number): number {
-    return claimedAt + this.options.leaseMs - this.options.sendTimeoutMs
   }
 
   /**
@@ -445,7 +378,7 @@ export class OutgoingMessageDispatcher {
         return
       }
       const [outgoingMessage] = claimed
-      const result = await this.send(outgoingMessage)
+      const result = await this.sender.send(outgoingMessage)
       if (result.sent) {
         this.resume()
         return
@@ -477,18 +410,18 @@ export class OutgoingMessageDispatcher {
     claimed: OutgoingMessage[],
     claimedAt: number
   ): Promise<void> {
-    const sendBefore = this.sendBefore(claimedAt)
+    const sendBefore = this.sender.sendBefore(claimedAt)
     const throttle = throat(SEND_CONCURRENCY)
-    const notTried: OutgoingMessageClaim[] = []
+    const notTried: OutgoingMessage[] = []
     // Every send handles its own failure, so this waits for all of them, even when sending pauses part way
     await Promise.all(
       claimed.map(async outgoingMessage =>
         throttle(async () => {
           if (this.isPaused || this.isStopping || Date.now() > sendBefore) {
-            notTried.push(toClaim(outgoingMessage))
+            notTried.push(outgoingMessage)
             return
           }
-          const result = await this.send(outgoingMessage)
+          const result = await this.sender.send(outgoingMessage)
           if (result.sent) {
             this.lastFailedMessageId = undefined
           } else {
@@ -497,7 +430,7 @@ export class OutgoingMessageDispatcher {
         })
       )
     )
-    await this.release(notTried)
+    await this.sender.release(notTried)
   }
 
   /**
@@ -606,117 +539,6 @@ export class OutgoingMessageDispatcher {
   }
 
   /**
-   * Makes claimed messages that weren't tried claimable again straight away. It never throws.
-   */
-  private async release(claims: OutgoingMessageClaim[]): Promise<void> {
-    if (claims.length === 0) {
-      return
-    }
-    try {
-      await this.store.releaseOutgoingMessages(claims)
-    } catch (error) {
-      this.logger.debug(
-        `Failed to release ${this.sendsKind} that were not tried. They will be claimable when their lease ends.`,
-        { numMessages: claims.length, error: serializeError(error) }
-      )
-    }
-  }
-
-  /**
-   * Sends one message and deletes it once it's sent. It never throws.
-   */
-  private async send(outgoingMessage: OutgoingMessage): Promise<SendResult> {
-    const result = await this.sendWithTimeout(outgoingMessage)
-    if (result.sent) {
-      await this.deleteSent(outgoingMessage)
-    }
-    return result
-  }
-
-  /**
-   * Deletes a message that was sent. It never throws.
-   */
-  private async deleteSent(outgoingMessage: OutgoingMessage): Promise<void> {
-    try {
-      await this.store.deleteOutgoingMessages([outgoingMessage.id])
-    } catch (error) {
-      this.logger.error(
-        'Failed to delete a stored message that was sent. It will be sent again when its lease ends.',
-        { messageId: outgoingMessage.id, error: serializeError(error) }
-      )
-    }
-  }
-
-  private async sendWithTimeout(
-    outgoingMessage: OutgoingMessage
-  ): Promise<SendResult> {
-    const { sendTimeoutMs } = this.options
-    let timeout: NodeJS.Timeout | undefined
-    let didTimeOut = false
-    const timedOut = new Promise<SendResult>(resolve => {
-      timeout = setTimeout(() => {
-        didTimeOut = true
-        resolve({
-          sent: false,
-          // Only logged, so it doesn't need an error class
-          error: {
-            message: `Sending the message took longer than ${sendTimeoutMs}ms`
-          }
-        })
-      }, sendTimeoutMs)
-    })
-    const sent = this.sendMessage(outgoingMessage, sendTimeoutMs).then(
-      (): SendResult => ({ sent: true }),
-      (error: unknown): SendResult => ({ sent: false, error })
-    )
-    try {
-      const result = await Promise.race([sent, timedOut])
-      if (didTimeOut) {
-        this.trackAbandonedSend(outgoingMessage, sent)
-      }
-      return result
-    } finally {
-      clearTimeout(timeout)
-    }
-  }
-
-  /**
-   * Keeps a send that timed out until it finishes, so `stop()` can wait for it. If the message is sent after all, it's
-   * deleted, or one that always takes too long would be sent again each time its lease ends. That's right even if
-   * another process has claimed it by then, and if the store was disposed first, the failed delete is only logged.
-   */
-  private trackAbandonedSend(
-    outgoingMessage: OutgoingMessage,
-    sending: Promise<SendResult>
-  ): void {
-    const tracked = sending.then(async ({ sent }) => {
-      if (sent) {
-        await this.deleteSent(outgoingMessage)
-      }
-      this.abandonedSends.delete(tracked)
-    })
-    this.abandonedSends.add(tracked)
-  }
-
-  /**
-   * Waits up to `sendTimeoutMs` for sends that timed out to finish, and those sent to be deleted, so the transport and
-   * store aren't closed under them
-   */
-  private async waitForAbandonedSends(): Promise<void> {
-    if (this.abandonedSends.size === 0) {
-      return
-    }
-    let timeout: NodeJS.Timeout | undefined
-    await Promise.race([
-      Promise.all(this.abandonedSends),
-      new Promise<void>(resolve => {
-        timeout = setTimeout(resolve, this.options.sendTimeoutMs)
-      })
-    ])
-    clearTimeout(timeout)
-  }
-
-  /**
    * Claims due messages, pausing sending if the store can't be read
    * @returns the claimed messages, or `undefined` if the store failed
    */
@@ -810,46 +632,6 @@ export class OutgoingMessageDispatcher {
         return
       }
       await this.waitForNextCheck()
-    }
-  }
-
-  /**
-   * Schedules the next run of the periodic task, if there is one
-   * @param delayMs how long to wait, before the jitter is added
-   */
-  private schedulePeriodicTask(delayMs: number): void {
-    const task = this.periodicTask
-    if (!task) {
-      return
-    }
-    this.periodicTaskTimer = setTimeout(
-      () => {
-        this.periodicTaskTimer = undefined
-        this.periodicTaskRun = this.runPeriodicTask(task)
-      },
-      delayMs + Math.random() * task.jitterMs
-    )
-  }
-
-  /**
-   * Runs the periodic task, then schedules the next run unless the dispatcher has stopped. It never throws.
-   */
-  private async runPeriodicTask(task: PeriodicTask): Promise<void> {
-    const signal = this.periodicTaskAbort.signal
-    try {
-      await task.run(signal)
-    } catch (error) {
-      if (!signal.aborted) {
-        this.logger.warn(
-          `Failed to run ${task.name}. It runs again in ${task.intervalMs}ms.`,
-          { task: task.name, error: serializeError(error) }
-        )
-      }
-    } finally {
-      this.periodicTaskRun = undefined
-      if (this.isRunning) {
-        this.schedulePeriodicTask(task.intervalMs)
-      }
     }
   }
 
