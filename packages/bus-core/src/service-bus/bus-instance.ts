@@ -1996,7 +1996,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       await this.middlewarePipeline.runOutgoing(context, async () => {
         dispatched = true
         const outgoingMessage = snapshotOutgoing(context, settle)
-        // Checked before buffering, so the caller's send rejects rather than the outbox failing when it's flushed
+        // Checked before buffering, so the caller's send rejects rather than the outbox failing when it's flushed, and a
+        // message the broker always refuses is never stored
         if (Object.hasOwn(outgoingMessage.headers, FAILURE_HEADER)) {
           // The bus writes it on dead-lettered messages, whatever the transport
           throw new TransportHeaderReserved(
@@ -2004,7 +2005,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
             this.transport.constructor.name
           )
         }
-        this.transport.assertSendOptions?.({ headers: outgoingMessage.headers })
+        this.transport.assertSendable?.({
+          message: outgoingMessage.message,
+          attributes: outgoingMessage.attributes,
+          headers: outgoingMessage.headers,
+          ...(outgoingMessage.kind === 'reply'
+            ? { destination: outgoingMessage.destination }
+            : {})
+        })
         if (delayedUntil) {
           outgoingMessage.dueAt = delayedUntil
         }

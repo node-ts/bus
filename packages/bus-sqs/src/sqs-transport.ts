@@ -51,6 +51,7 @@ import {
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
   TransportSendOptions
@@ -397,12 +398,12 @@ export class SqsTransport implements Transport<SQSMessage> {
 
   /**
    * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * @param outgoing the message that will be sent, with its headers
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({ headers }: TransportOutgoingMessage): void {
+    assertHeadersNotReserved(headers)
   }
 
   /**

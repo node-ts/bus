@@ -18,6 +18,7 @@ import {
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
   TransportSendOptions
@@ -717,12 +718,12 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
 
   /**
    * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * @param outgoing the message that will be sent, with its headers
    * @throws TransportHeaderReserved if a header is named `attributes`, `stickyAttributes`, `sentAt`,
    * `failedAttempts`, `bus-failure`, `droppedHeaders`, `deadLetterPending` or `x-death`, or starts with `x-first-death-` or `x-last-death-`
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({ headers }: TransportOutgoingMessage): void {
+    assertHeadersNotReserved(headers)
   }
 
   /**
@@ -730,7 +731,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @param event the event to publish
    * @param messageAttributes the attributes to publish it with, written as JSON headers
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
-   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendable`)
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed
    */
@@ -752,7 +753,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @param command the command to send
    * @param messageAttributes the attributes to send it with, written as JSON headers
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
-   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendable`)
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed
    */
@@ -777,7 +778,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @param message the command or event to send
    * @param messageAttributes the attributes to send it with, written as for `send`
    * @param sendOptions native headers from outgoing middleware, written as AMQP headers as they are
-   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport or broker writes (see `assertSendable`)
    * @throws EndpointNotFound if the queue doesn't exist
    * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the message, or doesn't confirm it before the send's time
    * is up or the bus is disposed

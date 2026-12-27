@@ -5,6 +5,7 @@ import {
   PruneResourcesMissing,
   PruningPlan,
   TransportHeaderReserved,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions
 } from '@node-ts/bus-core'
@@ -38,6 +39,15 @@ const reservedHeaderNames = [
   'x-last-death-queue'
 ]
 
+/**
+ * A message to check, before a test sets its headers
+ */
+const outgoing: TransportOutgoingMessage = {
+  message: new TestCommand(),
+  attributes: { attributes: {}, stickyAttributes: {} },
+  headers: {}
+}
+
 describe('RabbitMqTransport', () => {
   // The headers are checked before the transport connects, so no broker is needed
   const sut = new RabbitMqTransport({
@@ -52,7 +62,10 @@ describe('RabbitMqTransport', () => {
 
       beforeEach(() => {
         try {
-          sut.assertSendOptions({ headers: { [headerName]: 'value' } })
+          sut.assertSendable({
+            ...outgoing,
+            headers: { [headerName]: 'value' }
+          })
         } catch (e) {
           error = e
         }
@@ -94,7 +107,10 @@ describe('RabbitMqTransport', () => {
 
     beforeEach(() => {
       try {
-        sut.assertSendOptions({ headers: { 'x-tenant': 'acme', 'x-delay': 5 } })
+        sut.assertSendable({
+          ...outgoing,
+          headers: { 'x-tenant': 'acme', 'x-delay': 5 }
+        })
       } catch (e) {
         error = e
       }

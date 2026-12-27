@@ -26,6 +26,7 @@ import {
   TransportConnectionOptions,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
@@ -422,12 +423,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
 
   /**
    * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * @param outgoing the message that will be sent, with its headers
    * @throws TransportHeaderReserved if a header is named `messageId`, `sentAt`, `failedAttempts`, `bus-failure`,
    * `DeadLetterReason` or `DeadLetterErrorDescription`, or starts with `attributes.` or `stickyAttributes.`
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({ headers }: TransportOutgoingMessage): void {
+    assertHeadersNotReserved(headers)
   }
 
   /**
@@ -437,7 +438,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * fields, and the rest are application properties.
    * @param sendOptions native headers from outgoing middleware, each written as an application property under its own
    * name
-   * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
    * @throws ResourcesNotProvisioned if the topic doesn't exist
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
@@ -454,7 +455,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @param command the command to send
    * @param messageAttributes the attributes to send it with, written as for `publish`
    * @param sendOptions native headers from outgoing middleware, written as for `publish`
-   * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendOptions`)
+   * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
    * @throws ResourcesNotProvisioned if the topic doesn't exist
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */

@@ -8,7 +8,8 @@ import {
   MessageSerializer,
   ProvisioningPlan,
   TransportHeaderReserved,
-  TransportMessage
+  TransportMessage,
+  TransportOutgoingMessage
 } from '@node-ts/bus-core'
 import { Command } from '@node-ts/bus-messages'
 import { Pool, QueryResult } from 'pg'
@@ -27,6 +28,15 @@ const configuration = {
   queueName: 'orders',
   schemaName: 'bus',
   connection: {}
+}
+
+/**
+ * A message to check, before a test sets its headers
+ */
+const outgoing: TransportOutgoingMessage = {
+  message: new TestTransportCommand(),
+  attributes: { attributes: {}, stickyAttributes: {} },
+  headers: {}
 }
 
 /**
@@ -168,13 +178,13 @@ describe('PostgresTransport', () => {
 
     it('should reject the bus-failure header', () => {
       expect(() =>
-        sut.assertSendOptions({ headers: { [FAILURE_HEADER]: 'x' } })
+        sut.assertSendable({ ...outgoing, headers: { [FAILURE_HEADER]: 'x' } })
       ).toThrow(TransportHeaderReserved)
     })
 
     it('should accept other headers', () => {
       expect(() =>
-        sut.assertSendOptions({ headers: { traceparent: 'x' } })
+        sut.assertSendable({ ...outgoing, headers: { traceparent: 'x' } })
       ).not.toThrow()
     })
   })

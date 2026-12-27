@@ -1,7 +1,7 @@
 import { Message } from '@node-ts/bus-messages'
 import throat from 'throat'
 import { Logger } from '../logger'
-import { ReturnAddressInvalid } from '../transport/error'
+import { MessageNotSendable, ReturnAddressInvalid } from '../transport/error'
 import { serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
 import type { Persistence } from '../workflow/persistence'
@@ -125,6 +125,12 @@ const toClaim = ({ id, attempts }: OutgoingMessage): OutgoingMessageClaim => ({
 type SendResult = { sent: true } | { sent: false; error: unknown }
 
 /**
+ * Whether a send failed because of the message itself, which says nothing about whether the broker is working
+ */
+const isNotSendable = (error: unknown): boolean =>
+  isInstanceOf(error, MessageNotSendable)
+
+/**
  * When a kind of failure was last logged, and how many there have been since
  */
 interface FailureLog {
@@ -175,7 +181,8 @@ export interface PeriodicTask {
  * more sends start, the claimed messages that weren't tried are released, and nothing more is claimed. After
  * `pauseMs`, doubling up to `maxPauseMs` while the broker keeps failing, it claims and sends one due message as a
  * probe, and resumes once one is sent. A broker that's down or refusing credentials pauses scheduled sends until it's
- * fixed.
+ * fixed. A message the transport reports the broker always refuses (`MessageNotSendable`) is only held back: it never
+ * pauses sending, or counts as a probe, however many there are, since the sender of a request can cause them.
  *
  * **Replies** go to an address chosen by whoever sent the request, so a failure can't be told from an outage and never
  * pauses them. One is only claimed when it can be sent at once: each send that finishes has the store checked for
@@ -219,6 +226,13 @@ export class OutgoingMessageDispatcher {
    * Kept apart from the other failures, so neither kind stops the other from being logged
    */
   private readonly invalidAddresses: FailureLog = {
+    lastLoggedAt: -Infinity,
+    failuresSinceLastLog: 0
+  }
+  /**
+   * Sends and publishes that failed with `MessageNotSendable`
+   */
+  private readonly notSendable: FailureLog = {
     lastLoggedAt: -Infinity,
     failuresSinceLastLog: 0
   }
@@ -406,12 +420,14 @@ export class OutgoingMessageDispatcher {
   /**
    * Claims and sends one due message at a time to see whether sending works again, and resumes once one is sent.
    * It tries up to `PROBE_SENDS` messages, since one may be a message the broker always rejects, and stops at two
-   * that hadn't failed before. If they all fail, the pause gets longer.
+   * that hadn't failed before. If they all fail, the pause gets longer. Messages that fail with `MessageNotSendable`
+   * aren't counted, so any number of them can't keep sending paused.
    */
   private async probe(): Promise<void> {
     let sawFailure = false
     let freshFailures = 0
-    for (let sends = 0; sends < PROBE_SENDS; sends++) {
+    let sends = 0
+    while (sends < PROBE_SENDS) {
       if (this.isStopping) {
         return
       }
@@ -434,6 +450,11 @@ export class OutgoingMessageDispatcher {
         this.resume()
         return
       }
+      if (isNotSendable(result.error)) {
+        this.logNotSendable(result.error, outgoingMessage)
+        continue
+      }
+      sends++
       sawFailure = true
       this.logWhilePaused('Sending a scheduled message failed again', {
         messageId: outgoingMessage.id,
@@ -485,6 +506,10 @@ export class OutgoingMessageDispatcher {
    * sending, while a message that has failed before, such as one the broker always rejects, never does.
    */
   private failed(error: unknown, outgoingMessage: OutgoingMessage): void {
+    if (isNotSendable(error)) {
+      this.logNotSendable(error, outgoingMessage)
+      return
+    }
     if (!this.isPaused && hasFailedBefore(outgoingMessage)) {
       // A message the broker keeps rejecting says nothing about the broker, so it never pauses sending
       this.logger.warn(
@@ -522,31 +547,60 @@ export class OutgoingMessageDispatcher {
    * once its transport is configured differently, may send to that address.
    */
   private replyFailed(error: unknown, outgoingMessage: OutgoingMessage): void {
-    const isInvalidAddress = isInstanceOf(error, ReturnAddressInvalid)
-    const log = isInvalidAddress ? this.invalidAddresses : this.replyFailures
+    if (isInstanceOf(error, ReturnAddressInvalid)) {
+      this.logFailure(this.invalidAddresses, error, outgoingMessage, context =>
+        this.logger.error(
+          "Failed to send stored replies, because this bus' transport doesn't send to their addresses. They're kept, and each is retried when its lease ends. Fix the configuration of this bus' transport, or delete the replies from the store. This is the latest one.",
+          context
+        )
+      )
+      return
+    }
+    this.logFailure(this.replyFailures, error, outgoingMessage, context =>
+      this.logger.warn(
+        "Failed to send stored replies. They're kept, and each is retried when its lease ends. This is the latest one.",
+        context
+      )
+    )
+  }
+
+  /**
+   * Logs a send or publish the transport can't send. It's kept and retried when its lease ends, since another bus that
+   * shares the store, or this one once it's configured differently, may have a higher limit.
+   */
+  private logNotSendable(
+    error: unknown,
+    outgoingMessage: OutgoingMessage
+  ): void {
+    this.logFailure(this.notSendable, error, outgoingMessage, context =>
+      this.logger.error(
+        "Failed to send stored messages, because this bus' transport can't send them. They're kept, and each is retried when its lease ends. Raise the limit in the configuration of this bus' transport if the broker allows it, or delete the messages from the store. This is the latest one.",
+        context
+      )
+    )
+  }
+
+  /**
+   * Logs a kind of failure at most once per `errorLogIntervalMs`, with how many there were since it was last logged
+   */
+  private logFailure(
+    log: FailureLog,
+    error: unknown,
+    outgoingMessage: OutgoingMessage,
+    write: (context: object) => void
+  ): void {
     log.failuresSinceLastLog++
     const now = Date.now()
     if (now - log.lastLoggedAt < this.options.errorLogIntervalMs) {
       return
     }
-    const context = {
+    write({
       failuresSinceLastLog: log.failuresSinceLastLog,
       messageId: outgoingMessage.id,
       messageName: (outgoingMessage.message as Message).$name,
       attempts: outgoingMessage.attempts,
       error: serializeError(error)
-    }
-    if (isInvalidAddress) {
-      this.logger.error(
-        "Failed to send stored replies, because this bus' transport doesn't send to their addresses. They're kept, and each is retried when its lease ends. Fix the configuration of this bus' transport, or delete the replies from the store. This is the latest one.",
-        context
-      )
-    } else {
-      this.logger.warn(
-        "Failed to send stored replies. They're kept, and each is retried when its lease ends. This is the latest one.",
-        context
-      )
-    }
+    })
     log.lastLoggedAt = now
     log.failuresSinceLastLog = 0
   }
