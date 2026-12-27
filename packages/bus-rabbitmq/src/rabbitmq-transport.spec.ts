@@ -14,7 +14,8 @@ import { IMock, It, Mock, Times } from 'typemoq'
 import {
   RabbitMqConnectionRecoveryFailed,
   RabbitMqManagementUrlMissing,
-  RabbitMqResourceCheckRefused
+  RabbitMqResourceCheckRefused,
+  RabbitMqTopologyRefused
 } from './error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import {
@@ -1237,6 +1238,258 @@ describe('RabbitMqTransport', () => {
         l => l.error(It.isAnyString(), It.isObjectWith({ waiting: 2 })),
         Times.exactly(2)
       )
+    })
+  })
+
+  describe('when it stops while a queue of the topology cannot be found', () => {
+    const queueNotFound = () =>
+      Object.assign(new Error('NOT_FOUND - home node is down'), { code: 404 })
+
+    /**
+     * A channel to a broker that can't find the service queue once `isNodeDown` is set, and refuses what's sent to the
+     * queues in `refuses`
+     */
+    class StoppingChannel extends EventEmitter {
+      constructor(
+        private readonly broker: {
+          isNodeDown: boolean
+          refuses: string[]
+          sent: { queue: string; headers: Record<string, unknown> }[]
+          settled: string[]
+          deliver?: (message: ConsumeMessage | null) => void
+        }
+      ) {
+        super()
+      }
+      prefetch = async () => undefined
+      assertExchange = async () => undefined
+      bindQueue = async () => undefined
+      close = async () => undefined
+      cancel = async () => undefined
+      checkQueue = async () => undefined
+      assertQueue = async (queue: string) => {
+        if (this.broker.isNodeDown && queue === 'orders') {
+          throw queueNotFound()
+        }
+      }
+      consume = async (
+        _queue: string,
+        deliver: (message: ConsumeMessage | null) => void
+      ) => {
+        this.broker.deliver = deliver
+      }
+      publish = (
+        exchange: string,
+        routingKey: string,
+        _content: Buffer,
+        { headers }: { headers: Record<string, unknown> },
+        confirm: (error?: Error) => void
+      ) => {
+        const queue = exchange || routingKey
+        const isRefused = this.broker.refuses.includes(queue)
+        if (!isRefused) {
+          this.broker.sent.push({ queue, headers })
+        }
+        setImmediate(() => confirm(isRefused ? new Error('nack') : undefined))
+      }
+      ack = () => this.broker.settled.push('ack')
+      nack = () => this.broker.settled.push('nack')
+    }
+
+    /**
+     * Receives a message, then loses the consumer to a queue that can't be found, unless `isConsuming`
+     */
+    const startStopping = async ({
+      refuses = [] as string[],
+      isConsuming = false,
+      headers = {} as Record<string, unknown>
+    } = {}) => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+      const broker: ConstructorParameters<typeof StoppingChannel>[0] = {
+        isNodeDown: false,
+        refuses,
+        sent: [],
+        settled: []
+      }
+      const sut = new RabbitMqTransport({
+        queueName: 'orders',
+        connectionString: 'amqp://guest:guest@0.0.0.0',
+        connectionRecovery: { maxDelay: 1_000 }
+      })
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          serialize: () => '{}',
+          deserialize: () => ({})
+        }
+      } as any as CoreDependencies)
+      const open = async () => new StoppingChannel(broker)
+      sut['openConnection'] = async () =>
+        ({
+          createChannel: open,
+          createConfirmChannel: open,
+          close: async () => undefined
+        }) as any
+      await sut.connect({ concurrency: 1 })
+      sut['provisionedTopology'] = {
+        messageExchanges: [TestCommand.NAME],
+        handledExchanges: [TestCommand.NAME],
+        sendOnly: false,
+        sendsAnyMessage: false
+      }
+      await sut.start()
+      broker.deliver!({
+        content: Buffer.from('{}'),
+        fields: { consumerTag: 'received' },
+        properties: { headers, messageId: 'received' }
+      } as any as ConsumeMessage)
+      broker.isNodeDown = true
+      if (isConsuming) {
+        sut['topologyRefused'](queueNotFound())
+      } else {
+        broker.deliver!(null)
+      }
+      await jest.advanceTimersByTimeAsync(1_000)
+      return { sut, broker }
+    }
+
+    const immediates = async () => {
+      for (let i = 0; i < 20; i++) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+
+    const passStopDeadline = async () => {
+      await jest.advanceTimersByTimeAsync(5_000)
+      await immediates()
+    }
+
+    const queuesOf = ({ sent }: { sent: { queue: string }[] }) =>
+      sent.map(({ queue }) => queue)
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    describe('and a handler waits for a send of a message it handles', () => {
+      let broker: Awaited<ReturnType<typeof startStopping>>['broker']
+      let sut: RabbitMqTransport
+      let waiting: unknown
+      let isSettledBefore: boolean
+      let handling: Awaited<ReturnType<RabbitMqTransport['readNextMessage']>>
+
+      beforeEach(async () => {
+        ;({ sut, broker } = await startStopping())
+        handling = await sut.readNextMessage()
+        let isSettled = false
+        const sent = sut
+          .send(new TestCommand('waits'))
+          .catch((e: unknown) => e)
+          .finally(() => (isSettled = true))
+        await sut.stop()
+        await jest.advanceTimersByTimeAsync(4_900)
+        isSettledBefore = isSettled
+        await passStopDeadline()
+        waiting = await Promise.race([sent, Promise.resolve('still waiting')])
+      })
+
+      it('should reject it at the stop deadline, as it was not sent', () => {
+        expect(isSettledBefore).toEqual(false)
+        expect(waiting).toBeInstanceOf(RabbitMqTopologyRefused)
+        expect(waiting).toMatchObject({
+          queueName: 'orders',
+          mayArrive: false,
+          hasStopped: true
+        })
+        expect((waiting as Error).message).toContain('The bus stopped')
+        expect((waiting as Error).message).toContain('home node is down')
+        expect(broker.sent).toHaveLength(0)
+      })
+
+      it('should reject one that is sent later straight away', async () => {
+        const later = sut
+          .send(new TestCommand('later'))
+          .catch((e: unknown) => e)
+        await immediates()
+        expect(
+          await Promise.race([later, Promise.resolve('still waiting')])
+        ).toBeInstanceOf(RabbitMqTopologyRefused)
+      })
+
+      it('should dead-letter the message being handled when it then fails', async () => {
+        await sut.returnMessage(handling!, 10)
+        expect(queuesOf(broker)).toEqual(['dead-letter'])
+        expect(broker.settled).toEqual(['ack'])
+      })
+
+      it('should wait again once it is started', async () => {
+        await sut.start()
+        void sut.send(new TestCommand('waits')).catch(() => undefined)
+        await passStopDeadline()
+        expect(sut['publisher'].heldCount).toEqual(1)
+        await sut.stop()
+      })
+    })
+
+    describe('and a retry waits', () => {
+      const retryWhileStopping = async (
+        options: Parameters<typeof startStopping>[0]
+      ) => {
+        const { sut, broker } = await startStopping(options)
+        const message = await sut.readNextMessage()
+        const returned = sut.returnMessage(message!, 10)
+        await immediates()
+        await sut.stop()
+        await passStopDeadline()
+        await returned
+        return broker
+      }
+
+      it('should dead-letter the message, then ack it', async () => {
+        const broker = await retryWhileStopping({})
+        expect(queuesOf(broker)).toEqual(['dead-letter'])
+        expect(broker.settled).toEqual(['ack'])
+      })
+
+      it('should keep it in a retry queue for a week if the dead letter queue refuses it', async () => {
+        const broker = await retryWhileStopping({ refuses: ['dead-letter'] })
+        expect(queuesOf(broker)).toEqual(['orders-retry-1073741824ms'])
+        expect(broker.sent[0].headers).toHaveProperty('deadLetterPending')
+        expect(broker.settled).toEqual(['ack'])
+      })
+    })
+
+    describe('and a retry is made while it was still consuming', () => {
+      it('should retry the message as usual', async () => {
+        const { sut, broker } = await startStopping({ isConsuming: true })
+        const message = await sut.readNextMessage()
+        await sut.stop()
+        const returned = sut.returnMessage(message!, 10)
+        await immediates()
+        expect(queuesOf(broker)).toEqual(['orders-retry-16ms'])
+        await returned
+        await passStopDeadline()
+      })
+    })
+
+    describe('and a received message was not read', () => {
+      it('should dead-letter it before it disconnects', async () => {
+        const { sut, broker } = await startStopping()
+        await sut.stop()
+        const disconnected = sut.disconnect()
+        await passStopDeadline()
+        await disconnected
+        expect(queuesOf(broker)).toEqual(['dead-letter'])
+        expect(broker.settled).toEqual(['ack'])
+      })
+
+      it('should return it to the queue if it was still consuming', async () => {
+        const { sut, broker } = await startStopping({ isConsuming: true })
+        await sut.stop()
+        expect(broker.settled).toEqual(['nack'])
+        expect(broker.sent).toHaveLength(0)
+        await sut.disconnect()
+      })
     })
   })
 

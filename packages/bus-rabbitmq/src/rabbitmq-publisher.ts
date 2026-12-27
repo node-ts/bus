@@ -72,6 +72,10 @@ export interface OutgoingRabbitMqMessage {
    * Whether it's a copy of a received message, for errors
    */
   isCopy?: boolean
+  /**
+   * Whether it's sent even if the topology may be missing, because the message would be lost otherwise
+   */
+  isLastResort?: boolean
   exchange: string
   routingKey: string
   content: Buffer
@@ -86,19 +90,22 @@ export interface OutgoingRabbitMqMessage {
 /**
  * Why the topology may be missing, so that RabbitMQ could confirm a message that needs it and then drop it
  */
-export type TopologyRefusal =
+export interface TopologyRefusal {
+  queueName: string
   /**
-   * It may pass without anyone fixing it, such as while the node that has a queue is down, so messages wait
+   * Whether messages wait, because it may pass without anyone fixing it, such as while the node that has a queue is down.
+   * Otherwise they're rejected.
    */
-  | { queueName: string; isTemporary: true }
+  isTemporary: boolean
   /**
-   * RabbitMQ refuses to declare it until somebody fixes the cause, so messages are rejected
+   * The error RabbitMQ refused to declare it with, once it has
    */
-  | {
-      queueName: string
-      isTemporary: false
-      error: Error & { code: number }
-    }
+  error?: Error & { code: number }
+  /**
+   * Whether messages are only rejected because the bus has stopped, so they can't wait any longer
+   */
+  hasStopped?: boolean
+}
 
 /**
  * - `copy`: of a received message, which is only acked once its copy is confirmed
@@ -746,7 +753,9 @@ export class RabbitMqPublisher {
           message.options.messageId,
           refusal.queueName,
           send.wasLost,
-          refusal.error
+          refusal.error,
+          refusal.hasStopped,
+          message.isCopy
         )
       )
       return true

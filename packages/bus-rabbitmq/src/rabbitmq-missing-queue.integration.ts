@@ -1,4 +1,13 @@
-import { Bus, BusInstance, handlerFor, Logger, sleep } from '@node-ts/bus-core'
+import {
+  Bus,
+  BusInstance,
+  FAILURE_HEADER,
+  fromFailureHeader,
+  handlerFor,
+  Logger,
+  MessageFailure,
+  sleep
+} from '@node-ts/bus-core'
 import { Channel, ChannelModel, connect } from 'amqplib'
 import { EventEmitter, once } from 'events'
 import { It, Mock } from 'typemoq'
@@ -23,6 +32,11 @@ const connectionString =
  */
 const MAX_RETRIES = 2
 
+/**
+ * How many messages are being handled when the bus stops
+ */
+const HANDLING_COUNT = 10
+
 describe('RabbitMqTransport', () => {
   jest.setTimeout(20_000)
 
@@ -46,7 +60,8 @@ describe('RabbitMqTransport', () => {
   const createSut = (
     name: string,
     autoProvision: boolean,
-    overrides: Partial<RabbitMqTransportConfiguration> = {}
+    overrides: Partial<RabbitMqTransportConfiguration> = {},
+    concurrency = 1
   ) => {
     const queueName = `@node-ts/bus-rabbitmq-missing-${name}-test`
     const deadLetterQueueName = `${queueName}-dead-letter`
@@ -65,6 +80,9 @@ describe('RabbitMqTransport', () => {
     const received = new EventEmitter()
     const retried = new Set<string>()
     const events = new EventEmitter()
+    // Every handler that's held listens for its release
+    events.setMaxListeners(HANDLING_COUNT)
+    let handlingCount = 0
     const logger = Mock.ofType<Logger>()
     const failures: { queueName: string; error: { message: string } }[] = []
     // Only the first failure is an error, and then one a minute
@@ -98,12 +116,14 @@ describe('RabbitMqTransport', () => {
         .withMessageTypes(messageTypes)
         .withTransport(transport)
         .withLogger(() => busLogger)
+        .withConcurrency(concurrency)
         .withHandler(
           handlerFor(
             TestMissingQueueCommand,
             async ({ value, holdHandler }, _attributes, ctx) => {
               received.emit(value)
               if (holdHandler) {
+                handlingCount++
                 events.emit('handling')
                 const [outcome] = await once(events, 'released')
                 if (outcome === 'fail') {
@@ -139,10 +159,8 @@ describe('RabbitMqTransport', () => {
       await provisioner.dispose()
     }
 
-    const configured = configure(
-      new RabbitMqTransport(configuration),
-      logger.object
-    )
+    const transport = new RabbitMqTransport(configuration)
+    const configured = configure(transport, logger.object)
     const bus: BusInstance = (
       autoProvision ? configured.withAutoProvision() : configured
     ).build()
@@ -152,6 +170,11 @@ describe('RabbitMqTransport', () => {
       failures,
       provision,
       queueName,
+      deadLetterQueueName,
+      /**
+       * Has the bus stop waiting sooner once it's stopped
+       */
+      shortenStop: () => (transport['stopTimeoutMs'] = 500),
       start: async () => {
         await channel.deleteQueue(queueName)
         await provision()
@@ -176,6 +199,32 @@ describe('RabbitMqTransport', () => {
        */
       handling: async () => once(events, 'handling'),
       release: (outcome: 'fail' | 'retry') => events.emit('released', outcome),
+      /**
+       * Resolves once this many commands sent with `holdHandler` are being handled
+       */
+      handlingAll: async (count: number) => {
+        const target = handlingCount + count
+        while (handlingCount < target) {
+          await once(events, 'handling')
+        }
+      },
+      /**
+       * Takes every message there is off a queue
+       */
+      drain: async (queue: string) => {
+        const messages: { value: string; failure?: MessageFailure }[] = []
+        let message = await channel.get(queue, { noAck: true })
+        while (message) {
+          messages.push({
+            value: JSON.parse(message.content.toString()).value,
+            failure: fromFailureHeader(
+              message.properties.headers?.[FAILURE_HEADER]
+            )
+          })
+          message = await channel.get(queue, { noAck: true })
+        }
+        return messages
+      },
       nextDeadLetter: async () => {
         for (let attempt = 0; attempt < 50; attempt++) {
           const message = await channel.get(deadLetterQueueName, {
@@ -391,6 +440,98 @@ describe('RabbitMqTransport', () => {
 
     it('should keep the message until the queue is declared again, then receive it', () => {
       expect(receivedAgain).toEqual(true)
+    })
+  })
+
+  describe('when the bus is disposed with messages to retry, after its queue was recreated with other arguments', () => {
+    const values = Array.from({ length: HANDLING_COUNT }, (_, i) => `${i}`)
+
+    const disposeWhileRetrying = async (
+      sut: ReturnType<typeof createSut>,
+      changeDeadLetterQueue: () => Promise<unknown>
+    ) => {
+      sut.shortenStop()
+      await sut.start()
+      const handling = sut.handlingAll(HANDLING_COUNT)
+      await Promise.all(
+        values.map(async value =>
+          sut.bus.send(new TestMissingQueueCommand(value, true))
+        )
+      )
+      await handling
+      await changeDeadLetterQueue()
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName, {
+          arguments: { 'x-max-length': 1_000 }
+        }),
+        channel.bindQueue(sut.queueName, sut.queueName, ''),
+        channel.bindQueue(sut.queueName, TestMissingQueueCommand.NAME, '')
+      ])
+      await sut.outlastRetries()
+      sut.release('retry')
+      await sut.bus.dispose()
+    }
+
+    const sorted = (messages: { value: string }[]) =>
+      messages.map(({ value }) => value).sort((a, b) => Number(a) - Number(b))
+
+    describe.each([
+      ['takes them', async () => undefined],
+      ['was deleted', async (queue: string) => channel.deleteQueue(queue)]
+    ])('and the dead letter queue %s', (name, changeDeadLetterQueue) => {
+      const sut = createSut(
+        `disposed-${name.replaceAll(' ', '-')}`,
+        true,
+        {},
+        HANDLING_COUNT
+      )
+      let deadLetters: { value: string; failure?: MessageFailure }[]
+
+      beforeAll(async () => {
+        await disposeWhileRetrying(sut, async () =>
+          changeDeadLetterQueue(sut.deadLetterQueueName)
+        )
+        deadLetters = await sut.drain(sut.deadLetterQueueName)
+      })
+
+      afterAll(sut.dispose)
+
+      it('should dead-letter every message once', () => {
+        expect(sorted(deadLetters)).toEqual(values)
+      })
+
+      it('should say in the failure why they were not retried', () => {
+        expect(deadLetters[0].failure).toMatchObject({
+          failedAttempts: 1,
+          endpoint: sut.queueName,
+          error: { name: 'RabbitMqTopologyRefused' }
+        })
+        const { message } = deadLetters[0].failure!.error
+        expect(message).toContain('The bus stopped')
+        expect(message).toContain('PRECONDITION_FAILED')
+      })
+    })
+
+    describe('and the dead letter queue is full', () => {
+      const sut = createSut('disposed-full', true, {}, HANDLING_COUNT)
+
+      beforeAll(async () => {
+        await disposeWhileRetrying(sut, async () => {
+          await channel.deleteQueue(sut.deadLetterQueueName)
+          await channel.assertQueue(sut.deadLetterQueueName, {
+            arguments: { 'x-max-length': 0, 'x-overflow': 'reject-publish' }
+          })
+        })
+      })
+
+      afterAll(sut.dispose)
+
+      it('should keep every message in a retry queue, to be dead-lettered later', async () => {
+        const messages = await sut.drain(`${sut.queueName}-retry-1073741824ms`)
+        expect(sorted(messages)).toEqual(values)
+        expect(messages[0].failure).toMatchObject({ failedAttempts: 1 })
+      })
     })
   })
 

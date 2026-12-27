@@ -69,15 +69,18 @@ RabbitMQ confirms a message even when no queue is bound to its exchange, and the
 
 | RabbitMQ's reply                                                                     | A send or publish of a message this service handles                                                       |
 | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `404`, such as while the node that has the queue is down                             | Waits until the queue is back, however long that takes. An error is logged at most once a minute          |
+| `404`, such as while the node that has the queue is down                             | Waits until the queue is back, or the bus stops. An error is logged at most once a minute                 |
 | `403`, `405` or `406`: no permission, an exclusive queue, or one with other settings | Rejects with `RabbitMqTopologyRefused`, whose message names the queue and whose `help` says how to fix it |
 
 - Messages that only other services handle are still sent, as are replies to other queues. An event with no subscribers still resolves.
 - A stored message, with `withOutbox()`, `deliverAfter` or `deliverAt`, that isn't sent within 10 seconds is sent again later, as always.
 - A message being handled that's retried waits until the topology is accepted, since the retry comes back through the service queue. Dead letters don't wait.
 - The transport keeps trying, so sends work again within `connectionRecovery.maxDelay` of the fix, without a restart.
+- If the bus stops first, [nothing waits for longer than 5 seconds](#stopping-while-the-service-queue-is-missing).
 
-A message sent in the moment between the queue being deleted and RabbitMQ telling the transport can still be lost. Without `withAutoProvision()`, the transport can't tell whether the queue is bound, so messages this service handles are sent, and lost while the queue is missing.
+On RabbitMQ 3.13, if the node that has the queue is killed while the transport stays connected to another, a send rejects with `RabbitMqMessageNotConfirmed` and the reason `nacked` instead of waiting.
+
+A message sent in the moment between the queue being deleted and RabbitMQ telling the transport can still be lost. Without `withAutoProvision()`, the transport can't tell whether the queue is bound, so messages this service handles are sent, and lost while the queue is missing. RabbitMQ only tells a transport that's consuming, so while it isn't, such as when another client's exclusive consumer blocks it, a deleted queue isn't noticed and messages sent to it are lost.
 
 ## Persistent messages
 
@@ -134,6 +137,16 @@ After the bus starts to stop, handlers can still send, and `dispose()` waits unt
 With `withOutbox()`, `dispose()` doesn't wait for that. The messages are stored, so after 5 seconds they're left for another instance to send. `connectionRecovery.maxRetries` also ends the wait in an outage, but loses the messages.
 
 A message that's being retried or dead-lettered stops waiting after 5 seconds too, and is delivered again if RabbitMQ never confirms its copy. A send from outside a handler that isn't confirmed within 5 seconds of the bus disconnecting rejects with the reason `stopped`, unless an alarm is holding it up.
+
+### Stopping while the service queue is missing
+
+A bus that uses `withAutoProvision()` and stops while its service queue is missing, or RabbitMQ refuses its topology, waits 5 seconds for that to be fixed. Then:
+
+- **Sends that wait for the queue** reject with `RabbitMqTopologyRefused`, since they were never sent. A handler that awaits one fails, and its message is kept like any other that failed.
+- **Messages waiting to be retried** go to the dead letter queue, since their own queue may be gone. Their failure is `RabbitMqTopologyRefused`, which says why they weren't retried. The error their handler failed with is only in the logs. Once the service queue is back, move them to it.
+- **If the dead letter queue refuses them too**, they wait in a retry queue for 7 days, and then go to the dead letter queue through the service queue, which has to be back by then.
+
+`dispose()` can take 5 seconds longer for this. If the queue's node was only down, the queue still has the messages that were being handled when the node comes back, so they're handled again as well as dead-lettered.
 
 ## When a message can't be retried or dead-lettered
 
