@@ -132,7 +132,7 @@ A sender on another platform can write application properties of types that Java
 
 The same integer property can be a number in one message and a string in the next, so convert it with `BigInt(value)` if it can be that large. The Azure client rounds integers up to 2^32 past 2^53 before the transport sees them, so the last digit of those can be wrong. A number over 2^53 - 1 that you send as an attribute is read as a string too.
 
-The native message id and correlation id are always read as strings. The values on `context.transportMessage.raw` are converted as well. Each retry is a copy with the converted values, so a message that's dead-lettered after a retry has those, and one that's dead-lettered on its first attempt has the types it was sent with.
+The native message id and correlation id are always read as strings, and a binary one as its text, or as base64 if it isn't UTF-8. The application properties, message id and correlation id on `context.transportMessage.raw` are converted as well, but `raw._rawAmqpMessage` isn't, and its dates are `Date`s rather than numbers. Each retry is a copy with the converted values, so a message that's dead-lettered after a retry has those, and one that's dead-lettered on its first attempt has the types it was sent with.
 
 ### Size
 

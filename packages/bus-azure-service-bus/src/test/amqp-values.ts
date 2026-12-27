@@ -10,6 +10,7 @@ interface AmqpTypes {
   Decimal128: (bytes: Buffer) => unknown
   Double: (value: number) => unknown
   Timestamp: (value: number) => unknown
+  Vbin8: (bytes: Buffer) => unknown
   wrap_symbol: (value: string) => unknown
   described: (descriptor: unknown, value: unknown) => unknown
 }
@@ -63,3 +64,10 @@ export const amqpValue = {
       )
     )
 }
+
+/**
+ * A binary message id or correlation id, as AMQP allows. The client only passes it on in an `AmqpAnnotatedMessage`,
+ * since it checks the types of a `ServiceBusMessage`.
+ */
+export const amqpBinaryId = (value: string): string =>
+  types.Vbin8(Buffer.from(value)) as string

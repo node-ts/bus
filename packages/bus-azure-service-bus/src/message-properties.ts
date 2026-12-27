@@ -8,6 +8,7 @@ import {
   TransportHeaders
 } from '@node-ts/bus-core'
 import { MessageAttributeMap, MessageAttributes } from '@node-ts/bus-messages'
+import { isUtf8 } from 'node:buffer'
 
 /**
  * The application properties of a Service Bus message
@@ -151,11 +152,31 @@ const uuidToString = (bytes: Buffer): string =>
     .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
 
 /**
- * Reads a value the client gives as its bytes: a 64-bit integer, a uuid or a decimal. The client doesn't say which it
- * was, but the bytes are a view of the message as it arrived, where the byte before a value is its AMQP type code. If
- * that isn't there, 8 bytes are read as a `long` and 16 as a uuid, the likeliest types of their length.
+ * Whether bytes the client gives are an AMQP `binary` value, which follows its length in the message: 1 byte, or 4
+ * for over 255 bytes. No type code of a value with a fixed length is that length, so the two can't be confused.
+ */
+const isBinary = (bytes: Buffer): boolean => {
+  const lengthSize = bytes.length > 255 ? 4 : 1
+  return (
+    bytes.byteOffset >= lengthSize &&
+    Buffer.from(
+      bytes.buffer,
+      bytes.byteOffset - lengthSize,
+      lengthSize
+    ).readUIntBE(0, lengthSize) === bytes.length
+  )
+}
+
+/**
+ * Reads a value the client gives as its bytes: a binary id, a 64-bit integer, a uuid or a decimal. The client doesn't
+ * say which it was, but the bytes are a view of the message as it arrived. A binary value follows its length there,
+ * and is read as text, or as base64 if it isn't UTF-8. Any other follows its AMQP type code. If neither is there, 8
+ * bytes are read as a `long` and 16 as a uuid, the likeliest types of their length.
  */
 const bytesToString = (bytes: Buffer): string => {
+  if (isBinary(bytes)) {
+    return bytes.toString(isUtf8(bytes) ? 'utf8' : 'base64')
+  }
   const typeCode = new Uint8Array(bytes.buffer)[bytes.byteOffset - 1]
   if (bytes.length === 8) {
     return typeCode === ULONG_TYPE_CODE
@@ -175,6 +196,7 @@ const bytesToString = (bytes: Buffer): string => {
  * has been. Senders on other platforms write types JavaScript has none for, which become strings:
  *
  * - a 64-bit integer the client gives as bytes, a uuid and a decimal, in their usual form
+ * - a binary message id or correlation id, as its text, or as base64 if it isn't UTF-8
  * - a number that's `NaN`, or whole and over 2^53, which the client would send as another type or refuse to send
  *
  * A date becomes milliseconds since the epoch, and a described value, such as a .NET `TimeSpan`, what it describes.

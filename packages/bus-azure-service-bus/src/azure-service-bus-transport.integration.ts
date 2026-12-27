@@ -27,6 +27,7 @@ import { AzureServiceBusTransport } from './azure-service-bus-transport'
 import { AzureServiceBusMessageTooLarge } from './error'
 import { toMessageAttributes } from './message-properties'
 import {
+  amqpBinaryId,
   amqpValue,
   createEmulatorAdministrationClient,
   createEmulatorClient,
@@ -625,6 +626,75 @@ describe('AzureServiceBusTransport', () => {
         typeof deadLetters['fails at once'].applicationProperties?.['x-uuid']
       ).toEqual('object')
     })
+  })
+
+  describe('when a requester sends a binary correlation id', () => {
+    const queueName = `${resourcePrefix}-binary-ids`
+    const replyQueueName = `${queueName}-replies`
+    // 7, 8 and 16 bytes, the last two being the lengths of a long and a uuid
+    const correlationIds = ['order-1', 'order-12', 'order-1234567890']
+    let replies: ServiceBusReceivedMessage[] = []
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new AzureServiceBusTransport(
+            { queueName, deadLetterQueueName: `${queueName}-dead-letter` },
+            client,
+            administrationClient
+          )
+        )
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withHandler(
+          handlerFor(TestCommand, async ({ value }, _, ctx) =>
+            ctx.reply(new TestCommand(value))
+          )
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await administrationClient.createQueue(replyQueueName)
+
+      const sender = client.createSender(queueName)
+      for (const correlationId of correlationIds) {
+        await sender.sendMessages({
+          body: Buffer.from(JSON.stringify(new TestCommand(correlationId))),
+          bodyType: 'data',
+          properties: {
+            correlationId: amqpBinaryId(correlationId),
+            replyTo: replyQueueName
+          }
+        })
+      }
+      await sender.close()
+
+      while (replies.length < correlationIds.length) {
+        replies = replies.concat(await receiveAll(client, replyQueueName))
+      }
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      await administrationClient.deleteTopic(
+        'node-ts-bus-azure-service-bus-test-command'
+      )
+      await administrationClient.deleteQueue(queueName)
+      await administrationClient.deleteQueue(`${queueName}-dead-letter`)
+      await administrationClient.deleteQueue(replyQueueName)
+    })
+
+    it.each(correlationIds)(
+      'should reply with the correlation id %s unchanged',
+      correlationId => {
+        const reply = replies.find(
+          message => (readBody(message) as TestCommand).value === correlationId
+        )
+        expect(reply?.correlationId).toEqual(correlationId)
+      }
+    )
   })
 
   describe('when the connection drops while messages are held', () => {
