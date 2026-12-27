@@ -4,9 +4,9 @@
  * Reconnect attempts back off exponentially: the delay before attempt `n` is
  * `initialDelay * factor ^ (n - 1)`, capped at `maxDelay`.
  *
- * It also controls how the transport consumes again after the broker cancels its consumer, such as when the service
- * queue is deleted. If that's disabled or gives up, no more messages are received until the bus is restarted, but
- * publishing and sending still work.
+ * The same backoff applies when the transport can't consume, such as when the service queue is deleted, but it keeps
+ * trying whatever `maxRetries` is, since publishing and sending still work meanwhile. When recovery is disabled, no more
+ * messages are received after the broker cancels the consumer, until the bus is restarted.
  */
 export interface RabbitMqConnectionRecoveryConfiguration {
   /**
@@ -23,7 +23,7 @@ export interface RabbitMqConnectionRecoveryConfiguration {
   initialDelay?: number
 
   /**
-   * The longest delay in milliseconds between reconnect attempts.
+   * The longest delay in milliseconds between reconnect attempts, and between attempts to consume.
    * @default 30000
    */
   maxDelay?: number
@@ -43,7 +43,8 @@ export interface RabbitMqConnectionRecoveryConfiguration {
 
   /**
    * The number of reconnect attempts before giving up. Once recovery gives up, publishing and
-   * sending throw `RabbitMqConnectionRecoveryFailed` and no more messages are received.
+   * sending throw `RabbitMqConnectionRecoveryFailed` and no more messages are received. Attempts to consume from a
+   * service queue that's missing don't count, and aren't limited.
    * @default Infinity
    */
   maxRetries?: number

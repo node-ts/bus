@@ -7,7 +7,8 @@ import {
 import { ConfirmChannel, IllegalOperationError, Options } from 'amqplib'
 import {
   RabbitMqMessageNotConfirmed,
-  RabbitMqNotConfirmedReason
+  RabbitMqNotConfirmedReason,
+  RabbitMqTopologyRefused
 } from './error'
 import { MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
 import { settleBy } from './settle-by'
@@ -71,6 +72,10 @@ export interface OutgoingRabbitMqMessage {
    * Whether it's a copy of a received message, for errors
    */
   isCopy?: boolean
+  /**
+   * Whether it's sent even if the topology may be missing, because the message would be lost otherwise
+   */
+  isLastResort?: boolean
   exchange: string
   routingKey: string
   content: Buffer
@@ -80,6 +85,26 @@ export interface OutgoingRabbitMqMessage {
    * @param again whether to do it even if it was done before, because the broker says the exchange doesn't exist
    */
   ensureExchange?: (again: boolean) => Promise<void> | undefined
+}
+
+/**
+ * Why the topology may be missing, so that RabbitMQ could confirm a message that needs it and then drop it
+ */
+export interface TopologyRefusal {
+  queueName: string
+  /**
+   * Whether messages wait, because it may pass without anyone fixing it, such as while the node that has a queue is down.
+   * Otherwise they're rejected.
+   */
+  isTemporary: boolean
+  /**
+   * The error RabbitMQ refused to declare it with, once it has
+   */
+  error?: Error & { code: number }
+  /**
+   * Whether messages are only rejected because the bus has stopped, so they can't wait any longer
+   */
+  hasStopped?: boolean
 }
 
 /**
@@ -270,6 +295,14 @@ export class RabbitMqPublisher {
    * The blame of stored messages by `messageId`, until they're confirmed, so it isn't forgotten between attempts
    */
   private readonly remembered = new Map<string, Blame>()
+  /**
+   * Sends that wait for the broker to accept the topology. They're only held while there's a channel, and don't hold up
+   * the others, even those that are suspects.
+   */
+  private readonly held = new Set<Send>()
+  private readonly topologyRefusal: (
+    message: OutgoingRabbitMqMessage
+  ) => TopologyRefusal | undefined
   private hasPassedSuspect = false
   private isolationTimeout: NodeJS.Timeout | undefined
 
@@ -286,14 +319,21 @@ export class RabbitMqPublisher {
   /**
    * @param openChannel opens a channel, waiting for the connection to be back. It rejects once it can't be recovered.
    * @param logger the transport's logger
-   * @param options how many messages can be unconfirmed at once
+   * @param options how many messages can be unconfirmed at once, and why a message can't be sent yet, if it can't. That's
+   * asked just before a message is written, and again after `topologyChanged()`.
    */
   constructor(
     private readonly openChannel: () => Promise<ConfirmChannel>,
     private readonly logger: Logger,
-    options: { maxUnconfirmed: number } = { maxUnconfirmed: MAX_UNCONFIRMED }
+    options: {
+      maxUnconfirmed?: number
+      topologyRefusal?: (
+        message: OutgoingRabbitMqMessage
+      ) => TopologyRefusal | undefined
+    } = {}
   ) {
-    this.maxUnconfirmed = options.maxUnconfirmed
+    this.maxUnconfirmed = options.maxUnconfirmed ?? MAX_UNCONFIRMED
+    this.topologyRefusal = options.topologyRefusal ?? (() => undefined)
   }
 
   /**
@@ -362,6 +402,21 @@ export class RabbitMqPublisher {
       return
     }
     this.unsettled.forEach(send => this.limitSend(send))
+  }
+
+  /**
+   * How many sends wait for the broker to accept the topology
+   */
+  get heldCount(): number {
+    return this.held.size
+  }
+
+  /**
+   * Checks again whether the sends that wait for the topology can be sent
+   */
+  topologyChanged(): void {
+    this.releaseHeld()
+    this.pump()
   }
 
   /**
@@ -685,6 +740,26 @@ export class RabbitMqPublisher {
       this.settle(send)
       return true
     }
+    const refusal = this.topologyRefusal(message)
+    if (refusal?.isTemporary) {
+      this.hold(send)
+      return true
+    }
+    if (refusal) {
+      this.settle(
+        send,
+        new RabbitMqTopologyRefused(
+          message.messageName,
+          message.options.messageId,
+          refusal.queueName,
+          send.wasLost,
+          refusal.error,
+          refusal.hasStopped,
+          message.isCopy
+        )
+      )
+      return true
+    }
     if (this.isTooLarge(send)) {
       this.settle(
         send,
@@ -727,6 +802,27 @@ export class RabbitMqPublisher {
       this.returnable.set(returnKeyOf(send), send)
     }
     return true
+  }
+
+  private hold(send: Send): void {
+    this.queue.delete(send)
+    this.suspectQueue.delete(send)
+    this.suspects.delete(send)
+    this.held.add(send)
+  }
+
+  /**
+   * Queues the sends that were held, ahead of those made since
+   */
+  private releaseHeld(): void {
+    const sends = [...this.held]
+    this.held.clear()
+    for (const send of sends) {
+      if (send.blame.isSuspect) {
+        this.suspects.add(send)
+      }
+    }
+    this.requeue(sends)
   }
 
   private isTooLarge({ message }: Send): boolean {
@@ -897,6 +993,8 @@ export class RabbitMqPublisher {
       }
     }
 
+    // Before those that were written, so that they're queued after them
+    this.releaseHeld()
     this.requeue(lost.filter(s => !recheck.includes(s)))
     for (const sends of Map.groupBy(
       recheck,
@@ -965,6 +1063,7 @@ export class RabbitMqPublisher {
     this.queue.delete(send)
     this.suspectQueue.delete(send)
     this.suspects.delete(send)
+    this.held.delete(send)
     if (this.unconfirmed.delete(send)) {
       this.abandoned.add(send)
     }
