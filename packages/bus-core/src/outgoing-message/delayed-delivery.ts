@@ -10,6 +10,7 @@ import {
 } from '../outbox/outboxed-message'
 import { Serializer } from '../serialization'
 import { CoreDependencies } from '../util'
+import { PeriodicTaskRunner } from '../util/periodic-task'
 import { Persistence } from '../workflow/persistence'
 import { isPersistenceShared } from '../workflow/persistence/persistence-users'
 import { assertDeliveryOptions } from './assert-delivery-options'
@@ -18,11 +19,11 @@ import {
   DelayedDeliveryUnsupportedReason
 } from './error'
 import {
-  DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
   isOutgoingMessageStore,
-  OutgoingMessageDispatcher,
-  PeriodicTask
+  OutgoingMessageSender
 } from './outgoing-message-dispatcher'
+import { ReplyDispatcher } from './reply-dispatcher'
+import { ScheduledMessageDispatcher } from './scheduled-message-dispatcher'
 import { SendOptions } from './send-options'
 import { TransportSender } from './transport-sender'
 
@@ -53,12 +54,16 @@ export interface DelayedDeliveryRole {
  * that send them
  */
 export class DelayedDelivery {
-  private readonly outgoingMessageDispatcher:
-    OutgoingMessageDispatcher | undefined
+  private readonly scheduledMessageDispatcher:
+    ScheduledMessageDispatcher | undefined
   /**
    * Sends stored replies, separately so that ones that can't be delivered don't hold up or pause other messages
    */
-  private readonly replyDispatcher: OutgoingMessageDispatcher | undefined
+  private readonly replyDispatcher: ReplyDispatcher | undefined
+  /**
+   * Removes old inbox records, on a timer of its own so it never delays sending
+   */
+  private readonly inboxCleanup: PeriodicTaskRunner | undefined
   private readonly serializer: Serializer
   private hasWarnedOfNonDurableDelivery = false
 
@@ -71,24 +76,30 @@ export class DelayedDelivery {
   ) {
     this.serializer = serializer
     if (isOutgoingMessageStore(persistence) && options.dispatch) {
-      const createDispatcher = (
-        replies: boolean,
-        periodicTask?: PeriodicTask
-      ) =>
-        new OutgoingMessageDispatcher(
-          persistence,
-          async (outgoingMessage, timeoutMs) =>
-            transportSender.sendStoredMessage(outgoingMessage, timeoutMs),
-          loggerFactory('@node-ts/bus-core:outgoing-message-dispatcher'),
-          replies,
-          DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
-          periodicTask
-        )
-      this.outgoingMessageDispatcher = createDispatcher(
-        false,
-        inboxCleanupFor(persistence, options.outbox, options.scheduler)
+      const dispatcherLogger = loggerFactory(
+        '@node-ts/bus-core:outgoing-message-dispatcher'
       )
-      this.replyDispatcher = createDispatcher(true)
+      const sendMessage: OutgoingMessageSender = async (
+        outgoingMessage,
+        timeoutMs
+      ) => transportSender.sendStoredMessage(outgoingMessage, timeoutMs)
+      this.scheduledMessageDispatcher = new ScheduledMessageDispatcher(
+        persistence,
+        sendMessage,
+        dispatcherLogger
+      )
+      this.replyDispatcher = new ReplyDispatcher(
+        persistence,
+        sendMessage,
+        dispatcherLogger
+      )
+      const cleanup = inboxCleanupFor(
+        persistence,
+        options.outbox,
+        options.scheduler
+      )
+      this.inboxCleanup =
+        cleanup && new PeriodicTaskRunner(cleanup, dispatcherLogger)
     }
   }
 
@@ -96,24 +107,26 @@ export class DelayedDelivery {
    * Whether this bus sends stored messages once it's started
    */
   get canDispatch(): boolean {
-    return !!this.outgoingMessageDispatcher
+    return !!this.scheduledMessageDispatcher
   }
 
   /**
-   * Starts sending the stored messages that are due, if this bus does that
+   * Starts sending the stored messages that are due, and the inbox cleanup, if this bus does that
    */
   start(): void {
-    this.outgoingMessageDispatcher?.start()
+    this.scheduledMessageDispatcher?.start()
     this.replyDispatcher?.start()
+    this.inboxCleanup?.start()
   }
 
   /**
-   * Stops sending stored messages, and waits for the sends that have started
+   * Stops sending stored messages and the inbox cleanup, and waits for the sends and the batch that have started
    */
   async stop(): Promise<void> {
     await Promise.all([
-      this.outgoingMessageDispatcher?.stop(),
-      this.replyDispatcher?.stop()
+      this.scheduledMessageDispatcher?.stop(),
+      this.replyDispatcher?.stop(),
+      this.inboxCleanup?.stop()
     ])
   }
 
@@ -122,7 +135,7 @@ export class DelayedDelivery {
    * @param dueAt when the stored message is due
    */
   scheduled(dueAt: Date): void {
-    this.outgoingMessageDispatcher?.scheduled(dueAt)
+    this.scheduledMessageDispatcher?.scheduled(dueAt)
   }
 
   /**
@@ -131,7 +144,7 @@ export class DelayedDelivery {
    */
   released(): void {
     // Either may have some to send, and one that doesn't only makes a claim that finds nothing
-    this.outgoingMessageDispatcher?.scheduled(new Date())
+    this.scheduledMessageDispatcher?.scheduled(new Date())
     this.replyDispatcher?.scheduled(new Date())
   }
 

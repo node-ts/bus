@@ -1,4 +1,4 @@
-import { PeriodicTask } from '../outgoing-message/outgoing-message-dispatcher'
+import { PeriodicTask } from '../util/periodic-task'
 import { Persistence } from '../workflow/persistence'
 import { INBOX_RETENTION_MS } from './inbox-retention'
 import { isOutboxPersistence, OutboxPersistence } from './outbox-persistence'
@@ -22,8 +22,7 @@ export const INBOX_CLEANUP_JITTER_MS = 5 * 60_000
 export const INBOX_CLEANUP_BATCH_SIZE = 1_000
 
 /**
- * Removes the inbox records older than `INBOX_RETENTION_MS`, a batch at a time until none are left or the dispatcher
- * stops. The dispatcher of a started bus configured with `withOutbox()`, or of a scheduler, runs it.
+ * Removes the inbox records older than `INBOX_RETENTION_MS`, a batch at a time until none are left or the bus stops
  */
 const inboxCleanup = (persistence: OutboxPersistence): PeriodicTask => ({
   name: 'the removal of old inbox records',
@@ -44,7 +43,7 @@ const inboxCleanup = (persistence: OutboxPersistence): PeriodicTask => ({
 })
 
 /**
- * The inbox cleanup a bus' dispatcher runs: on a bus configured with `withOutbox()`, and on a scheduler, which
+ * The inbox cleanup a started bus runs, if it's configured with `withOutbox()` or is a scheduler, which
  * cleans up for buses that record messages but don't dispatch, such as those a receiver passes messages to
  */
 export const inboxCleanupFor = (
