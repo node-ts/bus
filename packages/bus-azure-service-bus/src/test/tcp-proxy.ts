@@ -16,6 +16,11 @@ export interface TcpProxy {
   takeDown(): void
   restore(): void
   /**
+   * Keeps every connection open, and accepts new ones, but passes nothing on until `resume()`
+   */
+  stall(): void
+  resume(): void
+  /**
    * Resolves once no connection is open
    */
   allClosed(): Promise<void>
@@ -32,9 +37,11 @@ export const startTcpProxy = async (
   port: number
 ): Promise<TcpProxy> => {
   const clients = new Set<Socket>()
+  const sockets = new Set<Socket>()
   const events = new EventEmitter()
   const cut = () => clients.forEach(client => client.destroy())
   let isDown = false
+  let isStalled = false
   const server = createServer(client => {
     if (isDown) {
       client.destroy()
@@ -43,10 +50,18 @@ export const startTcpProxy = async (
     const upstream = connect(port, host)
     clients.add(client)
     client.pipe(upstream).pipe(client)
+    ;[client, upstream].forEach(socket => {
+      sockets.add(socket)
+      if (isStalled) {
+        socket.pause()
+      }
+    })
     const drop = () => {
       client.destroy()
       upstream.destroy()
       clients.delete(client)
+      sockets.delete(client)
+      sockets.delete(upstream)
       events.emit('closed')
     }
     ;[client, upstream].forEach(socket =>
@@ -65,6 +80,14 @@ export const startTcpProxy = async (
     },
     restore: () => {
       isDown = false
+    },
+    stall: () => {
+      isStalled = true
+      sockets.forEach(socket => socket.pause())
+    },
+    resume: () => {
+      isStalled = false
+      sockets.forEach(socket => socket.resume())
     },
     allClosed: async () => {
       while (clients.size) {

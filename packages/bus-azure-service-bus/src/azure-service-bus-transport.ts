@@ -1,4 +1,5 @@
 import {
+  OperationOptionsBase,
   ServiceBusAdministrationClient,
   ServiceBusClient,
   ServiceBusMessage,
@@ -331,7 +332,15 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     try {
-      await this.sendTo(address, message, messageAttributes, sendOptions)
+      await attemptsWithin(sendOptions?.timeoutMs, async abortSignal =>
+        this.sendTo(
+          address,
+          message,
+          abortSignal,
+          messageAttributes,
+          sendOptions
+        )
+      )
     } catch (error) {
       if (isEntityMissing(error)) {
         throw new EndpointNotFound(address, TRANSPORT_NAME, error)
@@ -536,26 +545,27 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   ): Promise<void> {
     const topicName = this.topology.resolveTopicName(message.$name)
     // Creating the topic counts towards the time limit too
-    const abortSignal = attemptsWithin(sendOptions?.timeoutMs)
-    if (this.autoProvision) {
-      await this.provisioner.createTopicOnce(topicName)
-    }
-    try {
-      await this.sendTo(
-        topicName,
-        message,
-        messageAttributes,
-        sendOptions,
-        abortSignal
-      )
-    } catch (error) {
-      if (isEntityMissing(error)) {
-        throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
-          `Service Bus topic ${topicName}`
-        ])
+    await attemptsWithin(sendOptions?.timeoutMs, async abortSignal => {
+      if (this.autoProvision) {
+        await this.provisioner.createTopicOnce(topicName)
       }
-      throw error
-    }
+      try {
+        await this.sendTo(
+          topicName,
+          message,
+          abortSignal,
+          messageAttributes,
+          sendOptions
+        )
+      } catch (error) {
+        if (isEntityMissing(error)) {
+          throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
+            `Service Bus topic ${topicName}`
+          ])
+        }
+        throw error
+      }
+    })
   }
 
   /**
@@ -564,12 +574,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   private async sendTo(
     entityName: string,
     message: Message,
+    abortSignal: OperationOptionsBase['abortSignal'],
     messageAttributes: MessageAttributes = {
       attributes: {},
       stickyAttributes: {}
     },
-    sendOptions: TransportSendOptions = {},
-    abortSignal = attemptsWithin(sendOptions.timeoutMs)
+    sendOptions: TransportSendOptions = {}
   ): Promise<void> {
     const properties = toSendableProperties(
       message.$name,

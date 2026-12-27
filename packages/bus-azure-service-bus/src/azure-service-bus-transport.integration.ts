@@ -29,6 +29,7 @@ import {
   transportTests
 } from '@node-ts/bus-test'
 import { EventEmitter, once } from 'node:events'
+import { setTimeout as elapse } from 'node:timers/promises'
 import { It, Mock, Times } from 'typemoq'
 import { AzureServiceBusTransport } from './azure-service-bus-transport'
 import { resolveTopicName } from './entity-names'
@@ -1526,6 +1527,130 @@ describe('AzureServiceBusTransport', () => {
 
     it('should only send the one without a time limit once the connection is back', () => {
       expect(received).toEqual(['before', 'without a time limit'])
+    })
+  })
+
+  describe('when the connection stalls after a message is written to it', () => {
+    const queueName = `${resourcePrefix}-stalled-answer`
+    let outcome: unknown
+    let received: string[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName)
+      const { client: proxiedClient, proxy } =
+        await createProxiedEmulatorClient()
+      const sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
+      sut.prepare(plainDependencies())
+      await sut.connect({ concurrency: 1 })
+      const send = async (value: string, options?: TransportSendOptions) =>
+        sut.sendToAddress(queueName, new TestCommand(value), undefined, options)
+
+      await send('before')
+      proxy.stall()
+      const sending = send('written', { timeoutMs: 500 }).then(
+        () => 'sent',
+        (e: unknown) => e
+      )
+      await elapse(1_000)
+      proxy.resume()
+      outcome = await sending
+      received = (await receiveAll(client, queueName)).map(
+        message => (readBody(message) as TestCommand).value
+      )
+      await sut.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should still report that it was sent after its time limit, so the bus does not send it again', () => {
+      expect(outcome).toEqual('sent')
+      expect(received).toEqual(['before', 'written'])
+    })
+  })
+
+  describe('when the time limit of a send ends while it waits for a link that others are opening', () => {
+    const queueName = `${resourcePrefix}-shared-link`
+    const values = ['a', 'b', 'c']
+    let proxiedClient: ServiceBusClient
+    let proxy: TcpProxy
+    let sut: AzureServiceBusTransport
+
+    const send = async (value: string, options?: TransportSendOptions) =>
+      sut.sendToAddress(queueName, new TestCommand(value), undefined, options)
+
+    const sendLimited = async () =>
+      Promise.all(
+        values.map(async () =>
+          send('limited', { timeoutMs: 2_000 }).catch((e: unknown) => e)
+        )
+      )
+
+    /**
+     * Has sends without a time limit open the link, passes nothing on until the limited ones are out of time, and
+     * returns what the queue receives
+     */
+    const sendUnlimited = async () => {
+      const sending = Promise.all(values.map(async value => send(value)))
+      await elapse(4_000)
+      proxy.resume()
+      await sending
+      return (await receiveAll(client, queueName))
+        .map(message => (readBody(message) as TestCommand).value)
+        .filter(value => value !== 'before')
+    }
+
+    beforeEach(async () => {
+      await administrationClient.createQueue(queueName)
+      ;({ client: proxiedClient, proxy } = await createProxiedEmulatorClient({
+        // By default an answer lost with its link is waited for for 60 seconds, and attempts are 30 seconds apart
+        retryOptions: {
+          timeoutInMs: 8_000,
+          retryDelayInMs: 100,
+          maxRetries: 100
+        }
+      }))
+      sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
+      sut.prepare(plainDependencies())
+      await sut.connect({ concurrency: 1 })
+    })
+
+    afterEach(async () => {
+      await sut.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should leave the link open, so the others are only sent once', async () => {
+      // Connects without opening the queue's link
+      await sut
+        .sendToAddress(`${queueName}-missing`, new TestCommand('value'))
+        .catch(() => undefined)
+      proxy.stall()
+      const received = sendUnlimited()
+      const outcomes = await sendLimited()
+      expect(await received).toEqual(values)
+      expect(outcomes).toEqual(
+        values.map(() => expect.objectContaining({ name: 'AbortError' }))
+      )
+    })
+
+    it('should leave it open too when the link was open at first, and closed before the message could be written', async () => {
+      await send('before')
+      proxy.stall()
+      // The client holds up to 2,048 messages that aren't answered, then tries the next ones again later
+      const unanswered = Array.from({ length: 2_100 }, async () =>
+        send('unanswered', { timeoutMs: 100 }).catch(() => undefined)
+      )
+      await elapse(500)
+      const outcomes = sendLimited()
+      await elapse(500)
+      proxy.cut()
+      await proxy.allClosed()
+      expect(await sendUnlimited()).toEqual(values)
+      expect(await outcomes).toEqual(values.map(() => expect.any(Error)))
+      await Promise.all(unanswered)
     })
   })
 
