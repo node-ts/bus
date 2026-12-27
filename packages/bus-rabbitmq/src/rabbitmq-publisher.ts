@@ -10,7 +10,6 @@ import {
   RabbitMqNotConfirmedReason,
   RabbitMqTopologyRefused
 } from './error'
-import { MAX_SENT_HEADERS, sizeOfHeaders } from './headers-size'
 import { settleBy } from './settle-by'
 
 /**
@@ -119,7 +118,7 @@ interface Send {
    */
   wasLostWithConnection: boolean
   /**
-   * How many times the broker closed the connection with an error while it was sent alone
+   * How many times the broker closed the connection with an error while it was sent alone, since it last accepted it
    */
   connectionErrors: number
   /**
@@ -305,17 +304,6 @@ export class RabbitMqPublisher {
     message: OutgoingRabbitMqMessage,
     timeoutMs?: Milliseconds
   ): Promise<void> {
-    const headersSize = sizeOfHeaders(message.options.headers ?? {})
-    if (headersSize > MAX_SENT_HEADERS) {
-      throw this.notConfirmed(
-        message,
-        RabbitMqNotConfirmedReason.Refused,
-        false,
-        new RangeError(
-          `Its headers, with its attributes, take ${headersSize} bytes, and the most is ${MAX_SENT_HEADERS}`
-        )
-      )
-    }
     return this.start(
       message,
       timeoutMs === undefined ? 'ordinary' : 'stored',
@@ -571,6 +559,7 @@ export class RabbitMqPublisher {
     channel.prefetch(0).then(
       () => {
         if (channel === this.channel) {
+          probed.forEach(send => (send.connectionErrors = 0))
           this.probed = undefined
           this.pump()
         }

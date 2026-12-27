@@ -7,7 +7,6 @@ import {
   RabbitMqNotConfirmedReason,
   RabbitMqTopologyRefused
 } from './error'
-import { MAX_SENT_HEADERS } from './headers-size'
 import {
   OutgoingRabbitMqMessage,
   RabbitMqPublisher,
@@ -283,18 +282,6 @@ describe('RabbitMqPublisher', () => {
   })
 
   describe('when a message cannot be sent', () => {
-    it('should reject headers over the limit without writing them', async () => {
-      send('a', {
-        options: { headers: { attributes: 'x'.repeat(MAX_SENT_HEADERS) } }
-      })
-      await settle()
-      expect(results.get('a')).toMatchObject({
-        reason: RabbitMqNotConfirmedReason.Refused,
-        mayArrive: false
-      })
-      expect(channel().written).toHaveLength(0)
-    })
-
     it('should reject one amqplib cannot encode, and send the next', async () => {
       send('a', { options: { messageId: 'x'.repeat(256) } })
       send('b')
@@ -571,6 +558,21 @@ describe('RabbitMqPublisher', () => {
       channel().confirm('a')
       await channel().accept()
       expect(results.get('a')).toEqual('resolved')
+    })
+
+    it('should start counting again once the broker accepts it', async () => {
+      send('a')
+      await loseConnection(brokerError(541))
+      await loseConnection(brokerError(541))
+      // The broker took it, but its queue hasn't confirmed it
+      await channel().accept()
+      await loseConnection(brokerError(541))
+      await loseConnection(brokerError(541))
+      expect(results.has('a')).toEqual(false)
+      await loseConnection(brokerError(541))
+      expect(results.get('a')).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Refused
+      })
     })
 
     it('should not hold an error from an earlier connection against a message', async () => {
