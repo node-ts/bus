@@ -55,11 +55,11 @@ export class HandlerDispatcher {
     private readonly middlewarePipeline: Pick<MiddlewarePipeline, 'runHandler'>,
     private readonly messageSender: MessageSender,
     private readonly messageSettler: Pick<
-      MessageSettler<never>,
+      MessageSettler<unknown>,
       | 'failMessage'
       | 'returnMessage'
       | 'bindRequestedSettlement'
-      | 'inboxRecordCommitted'
+      | 'noteInboxRecordCommitted'
     >,
     private readonly outboxRunner: Pick<
       OutboxRunner,
@@ -146,7 +146,7 @@ export class HandlerDispatcher {
     // runInOutbox also resolves when a handler failed or returned the message, after rolling the transaction back, so
     // the settler only notes the record if neither was requested
     if (isRecordedInInbox) {
-      this.messageSettler.inboxRecordCommitted()
+      this.messageSettler.noteInboxRecordCommitted()
     }
     if (!handled) {
       return
