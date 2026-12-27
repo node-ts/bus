@@ -44,6 +44,7 @@ import {
   PruningPlan,
   ResourcesNotProvisioned,
   ReturnAddressInvalid,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportHeaderReserved,
@@ -61,7 +62,6 @@ import {
   MessageAttributeMap,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { serializeError } from 'serialize-error'
 import { SnsEnvelopeMissing } from './error'
 import { generatePolicy } from './generate-policy'
 import { parseQueueAddress, QueueAddress } from './queue-address'

@@ -33,6 +33,7 @@ const connectionString =
 const queueName = '@node-ts/bus-rabbitmq-settling-test'
 const deadLetterQueueName = `${queueName}-dead-letter`
 const healthy = ['1', '2', '3', '4', '5']
+const NESTED_JSON = `${'['.repeat(5_000)}${']'.repeat(5_000)}`
 
 /**
  * What the bus sends while its messages are settled. Other tests can run at the same time, so none is shared with them.
@@ -314,6 +315,66 @@ describe('RabbitMqTransport settling', () => {
       })
       expect(handled).toEqual(['bad', ...healthy])
       expect(message.properties.headers).not.toHaveProperty('x-death')
+    })
+  })
+
+  describe('when a message fails with a deeply nested error', () => {
+    it('should retry it, then dead-letter it', async () => {
+      await startBus({
+        policy: ({ failedAttempts }) =>
+          failedAttempts < 2 ? retry(1) : deadLetter(),
+        onHandled: value => {
+          if (value === 'bad') {
+            throw Object.assign(new TypeError('Fails every time'), {
+              data: JSON.parse(NESTED_JSON) as unknown
+            })
+          }
+        }
+      })
+      enqueue('bad')
+
+      const message = await nextMessage(deadLetterQueueName)
+      expect(failureOf(message)).toMatchObject({
+        error: { name: 'TypeError', message: 'Fails every time' },
+        failedAttempts: 2
+      })
+      expect(timesHandled('bad')).toEqual(2)
+    })
+  })
+
+  describe.each<[string, Record<string, unknown>]>([
+    ['an x-death that is not a list', { 'x-death': 'abc' }],
+    ['an x-death with an empty entry', { 'x-death': [null] }],
+    [
+      'an x-death whose count is not a number',
+      {
+        'x-death': [
+          { exchange: `${queueName}-retry`, count: 'abc', queue: 'abc' }
+        ]
+      }
+    ],
+    [
+      'a number too large to send again',
+      { 'x-huge': { '!': 'double', value: -1e300 } }
+    ],
+    [
+      'a table that amqplib reads as a type',
+      { 'x-typed': { '!': 'object', value: { '!': 'bogus' } } }
+    ]
+  ])('when a message has %s', (_name, headers) => {
+    it('should retry it, then dead-letter it', async () => {
+      await startBus({
+        policy: ({ failedAttempts }) =>
+          failedAttempts < 2 ? retry(1) : deadLetter()
+      })
+      enqueue('bad', { headers })
+
+      const message = await nextMessage(deadLetterQueueName)
+      expect(failureOf(message)).toMatchObject({
+        error: { message: 'Failure 2' },
+        failedAttempts: 2
+      })
+      expect(timesHandled('bad')).toEqual(2)
     })
   })
 

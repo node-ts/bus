@@ -125,13 +125,13 @@ To keep them without retrying, add `HandlerNotRegistered` to the policy's `unrec
 
 Every message the bus dead-letters carries a `bus-failure` header with why and where it failed, as one JSON value:
 
-| Field            | Description                                                                                                       |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `error`          | The error's `name` (its class, such as `TypeError`), `message` (up to 1,000 characters) and `stack` (up to 4,000) |
-| `failedAttempts` | How many times handling the message failed, counting the last failure                                             |
-| `endpoint`       | The `endpointName` of the transport, which is the queue of the service that couldn't handle it                    |
-| `messageId`      | The message's [`messageId`](/guide/message-attributes/message-id)                                                 |
-| `failedAt`       | When it was dead-lettered, as an ISO 8601 timestamp                                                               |
+| Field            | Description                                                                                                                             |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `error`          | The error's `name` (its class, such as `TypeError`, up to 200 characters), `message` (up to 1,000 characters) and `stack` (up to 4,000) |
+| `failedAttempts` | How many times handling the message failed, counting the last failure                                                                   |
+| `endpoint`       | The `endpointName` of the transport, which is the queue of the service that couldn't handle it                                          |
+| `messageId`      | The message's [`messageId`](/guide/message-attributes/message-id), if it's a string                                                     |
+| `failedAt`       | When it was dead-lettered, as an ISO 8601 timestamp                                                                                     |
 
 A message that was failed with `failMessage()` without anything throwing has a `FailMessageRequested` error, and one that no handler took has a `HandlerNotRegistered` error that names it. The message keeps its attributes and headers. Read the header with `fromFailureHeader()`:
 

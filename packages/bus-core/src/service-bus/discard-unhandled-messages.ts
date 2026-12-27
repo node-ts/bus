@@ -1,9 +1,10 @@
 import { Message } from '@node-ts/bus-messages'
-import { serializeError } from 'serialize-error'
 import { HandlerNotRegistered } from '../handler'
 import { Logger } from '../logger'
 import { BusMiddleware } from '../middleware'
+import { serializeError } from '../util'
 import { createFirstSeenTracker } from '../util/create-first-seen-tracker'
+import { isInstanceOf } from '../util/error-text'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
 /**
@@ -51,7 +52,10 @@ export const discardUnhandledMessages = (
       try {
         await next()
       } catch (error) {
-        if (!(error instanceof HandlerNotRegistered) || !isDiscarded(message)) {
+        if (
+          !isInstanceOf(error, HandlerNotRegistered) ||
+          !isDiscarded(message)
+        ) {
           throw error
         }
         const { messageName } = error

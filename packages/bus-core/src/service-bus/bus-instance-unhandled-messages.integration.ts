@@ -397,6 +397,35 @@ describe('BusInstance unhandled messages', () => {
       })
     })
 
+    describe('and the logger always throws', () => {
+      let result: Awaited<ReturnType<typeof settle>>
+
+      beforeAll(async () => {
+        const log = () => {
+          throw new Error('Logger failed')
+        }
+        const logger: Logger = {
+          debug: log,
+          trace: log,
+          info: log,
+          warn: log,
+          error: log,
+          fatal: log
+        }
+        result = await settle(new TestCommand2(), configuration =>
+          configuration
+            .withLogger(() => logger)
+            .withUnhandledMessages({ discard: true })
+        )
+      })
+
+      it('should delete the message without retrying it', () => {
+        expect(result.deleted).toEqual(true)
+        expect(result.returns).toEqual(0)
+        expect(result.queue.deadLetterQueueDepth).toEqual(0)
+      })
+    })
+
     describe('and several have the same name', () => {
       const logger = Mock.ofType<Logger>()
 

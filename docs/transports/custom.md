@@ -20,7 +20,7 @@ A transport sends commands, publishes events, and reads, deletes, returns and fa
 
 It also has a readonly `endpointName`: the name of the endpoint the bus runs as, which is the name of the queue it receives from. It identifies the service, so it should be the same on every instance and across restarts. The SQS and RabbitMQ transports use their `queueName`, and `InMemoryQueue` uses its `endpointName` option, `in-memory` by default.
 
-`prepare(coreDependencies)` is called by `build()`. Keep the dependencies it's given: the bus' `messageSerializer`, to write and read message bodies so their Dates and classes are restored, and its `loggerFactory`.
+`prepare(coreDependencies)` is called by `build()`. Keep the dependencies it's given: the bus' `messageSerializer`, to write and read message bodies so their Dates and classes are restored, and its `loggerFactory`. Log errors with `serializeError()` from `@node-ts/bus-core`, which never throws, so logging one can't stop a message from being settled.
 
 This skeleton adapts an imaginary broker client:
 

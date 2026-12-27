@@ -9,6 +9,7 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportHeaderReserved,
@@ -27,7 +28,6 @@ import {
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { createClient, TimeoutError } from 'redis'
-import { serializeError } from 'serialize-error'
 import {
   InvalidRedisKeyName,
   InvalidRedisTransportDuration,
@@ -833,16 +833,17 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   }
 
   /**
-   * The fields of a received message to copy when it's returned or dead-lettered, without its failed attempts
+   * The fields of a received message to copy when it's returned or dead-lettered, without its failed attempts. The
+   * JSON is copied as it was received, because writing deeply nested values again would throw.
    */
   private fieldsOf(raw: RedisTransportMessage): string[] {
     return [
       BODY_FIELD,
       raw.body,
       ATTRIBUTES_FIELD,
-      JSON.stringify(raw.attributes),
+      raw.attributesJson,
       HEADERS_FIELD,
-      JSON.stringify(raw.headers)
+      raw.headersJson
     ]
   }
 
@@ -1018,7 +1019,9 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       id: entry.id,
       body: fields[BODY_FIELD] ?? '',
       attributes,
+      attributesJson: fields[ATTRIBUTES_FIELD] ?? '{}',
       headers: parseJsonField<TransportHeaders>(fields[HEADERS_FIELD]) ?? {},
+      headersJson: fields[HEADERS_FIELD] ?? '{}',
       failedAttemptsBefore: Number.isFinite(failedAttemptsBefore)
         ? failedAttemptsBefore
         : 0,
