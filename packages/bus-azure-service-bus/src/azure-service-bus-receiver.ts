@@ -274,9 +274,10 @@ export class AzureServiceBusReceiver {
   }
 
   /**
-   * Warns about a message Service Bus won't deliver again. If it isn't settled, such as while every retry is throttled,
-   * Service Bus dead-letters it, and nothing on it says why it failed. With a `maxDeliveryCount` of 1 that's every
-   * message, so it only warns about one that was delivered before.
+   * Warns about a message that has been delivered `maxDeliveryCount` times. If it isn't settled, such as while every
+   * retry is throttled, Service Bus dead-letters it, and nothing on it says why it failed. The limit is the configured
+   * one, since reading the queue's own needs the Manage right. With a limit of 1 that's every message, so it only warns
+   * about one that was delivered before.
    */
   private warnOfLastDelivery(message: ServiceBusReceivedMessage): void {
     const deliveryCount = toDeliveryCount(message)
@@ -284,7 +285,7 @@ export class AzureServiceBusReceiver {
       this.configuration.maxDeliveryCount ?? DEFAULT_MAX_DELIVERY_COUNT
     if (deliveryCount > 1 && deliveryCount >= maxDeliveryCount) {
       this.logger.warn(
-        "Received a message for the last time. If it can't be settled, Service Bus dead-letters it without its failure.",
+        "Received a message for the last time the configured maxDeliveryCount allows. If it can't be settled, and the queue has the same limit, Service Bus dead-letters it without its failure.",
         { messageId: message.messageId, deliveryCount, maxDeliveryCount }
       )
     }
