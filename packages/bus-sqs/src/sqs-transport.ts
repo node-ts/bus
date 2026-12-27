@@ -1,27 +1,10 @@
-import {
-  CreateTopicCommand,
-  GetSubscriptionAttributesCommand,
-  ListSubscriptionsByTopicCommand,
-  ListSubscriptionsByTopicResponse,
-  ListSubscriptionsCommand,
-  ListSubscriptionsResponse,
-  PublishCommand,
-  SNSClient,
-  SubscribeCommand,
-  Subscription,
-  UnsubscribeCommand
-} from '@aws-sdk/client-sns'
+import { PublishCommand, SNSClient } from '@aws-sdk/client-sns'
 import {
   ChangeMessageVisibilityCommand,
-  CreateQueueCommand,
   DeleteMessageCommand,
-  GetQueueAttributesCommand,
-  GetQueueUrlCommand,
-  QueueAttributeName,
   ReceiveMessageCommand,
   SendMessageCommand,
   SendMessageCommandInput,
-  SetQueueAttributesCommand,
   SQSClient,
   Message as SQSMessage
 } from '@aws-sdk/client-sqs'
@@ -33,11 +16,8 @@ import {
   FAILURE_HEADER,
   Logger,
   MessageFailure,
-  ProvisionedResource,
   ProvisioningPlan,
-  PruneResourcesMissing,
   PruningPlan,
-  ResourcesNotProvisioned,
   ReturnAddressInvalid,
   serializeError,
   toFailureHeader,
@@ -62,12 +42,7 @@ import {
   isRefusedBySns,
   toNotSendable
 } from './assert-sendable'
-import {
-  isAccessDenied,
-  isMessageInvalid,
-  isQueueMissing,
-  isTopicMissing
-} from './aws-error'
+import { isMessageInvalid, isQueueMissing } from './aws-error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
 import {
@@ -78,14 +53,14 @@ import {
   toAttributeMap,
   toEnvelopeAttributes
 } from './sqs-message-attributes'
+import { SqsProvisioner } from './sqs-provisioner'
 import { SqsResourceNames } from './sqs-resource-names'
-import { describeProvisioning, planResources, SqsTopic } from './sqs-topology'
-import { SqsTransportConfiguration } from './sqs-transport-configuration'
 import {
-  mapWithConcurrency,
-  settleWithConcurrency,
-  VERIFY_CONCURRENCY
-} from './with-concurrency'
+  emptyPruningPlan,
+  SqsSubscriptionPruner
+} from './sqs-subscription-pruner'
+import { describeProvisioning, planResources } from './sqs-topology'
+import { SqsTransportConfiguration } from './sqs-transport-configuration'
 
 // How messages are written to SNS and read back, which the transport's callers use with it
 export * from './sqs-message-attributes'
@@ -108,10 +83,6 @@ const FIFO_SUFFIX = '.fifo'
 type Seconds = number
 type Milliseconds = number
 
-interface MessageRegistry {
-  [key: string]: string
-}
-
 /**
  * The most clients for other regions kept between replies. The sender of a request chooses the region of its return
  * address, so without a limit made-up regions would add clients until the transport is disposed.
@@ -127,58 +98,16 @@ interface RegionalClient {
 }
 
 /**
- * The subscription attributes that `provision()` never sets, so a subscription with any of them was made or changed
- * by something other than the bus, and pruning leaves it
+ * Sends messages through SNS topics, and receives them from an SQS queue that's subscribed to them
  */
-const HAND_MADE_SUBSCRIPTION_ATTRIBUTES = [
-  'FilterPolicy',
-  'RedrivePolicy',
-  'SubscriptionRoleArn'
-]
-
-/**
- * Why a subscription isn't shaped like those `provision()` makes, if it isn't. One whose attributes SNS left out of
- * its response can't be told to be the bus' own, so it isn't taken for one.
- */
-const describeHandMadeSubscription = (
-  attributes: Record<string, string> | undefined
-): string | undefined => {
-  if (!attributes) {
-    return 'unknown attributes'
-  }
-  if (attributes.RawMessageDelivery?.toLowerCase() === 'true') {
-    return 'RawMessageDelivery'
-  }
-  return HAND_MADE_SUBSCRIPTION_ATTRIBUTES.find(
-    name => !!attributes[name]?.trim()
-  )
-}
-
-/**
- * What checking a subscription found
- */
-enum SubscriptionCheck {
-  Exists = 'exists',
-  TopicMissing = 'topic-missing',
-  SubscriptionMissing = 'subscription-missing',
-  /**
-   * The transport isn't allowed to read the topic's subscriptions, such as a topic in another account
-   */
-  Unknown = 'unknown'
-}
-
 export class SqsTransport implements Transport<SQSMessage> {
-  /**
-   * A registry that tracks what messages have been sent. Sending a message first asserts that the target SNS queue
-   * exists, so to avoid doing this each time assertion that the topic is created will only happen once per message.
-   */
-  private registeredMessages: MessageRegistry = {}
-
   private coreDependencies: CoreDependencies
   private logger: Logger
   queueUrl: string
   deadLetterQueueUrl: string
   private readonly names: SqsResourceNames
+  private provisioner: SqsProvisioner
+  private pruner: SqsSubscriptionPruner
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
   /**
@@ -264,6 +193,19 @@ export class SqsTransport implements Transport<SQSMessage> {
     this.coreDependencies = coreDependencies
     this.logger = coreDependencies.loggerFactory(
       '@node-ts/bus-sqs:sqs-transport'
+    )
+    this.provisioner = new SqsProvisioner(
+      this.sqs,
+      this.sns,
+      this.names,
+      this.sqsConfiguration,
+      this.logger
+    )
+    this.pruner = new SqsSubscriptionPruner(
+      this.sns,
+      this.names,
+      this.sqsConfiguration,
+      this.logger
     )
   }
 
@@ -785,50 +727,9 @@ export class SqsTransport implements Transport<SQSMessage> {
       return
     }
 
-    const resources = planResources(this.names, this.sqsConfiguration, options)
-    this.logger.info('Checking SQS and SNS resources exist', {
-      queues: resources.queues.length,
-      subscriptions: resources.subscriptions.length
-    })
-    const queueChecks = await mapWithConcurrency(
-      resources.queues,
-      VERIFY_CONCURRENCY,
-      async queue =>
-        (await this.queueExists(queue.queueArn))
-          ? []
-          : [`SQS queue ${queue.queueArn}`]
+    await this.provisioner.verify(
+      planResources(this.names, this.sqsConfiguration, options)
     )
-    const subscriptionChecks = await mapWithConcurrency(
-      resources.subscriptions,
-      VERIFY_CONCURRENCY,
-      async ({ topicArn, queueArn, external }) => {
-        const check = await this.checkSubscription(topicArn, queueArn, external)
-        switch (check) {
-          case SubscriptionCheck.TopicMissing:
-            return [
-              `SNS topic ${topicArn}`,
-              `SNS subscription of ${queueArn} to ${topicArn}`
-            ]
-          case SubscriptionCheck.SubscriptionMissing:
-            return [`SNS subscription of ${queueArn} to ${topicArn}`]
-          default:
-            return []
-        }
-      }
-    )
-    const policyCheck =
-      this.sqsConfiguration.verifyQueuePolicy &&
-      !(await this.queueHasPolicy(this.queueUrl))
-        ? [`SQS queue policy of ${this.names.queueArn}`]
-        : []
-    const missingResources = [
-      ...queueChecks.flat(),
-      ...subscriptionChecks.flat(),
-      ...policyCheck
-    ]
-    if (missingResources.length) {
-      throw new ResourcesNotProvisioned('SqsTransport', missingResources)
-    }
   }
 
   /**
@@ -861,45 +762,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     this.logger.info('Provisioning SQS and SNS resources', {
       resources: plan.resources.length
     })
-    await Promise.all(
-      resources.topics.map(async ({ topicName }) =>
-        this.createSnsTopic(topicName)
-      )
-    )
-    // Publishing these messages doesn't create their topics again when the bus provisions at startup
-    for (const messageName of [
-      ...options.messageNames,
-      ...options.handlerRegistry.getMessageNames()
-    ]) {
-      this.registeredMessages[messageName] = this.names.topicArn(
-        this.names.topicName(messageName)
-      )
-    }
-    if (options.sendOnly) {
-      return plan
-    }
-    for (const queue of resources.queues) {
-      await this.createSqsQueue(queue.queueName, queue.attributes)
-    }
-    await Promise.all(
-      resources.subscriptions.map(async ({ topicArn, queueArn }) =>
-        this.subscribeToTopic(queueArn, topicArn)
-      )
-    )
-    const serviceQueue = resources.queues.find(
-      queue => queue.queueArn === this.names.queueArn
-    )!
-    this.logger.info('Setting the access policy of the queue', {
-      policy: resources.queuePolicy,
-      serviceQueueUrl: this.queueUrl
-    })
-    await this.sqs.send(
-      new SetQueueAttributesCommand({
-        QueueUrl: this.queueUrl,
-        Attributes: { Policy: resources.queuePolicy! }
-      })
-    )
-    await this.syncQueueAttributes(this.queueUrl, serviceQueue.attributes)
+    await this.provisioner.provision(resources, options)
     return plan
   }
 
@@ -929,339 +792,15 @@ export class SqsTransport implements Transport<SQSMessage> {
    * isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
-    const plan: PruningPlan = {
-      adapter: 'SqsTransport',
-      resources: [],
-      removed: [],
-      failed: [],
-      notFound: []
-    }
     // A send-only transport has no queue, so nothing is subscribed to anything
     if (options.sendOnly) {
-      return plan
+      return emptyPruningPlan()
     }
     this.resolveNames(options.sendOnly)
-    const { subscriptions, topics } = planResources(
-      this.names,
-      this.sqsConfiguration,
+    return this.pruner.prune(
+      planResources(this.names, this.sqsConfiguration, options),
       options
     )
-    const neededTopicArns = new Set(
-      subscriptions.map(({ topicArn }) => topicArn)
-    )
-    const listed = await this.listQueueSubscriptions(this.names.queueArn)
-    const ownLocations = this.ownTopicLocations(topics)
-    await this.assertSubscribed(neededTopicArns, options, listed, ownLocations)
-    const orphaned = this.withoutForeignTopics(
-      listed.filter(
-        ({ TopicArn }) =>
-          !neededTopicArns.has(TopicArn!) &&
-          !options.keep.some(name => isTopicNamed(TopicArn!, name))
-      ),
-      ownLocations
-    )
-    const pending = orphaned.filter(
-      ({ SubscriptionArn }) => !SubscriptionArn?.startsWith('arn:')
-    )
-    if (pending.length) {
-      this.logger.warn(
-        "Skipping subscriptions of the queue that aren't confirmed, since they can't be removed until they are",
-        { topicArns: pending.map(({ TopicArn }) => TopicArn) }
-      )
-    }
-    const approvedArns =
-      options.only && toApprovedSubscriptionArns(options.only)
-    const candidates = orphaned.filter(
-      ({ SubscriptionArn }) =>
-        SubscriptionArn?.startsWith('arn:') &&
-        (!approvedArns || approvedArns.has(SubscriptionArn))
-    )
-    const removable = await this.withoutHandMadeSubscriptions(candidates)
-
-    plan.resources = removable.map(
-      ({ TopicArn, SubscriptionArn }): ProvisionedResource => ({
-        type: 'sns-subscription',
-        name: `${TopicArn} -> ${this.names.queueArn}`,
-        properties: {
-          topicArn: TopicArn!,
-          protocol: 'sqs',
-          endpoint: this.names.queueArn,
-          subscriptionArn: SubscriptionArn!
-        }
-      })
-    )
-    if (options.only) {
-      const foundArns = new Set(
-        removable.map(({ SubscriptionArn }) => SubscriptionArn)
-      )
-      plan.notFound = options.only.filter(
-        resource =>
-          resource.type === 'sns-subscription' &&
-          !foundArns.has(resource.properties?.subscriptionArn as string)
-      )
-      const unapproved = orphaned.length - pending.length - candidates.length
-      if (unapproved) {
-        this.logger.warn(
-          "Leaving subscriptions the bus no longer needs that weren't approved, since they were found after the approved list was made. Prune again to remove them.",
-          { queueArn: this.names.queueArn, subscriptions: unapproved }
-        )
-      }
-    }
-    if (!options.apply || !plan.resources.length) {
-      return plan
-    }
-
-    this.logger.info('Removing subscriptions the bus no longer needs', {
-      queueArn: this.names.queueArn,
-      subscriptions: removable.length
-    })
-    const results = await settleWithConcurrency(
-      removable,
-      VERIFY_CONCURRENCY,
-      async ({ TopicArn, SubscriptionArn }) =>
-        this.unsubscribe(TopicArn!, SubscriptionArn!)
-    )
-    results.forEach((result, index) => {
-      const resource = plan.resources[index]
-      if (result.status === 'fulfilled') {
-        plan.removed.push(resource)
-      } else {
-        this.logger.error('Unsubscribing sqs queue from sns topic failed', {
-          topicArn: resource.properties?.topicArn,
-          error: serializeError(result.reason)
-        })
-        plan.failed.push({ resource, error: result.reason })
-      }
-    })
-    return plan
-  }
-
-  /**
-   * Checks the queue is subscribed to every topic to keep and, unless `allowMissing` is set, every topic the bus
-   * needs, since otherwise the bus may be configured for another environment, whose live subscriptions would look
-   * orphaned
-   * @param listed the queue's subscriptions that `ListSubscriptions` returned
-   * @param ownLocations the accounts and regions of the bus' own topics
-   * @throws PruneResourcesMissing if any is missing
-   */
-  private async assertSubscribed(
-    neededTopicArns: Set<string>,
-    {
-      keep,
-      allowMissing
-    }: Pick<TransportPruneOptions, 'keep' | 'allowMissing'>,
-    listed: Subscription[],
-    ownLocations: Set<string>
-  ): Promise<void> {
-    const describe = (topic: string, note = '') =>
-      `SNS subscription ${topic} -> ${this.names.queueArn}${note}`
-    const missing = keep
-      .filter(
-        name => !listed.some(({ TopicArn }) => isTopicNamed(TopicArn!, name))
-      )
-      .map(name => describe(name, ' (to keep)'))
-
-    if (!allowMissing) {
-      const listedArns = new Set(listed.map(({ TopicArn }) => TopicArn))
-      const confirmedArns = new Set(
-        listed
-          .filter(({ SubscriptionArn }) => SubscriptionArn?.startsWith('arn:'))
-          .map(({ TopicArn }) => TopicArn)
-      )
-      const notes = await mapWithConcurrency(
-        [...neededTopicArns].filter(topicArn => !confirmedArns.has(topicArn)),
-        VERIFY_CONCURRENCY,
-        async topicArn => {
-          if (listedArns.has(topicArn)) {
-            return describe(topicArn, ' (not confirmed)')
-          }
-          const isOwnLocation = ownLocations.has(toTopicLocation(topicArn))
-          switch (
-            await this.checkUnlistedSubscription(topicArn, isOwnLocation)
-          ) {
-            case SubscriptionCheck.Exists:
-              return undefined
-            case SubscriptionCheck.Unknown:
-              // The live subscription it may stand for is only sure to be left when it's outside the accounts and
-              // regions that are pruned
-              return isOwnLocation
-                ? describe(topicArn, " (couldn't be checked)")
-                : undefined
-            default:
-              return describe(topicArn)
-          }
-        }
-      )
-      missing.unshift(...notes.filter(note => note !== undefined))
-    }
-    if (missing.length) {
-      throw new PruneResourcesMissing('SqsTransport', missing)
-    }
-  }
-
-  /**
-   * Checks a subscription that `ListSubscriptions` didn't return. It returns every subscription the account made in
-   * the region, so one to a topic of the same account and region doesn't exist. One to another account's topic may
-   * have been made by that account, so the topic is asked. A topic in another region can't be asked, since the SNS
-   * client may not be in it.
-   * @param isOwnLocation whether the topic is in an account and region of the bus' own topics. If it isn't, failing to
-   * check it is logged as a warning.
-   */
-  private async checkUnlistedSubscription(
-    topicArn: string,
-    isOwnLocation: boolean
-  ): Promise<SubscriptionCheck> {
-    const { accountId, region } = parse(topicArn)
-    const { awsAccountId, awsRegion } = this.sqsConfiguration
-    if (region !== awsRegion) {
-      if (!isOwnLocation) {
-        this.logger.warn(
-          "Couldn't check the subscription to a topic in another region than the queue",
-          { topicArn, queueArn: this.names.queueArn }
-        )
-      }
-      return SubscriptionCheck.Unknown
-    }
-    if (accountId === awsAccountId) {
-      return SubscriptionCheck.SubscriptionMissing
-    }
-    try {
-      return await this.checkSubscription(
-        topicArn,
-        this.names.queueArn,
-        !isOwnLocation
-      )
-    } catch (error) {
-      if (isAccessDenied(error)) {
-        return SubscriptionCheck.Unknown
-      }
-      throw error
-    }
-  }
-
-  /**
-   * The accounts and regions of the bus' own topics. When it has none, it's where they would be.
-   */
-  private ownTopicLocations(topics: SqsTopic[]): Set<string> {
-    const topicArns = topics.length
-      ? topics.map(({ topicArn }) => topicArn)
-      : [this.names.topicArn('*')]
-    return new Set(topicArns.map(toTopicLocation))
-  }
-
-  /**
-   * Leaves out, with a warning, the subscriptions to topics outside the accounts and regions of the bus' own topics,
-   * since the bus only makes one for a custom handler, and it's more likely to have been made by hand
-   */
-  private withoutForeignTopics(
-    subscriptions: Subscription[],
-    ownLocations: Set<string>
-  ): Subscription[] {
-    const isForeign = ({ TopicArn }: Subscription) =>
-      !ownLocations.has(toTopicLocation(TopicArn!))
-    const foreign = subscriptions.filter(isForeign)
-    if (foreign.length) {
-      this.logger.warn(
-        "Skipping subscriptions of the queue to topics outside the accounts and regions of the bus' own topics, since they may have been made by hand. Remove any that aren't needed by hand.",
-        {
-          queueArn: this.names.queueArn,
-          topicArns: foreign.map(({ TopicArn }) => TopicArn)
-        }
-      )
-    }
-    return subscriptions.filter(subscription => !isForeign(subscription))
-  }
-
-  /**
-   * Leaves out the subscriptions `provision()` wouldn't have made, such as one with raw message delivery or a filter
-   * policy, with a warning, and those that were removed since they were listed
-   */
-  private async withoutHandMadeSubscriptions(
-    subscriptions: Subscription[]
-  ): Promise<Subscription[]> {
-    const checks = await mapWithConcurrency(
-      subscriptions,
-      VERIFY_CONCURRENCY,
-      async ({ SubscriptionArn }) => {
-        try {
-          const response = await this.sns.send(
-            new GetSubscriptionAttributesCommand({
-              SubscriptionArn
-            })
-          )
-          return {
-            exists: true,
-            handMadeBy: describeHandMadeSubscription(response.Attributes)
-          }
-        } catch (error) {
-          if (isTopicMissing(error)) {
-            return { exists: false, handMadeBy: undefined }
-          }
-          throw error
-        }
-      }
-    )
-    const handMade = subscriptions
-      .map((subscription, index) => ({
-        topicArn: subscription.TopicArn,
-        attribute: checks[index].handMadeBy
-      }))
-      .filter(({ attribute }) => !!attribute)
-    if (handMade.length) {
-      this.logger.warn(
-        "Skipping subscriptions of the queue that the bus doesn't make, since they were set up by something else",
-        { queueArn: this.names.queueArn, subscriptions: handMade }
-      )
-    }
-    return subscriptions.filter(
-      (_, index) => checks[index].exists && !checks[index].handMadeBy
-    )
-  }
-
-  /**
-   * Lists the SNS subscriptions whose endpoint is a queue, reading every page of `ListSubscriptions`
-   */
-  private async listQueueSubscriptions(
-    queueArn: string
-  ): Promise<Subscription[]> {
-    const subscriptions: Subscription[] = []
-    let nextToken: string | undefined = undefined
-    do {
-      const response: ListSubscriptionsResponse = await this.sns.send(
-        new ListSubscriptionsCommand({ NextToken: nextToken })
-      )
-      subscriptions.push(
-        ...(response.Subscriptions ?? []).filter(
-          subscription =>
-            subscription.Protocol === 'sqs' &&
-            subscription.Endpoint === queueArn
-        )
-      )
-      nextToken = response.NextToken
-    } while (nextToken)
-    return subscriptions
-  }
-
-  /**
-   * Removes a subscription. One that's already gone is left as it is.
-   */
-  private async unsubscribe(
-    topicArn: string,
-    subscriptionArn: string
-  ): Promise<void> {
-    this.logger.info('Unsubscribing sqs queue from sns topic', {
-      serviceQueueArn: this.names.queueArn,
-      topicArn
-    })
-    try {
-      await this.sns.send(
-        new UnsubscribeCommand({ SubscriptionArn: subscriptionArn })
-      )
-    } catch (error) {
-      if (!isTopicMissing(error)) {
-        throw error
-      }
-    }
   }
 
   /**
@@ -1272,54 +811,6 @@ export class SqsTransport implements Transport<SQSMessage> {
     if (!sendOnly) {
       this.queueUrl = this.names.queueUrl
       this.deadLetterQueueUrl = this.names.deadLetterQueueUrl
-    }
-  }
-
-  /**
-   * Creates the SNS topic for a message the first time it's sent, when the bus provisioned at startup and the
-   * message wasn't in its message types
-   * @param message A message that should have a corresponding SNS topic
-   */
-  private async assertSnsTopic(message: Message): Promise<void> {
-    const messageName = message.$name
-    if (!this.registeredMessages[messageName]) {
-      const snsTopicName = this.names.topicName(messageName)
-      const snsTopicArn = this.names.topicArn(snsTopicName)
-      await this.createSnsTopic(snsTopicName)
-      this.registeredMessages[messageName] = snsTopicArn
-    }
-  }
-
-  /**
-   * Creates an SQS queue, or leaves it as it is if it exists
-   */
-  private async createSqsQueue(
-    queueName: string,
-    queueAttributes: Record<string, string>
-  ): Promise<void> {
-    this.logger.info('Creating sqs queue', { queueName, queueAttributes })
-
-    try {
-      await this.sqs.send(
-        new CreateQueueCommand({
-          QueueName: queueName,
-          Attributes: queueAttributes
-        })
-      )
-    } catch (err) {
-      const error = err as { code?: string; Error?: { Code: string } }
-      const code = error.code ?? error.Error?.Code
-      if (code === 'QueueAlreadyExists') {
-        this.logger.trace('Queue already exists', { queueName })
-      } else {
-        const endpoint = await this.sqs.config.endpoint?.()
-        this.logger.error('SQS queue could not be created', {
-          queueName,
-          endpoint,
-          error
-        })
-        throw err
-      }
     }
   }
 
@@ -1334,7 +825,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     const attributeMap = toAttributeMap(messageAttributes, sendOptions.headers)
     const body = this.toPublishedBody(message, attributeMap)
     if (this.autoProvision) {
-      await this.assertSnsTopic(message)
+      await this.provisioner.createTopicOnce(message.$name)
     }
 
     const topicName = this.names.topicName(message.$name)
@@ -1362,41 +853,6 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
   }
 
-  /**
-   * Creates an SNS topic. `CreateTopic` is idempotent, so an existing topic is left as it is.
-   * @param topicName Name of the topic to create
-   * @returns Target topic arn
-   */
-  private async createSnsTopic(topicName: string): Promise<string> {
-    this.logger.debug("Creating SNS topic if it doesn't exist", {
-      topicName
-    })
-    const result = await this.sns.send(
-      new CreateTopicCommand({ Name: topicName })
-    )
-    return result.TopicArn!
-  }
-
-  /**
-   * Subscribes a queue to a topic. `Subscribe` is idempotent, so an existing subscription is left as it is.
-   */
-  private async subscribeToTopic(
-    queueArn: string,
-    topicArn: string
-  ): Promise<void> {
-    this.logger.info('Subscribing sqs queue to sns topic', {
-      serviceQueueArn: queueArn,
-      topicArn
-    })
-    await this.sns.send(
-      new SubscribeCommand({
-        TopicArn: topicArn,
-        Protocol: 'sqs',
-        Endpoint: queueArn
-      })
-    )
-  }
-
   private async makeMessageVisible(
     sqsMessage: SQSMessage,
     delay: Milliseconds
@@ -1421,131 +877,6 @@ export class SqsTransport implements Transport<SQSMessage> {
     this.logger.debug('Deleting message from sqs queue', { command })
     await this.sqs.send(command)
   }
-
-  /**
-   * Sets the attributes of a queue that differ from those given. Each is read first, so a queue that's already in
-   * step isn't updated.
-   */
-  private async syncQueueAttributes(
-    queueUrl: string,
-    attributes: Record<string, string>
-  ): Promise<void> {
-    // Check equality first to avoid potential API rate limit
-    const existing = await this.sqs.send(
-      new GetQueueAttributesCommand({
-        QueueUrl: queueUrl,
-        AttributeNames: Object.keys(attributes) as QueueAttributeName[]
-      })
-    )
-
-    const changedAttributes = Object.fromEntries(
-      Object.entries(attributes).filter(
-        ([name, value]) =>
-          !queueAttributeValuesMatch(
-            value,
-            existing.Attributes?.[name as QueueAttributeName]
-          )
-      )
-    )
-
-    if (Object.keys(changedAttributes).length === 0) {
-      this.logger.debug('Queue attributes are already in sync', {
-        queueUrl,
-        attributes
-      })
-      return
-    }
-
-    this.logger.info('Updating queue attributes', {
-      queueUrl,
-      changedAttributes
-    })
-    await this.sqs.send(
-      new SetQueueAttributesCommand({
-        QueueUrl: queueUrl,
-        Attributes: changedAttributes
-      })
-    )
-  }
-
-  /**
-   * Checks a queue exists with `GetQueueUrl`
-   * @returns false if SQS reports that it doesn't
-   */
-  private async queueExists(queueArn: string): Promise<boolean> {
-    const { accountId, resource } = parse(queueArn)
-    try {
-      await this.sqs.send(
-        new GetQueueUrlCommand({
-          QueueName: resource,
-          QueueOwnerAWSAccountId: accountId
-        })
-      )
-      return true
-    } catch (error) {
-      if (isQueueMissing(error)) {
-        return false
-      }
-      throw error
-    }
-  }
-
-  /**
-   * Checks the service queue has an access policy with `GetQueueAttributes`
-   */
-  private async queueHasPolicy(queueUrl: string): Promise<boolean> {
-    const { Attributes } = await this.sqs.send(
-      new GetQueueAttributesCommand({
-        QueueUrl: queueUrl,
-        AttributeNames: ['Policy']
-      })
-    )
-    return !!Attributes?.Policy
-  }
-
-  /**
-   * Checks a queue is subscribed to a topic, reading every page of `ListSubscriptionsByTopic`
-   * @param external whether the topic is managed outside the bus, so a refusal to read it is only logged
-   */
-  private async checkSubscription(
-    topicArn: string,
-    queueArn: string,
-    external: boolean
-  ): Promise<SubscriptionCheck> {
-    let nextToken: string | undefined = undefined
-    try {
-      do {
-        const response: ListSubscriptionsByTopicResponse = await this.sns.send(
-          new ListSubscriptionsByTopicCommand({
-            TopicArn: topicArn,
-            NextToken: nextToken
-          })
-        )
-        const isSubscribed = !!response.Subscriptions?.some(
-          subscription =>
-            subscription.Protocol === 'sqs' &&
-            subscription.Endpoint === queueArn
-        )
-        if (isSubscribed) {
-          return SubscriptionCheck.Exists
-        }
-        nextToken = response.NextToken
-      } while (nextToken)
-      return SubscriptionCheck.SubscriptionMissing
-    } catch (error) {
-      if (isTopicMissing(error)) {
-        return SubscriptionCheck.TopicMissing
-      }
-      if (external && isAccessDenied(error)) {
-        this.logger.warn(
-          "Couldn't check the subscription to a topic managed outside the bus, since reading its subscriptions isn't allowed",
-          { topicArn, queueArn, error }
-        )
-        return SubscriptionCheck.Unknown
-      }
-      throw error
-    }
-  }
 }
 
 /**
@@ -1559,75 +890,3 @@ export const toFailedAttempts = (
   const receiveCount = parseInt(approximateReceiveCount ?? '', 10)
   return Number.isNaN(receiveCount) ? 0 : Math.max(receiveCount - 1, 0)
 }
-
-/**
- * Compares a queue attribute value with the one SQS reports. JSON attributes such as
- * `RedrivePolicy` are compared by their entries, because SQS doesn't preserve key order
- * and may return numbers as strings.
- * @param expected The value from the transport configuration
- * @param actual The value reported by SQS, if any
- * @returns true if both describe the same setting
- */
-const queueAttributeValuesMatch = (
-  expected: string,
-  actual: string | undefined
-): boolean => {
-  if (actual === undefined) {
-    return false
-  }
-  if (expected === actual) {
-    return true
-  }
-
-  const expectedObject = parseJsonObject(expected)
-  const actualObject = parseJsonObject(actual)
-  if (!expectedObject || !actualObject) {
-    return false
-  }
-
-  const expectedKeys = Object.keys(expectedObject)
-  return (
-    expectedKeys.length === Object.keys(actualObject).length &&
-    expectedKeys.every(
-      key => String(expectedObject[key]) === String(actualObject[key])
-    )
-  )
-}
-
-const parseJsonObject = (
-  value: string
-): Record<string, unknown> | undefined => {
-  try {
-    const parsed = JSON.parse(value)
-    return typeof parsed === 'object' && parsed !== null ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * The region and account a topic is in
- */
-const toTopicLocation = (topicArn: string): string => {
-  const { accountId, region } = parse(topicArn)
-  return `${region}:${accountId}`
-}
-
-/**
- * Whether a topic is the one named, by its ARN or its name
- */
-const isTopicNamed = (topicArn: string, name: string): boolean =>
-  topicArn === name || parse(topicArn).resource === name
-
-/**
- * The subscription ARNs of the approved resources that are SNS subscriptions
- */
-const toApprovedSubscriptionArns = (
-  resources: ProvisionedResource[]
-): Set<string> =>
-  new Set(
-    resources
-      .filter(({ type }) => type === 'sns-subscription')
-      .map(({ properties }) => properties?.subscriptionArn)
-      .filter((arn): arn is string => typeof arn === 'string')
-  )
