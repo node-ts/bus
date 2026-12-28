@@ -11,7 +11,7 @@ A [NestJS](https://nestjs.com) module for [@node-ts/bus](https://node-ts.github.
 Requires Node.js 24 or later. Works with NestJS 11 and 12.
 
 ```sh
-npm i @node-ts/bus-nestjs @node-ts/bus-core
+npm i @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
 
 ## Usage

@@ -11,8 +11,10 @@ A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://nod
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-mongodb @node-ts/bus-core
+npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
+
+`mongodb` is only needed to pass your own `MongoClient`, or to use transactions. Install version 7: `npm i mongodb` installs 8, which isn't supported yet, and TypeScript refuses its `MongoClient`.
 
 ## Usage
 

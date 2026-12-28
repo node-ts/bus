@@ -104,7 +104,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 ## Tests
 
-- They need a broker: `docker compose up -d rabbitmq`, or `RABBITMQ_URL` and `RABBITMQ_MANAGEMENT_URL`.
+- They need a broker: `docker compose up -d rabbitmq`, or `RABBITMQ_URL` and `RABBITMQ_MANAGEMENT_URL`. `rabbitmq-interrupt-signals.integration.ts` needs Postgres too (`POSTGRES_URL`).
 - `src/test/tcp-proxy.ts` sits between the transport and the broker, to lose, hold back or change bytes and inject frames, which CI can't cause any other way. `src/test/fake-broker.ts` is for what depends on timers, or a broker can't be made to do.
 - CI has no cluster, so the 404 of a queue whose node is down is only faked. Check changes to it on a real one: declare the queue on one node, connect the bus to another, stop the first and drop the connection.
 - On a quorum queue, `messageCount` can be 0 before an unconfirmed message has been written, and deleting the queue then loses it. So wait for the confirm of what a test sends, before counting.

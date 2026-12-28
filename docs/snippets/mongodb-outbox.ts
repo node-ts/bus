@@ -47,6 +47,20 @@ const bus = Bus.configure()
 // Throws ReplicaSetRequired if the server is standalone
 await bus.initialize()
 await bus.start()
+
+const shutDown = () => {
+  bus
+    .dispose()
+    // The bus doesn't close a client that it was given
+    .finally(async () => client.close())
+    .catch(error => {
+      console.error('Failed to shut down', error)
+      process.exitCode = 1
+    })
+}
+
+process.once('SIGINT', shutDown)
+process.once('SIGTERM', shutDown)
 // #endregion configure
 
 // #region transaction

@@ -56,8 +56,8 @@ export class MyTransport implements Transport<BrokerMessage> {
   // Each message goes through a topic of its own, which provision() creates
   readonly hasMessageTopics = true
 
-  private coreDependencies: CoreDependencies
-  private logger: Logger
+  private coreDependencies!: CoreDependencies
+  private logger!: Logger
 
   constructor(
     private readonly configuration: MyTransportConfiguration,

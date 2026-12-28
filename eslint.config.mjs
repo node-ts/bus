@@ -38,8 +38,12 @@ export default tseslint.config(
     files: ['**/*.ts', '**/*.mts'],
     languageOptions: {
       parserOptions: {
-        // The docs have their own tsconfig, with the snippets and the VitePress config
-        project: ['./tsconfig.eslint.json', './docs/tsconfig.json'],
+        // The docs have their own tsconfigs: the snippets and the VitePress config, and what's compiled as an ES module app
+        project: [
+          './tsconfig.eslint.json',
+          './docs/tsconfig.json',
+          './docs/esm/tsconfig.json'
+        ],
         tsconfigRootDir: import.meta.dirname
       }
     },

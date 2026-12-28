@@ -12,6 +12,8 @@
     "target": "es2022",
     "declaration": false,
     "importHelpers": false,
+    // The rest of `strict`, which the root config turns off for the packages, since the app in Getting started has it on
+    "strictPropertyInitialization": true,
     "resolveJsonModule": true,
     // The NestJS snippets use Nest's decorators, which need the legacy
     // decorators and their metadata. Messages never use decorators.

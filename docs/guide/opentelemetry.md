@@ -37,6 +37,10 @@ Pass `openTelemetry()` to `withMiddleware()`. Call it once for each bus, since i
 
 Set up the OpenTelemetry SDK, such as `NodeSDK` from `@opentelemetry/sdk-node`, and start it before the bus handles its first message. See [getting started with OpenTelemetry in Node.js](https://opentelemetry.io/docs/languages/js/getting-started/nodejs/). The SDK registers the tracer and meter providers, the W3C trace context propagator, and the context manager that carries the active span through `await`. Without that context manager, a service's spans don't nest under each other.
 
+::: warning Zero-code instrumentation and `SIGTERM`
+`@opentelemetry/auto-instrumentations-node/register` listens for `SIGTERM`, so the bus [only stops](/getting-started/shutting-down#shutting-down-yourself) when it arrives, and its connections keep the process running. Call `bus.dispose()` from a `SIGTERM` listener of your own. `NodeSDK` doesn't listen for signals.
+:::
+
 `messagingSystem` and `endpointName` set the `messaging.system` and `messaging.destination.name` of spans and metrics. Use the [value the conventions give your broker](https://opentelemetry.io/docs/specs/semconv/registry/attributes/messaging/#messaging-system), such as `rabbitmq` or `aws_sqs`.
 
 ## Spans

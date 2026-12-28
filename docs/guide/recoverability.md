@@ -183,7 +183,7 @@ Transports also add it to messages they dead-letter themselves because they can'
 
 ## Replaying dead-lettered messages
 
-Once the cause is fixed, move the messages back to the service queue with the broker's own tools: a [dead letter queue redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) on Amazon SQS, a [shovel](https://www.rabbitmq.com/docs/shovel) on RabbitMQ, the [redrive script](/transports/redis#retries-and-dead-letters) on Redis, or a tool such as Service Bus Explorer in the Azure portal. The RabbitMQ and Azure Service Bus transports reset the attempt count of dead-lettered messages, so a replayed message gets all its attempts again.
+Once the cause is fixed, move the messages back to the service queue with the broker's own tools: a [dead letter queue redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) on Amazon SQS, a [shovel](/transports/rabbitmq#replaying-dead-letters) on RabbitMQ, the [redrive script](/transports/redis#retries-and-dead-letters) on Redis, or a tool such as Service Bus Explorer in the Azure portal. The RabbitMQ and Azure Service Bus transports reset the attempt count of dead-lettered messages, so a replayed message gets all its attempts again.
 
 ## Receivers
 

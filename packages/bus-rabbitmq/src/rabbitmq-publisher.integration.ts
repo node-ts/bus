@@ -8,6 +8,7 @@ import {
   fromFailureHeader,
   handlerFor,
   InMemoryPersistence,
+  InvalidOperation,
   MessageFailure,
   MessageNotSendable,
   ResourcesNotProvisioned,
@@ -928,12 +929,9 @@ describe('RabbitMqPublisher', () => {
         await bus.dispose()
         await Promise.all(sends)
         await tasksReceived(...values)
-        expect(
-          await bus.send(new TestTask('late')).catch((e: unknown) => e)
-        ).toMatchObject({
-          reason: RabbitMqNotConfirmedReason.Stopped,
-          mayArrive: false
-        })
+        await expect(bus.send(new TestTask('late'))).rejects.toBeInstanceOf(
+          InvalidOperation
+        )
       }
     )
 
