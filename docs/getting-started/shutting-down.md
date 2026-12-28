@@ -28,7 +28,10 @@ An application that closes other things too, such as an HTTP server, listens for
 
 <<< @/snippets/shutting-down.ts#dispose
 
-A listener that a library adds counts too. If the process doesn't end after a signal, look for one, and call `dispose()` from a listener of your own.
+If the process doesn't end after a signal, look for:
+
+- **A listener that a library adds.** It counts too, so call `dispose()` from a listener of your own.
+- **A client or connection pool that you made** and passed to a transport or persistence. The bus doesn't close those, so close them yourself after `dispose()`, as in the [MongoDB outbox](/persistence/mongodb#transactions) example.
 
 Hosts that own shutdown, such as NestJS or AWS Lambda, call `stop()` and `dispose()` at their own time. Pass `withInterruptSignals([])` there, so the bus doesn't listen at all. `@node-ts/bus-nestjs` does that for you.
 
@@ -46,7 +49,7 @@ Kubernetes ends a pod after 30 seconds by default. Raise `terminationGracePeriod
 ::: warning
 Code that never finishes holds up `dispose()` for good. That includes a handler that waits for an API or database that doesn't answer, even through the bus' own transaction (`postgresTransaction(ctx)`), and middleware that sends a message while the broker doesn't answer, so give those calls a timeout.
 
-For the same reason, don't await `dispose()`, or `stop()` and then `start()`, inside a handler or middleware: each would wait for the other. The bus also can't close a connection pool or client that you made and passed to a transport or persistence.
+For the same reason, don't await `dispose()`, or `stop()` and then `start()`, inside a handler or middleware: each would wait for the other.
 :::
 
 A bus can't be used again once it's disposed. To pause it instead, call `bus.stop()` and later `bus.start()`. You don't have to wait for one before calling the other: the bus finishes stopping before it starts. `stop()` waits for the same things, but closes nothing: if the broker or database doesn't answer in time, it logs an error and resolves while the bus is still stopping.
