@@ -3,7 +3,7 @@ import { ConfirmChannel } from 'amqplib'
 import { isRefused } from './broker-error'
 import { RabbitMqConnectionRecoveryFailed } from './error'
 import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
-import { RabbitMqTopologyKeeper } from './rabbitmq-topology-keeper'
+import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
 
 /**
  * Opens a channel for the publisher, waiting for the connection to be back if it was lost, and declares the topology
@@ -11,13 +11,13 @@ import { RabbitMqTopologyKeeper } from './rabbitmq-topology-keeper'
  * queue isn't bound again yet. If the broker refuses the topology, such as when the service queue was recreated with
  * other arguments, the channel is opened without it, for the messages that don't need it.
  * @param connection the connection to open it on
- * @param topology declares the topology, and knows whether the broker refused it
+ * @param serviceQueue declares the topology, and knows whether the broker refused it
  * @param logger the transport's logger
  * @throws RabbitMqConnectionRecoveryFailed once it can't be opened
  */
 export const openPublishChannel = async (
   connection: RabbitMqConnection,
-  topology: RabbitMqTopologyKeeper,
+  serviceQueue: RabbitMqServiceQueue,
   logger: Logger
 ): Promise<ConfirmChannel> => {
   const { enabled, maxRetries } = connection.recovery
@@ -36,7 +36,7 @@ export const openPublishChannel = async (
         // Fails if the channel closed before it could be listened for
         await channel.prefetch(0)
         if (!isTopologyRefused) {
-          await topology.restore(channel)
+          await serviceQueue.restoreOn(channel)
         }
         if (isClosed) {
           // Its last reply and its close can arrive together
@@ -52,7 +52,7 @@ export const openPublishChannel = async (
         throw connection.failure
       }
       if (
-        topology.refusal &&
+        serviceQueue.refusal &&
         !connection.isClosing &&
         !isTopologyRefused &&
         isRefused(error)
