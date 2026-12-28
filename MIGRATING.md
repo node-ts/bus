@@ -29,7 +29,7 @@ Services on 1.x and 2.0 can also send each other messages, so upgrade them in an
 
 While both versions run:
 
-- A message that keeps failing can be handled more often than your limit before it's dead-lettered. On RabbitMQ each version counts its own attempts, so one with a limit of 10 was handled up to 22 times, and up to 30 with a rollback. Amazon SQS counts them for both.
+- A message that keeps failing can be handled more often than your limit before it's dead-lettered. On RabbitMQ each version counts its own attempts, so one with a limit of 10 was handled up to 22 times, and up to 30 with a rollback. Amazon SQS keeps one count for both, and there it was up to 13 times.
 - Only messages that 2.0 dead-letters have failure metadata.
 
 **To roll back**, start instances on 1.x, then stop those on 2.0. There's nothing to undo in the broker or in Postgres, and RabbitMQ returns the messages that wait in 2.0's retry queues to the service queue by itself. If the service already uses what step 2 leaves for later, first wait until the `outgoing_messages` table is empty. MongoDB with workflows is [different](#rolling-back-from-2-0).
@@ -229,10 +229,21 @@ const encode = value => {
 
 // Only documents that 1.x saved have this key, so a second run skips the rest
 const savedBy1x = { 'data.__name': { $exists: true } }
+// The indexes 1.x made have the names that 2.0 uses, on other fields
+const oldIndexes = collection =>
+  collection.getIndexes().filter(({ name, key }) => {
+    const fields = Object.keys(key)
+    return (
+      name.endsWith('_idx"') &&
+      (fields.join() === '_id,version' || fields[0].startsWith("data.'"))
+    )
+  })
 const collections = db
   .getCollectionInfos({ type: 'collection' })
   .map(({ name }) => db.getCollection(name))
-  .filter(collection => collection.findOne(savedBy1x))
+  .filter(
+    collection => collection.findOne(savedBy1x) || oldIndexes(collection).length
+  )
 
 // 1.x saved `a$b` and `a__b` under the same key, so nothing can tell them apart
 const unclear = new Set()
@@ -262,16 +273,7 @@ for (const collection of collections) {
       { $set: { data: Object.fromEntries(encoded) } }
     ).modifiedCount
   })
-  // The indexes 1.x made have the names that 2.0 uses, on other fields
-  for (const { name, key } of collection.getIndexes()) {
-    const fields = Object.keys(key)
-    if (
-      fields.join() === '_id,version' ||
-      fields.some(field => field.startsWith("data.'"))
-    ) {
-      collection.dropIndex(name)
-    }
-  }
+  oldIndexes(collection).forEach(({ name }) => collection.dropIndex(name))
   print(`${collection.getName()}: converted ${converted}`)
 }
 ```
