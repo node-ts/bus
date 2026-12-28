@@ -578,6 +578,55 @@ describe('BusInstance', () => {
     })
   })
 
+  describe('when sending and publishing before it is initialized', () => {
+    const errorsOfSending = async (bus: BusInstance) =>
+      Promise.all([
+        errorOf(bus.send(new TestCommand())),
+        errorOf(bus.publish(new TestEvent()))
+      ])
+    const refused = [expect.any(InvalidOperation), expect.any(InvalidOperation)]
+
+    it('should refuse, and say to call initialize()', async () => {
+      const { bus } = createSut()
+      const errors = await errorsOfSending(bus)
+      expect(errors).toEqual(refused)
+      expect(String(errors[0])).toMatch(/Call initialize\(\)/)
+    })
+
+    it('should refuse while it is being initialized, and send afterwards', async () => {
+      const { bus, queue, handleOne } = createSut()
+      const gate = createGate()
+      const connecting = createGate()
+      queue.next.connect = async () => {
+        connecting.open()
+        await gate.wait()
+      }
+      const initializing = bus.initialize()
+      await connecting.wait()
+      expect(await errorsOfSending(bus)).toEqual(refused)
+      gate.open()
+      await initializing
+      await bus.start()
+      await handleOne()
+      await bus.dispose()
+    })
+
+    it('should refuse after it could not be initialized', async () => {
+      const { bus, queue } = createSut()
+      queue.next.connect = fail
+      await errorOf(bus.initialize())
+      expect(await errorsOfSending(bus)).toEqual(refused)
+    })
+
+    it('should refuse on a send-only bus, and send once it is initialized', async () => {
+      const { bus } = createSut(configuration => configuration.asSendOnly())
+      expect(await errorsOfSending(bus)).toEqual(refused)
+      await bus.initialize()
+      expect(await errorsOfSending(bus)).toEqual([undefined, undefined])
+      await bus.dispose()
+    })
+  })
+
   describe('when the bus is disposed while something does not answer', () => {
     // The longest the bus waits for the broker and database, which is over the 20 s an SQS long poll can take
     const limitMs = 25_000

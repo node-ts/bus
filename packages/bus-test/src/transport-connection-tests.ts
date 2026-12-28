@@ -1,7 +1,13 @@
-import { Bus, BusInstance, handlerFor, Transport } from '@node-ts/bus-core'
+import {
+  Bus,
+  BusInstance,
+  handlerFor,
+  InvalidOperation,
+  Transport
+} from '@node-ts/bus-core'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { messageTypes, TestCommand } from './helpers'
+import { messageTypes, TestCommand, TestEvent } from './helpers'
 import { ServerAddress, UnreliableServer } from './unreliable-server'
 
 /**
@@ -25,6 +31,7 @@ export interface TransportConnectionTestOptions {
  * disposed meanwhile. It runs the transport through a TCP proxy, which it takes down and freezes.
  *
  * It checks that:
+ *   - the bus refuses to send and publish until it's initialized
  *   - the bus can connect again after `connect()` fails, and that a failed attempt leaves no connection open
  *   - a bus that's started while it's stopping receives messages
  *   - `dispose()` settles and closes every connection once its signal is aborted, whatever the transport is waiting for,
@@ -137,6 +144,14 @@ export const transportConnectionTests = (
     afterEach(async () => {
       await bus.dispose()
       await server.close()
+    })
+
+    it('should refuse to send and publish before it is initialized', async () => {
+      const command = new TestCommand(randomUUID(), new Date())
+      await expect(bus.send(command)).rejects.toBeInstanceOf(InvalidOperation)
+      await expect(bus.publish(new TestEvent())).rejects.toBeInstanceOf(
+        InvalidOperation
+      )
     })
 
     it('should connect again after it could not', async () => {

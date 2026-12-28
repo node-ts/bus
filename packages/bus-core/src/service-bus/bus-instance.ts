@@ -483,6 +483,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @param options A set of attributes to attach to the outgoing message when published, and when to publish it. A
    * new `messageId` and `sentAt` are set unless given, and so is this bus' return address (`replyTo`) unless it's
    * send-only or a scheduler. Pass `replyTo: undefined` to leave the return address out.
+   * @throws InvalidOperation if `initialize()` hasn't finished
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
@@ -498,6 +499,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     event: TEvent,
     options: SendOptions = {}
   ): Promise<void> {
+    this.assertInitialized('publishing')
     await this.messageSender.publish(event, options)
   }
 
@@ -516,6 +518,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @param options A set of attributes to attach to the outgoing message when sent, and when to send it. A new
    * `messageId` and `sentAt` are set unless given, and so is this bus' return address (`replyTo`) unless it's
    * send-only or a scheduler. Pass `replyTo: undefined` to leave the return address out.
+   * @throws InvalidOperation if `initialize()` hasn't finished
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
@@ -531,6 +534,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     command: TCommand,
     options: SendOptions = {}
   ): Promise<void> {
+    this.assertInitialized('sending')
     await this.messageSender.send(command, options)
   }
 
@@ -595,11 +599,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (!this.outboxPersistence) {
       throw new OutboxNotEnabled()
     }
-    if (!this.isInitialized) {
-      throw new InvalidOperation(
-        'Bus must be initialized before running a transaction'
-      )
-    }
+    this.assertInitialized('running a transaction')
     const { workInProgress } = this.dependencies
     return workInProgress.runBusWork(async () =>
       this.outboxRunner.runInTransaction(async transaction =>
@@ -643,9 +643,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (this.sendOnly) {
       throw new InvalidOperation('Cannot start a send-only bus')
     }
-    if (!this.isInitialized) {
-      throw new InvalidOperation('Bus must be initialized before starting')
-    }
+    this.assertInitialized('starting')
     if (this.receiver) {
       throw new InvalidOperation(
         'Cannot start a bus with a Receiver. Pass incoming messages for dispatch by invoking bus.receive()'
@@ -830,6 +828,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (this.isDisposed) {
       throw new InvalidOperation(
         'The bus has been disposed, so it can not be used again. Build another bus, with a new transport.'
+      )
+    }
+  }
+
+  private assertInitialized(action: string): void {
+    if (!this.isInitialized) {
+      throw new InvalidOperation(
+        `The bus must be initialized before ${action}. Call initialize() first, and wait until it resolves.`
       )
     }
   }
