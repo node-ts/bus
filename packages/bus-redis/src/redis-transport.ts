@@ -595,7 +595,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   ): Promise<void> {
     const fields = this.toFields(message, messageAttributes, sendOptions)
     if (!isValidKeyName(address)) {
-      throw new EndpointNotFound(address, 'RedisTransport')
+      throw new EndpointNotFound('RedisTransport')
     }
     // NOMKSTREAM adds nothing to a stream that doesn't exist, rather than creating one nothing reads
     const id = await nameTimeout(
@@ -610,7 +610,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       'sending'
     )
     if (id === null) {
-      throw new EndpointNotFound(address, 'RedisTransport')
+      throw new EndpointNotFound('RedisTransport')
     }
   }
 

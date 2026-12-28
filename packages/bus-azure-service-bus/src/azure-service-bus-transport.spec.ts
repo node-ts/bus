@@ -12,6 +12,7 @@ import {
   BusInstance,
   DefaultHandlerRegistry,
   DefaultMessageSerializer,
+  EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
   handlerFor,
@@ -66,15 +67,25 @@ const provisionOptions = (
   ...options
 })
 
-const prepare = (sut: AzureServiceBusTransport) =>
+const prepare = (
+  sut: AzureServiceBusTransport,
+  onDebug: (log: string) => void = () => undefined
+) => {
+  const logger = Mock.ofType<Logger>()
+  logger
+    .setup(l => l.debug(It.isAny(), It.isAny()))
+    .callback((message: string, meta: unknown) =>
+      onDebug(`${message} ${JSON.stringify(meta)}`)
+    )
   sut.prepare({
-    loggerFactory: () => Mock.ofType<Logger>().object,
+    loggerFactory: () => logger.object,
     messageSerializer: new DefaultMessageSerializer(
       new JsonSerializer(),
       new DefaultHandlerRegistry(),
       { messages: {}, types: {} }
     )
   })
+}
 
 const serviceBusError = (code: ServiceBusError['code']) =>
   new ServiceBusError('rejected', code)
@@ -109,7 +120,10 @@ const receivedMessage = (
 /**
  * A started transport over mocked clients, and a `deliver` that hands it a message as the client's receiver does
  */
-const startedTransport = async (concurrency = 1) => {
+const startedTransport = async (
+  concurrency = 1,
+  onDebug?: (log: string) => void
+) => {
   const client = Mock.ofType<ServiceBusClient>()
   const receiver = Mock.ofType<ServiceBusReceiver>()
   const sender = Mock.ofType<ServiceBusSender>()
@@ -126,7 +140,7 @@ const startedTransport = async (concurrency = 1) => {
     })
     .returns(() => ({ close: async () => undefined }))
   const sut = new AzureServiceBusTransport(configuration, client.object)
-  prepare(sut)
+  prepare(sut, onDebug)
   await sut.connect({ concurrency })
   await sut.start()
   return {
@@ -442,6 +456,38 @@ describe('AzureServiceBusTransport', () => {
       expect((error as ResourcesNotProvisioned).missingResources).toEqual([
         'Service Bus topic node-ts-bus-azure-service-bus-test-event'
       ])
+    })
+  })
+
+  describe('when replying to a queue that does not exist, and its sender does not close', () => {
+    const address = 'missing-queue'
+    const logs: string[] = []
+    let error: unknown
+
+    beforeAll(async () => {
+      const { sut, sender } = await startedTransport(1, message =>
+        logs.push(message)
+      )
+      sender
+        .setup(s => s.createMessageBatch(It.isAny()))
+        .returns(async () =>
+          Promise.reject(serviceBusError('MessagingEntityNotFound'))
+        )
+      sender
+        .setup(s => s.close())
+        .returns(async () => Promise.reject(new Error(`${address} failed`)))
+      error = await sut
+        .sendToAddress(address, new TestEvent())
+        .catch((e: unknown) => e)
+    })
+
+    it('should throw EndpointNotFound', () => {
+      expect(error).toBeInstanceOf(EndpointNotFound)
+    })
+
+    it('should log that it did not close, without the return address', () => {
+      expect(logs.join()).toContain('Could not close the sender')
+      expect(logs.join()).not.toContain(address)
     })
   })
 

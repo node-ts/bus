@@ -30,6 +30,7 @@ import {
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
+import { assertStorable } from './assert-storable'
 import { InvalidTransportDuration } from './error'
 import { PostgresSockets } from './postgres-sockets'
 import {
@@ -37,6 +38,7 @@ import {
   createIfMissing,
   logIdleConnectionErrors,
   qualifyName,
+  queryStoredData,
   RUNTIME_ROLE
 } from './postgres-sql'
 import { PostgresTransportConfiguration } from './postgres-transport-configuration'
@@ -377,12 +379,19 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param outgoing the message that will be sent, with its headers
+   * Checks the attributes and headers of a message before the bus buffers or sends it
+   * @param outgoing the message that will be sent, with its attributes and headers
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if an attribute or header has a NUL character or half of a surrogate pair, which Postgres
+   * can't store
    */
-  assertSendable({ headers }: TransportOutgoingMessage): void {
+  assertSendable({
+    message,
+    attributes,
+    headers
+  }: TransportOutgoingMessage): void {
     assertHeadersNotReserved(headers)
+    assertStorable('PostgresTransport', message.$name, attributes, headers)
   }
 
   /**
@@ -392,6 +401,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param messageAttributes the attributes to publish it with
    * @param sendOptions native headers from outgoing middleware
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if Postgres can't store an attribute or header (see `assertSendable`)
    */
   async publish<TEvent extends Event>(
     event: TEvent,
@@ -408,6 +418,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param messageAttributes the attributes to send it with
    * @param sendOptions native headers from outgoing middleware
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if Postgres can't store an attribute or header (see `assertSendable`)
    */
   async send<TCommand extends Command>(
     command: TCommand,
@@ -434,7 +445,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     const row = this.toRow(message, messageAttributes, sendOptions)
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with inserted as (
         insert into ${this.messagesTable()} (queue, body, attributes, headers, visible_at)
@@ -447,7 +459,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       [address, row.body, row.attributes, row.headers]
     )
     if (result.rowCount === 0) {
-      throw new EndpointNotFound(address, 'PostgresTransport')
+      throw new EndpointNotFound('PostgresTransport')
     }
   }
 
@@ -546,7 +558,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     delay: Milliseconds
   ): Promise<void> {
     const raw = message.raw as PostgresTransportMessage
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       update ${this.messagesTable()}
       set
@@ -571,7 +584,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     delay: Milliseconds
   ): Promise<void> {
     const raw = message.raw as PostgresTransportMessage
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       update ${this.messagesTable()}
       set
@@ -625,7 +639,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions: TransportSendOptions | undefined
   ): Promise<void> {
     const row = this.toRow(message, messageAttributes, sendOptions)
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with inserted as (
         insert into ${this.messagesTable()} (queue, body, attributes, headers, visible_at)
@@ -658,6 +673,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   /**
    * Serializes a message and its attributes to store them
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if Postgres can't store an attribute or header
    */
   private toRow(
     message: Message,
@@ -665,7 +681,6 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions: TransportSendOptions | undefined
   ): { body: string; attributes: string; headers: string } {
     const headers = sendOptions?.headers ?? {}
-    assertHeadersNotReserved(headers)
     const attributes: MessageAttributes = {
       ...messageAttributes,
       // The bus always sets a messageId. This only covers the transport being called directly
@@ -673,6 +688,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       attributes: messageAttributes?.attributes ?? {},
       stickyAttributes: messageAttributes?.stickyAttributes ?? {}
     }
+    this.assertSendable({ message, attributes, headers })
     return {
       body: this.coreDependencies.messageSerializer.serialize(message),
       attributes: JSON.stringify(attributes),
@@ -687,7 +703,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    */
   private async claimNextMessage(): Promise<MessageRow | undefined> {
     // skip locked lets several receivers claim at once without waiting on, or returning, each other's rows
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with next as (
         select id
@@ -767,7 +784,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     raw: PostgresTransportMessage,
     failure: MessageFailure
   ): Promise<void> {
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with failed as (
         delete from ${this.messagesTable()}

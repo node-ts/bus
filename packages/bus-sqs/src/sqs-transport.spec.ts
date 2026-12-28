@@ -58,6 +58,7 @@ import {
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
 import { IMock, It, Mock, Times } from 'typemoq'
+import { SqsTransportDisposed } from './error'
 import {
   fromMessageAttributeMap,
   MAX_SQS_VISIBILITY_TIMEOUT_SECONDS,
@@ -122,6 +123,22 @@ const countRequestsInFlight = () => {
     }
   }
   return requests
+}
+
+const DEAD_LETTER_QUEUE_ARN = 'arn:aws:sqs:us-west-2:12345678:dead-letter'
+const DEAD_LETTER_QUEUE_URL =
+  'https://sqs.us-west-2.amazonaws.com/12345678/dead-letter'
+
+/**
+ * Has a transport resolve its queues without asking SQS about them
+ */
+const withoutVerifying: TransportInitializationOptions = {
+  sendOnly: false,
+  handledMessageNames: [],
+  topicIdentifiers: [],
+  isHandled: () => false,
+  verifyResources: false,
+  autoProvision: false
 }
 
 describe('sqs-transport', () => {
@@ -389,12 +406,13 @@ describe('sqs-transport', () => {
       sendToDeadLetterQueue: (
         input: SendMessageCommand['input']
       ) => Promise<unknown> = async () => undefined,
-      deadLetterQueueUrl = 'dead-letter-queue-url'
+      deadLetterQueueArn = DEAD_LETTER_QUEUE_ARN
     ) => {
       const sqs = Mock.ofType<SQSClient>()
       const sut = new SqsTransport(
         {
-          queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
+          queueArn: 'arn:aws:sqs:us-west-2:12345678:test',
+          deadLetterQueueArn
         } as SqsTransportConfiguration,
         sqs.object
       )
@@ -406,7 +424,7 @@ describe('sqs-transport', () => {
           { messages: {}, types: {} }
         )
       })
-      sut.deadLetterQueueUrl = deadLetterQueueUrl
+      await sut.initialize(withoutVerifying)
 
       let requestedAttributes: string[] | undefined
       const deadLettered: SendMessageCommand['input'][] = []
@@ -449,11 +467,11 @@ describe('sqs-transport', () => {
     })
 
     describe.each([
-      ['is not JSON', '{not json', 'SyntaxError'],
+      ['is not JSON', '{not json', 'SnsEnvelopeMissing'],
       [
         'has an envelope whose message is not JSON',
         JSON.stringify({ Message: '{not json' }),
-        'SyntaxError'
+        'ReceivedMessageInvalid'
       ],
       [
         'is an S3 notification with no envelope',
@@ -483,7 +501,7 @@ describe('sqs-transport', () => {
       it('should copy it unchanged to the dead letter queue', () => {
         expect(result.deadLettered).toEqual([
           {
-            QueueUrl: 'dead-letter-queue-url',
+            QueueUrl: DEAD_LETTER_QUEUE_URL,
             MessageBody: body,
             MessageAttributes: {
               ...message.MessageAttributes,
@@ -635,7 +653,7 @@ describe('sqs-transport', () => {
         const { deadLettered, requestedAttributes } = await readMessage(
           message,
           undefined,
-          'dead-letter-queue-url.fifo'
+          `${DEAD_LETTER_QUEUE_ARN}.fifo`
         )
         expect(requestedAttributes).toContain('MessageGroupId')
         expect(deadLettered.map(groupOf)).toEqual([
@@ -819,7 +837,13 @@ describe('sqs-transport', () => {
 
       it('should throw EndpointNotFound, which the default recoverability policy dead-letters', () => {
         expect(error).toBeInstanceOf(EndpointNotFound)
-        expect(error).toMatchObject({ address, transportName: 'SqsTransport' })
+        expect(error).toMatchObject({ transportName: 'SqsTransport' })
+      })
+
+      it('should not have the address in the error, which is logged', () => {
+        expect(JSON.stringify(serializeError(error))).not.toContain(
+          'missing-service'
+        )
       })
     })
   })
@@ -1011,14 +1035,14 @@ describe('sqs-transport', () => {
     const regions = (count: number) =>
       Array.from({ length: count }, (_, i) => `eu-west-${i + 1}`)
 
-    const createSut = () => {
+    const createSut = (clientRegion = async () => 'us-west-2') => {
       const sqs = Mock.ofType<SQSClient>()
       sqs
         .setup(s => s.config)
         .returns(
           () =>
             ({
-              region: async () => 'us-west-2',
+              region: clientRegion,
               isCustomEndpoint: false
             }) as any
         )
@@ -1042,6 +1066,30 @@ describe('sqs-transport', () => {
         `https://sqs.${region}.amazonaws.com/87654321/orders-service`,
         reply
       )
+
+    describe('and the transport is disposed before the region of its client is known', () => {
+      let sut: HeldSqsTransport
+      let error: unknown
+
+      beforeAll(async () => {
+        const region = Promise.withResolvers<string>()
+        sut = createSut(async () => region.promise)
+        const sending = sendTo(sut, 'eu-west-1').catch(
+          (caught: unknown) => caught
+        )
+        await sut.dispose()
+        region.resolve('us-west-2')
+        error = await sending
+      })
+
+      it('should reject the send', () => {
+        expect(error).toBeInstanceOf(SqsTransportDisposed)
+      })
+
+      it('should not create a client that nothing destroys', () => {
+        expect(sut.created).toEqual([])
+      })
+    })
 
     describe('one after another', () => {
       const [first, second, ...others] = regions(MAX_REGIONAL_CLIENTS + 1)
@@ -1680,7 +1728,8 @@ describe('sqs-transport', () => {
     beforeAll(async () => {
       const sut = new SqsTransport(
         {
-          queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
+          queueArn: 'arn:aws:sqs:us-west-2:12345678:test',
+          deadLetterQueueArn: DEAD_LETTER_QUEUE_ARN
         } as SqsTransportConfiguration,
         sqs.object
       )
@@ -1688,7 +1737,7 @@ describe('sqs-transport', () => {
         loggerFactory: () => Mock.ofType<Logger>().object,
         messageSerializer
       })
-      sut.deadLetterQueueUrl = 'dead-letter-queue-url'
+      await sut.initialize(withoutVerifying)
       sqs
         .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(async () => ({}) as any)
@@ -1703,7 +1752,7 @@ describe('sqs-transport', () => {
             It.is(
               (command: SendMessageCommand) =>
                 command instanceof SendMessageCommand &&
-                command.input.QueueUrl === 'dead-letter-queue-url' &&
+                command.input.QueueUrl === DEAD_LETTER_QUEUE_URL &&
                 command.input.MessageBody === sqsMessage.Body &&
                 command.input.MessageAttributes?.[FAILURE_HEADER]?.DataType ===
                   'String' &&

@@ -9,7 +9,7 @@ Handlers and workflows are plain functions, so a unit test calls them directly, 
 
 ## Testing a handler
 
-`handlerContext()` makes a fake `HandlerContext` that records what the handler does instead of doing it:
+`handlerContext()` makes a fake `HandlerContext` that records what the handler does instead of doing it. Use it, or `workflowContext()`, rather than an object of your own, since a minor version can add members to `HandlerContext`:
 
 - `sent`, `published` and `replied` hold each message with the options it was given, such as `deliverAfter` or attributes. The options are `{}` when none were given. A reply also has its `destination`, the return address of the message being handled.
 - `sentOf(Type)`, `publishedOf(Type)` and `repliedOf(Type)` narrow them to one message type, typed as that type, so a test can read their fields.

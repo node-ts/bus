@@ -6,6 +6,7 @@ import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { AbandonedMessageGuard } from '../recoverability/abandoned-message-guard'
 import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { TransportMessage } from '../transport'
+import { describeMessage } from '../transport/describe-message'
 import { serializeError } from '../util'
 
 /**
@@ -66,7 +67,10 @@ export class MessageProcessor<TTransportMessage> {
       }
       Object.freeze(message)
 
-      this.logger.debug('Message read from transport', { message })
+      this.logger.debug('Message read from transport', {
+        ...describeMessage(message),
+        failedAttempts: message.failedAttempts
+      })
 
       this.messagesBeingHandled.add(message)
       settlement = await this.messageHandlingContext.run(
@@ -82,7 +86,7 @@ export class MessageProcessor<TTransportMessage> {
     } catch (error) {
       this.logger.error(
         'Failed to handle and dispatch message from transport',
-        { error: serializeError(error) }
+        { ...describeMessage(message), error: serializeError(error) }
       )
       // Receivers expect the host to return the message to the queue for retry
       if (this.hasReceiver) {
@@ -98,7 +102,7 @@ export class MessageProcessor<TTransportMessage> {
       // The receiver host deletes messages that succeed, so a retried message must be reported as failed
       this.logger.debug(
         'Message is being retried and will be reported to the receiver host as failed',
-        { message }
+        describeMessage(message)
       )
       throw settlement.error
     }
@@ -139,11 +143,8 @@ export class MessageProcessor<TTransportMessage> {
     return this.messageSettler.settleMessage(message, handlingFailure)
   }
 
-  private logAbandonedDeliveries({
-    abandonedDeliveries,
-    domainMessage,
-    attributes
-  }: TransportMessage<unknown>): void {
+  private logAbandonedDeliveries(message: TransportMessage<unknown>): void {
+    const { abandonedDeliveries } = message
     if (!abandonedDeliveries) {
       return
     }
@@ -151,8 +152,7 @@ export class MessageProcessor<TTransportMessage> {
     this.logger[abandonedDeliveries > 1 ? 'warn' : 'debug'](
       'Earlier deliveries of a message ended without it being settled. Its handler may stop the process, or outlast the time the transport gives it',
       {
-        messageName: domainMessage.$name,
-        messageId: attributes.messageId,
+        ...describeMessage(message),
         abandonedDeliveries,
         limit: this.abandonedMessageGuard.limit
       }

@@ -201,7 +201,7 @@ export class MyTransport implements Transport<BrokerMessage> {
     } catch (error) {
       // Retrying can't help, so the bus dead-letters the request
       throw error instanceof QueueNotFoundError
-        ? new EndpointNotFound(address, 'MyTransport', error)
+        ? new EndpointNotFound('MyTransport', error)
         : error
     }
   }

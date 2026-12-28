@@ -1227,7 +1227,7 @@ describe('RabbitMqTransport', () => {
       expect(
         fromFailureHeader(deadLetter.properties.headers?.[FAILURE_HEADER])
       ).toMatchObject({
-        error: { name: 'SyntaxError' },
+        error: { name: 'ReceivedMessageInvalid' },
         failedAttempts: 1,
         endpoint: poisonConfiguration.queueName
       })

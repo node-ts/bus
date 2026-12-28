@@ -242,7 +242,7 @@ describe('BusSqsLambdaReceiver', () => {
     it('should keep the cause', () => {
       const causeOf = (index: number) =>
         (messages[index].readError as UnreadableSqsRecord).cause
-      expect(causeOf(0)).toMatchObject({ name: 'SyntaxError' })
+      expect(causeOf(0)).toBeInstanceOf(SnsEnvelopeMissing)
       expect(causeOf(1)).toBeInstanceOf(SnsEnvelopeMissing)
     })
 

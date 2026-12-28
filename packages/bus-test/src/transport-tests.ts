@@ -41,6 +41,7 @@ import {
   messageRoundTripCases,
   RoundTripReceiver
 } from './message-round-trip-cases'
+import { RecordingLogger } from './recording-logger'
 import { TestSerializer } from './test-serializer'
 
 const RETRY_DELAY = 5
@@ -149,6 +150,9 @@ export interface TransportTestOptions {
  *
  * The suite also sends a message that has no handler to that address. The transport must deliver it to the bus, and
  * return and dead-letter it when the bus asks, like any message that fails.
+ *
+ * Finally, it checks that nothing logged for messages that fail, by the bus or the transport and at any level, holds
+ * their body, attributes, correlation id or return address, which whoever sent them chose.
  */
 export const transportTests = (
   transport: Transport,
@@ -219,6 +223,7 @@ export const transportTests = (
   let unprovisionedError: unknown
   let unsubscribedError: unknown
   let bus: BusInstance
+  const logger = new RecordingLogger()
 
   describe('when the transport has been initialized', () => {
     const recoverability = defaultRecoverability({
@@ -233,6 +238,7 @@ export const transportTests = (
       bus = roundTripReceiver
         .withHandlers(Bus.configure().withMessageTypes(messageTypes))
         .withSerializer(new TestSerializer())
+        .withLogger(logger.factory)
         .withTransport(transport)
         .withHandler(
           handlerFor(TestUnparseableMessage, () => {
@@ -944,6 +950,64 @@ export const transportTests = (
           endpoint: transport.endpointName,
           messageId
         })
+      })
+    })
+
+    describe('when messages with recognisable values fail', () => {
+      const values = {
+        body: `body-${randomUUID()}`,
+        attribute: `attribute-${randomUUID()}`,
+        'sticky attribute': `sticky-${randomUUID()}`,
+        'correlation id': `correlation-${randomUUID()}`,
+        'return address': `address-${randomUUID()}`
+      }
+      const attributes: Partial<MessageAttributes> = {
+        correlationId: values['correlation id'],
+        replyTo: values['return address'],
+        attributes: { attribute1: values.attribute },
+        stickyAttributes: { attribute2: values['sticky attribute'] }
+      }
+      const failures: Record<string, (ctx: HandlerContext) => Promise<void>> = {
+        throw: async () => {
+          throw new TestUnrecoverableError('of a message')
+        },
+        fail: async ctx => ctx.failMessage(),
+        // To a queue that doesn't exist
+        reply: async ctx => ctx.reply(new TestReply(values.body)),
+        // The first attempt returns it
+        return: async ctx =>
+          bus.getHandlingContext()!.failedAttempts
+            ? ctx.failMessage()
+            : ctx.returnMessage()
+      }
+      const deadMessages: DeadLetteredMessage[] = []
+
+      beforeAll(async () => {
+        for (const [name, fail] of Object.entries(failures)) {
+          const request = new TestLimitsRequest(`${values.body}-${name}`)
+          limitsHandlers.set(request.id, fail)
+          await bus.send(request, attributes)
+          deadMessages.push(...(await readAllFromDeadLetterQueue()))
+        }
+        if (parsesMessages) {
+          await bus.send(new TestUnparseableMessage(values.body), attributes)
+          deadMessages.push(...(await readAllFromDeadLetterQueue()))
+        }
+      })
+
+      it('should dead-letter each of them', () => {
+        expect(deadMessages.map(({ failure }) => failure?.error.name)).toEqual([
+          'TestUnrecoverableError',
+          'FailMessageRequested',
+          'EndpointNotFound',
+          'FailMessageRequested',
+          ...(parsesMessages ? ['SyntaxError'] : [])
+        ])
+      })
+
+      it.each(Object.entries(values))('should not log the %s', (_, value) => {
+        expect(logger.logs).not.toEqual([])
+        expect(logger.holding(value)).toEqual([])
       })
     })
 

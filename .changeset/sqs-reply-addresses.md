@@ -3,7 +3,7 @@
 '@node-ts/bus-sqs': patch
 ---
 
-Only send replies from the SQS transport to SQS queues (#373). `ctx.reply()` sends to the `replyTo` of the request, which its sender sets, and the transport took any URL in it as a queue. With an `SQSClient` that uses the queue URL as its endpoint, that sent a signed request to any host the sender chose.
+Only send replies from the SQS transport to SQS queues (#373). `ctx.reply()` sends to the `replyTo` of the request, which its sender sets, so a URL in it could otherwise have the bus send a signed request to any host.
 
 - The SQS transport accepts the name of a standard queue, a queue URL on an AWS host in any partition, and one on the endpoint its client sends requests to, such as LocalStack. It takes only the region, account and queue name from the address, and never connects to the address's own host.
 - The SQS transport keeps at most 10 clients for replies to queues in other regions, and destroys the one used longest ago when there are more.

@@ -4,14 +4,13 @@ import {
   deadLetter,
   defineWorkflow,
   InMemoryQueue,
-  Logger,
   Persistence,
   Workflow,
-  WorkflowMapper
+  WorkflowMapper,
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
 import { randomInt, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { Mock } from 'typemoq'
 import {
   messageTypes,
   TestAddress,
@@ -27,6 +26,7 @@ import {
   TestStartRoundTripWorkflow
 } from './helpers'
 import { createTestRoundTripCommand } from './message-round-trip-cases'
+import { RecordingLogger } from './recording-logger'
 
 /**
  * A suite that starts a class workflow and a workflow declared with `defineWorkflow`, each with state that has
@@ -37,6 +37,9 @@ import { createTestRoundTripCommand } from './message-round-trip-cases'
  * It also checks which workflow instances a message finds by a field of their state: those whose field has the same
  * value and type, so that `5` doesn't find `'5'`, and none for a value that isn't a string, number, bigint, boolean or
  * Date.
+ *
+ * Saving state that was saved elsewhere since it was read must throw bus-core's `WorkflowStateVersionConflict`, and
+ * nothing logged may hold what's in the state.
  * @param persistence A fully configured persistence that's the subject under test. It's disposed when
  * the suite's bus is disposed, unless another bus that uses it is still running.
  */
@@ -120,6 +123,7 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
       addFound(lookupId, state)
     )
   const queue = new InMemoryQueue()
+  const logger = new RecordingLogger()
 
   const once = (event: string) =>
     new Promise(resolve => events.once(event, resolve))
@@ -134,7 +138,7 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
 
     beforeAll(async () => {
       bus = Bus.configure()
-        .withLogger(() => Mock.ofType<Logger>().object)
+        .withLogger(logger.factory)
         .withMessageTypes(messageTypes)
         .withTransport(queue)
         .withPersistence(persistence)
@@ -325,6 +329,44 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
 
       it('should not fail any of the messages', () => {
         expect(queue.deadLetterQueue).toEqual([])
+      })
+
+      it('should not log the value', () => {
+        expect(logger.logs).not.toEqual([])
+        expect(logger.holding(text)).toEqual([])
+      })
+    })
+
+    describe('and state is saved that was saved elsewhere since it was read', () => {
+      const errors: unknown[] = []
+
+      beforeAll(async () => {
+        const [state] = await persistence.getWorkflowState({
+          workflowStateType: TestRoundTripWorkflowState,
+          field: 'orderId',
+          value: start.orderId,
+          includeCompleted: true
+        })
+        await persistence.saveWorkflowState(state)
+        const neverSaved = { ...state, $workflowId: randomUUID() }
+        for (const stale of [state, neverSaved]) {
+          try {
+            await persistence.saveWorkflowState(stale)
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+      })
+
+      it('should throw WorkflowStateVersionConflict, as it should for state that is not stored', () => {
+        expect(errors).toHaveLength(2)
+        errors.forEach(error =>
+          expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
+        )
+      })
+
+      it('should not log what is in the state', () => {
+        expect(logger.holding(start.orderId)).toEqual([])
       })
     })
   })

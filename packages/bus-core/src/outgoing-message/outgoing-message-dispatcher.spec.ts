@@ -100,15 +100,24 @@ const END_OF_TIME = new Date(8_640_000_000_000_000)
 
 const never = new Promise<void>(() => undefined)
 
-const until = async (condition: () => boolean, timeoutMs = 5_000) => {
+const until = async (
+  condition: () => boolean,
+  wait: (ms: number) => Promise<void> = sleep
+) => {
   const started = Date.now()
   while (!condition()) {
-    if (Date.now() - started > timeoutMs) {
+    if (Date.now() - started > 5_000) {
       throw new Error('Timed out waiting for the condition')
     }
-    await sleep(5)
+    await wait(5)
   }
 }
+
+/**
+ * Advances the fake clock until the condition is met
+ */
+const untilOnFakeClock = async (condition: () => boolean): Promise<void> =>
+  until(condition, async ms => jest.advanceTimersByTimeAsync(ms))
 
 const preparedInMemoryPersistence = () => {
   const persistence = new InMemoryPersistence()
@@ -787,6 +796,7 @@ describe('OutgoingMessageDispatcher', () => {
     let stopTookMs: number
 
     beforeAll(async () => {
+      jest.useFakeTimers()
       createSut({ sendTimeoutMs, pauseMs: 10 })
       let claim = 0
       store
@@ -805,16 +815,22 @@ describe('OutgoingMessageDispatcher', () => {
         })
       sut.start()
       // Paused, and probing the backlog
-      await until(() => sut.paused && sends >= 4)
+      await untilOnFakeClock(() => sut.paused && sends >= 4)
       const sendsAtStop = sends
       const stopping = Date.now()
-      await sut.stop()
-      stopTookMs = Date.now() - stopping
+      void sut.stop().then(() => {
+        stopTookMs = Date.now() - stopping
+      })
+      await stopOnFakeClock(sut)
       sendsAfterStop = sends - sendsAtStop
     })
 
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
     it('should stop within a send timeout or two', () => {
-      expect(stopTookMs).toBeLessThan(3 * sendTimeoutMs + 100)
+      expect(stopTookMs).toBeLessThanOrEqual(2 * sendTimeoutMs)
     })
 
     it('should start no more sends', () => {
@@ -826,6 +842,7 @@ describe('OutgoingMessageDispatcher', () => {
     const sendTimes: number[] = []
 
     beforeAll(async () => {
+      jest.useFakeTimers()
       createSut({ pollIntervalMs: 10, pauseMs: 10, maxPauseMs: 80 })
       let claim = 0
       store
@@ -847,15 +864,19 @@ describe('OutgoingMessageDispatcher', () => {
           throw new Error('broker is down')
         })
       sut.start()
-      await until(() => sendTimes.length >= 20)
-      await sut.stop()
+      await untilOnFakeClock(() => sendTimes.length >= 20)
+      await stopOnFakeClock(sut)
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
     })
 
     it('should send no more than a few messages each time it probes', () => {
       // Sends in the same probe are back to back, and probes are a pause apart
       const probes: number[] = [1]
       sendTimes.slice(1).forEach((time, i) => {
-        if (time - sendTimes[i] > 5) {
+        if (time > sendTimes[i]) {
           probes.push(1)
         } else {
           probes[probes.length - 1]++
@@ -1054,20 +1075,27 @@ describe('OutgoingMessageDispatcher', () => {
     let stopTookMs: number
 
     beforeAll(async () => {
+      jest.useFakeTimers()
       createSut({ pauseMs: 10_000 })
       claims([outgoingMessage('failing-1'), outgoingMessage('failing-2')])
       sender
         .setup(async s => s.send(It.isAny()))
         .returns(async () => Promise.reject(new Error('broker is down')))
       sut.start()
-      await until(() => sut.paused)
+      await untilOnFakeClock(() => sut.paused)
       const stopping = Date.now()
-      await sut.stop()
-      stopTookMs = Date.now() - stopping
+      void sut.stop().then(() => {
+        stopTookMs = Date.now() - stopping
+      })
+      await stopOnFakeClock(sut)
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
     })
 
     it('should stop without waiting for the next probe', () => {
-      expect(stopTookMs).toBeLessThan(200)
+      expect(stopTookMs).toEqual(0)
     })
   })
 
@@ -1215,10 +1243,12 @@ describe('OutgoingMessageDispatcher', () => {
   describe('when the broker always rejects one message among many', () => {
     const persistence = preparedInMemoryPersistence()
     const deliveredAt = new Map<string, number>()
+    const pollIntervalMs = 20
     let laterDueAt: number
     let pausedAtAnyPoint = false
 
     beforeAll(async () => {
+      jest.useFakeTimers()
       const now = Date.now()
       laterDueAt = now + 250
       await persistence.storeOutgoingMessages([
@@ -1241,7 +1271,7 @@ describe('OutgoingMessageDispatcher', () => {
           deliveredAt.set(message.id, Date.now())
         },
         options: {
-          pollIntervalMs: 20,
+          pollIntervalMs,
           claimLimit: 10,
           leaseMs: 200,
           maxLeaseMs: 400,
@@ -1249,8 +1279,12 @@ describe('OutgoingMessageDispatcher', () => {
         }
       })
       sut.start()
-      await until(() => deliveredAt.size === 70)
-      await sut.stop()
+      await untilOnFakeClock(() => deliveredAt.size === 70)
+      await stopOnFakeClock(sut)
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
     })
 
     it('should never pause sending', () => {
@@ -1262,7 +1296,7 @@ describe('OutgoingMessageDispatcher', () => {
       const lateness = [...deliveredAt.entries()]
         .filter(([id]) => id.startsWith('later'))
         .map(([, at]) => at - laterDueAt)
-      expect(Math.max(...lateness)).toBeLessThan(150)
+      expect(Math.max(...lateness)).toBeLessThanOrEqual(pollIntervalMs)
     })
   })
 
@@ -1273,6 +1307,7 @@ describe('OutgoingMessageDispatcher', () => {
     let sentAt: number | undefined
 
     beforeAll(async () => {
+      jest.useFakeTimers()
       const earlier = new Date(Date.now() - 1_000)
       await persistence.storeOutgoingMessages([
         outgoingMessage('rejected-1', earlier),
@@ -1299,18 +1334,22 @@ describe('OutgoingMessageDispatcher', () => {
       })
       sut.start()
       // Both have been retried a few times by now
-      await until(() => rejections >= 8)
+      await untilOnFakeClock(() => rejections >= 8)
       scheduledDueAt = Date.now()
       await persistence.storeOutgoingMessages([
         outgoingMessage('scheduled', new Date(scheduledDueAt))
       ])
       sut.scheduled(new Date(scheduledDueAt))
-      await until(() => sentAt !== undefined)
-      await sut.stop()
+      await untilOnFakeClock(() => sentAt !== undefined)
+      await stopOnFakeClock(sut)
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
     })
 
     it('should send the new message without waiting longer than the shortest pause', () => {
-      expect(sentAt! - scheduledDueAt).toBeLessThan(pauseMs + 100)
+      expect(sentAt! - scheduledDueAt).toBeLessThanOrEqual(pauseMs + 1)
     })
   })
 
@@ -1436,7 +1475,7 @@ describe('OutgoingMessageDispatcher', () => {
       [
         'go to a queue that does not exist',
         async () => {
-          throw new EndpointNotFound('requester-queue', 'MyTransport')
+          throw new EndpointNotFound('MyTransport')
         }
       ],
       [

@@ -657,10 +657,7 @@ export class RabbitMqPublisher {
         )
       )
     } else if (send.isReturned) {
-      this.settle(
-        send,
-        new EndpointNotFound(message.routingKey, 'RabbitMqTransport')
-      )
+      this.settle(send, new EndpointNotFound('RabbitMqTransport'))
     } else {
       this.settle(send)
     }
@@ -940,7 +937,8 @@ export class RabbitMqPublisher {
     return new RabbitMqMessageNotConfirmed(
       messageName,
       options.messageId,
-      exchange || routingKey,
+      // The sender of a request chose the address of its reply, and errors are logged
+      exchange || (isCopy ? routingKey : 'its return address'),
       reason,
       mayArrive,
       error,

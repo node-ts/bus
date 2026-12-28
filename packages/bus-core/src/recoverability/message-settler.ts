@@ -9,6 +9,7 @@ import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { RequestedSettlement } from '../middleware'
 import { ReceivedMessageReturnedToQueue } from '../receiver'
 import { MessageNotSendable, Transport, TransportMessage } from '../transport'
+import { describeMessage } from '../transport/describe-message'
 import { Milliseconds, serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
 import { createMessageFailure } from './create-message-failure'
@@ -103,7 +104,7 @@ export class MessageSettler<TTransportMessage> {
     this.messageLifecycleContext.set({ ...context, messageFailed: true })
     this.logger.debug(
       'Message will be moved to the dead letter queue once handled',
-      { message }
+      describeMessage(message)
     )
   }
 
@@ -126,9 +127,10 @@ export class MessageSettler<TTransportMessage> {
       ...context,
       messageReturnedToQueue: true
     })
-    this.logger.debug('Message will be returned to the queue once handled', {
-      message
-    })
+    this.logger.debug(
+      'Message will be returned to the queue once handled',
+      describeMessage(message)
+    )
   }
 
   /**
@@ -164,7 +166,8 @@ export class MessageSettler<TTransportMessage> {
   ): Promise<Settlement> {
     const { messageReturnedToQueue, messageFailed } =
       this.messageLifecycleContext.get()
-    const messageName = message.domainMessage.$name
+    const description = describeMessage(message)
+    const messageName = description.messageName!
 
     // The handler registry warns once about each unhandled message, as rolling deployments cause many of them
     const isUnhandled = isInstanceOf(
@@ -173,8 +176,8 @@ export class MessageSettler<TTransportMessage> {
     )
     if (handlingFailure && !isUnhandled) {
       this.logger.error('Message was unsuccessfully handled', {
-        messageName,
-        busMessage: message,
+        ...description,
+        failedAttempts: this.failedAttemptsOf(message),
         error: serializeError(handlingFailure.error)
       })
     }
@@ -212,16 +215,14 @@ export class MessageSettler<TTransportMessage> {
       failedAttempts % UNHANDLED_WARNING_INTERVAL_ATTEMPTS === 0
     ) {
       this.logger.warn('Message still has no handler and is being retried', {
-        messageName,
-        messageId: message.attributes.messageId,
+        ...description,
         failedAttempts,
         help: "It's retried until the recoverability policy returns deadLetter(), so check that the policy stops at some point."
       })
     }
 
     this.logger.debug('Returning message to the queue for retry', {
-      messageName,
-      messageId: message.attributes.messageId,
+      ...description,
       failedAttempts,
       delay: action.delay
     })
@@ -233,8 +234,7 @@ export class MessageSettler<TTransportMessage> {
         this.logger.warn(
           "The broker would refuse the retry of a message however often it's tried, so the message will be moved to the dead letter queue",
           {
-            messageName,
-            messageId: message.attributes.messageId,
+            ...description,
             failedAttempts,
             error: serializeError(returnError)
           }
@@ -247,7 +247,7 @@ export class MessageSettler<TTransportMessage> {
       }
       // The host still retries the message once it's reported as failed, just without the policy's delay
       this.logger.error('Failed to return received message to the queue', {
-        messageName,
+        ...description,
         error: serializeError(returnError)
       })
     }
@@ -281,7 +281,7 @@ export class MessageSettler<TTransportMessage> {
     await this.deadLetterMessage(
       message,
       new MessageAbandoned(
-        message.domainMessage.$name,
+        describeMessage(message).messageName!,
         message.abandonedDeliveries!
       ),
       message.failedAttempts ?? 0
@@ -323,8 +323,9 @@ export class MessageSettler<TTransportMessage> {
       this.logger.error(
         'Recoverability policy returned neither retry(delay) nor deadLetter(), so the message will be moved to the dead letter queue',
         {
-          messageName: message.domainMessage.$name,
-          action: String(action)
+          ...describeMessage(message),
+          // Not the value, which could be anything the policy was given
+          actionType: action instanceof Promise ? 'Promise' : typeof action
         }
       )
       return deadLetter()
@@ -332,7 +333,7 @@ export class MessageSettler<TTransportMessage> {
       this.logger.error(
         'Recoverability policy threw, so the message will be moved to the dead letter queue',
         {
-          messageName: message.domainMessage.$name,
+          ...describeMessage(message),
           error: serializeError(policyError)
         }
       )
@@ -355,7 +356,7 @@ export class MessageSettler<TTransportMessage> {
       messageId: message.attributes.messageId
     })
     this.logger.warn('Moving message to the dead letter queue', {
-      messageName: message.domainMessage.$name,
+      ...describeMessage(message),
       failure
     })
     await this.transport.fail(message, failure)
@@ -376,10 +377,7 @@ export class MessageSettler<TTransportMessage> {
     }
     this.logger.warn(
       `${requested} was called after the message's transaction was committed, such as from incoming middleware after next(). Its handlers' work and its inbox record are kept, so ${requested === 'failMessage()' ? 'replaying it from the dead letter queue' : 'its retry'} with the same messageId is skipped as already handled. Call ${requested} from a handler, handler middleware, or incoming middleware before next().`,
-      {
-        messageName: message.domainMessage.$name,
-        messageId: message.attributes.messageId
-      }
+      describeMessage(message)
     )
   }
 }

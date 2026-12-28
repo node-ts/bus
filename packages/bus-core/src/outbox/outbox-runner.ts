@@ -179,6 +179,12 @@ export class OutboxRunner {
       }
       const refusals = newOutbox.finishWork()
       if (refusals.length > 0) {
+        if (newOutbox.joinedWorkError) {
+          this.logger.error(
+            'Work that joined a transaction() threw, and the transport also refused a message sent in it. The transaction() rejects with the refusal.',
+            { error: serializeError(newOutbox.joinedWorkError.error) }
+          )
+        }
         throw refusals[0]
       }
       return result

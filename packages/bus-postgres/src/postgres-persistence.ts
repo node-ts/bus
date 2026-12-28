@@ -15,11 +15,13 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
-  WorkflowStateQuery
+  WorkflowStateQuery,
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
+import { Message } from '@node-ts/bus-messages'
 import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
-import { WorkflowStateNotFound } from './error'
+import { assertStorable, isStorable } from './assert-storable'
 import { PostgresConfiguration } from './postgres-configuration'
 import {
   PostgresPersistenceTransaction,
@@ -33,6 +35,7 @@ import {
   isUndefinedTableError,
   logIdleConnectionErrors,
   Queryable,
+  queryStoredData,
   RUNTIME_ROLE
 } from './postgres-sql'
 
@@ -120,6 +123,18 @@ const insertOutgoingMessages = async (
   if (outgoingMessages.length === 0) {
     return []
   }
+  outgoingMessages.forEach(({ message, attributes, headers, destination }) =>
+    assertStorable(
+      'PostgresPersistence',
+      (message as Message).$name,
+      attributes,
+      headers,
+      {
+        body: message,
+        'return address': destination
+      }
+    )
+  )
   // Passed as one JSON parameter, so any number of messages is one statement
   const rows = outgoingMessages.map(
     ({
@@ -142,7 +157,8 @@ const insertOutgoingMessages = async (
       lease_ms: leaseMs ?? null
     })
   )
-  const result = await postgres.query(
+  const result = await queryStoredData(
+    postgres,
     `
     insert into ${table} (id, kind, destination, message, attributes, headers, due_at, available_at, attempts)
     select id, kind, destination, message, attributes, headers, due_at,
@@ -184,7 +200,8 @@ const claimOutgoingMessages = async (
 ): Promise<OutgoingMessage[]> => {
   // skip locked lets several processes claim at once without waiting on, or returning, each other's rows. Leased
   // rows have a later available_at, so they don't slow the index scan down as they pile up.
-  const result = await postgres.query(
+  const result = await queryStoredData(
+    postgres,
     `
     with claimable as (
       select id
@@ -320,7 +337,7 @@ export class PostgresPersistence implements Persistence {
 
   prepare(dependencies: PersistenceDependencies): void {
     this.logger = dependencies.loggerFactory(
-      '@node-ts/bus-persistence:postgres-persistence'
+      '@node-ts/bus-postgres:postgres-persistence'
     )
   }
 
@@ -635,7 +652,7 @@ export class PostgresPersistence implements Persistence {
     this.logger.debug('Getting workflow state', {
       workflowStateName: workflowStateType.name
     })
-    if (typeof value === 'string' && !isStorableText(value)) {
+    if (!isStorable(value)) {
       // No stored field has it, and the query would fail each time the message is retried
       return []
     }
@@ -708,9 +725,8 @@ export class PostgresPersistence implements Persistence {
     await this.upsertWorkflowState(
       postgres,
       qualifiedName,
-      workflowState.$workflowId,
+      workflowState,
       plainWorkflowState,
-      oldVersion,
       newVersion
     )
   }
@@ -936,9 +952,8 @@ export class PostgresPersistence implements Persistence {
   private async upsertWorkflowState(
     postgres: Queryable,
     tableName: string,
-    workflowId: string,
+    { $name, $workflowId: workflowId, $version: oldVersion }: WorkflowState,
     plainWorkflowState: object,
-    oldVersion: number,
     newVersion: number
   ): Promise<void> {
     if (oldVersion === 0) {
@@ -950,7 +965,8 @@ export class PostgresPersistence implements Persistence {
       })
 
       // This is a new workflow, so just insert the data
-      await postgres.query(
+      await queryStoredData(
+        postgres,
         `
         insert into ${tableName} (
           id,
@@ -972,7 +988,8 @@ export class PostgresPersistence implements Persistence {
       })
 
       // This is an existing workflow, so update the data
-      const result = await postgres.query(
+      const result = await queryStoredData(
+        postgres,
         `
         update
           ${tableName}
@@ -986,7 +1003,7 @@ export class PostgresPersistence implements Persistence {
       )
 
       if (result.rowCount === 0) {
-        throw new WorkflowStateNotFound(workflowId, tableName, oldVersion)
+        throw new WorkflowStateVersionConflict($name, workflowId, oldVersion)
       }
     }
   }
@@ -1135,12 +1152,6 @@ const resolveQualifiedIndexLiteral = (
  */
 const resolveWorkflowStateField = (field: string): string =>
   `${WORKFLOW_DATA_FIELD_NAME}->>${escapeLiteral(field)}`
-
-/**
- * Whether Postgres can store a string. It refuses one with a NUL character or half of a surrogate pair in it.
- */
-const isStorableText = (value: string): boolean =>
-  !value.includes('\0') && value.isWellFormed()
 
 /**
  * Resolves how postgres deparses an index key on a workflow state field, as returned by
