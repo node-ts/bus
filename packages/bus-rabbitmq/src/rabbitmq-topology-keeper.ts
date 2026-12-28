@@ -14,6 +14,7 @@ import {
   RabbitMqTopology,
   RabbitMqTopologyDefinition
 } from './rabbitmq-topology'
+import { RabbitMqQueueType } from './rabbitmq-transport-configuration'
 
 const keyOf = ({ kind, name }: RabbitMqResource): string => `${kind}:${name}`
 
@@ -293,6 +294,7 @@ export class RabbitMqTopologyKeeper {
    * Declares the service queue. RabbitMQ only says which setting of an existing one differs first, so when it refuses, the
    * queue is declared as the other type to find out whether it's one of those.
    * @throws RabbitMqQueueMismatch if it exists with another type or other settings
+   * @throws the error of either declare, if it's lost or refused for another reason
    */
   private async declareServiceQueue(channel: Channel): Promise<void> {
     const { queueName, deadLetterQueueName, queueType } = this.definition
@@ -309,19 +311,19 @@ export class RabbitMqTopologyKeeper {
         otherType
       )
       const otherChannel = await this.connection.openCheckChannel()
-      const isOtherType = await this.assertQueue(
-        otherChannel,
-        other.serviceQueueDefinition()
-      ).then(
-        () => true,
-        () => false
-      )
-      abandonChannel(otherChannel)
-      throw new RabbitMqQueueMismatch(
-        queueName,
-        queueType,
-        isOtherType ? otherType : undefined
-      )
+      let existingType: RabbitMqQueueType | undefined
+      try {
+        await this.assertQueue(otherChannel, other.serviceQueueDefinition())
+        existingType = otherType
+      } catch (otherError) {
+        // Any other error, such as a lost connection, doesn't say what the queue is
+        if (!isDeclaredOtherwise(otherError)) {
+          throw otherError
+        }
+      } finally {
+        abandonChannel(otherChannel)
+      }
+      throw new RabbitMqQueueMismatch(queueName, queueType, existingType)
     }
   }
 

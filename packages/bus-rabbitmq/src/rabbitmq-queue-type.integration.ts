@@ -19,7 +19,9 @@ import {
   createVirtualHost,
   deleteVirtualHost,
   getQueues,
-  setDeliveryLimit
+  REPLIES,
+  setDeliveryLimit,
+  TcpProxy
 } from './test'
 
 const brokerUrl = process.env.RABBITMQ_URL || 'amqp://guest:guest@127.0.0.1'
@@ -221,6 +223,30 @@ describe('RabbitMqTransport queue types', () => {
         })
         expect(error.help).toContain("queueType: 'quorum'")
       })
+    })
+  })
+
+  describe('when the connection is lost while it finds out how the queue of a service was declared', () => {
+    useVirtualHost('classic')
+    let proxy: TcpProxy
+    let error: Error
+
+    beforeAll(async () => {
+      await channel.assertQueue(QUEUE_NAME, { arguments: VERSION_1_ARGUMENTS })
+      proxy = new TcpProxy(connectionString)
+      await proxy.listen()
+      connectionString = proxy.connectionString
+      // Of a check of the connection, the consumer, the declare that's refused, and the one of the other type
+      proxy.closeWithReply = { reply: REPLIES.channelOpened, after: 4 }
+      error = await provision('quorum').catch(e => e)
+    })
+
+    afterAll(async () => proxy.close())
+
+    it('should say that it was lost, not that the queue has other settings', () => {
+      expect(proxy.closeWithReply).toBeUndefined()
+      expect(error).toBeInstanceOf(Error)
+      expect(error).not.toBeInstanceOf(RabbitMqQueueMismatch)
     })
   })
 
