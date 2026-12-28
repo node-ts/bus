@@ -173,7 +173,7 @@ export interface Persistence {
    * if that still has the same `$version`, in one atomic statement. Either way, store the state with `$version` one
    * higher than it was given, and don't change the object it was given.
    * @param workflowState the workflow state as plain JSON values, ready to store as it is
-   * @throws an error such as `WorkflowStateVersionConflict` if no stored state has that `$workflowId` and `$version`, so
+   * @throws WorkflowStateVersionConflict if no stored state has that `$workflowId` and `$version`, so
    * that the message is retried with the latest state
    */
   saveWorkflowState<WorkflowStateType extends WorkflowState>(

@@ -5,6 +5,8 @@ import {
   Logger,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
+  WorkflowStateVersionConflict,
   WorkflowStatus
 } from '@node-ts/bus-core'
 import {
@@ -15,6 +17,7 @@ import {
 } from '@node-ts/bus-test'
 import { Collection, Db, Document, MongoClient } from 'mongodb'
 import { randomUUID } from 'node:crypto'
+import { inspect } from 'node:util'
 import { Mock } from 'typemoq'
 import {
   messageTypes,
@@ -22,7 +25,6 @@ import {
   TestWorkflow,
   TestWorkflowState
 } from '../test'
-import { WorkflowStateNotFound } from './error'
 import { MongodbConfiguration } from './mongodb-configuration'
 import { MongodbPersistence } from './mongodb-persistence'
 
@@ -71,6 +73,7 @@ const collectIndexNames = (explain: Document): string[] => {
 const scheduledRoundTripDatabaseName = 'outgoing_round_trip'
 const outboxDatabaseName = 'outbox_round_trip'
 const inboxDatabaseName = 'inbox_round_trip'
+const refusedMessagesDatabaseName = 'refused_messages'
 
 describe('MongodbPersistence', () => {
   let sut: MongodbPersistence
@@ -656,8 +659,8 @@ describe('MongodbPersistence', () => {
           }
         })
 
-        it('should throw WorkflowStateNotFound', async () => {
-          expect(error).toBeInstanceOf(WorkflowStateNotFound)
+        it('should throw WorkflowStateVersionConflict', async () => {
+          expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
         })
       })
     })
@@ -700,6 +703,58 @@ describe('MongodbPersistence', () => {
         $workflowId: workflowState.$workflowId,
         $status: WorkflowStatus.Complete
       })
+    })
+  })
+
+  describe('when MongoDB refuses to store an outgoing message', () => {
+    const value = `recognisable-${randomUUID()}`
+    const persistence = new MongodbPersistence({
+      ...configuration,
+      databaseName: refusedMessagesDatabaseName
+    })
+    let error: unknown
+
+    beforeAll(async () => {
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      await persistence.provision({ workflows: [], dryRun: false })
+      // As a collection that has a validator of its own would
+      await client.db(refusedMessagesDatabaseName).command({
+        collMod: 'outgoingmessages',
+        validator: { neverSet: { $exists: true } }
+      })
+      try {
+        await persistence.storeOutgoingMessages([
+          {
+            id: randomUUID(),
+            kind: 'send',
+            message: new TestCommand(value),
+            attributes: {
+              attributes: { value },
+              stickyAttributes: { value }
+            },
+            headers: {},
+            dueAt: new Date()
+          }
+        ])
+      } catch (caught) {
+        error = caught
+      }
+    })
+
+    afterAll(async () => {
+      await client.db(refusedMessagesDatabaseName).dropDatabase()
+      await persistence.dispose()
+    })
+
+    it('should throw the error of MongoDB', () => {
+      expect(error).toMatchObject({ message: 'Document failed validation' })
+    })
+
+    it('should not have the message in the error, which is logged', () => {
+      expect(JSON.stringify(serializeError(error))).not.toContain(value)
+      expect(inspect(error, { depth: null })).not.toContain(value)
     })
   })
 

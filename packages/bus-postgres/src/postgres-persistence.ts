@@ -15,11 +15,11 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
-  WorkflowStateQuery
+  WorkflowStateQuery,
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
 import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
-import { WorkflowStateNotFound } from './error'
 import { PostgresConfiguration } from './postgres-configuration'
 import {
   PostgresPersistenceTransaction,
@@ -708,9 +708,8 @@ export class PostgresPersistence implements Persistence {
     await this.upsertWorkflowState(
       postgres,
       qualifiedName,
-      workflowState.$workflowId,
+      workflowState,
       plainWorkflowState,
-      oldVersion,
       newVersion
     )
   }
@@ -936,9 +935,8 @@ export class PostgresPersistence implements Persistence {
   private async upsertWorkflowState(
     postgres: Queryable,
     tableName: string,
-    workflowId: string,
+    { $name, $workflowId: workflowId, $version: oldVersion }: WorkflowState,
     plainWorkflowState: object,
-    oldVersion: number,
     newVersion: number
   ): Promise<void> {
     if (oldVersion === 0) {
@@ -986,7 +984,7 @@ export class PostgresPersistence implements Persistence {
       )
 
       if (result.rowCount === 0) {
-        throw new WorkflowStateNotFound(workflowId, tableName, oldVersion)
+        throw new WorkflowStateVersionConflict($name, workflowId, oldVersion)
       }
     }
   }

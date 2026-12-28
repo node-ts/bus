@@ -16,7 +16,8 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
-  WorkflowStateQuery
+  WorkflowStateQuery,
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
 import {
   AnyBulkWriteOperation,
@@ -28,7 +29,7 @@ import {
   MongoBulkWriteError,
   MongoClient
 } from 'mongodb'
-import { ReplicaSetRequired, WorkflowStateNotFound } from './error'
+import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
 import {
@@ -496,9 +497,8 @@ export class MongodbPersistence implements Persistence {
     await this.upsertWorkflowState(
       session,
       collectionName,
-      workflowState.$workflowId,
+      workflowState,
       plainWorkflowState,
-      oldVersion,
       newVersion
     )
   }
@@ -728,9 +728,8 @@ export class MongodbPersistence implements Persistence {
   private async upsertWorkflowState(
     session: ClientSession | undefined,
     collectionName: string,
-    workflowId: string,
+    { $name, $workflowId: workflowId, $version: oldVersion }: WorkflowState,
     plainWorkflowState: object,
-    oldVersion: number,
     newVersion: number
   ): Promise<void> {
     const collection = this.database.collection(collectionName)
@@ -774,7 +773,7 @@ export class MongodbPersistence implements Persistence {
         { includeResultMetadata: true, session }
       )
       if (!result?.value) {
-        throw new WorkflowStateNotFound(workflowId, collectionName, oldVersion)
+        throw new WorkflowStateVersionConflict($name, workflowId, oldVersion)
       }
     }
   }
