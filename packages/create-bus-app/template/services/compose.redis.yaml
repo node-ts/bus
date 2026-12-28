@@ -1,6 +1,8 @@
 services:
   redis:
     image: redis:8
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
     ports:
       - '6379:6379'
     healthcheck:

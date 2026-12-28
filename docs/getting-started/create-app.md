@@ -1,0 +1,80 @@
+---
+title: Creating a service
+description: Create a TypeScript service on a broker and a database with npm create @node-ts/bus-app, and run it.
+---
+
+# Creating a service
+
+`npm create @node-ts/bus-app` creates a TypeScript service that runs on the transport and persistence you choose, with a handler, a workflow and tests of both. Start here for a new service. To add the bus to an application you have, start with [Installation](/getting-started/installation).
+
+<Steps>
+
+1. **Create it**
+
+   ```sh
+   npm create @node-ts/bus-app
+   ```
+
+   It asks for a name, a [transport](/transports) and a [persistence](/persistence), and creates the service in a new directory.
+
+2. **Run it**
+
+   The command ends with what to run next. It needs Docker, for the broker and database. For RabbitMQ and Postgres:
+
+   ```sh
+   cd my-service
+   npm install
+   docker compose up -d --wait rabbitmq postgres
+   npm run provision
+   npm run dev
+   ```
+
+   It reserves a room, and releases it 10 seconds later:
+
+   ```
+   Waiting for messages. Press Ctrl+C to stop.
+   Reserved room-1 for booking 1f0c6e0e-…
+   Released room-1, since booking 1f0c6e0e-… wasn't paid
+   ```
+
+3. **Make it yours**
+
+   Replace the messages, the handler and the workflow with your own. The service's `README.md` says what each file does, and [Handling messages](/getting-started/handling-messages) explains the code.
+
+</Steps>
+
+`npm run provision` creates the service's queues and tables. The service never does that itself, so run it again when you add a message, a handler or a workflow, and before each deploy. [Provisioning](/guide/provisioning) says why.
+
+## Running it in containers
+
+```sh
+docker compose up --build
+```
+
+This runs everything in containers: the broker and database, a container that provisions, and then the service. Run `npm install` before it, since the image is built from `package-lock.json`. `docker compose down` removes the containers and what's in them.
+
+## In a script
+
+Without a terminal, such as in a script or when an agent runs it, give the directory, transport and persistence:
+
+```sh
+npm create @node-ts/bus-app my-service -- --transport rabbitmq --persistence postgres
+```
+
+npm needs the `--` before the options. The exit code is `0` once the service is created, `1` if it can't be, such as when the directory isn't empty, and `2` for an option that's wrong or missing. It never overwrites a file.
+
+| Option                | Choices                                                                                                               |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `--transport`, `-t`   | `postgres`, `rabbitmq`, `sqs` (on [LocalStack](/transports/amazon-sqs#running-sqs-locally) in development) or `redis` |
+| `--persistence`, `-p` | `postgres` or `mongodb`                                                                                               |
+
+**Azure Service Bus isn't a choice**, because its emulator needs about 2 GB of memory, a SQL Server container and your agreement to the licences of both, and code that a real namespace doesn't. To use it, choose another transport and replace `createTransport()` in `src/transport.ts`, as [Azure Service Bus](/transports/azure-service-bus) shows.
+
+The service uses npm. With another package manager, change the `Dockerfile` to install with it.
+
+## See also
+
+- [Handling messages](/getting-started/handling-messages)
+- [Workflows](/guide/workflows) and their [timeouts](/guide/workflows/timeouts)
+- [Testing](/guide/testing)
+- [Shutting down cleanly](/getting-started/shutting-down)

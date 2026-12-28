@@ -2,6 +2,8 @@ services:
   # Its management UI is at http://localhost:15672 (guest/guest)
   rabbitmq:
     image: rabbitmq:4.3-management
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
     environment:
       # After a restart, retries that fell due arrive within seconds instead of
       # minutes. Set it on your own broker too.

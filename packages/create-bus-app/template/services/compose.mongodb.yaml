@@ -3,6 +3,8 @@ services:
   # sets it up.
   mongodb:
     image: mongo:8
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
     command: ['--replSet', 'rs0', '--bind_ip_all']
     ports:
       - '27017:27017'

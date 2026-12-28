@@ -2,6 +2,8 @@ services:
   # Stands in for Amazon SQS and SNS. Later versions need an account.
   localstack:
     image: localstack/localstack:3
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
     environment:
       SERVICES: sqs,sns
     ports:

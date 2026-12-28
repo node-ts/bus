@@ -135,12 +135,11 @@ const run = (command, args, { cwd, env }) =>
   })
 
 /**
- * Runs the app until its workflow has timed out, then sends one signal, and expects it to end by itself
- * @param stop sends the signal
+ * Runs the app until its workflow has timed out, then presses Ctrl+C once, and expects it to end by itself
  */
-const runUntilReleased = async (command, args, options, stop) => {
-  // In a process group of its own, so that all of it gets the signal, as with
-  // Ctrl+C in a terminal
+const runUntilReleased = async (command, args, options) => {
+  // In a process group of its own, all of which gets the signal, as it does in
+  // a terminal
   const child = spawn(command, args, { ...options, detached: true })
   let output = ''
   const closed = new Promise(resolve => child.on('close', resolve))
@@ -180,8 +179,8 @@ const runUntilReleased = async (command, args, options, stop) => {
       300_000,
       'handled no message and timeout in 5 minutes'
     )
-    await stop(child)
-    await within(closed, 20_000, "didn't end 20 seconds after the signal")
+    process.kill(-child.pid, 'SIGINT')
+    await within(closed, 60_000, "didn't end a minute after Ctrl+C")
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       process.kill(-child.pid, 'SIGKILL')
@@ -217,18 +216,12 @@ const runApp = async (combination, options) => {
   try {
     await compose('up', '-d', '--wait', ...services)
     await run('npm', ['run', 'provision'], options)
-    await runUntilReleased('npm', ['run', 'dev'], options, child =>
-      process.kill(-child.pid, 'SIGINT')
-    )
+    await runUntilReleased('npm', ['run', 'dev'], options)
     console.log('  npm run dev works')
 
     await compose('down', '--volumes')
-    await runUntilReleased(
-      'docker',
-      ['compose', 'up', '--build'],
-      options,
-      () => compose('stop', 'app')
-    )
+    await runUntilReleased('docker', ['compose', 'up', '--build'], options)
+    // 137 if it had to be killed
     const exitCode = await run(
       'docker',
       ['compose', 'ps', '--all', '--format', '{{.ExitCode}}', 'app'],

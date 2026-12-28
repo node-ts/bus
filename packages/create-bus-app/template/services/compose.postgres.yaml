@@ -1,6 +1,8 @@
 services:
   postgres:
     image: postgres:18
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
     environment:
       POSTGRES_PASSWORD: postgres
     ports:

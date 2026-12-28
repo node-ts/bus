@@ -10,6 +10,7 @@
     "build": "pnpm run --recursive build",
     "build:watch": "pnpm run --recursive build:watch",
     "check:packages": "node tools/check-packages.mjs",
+    "check:created-apps": "node tools/check-created-apps.mjs",
     "check:message-types": "pnpm --recursive --if-present run check:message-types",
     "docs:dev": "pnpm --filter bus-docs run docs:dev",
     "docs:build": "pnpm --filter bus-docs run docs:build",
