@@ -264,6 +264,37 @@ jobs:
           command: nvm use "$(cat .nvmrc)" && pnpm exec dotenv -e test.env -- jest --runInBand 'packages/bus-azure-service-bus/.+\.integration\.ts$'
       - mark-passed
 
+  created-apps:
+    # What create-bus-app creates, from packed packages. It runs some of the
+    # apps with their own compose.yaml, so it needs a machine executor.
+    machine:
+      image: ubuntu-2404:current
+    resource_class: medium
+    working_directory: ~/repo
+    steps:
+      - checkout
+      - run:
+          name: Pull the images of the apps that run
+          command: grep -h 'image:' packages/create-bus-app/template/services/compose.{rabbitmq,postgres,localstack,mongodb}.yaml | awk '{print $2}' | xargs -P 4 -n 1 docker pull --quiet
+          background: true
+      # Each step is a new shell, so those that need our Node.js switch to it
+      - run:
+          name: Install Node.js and pnpm
+          command: |
+            nvm install "$(cat .nvmrc)"
+            npm install --global pnpm@12.10.0
+      - run:
+          name: Install dependencies
+          command: nvm use "$(cat .nvmrc)" && pnpm i
+      - run:
+          name: Build
+          # Every published package, since the check packs them all
+          command: nvm use "$(cat .nvmrc)" && pnpm run build
+      - run:
+          name: Create, compile and test every app, and run two of them
+          command: nvm use "$(cat .nvmrc)" && node tools/check-created-apps.mjs rabbitmq-postgres sqs-mongodb
+      - mark-passed
+
   docs:
     <<: *defaults
     steps:
@@ -381,9 +412,10 @@ workflows:
           name: test-valkey
           image: valkey/valkey:8
       - azure-service-bus
+      - created-apps
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus created-apps
           requires:
             - checks: terminal
             - test: terminal
@@ -394,6 +426,7 @@ workflows:
             - test-redis: terminal
             - test-valkey: terminal
             - azure-service-bus: terminal
+            - created-apps: terminal
       - deploy:
           requires:
             - build

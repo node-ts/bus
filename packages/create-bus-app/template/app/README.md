@@ -37,6 +37,6 @@ It reserves a room, and releases it 10 seconds later, since nobody paid. Press C
 
 - Let guests pay: add a `RoomPaid` event, and [handle it in the workflow](https://node-ts.github.io/bus/guide/workflows/handling) before the timeout.
 - Messages are sent as JSON. One with a `Date` or a class needs [message types](https://node-ts.github.io/bus/guide/serializers), and doesn't compile without them.
-- [Failed messages](https://node-ts.github.io/bus/guide/recoverability) are tried again 10 times, then moved to the dead letter queue.
+- [Failed messages](https://node-ts.github.io/bus/guide/recoverability) are tried 10 times, then moved to the dead letter queue.
 
-To deploy, build the `Dockerfile`, and set the variables in `.env` to your own. Before each new version starts, [provision](https://node-ts.github.io/bus/guide/provisioning) with credentials that can create queues and tables.
+To deploy, build the `Dockerfile`, and give the container its own values for the variables in `.env`. Before each new version starts, [provision](https://node-ts.github.io/bus/guide/provisioning) with credentials that can create queues and tables.
