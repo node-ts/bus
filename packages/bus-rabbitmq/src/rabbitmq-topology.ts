@@ -1,18 +1,8 @@
 import {
-  Milliseconds,
   ProvisionedResource,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
-import { MAX_RETRY_DELAY, toRetryQueueDelay } from './retry-delay'
-
-/**
- * The delay of every retry queue a message can wait in: each power of two from 1 ms up to the longest delay
- * RabbitMQ accepts
- */
-const RETRY_QUEUE_DELAYS: Milliseconds[] = Array.from(
-  { length: Math.log2(toRetryQueueDelay(MAX_RETRY_DELAY)) + 1 },
-  (_, exponent) => 2 ** exponent
-)
+import { RETRY_QUEUE_DELAYS } from './retry-delay'
 
 /**
  * Escapes a name for a RabbitMQ permission regular expression

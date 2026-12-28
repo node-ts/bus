@@ -353,7 +353,7 @@ describe('RabbitMqTransport', () => {
 
   describe('when a bus that provisions at startup reconnects to a broker that lost a retry queue and an exchange', () => {
     const sut = createSut('lost-topology', true)
-    const retryQueueName = `${sut.queueName}-retry-8ms`
+    const retryQueueName = `${sut.queueName}-retry-64ms`
 
     beforeAll(async () => {
       await sut.start()

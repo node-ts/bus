@@ -390,7 +390,7 @@ describe('RabbitMqTransport settling', () => {
 
     it('should retry from the back of the service queue, up to the limit of the policy', async () => {
       await startBus({ policy })
-      await channel.deleteQueue(`${queueName}-retry-1ms`)
+      await channel.deleteQueue(`${queueName}-retry-64ms`)
       enqueueBadAheadOfHealthy()
 
       const message = await nextMessage(deadLetterQueueName)
@@ -404,7 +404,7 @@ describe('RabbitMqTransport settling', () => {
 
     it('should declare it again for the next retry when the bus provisions at startup', async () => {
       await startBus({ policy, configure: c => c.withAutoProvision() })
-      await channel.deleteQueue(`${queueName}-retry-1ms`)
+      await channel.deleteQueue(`${queueName}-retry-64ms`)
       enqueue('bad')
       await nextMessage(deadLetterQueueName)
       expect(timesHandled('bad')).toEqual(3)

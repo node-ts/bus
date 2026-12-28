@@ -237,7 +237,7 @@ describe('RabbitMqTransport', () => {
         await jest.advanceTimersByTimeAsync(60_000)
         await stopUnread()
         expect(broker.sent).toEqual([
-          autoProvision ? 'orders-retry-1ms' : 'dead-letter'
+          autoProvision ? 'orders-retry-64ms' : 'dead-letter'
         ])
         expect(broker.returned).toEqual(0)
       })

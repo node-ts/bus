@@ -203,8 +203,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
 
   /**
    * Declares a durable fanout exchange for each message, and unless the transport only sends, the service queue
-   * with its exchange, the dead letter queue, a retry queue for each power of two of milliseconds a retry can be
-   * delayed by (1 ms to about 50 days), and binds the exchange of each message the bus handles to the service
+   * with its exchange, the dead letter queue, a retry queue for each power of four of milliseconds a retry can be
+   * delayed by (64 ms to about 50 days), and binds the exchange of each message the bus handles to the service
    * queue. Declaring is idempotent, so what exists is left as it is.
    *
    * It needs `configure` permission on every exchange and queue, `write` on the queues it binds and `read` on the

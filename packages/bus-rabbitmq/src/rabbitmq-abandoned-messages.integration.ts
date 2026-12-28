@@ -247,40 +247,42 @@ describe('RabbitMqTransport abandoned messages', () => {
     })
   })
 
-  describe('when a message is delivered again by a classic queue that has no room for a copy that counts it', () => {
+  describe('when messages are delivered again by a classic queue that has no room for the copies that count them', () => {
     const queueName = '@node-ts/bus-rabbitmq-full-while-counting-test'
-    const events = new EventEmitter()
-    const abandoned: (number | undefined)[] = []
+    const abandoned: Record<string, number | undefined> = {}
     let bus: BusInstance
 
     beforeAll(async () => {
-      await channel.deleteQueue(queueName)
       await provision(queueName)
       await channel.deleteQueue(queueName)
       await channel.assertQueue(queueName, {
         arguments: { 'x-max-length': 1, 'x-overflow': 'reject-publish' }
       })
-      sendRaw(queueName, 'first')
-      const message = await channel.get(queueName)
-      sendRaw(queueName, 'second')
-      channel.nack(message as GetMessage)
+      // Whichever order they're delivered in, one that was returned has another behind it
+      sendRaw(queueName, 'returned')
+      const returned = await channel.get(queueName)
+      sendRaw(queueName, 'also returned')
+      const alsoReturned = await channel.get(queueName)
+      sendRaw(queueName, 'new')
+      channel.nack(returned as GetMessage)
+      channel.nack(alsoReturned as GetMessage)
+      const events = new EventEmitter()
       bus = createBus(createTransport(queueName), value => {
-        abandoned.push(bus.getHandlingContext()!.abandonedDeliveries)
-        events.emit(value)
+        abandoned[value] = bus.getHandlingContext()!.abandonedDeliveries
+        if (Object.keys(abandoned).length === 3) {
+          events.emit('handled')
+        }
       }).build()
       await bus.initialize()
-      const handled = Promise.all([
-        once(events, 'first'),
-        once(events, 'second')
-      ])
+      const handled = once(events, 'handled')
       await bus.start()
       await handled
     })
 
     afterAll(async () => bus.dispose())
 
-    it('should handle it, counted, rather than try to count it forever', () => {
-      expect(abandoned).toEqual([1, 0])
+    it('should handle them, counted, rather than wait for room', () => {
+      expect(abandoned).toEqual({ returned: 1, 'also returned': 1, new: 0 })
     })
   })
 })

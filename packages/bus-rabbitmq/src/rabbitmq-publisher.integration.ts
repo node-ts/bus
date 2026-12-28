@@ -1114,7 +1114,7 @@ describe('RabbitMqPublisher', () => {
   })
 
   describe('when the service queue is deleted while the topology is refused', () => {
-    const retryQueueName = `${queueName}-retry-8ms`
+    const retryQueueName = `${queueName}-retry-64ms`
 
     afterEach(async () => {
       await channel.deleteQueue(retryQueueName)
@@ -1309,7 +1309,7 @@ describe('RabbitMqPublisher', () => {
         ...base,
         attributes: JSON.stringify({ large: 'x'.repeat(65_250) })
       }
-      const retryQueue = `${queueName}-retry-32768ms`
+      const retryQueue = `${queueName}-retry-65536ms`
       await channel.purgeQueue(retryQueue)
       await handleAheadOfOthers(headers, deadLetter())
       const message = await nextMessage(retryQueue)

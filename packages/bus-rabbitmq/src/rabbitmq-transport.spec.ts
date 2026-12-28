@@ -205,9 +205,9 @@ describe('RabbitMqTransport', () => {
         'orders-retry',
         'dead-letter'
       ])
-      expect(queues).toContain('orders-retry-1ms')
+      expect(queues).toContain('orders-retry-64ms')
       expect(queues).toContain(`orders-retry-${2 ** 32}ms`)
-      expect(queues).toHaveLength(3 + 33)
+      expect(queues).toHaveLength(3 + 14)
     })
 
     it('should plan each queue with the exact arguments it is declared with', () => {
@@ -232,7 +232,7 @@ describe('RabbitMqTransport', () => {
         }
       })
       expect(queue('dead-letter')).toEqual({ durable: true, arguments: {} })
-      expect(queue('orders-retry-8ms')).toEqual({
+      expect(queue('orders-retry-64ms')).toEqual({
         durable: true,
         arguments: {
           'x-dead-letter-exchange': 'orders',
@@ -277,9 +277,9 @@ describe('RabbitMqTransport', () => {
       expect(readable.test('orders')).toEqual(true)
       expect(readable.test('orders-retry')).toEqual(true)
       expect(readable.test('dead-letter')).toEqual(true)
-      expect(readable.test('orders-retry-8ms')).toEqual(true)
+      expect(readable.test('orders-retry-64ms')).toEqual(true)
       expect(readable.test(`orders-retry-${2 ** 32}ms`)).toEqual(true)
-      expect(readable.test('orders-retry-8msx')).toEqual(false)
+      expect(readable.test('orders-retry-64msx')).toEqual(false)
       expect(readable.test('other-service')).toEqual(false)
     })
   })
@@ -390,7 +390,7 @@ describe('RabbitMqTransport', () => {
               It.is<string>(m => m.includes('The retry queue refused')),
               It.is<any>(
                 ({ error }) =>
-                  error.kind === 'queue' && error.name === 'orders-retry-8ms'
+                  error.kind === 'queue' && error.name === 'orders-retry-64ms'
               )
             ),
           Times.once()
@@ -409,7 +409,7 @@ describe('RabbitMqTransport', () => {
 
       it('should check nothing, at startup or before first use', () => {
         expect(refusing.checks()).toEqual(0)
-        expect(refusing.sent).toEqual(['orders-retry-8ms'])
+        expect(refusing.sent).toEqual(['orders-retry-64ms'])
       })
     })
   })
@@ -667,10 +667,10 @@ describe('RabbitMqTransport', () => {
       const acked: unknown[] = []
 
       it('should copy it straight away, then ack it', async () => {
-        expect(queues).toEqual(['orders-retry-1ms'])
+        expect(queues).toEqual(['orders-retry-64ms'])
         await sut.stop()
         await settled
-        expect(queues).toEqual(['orders-retry-1ms', 'orders'])
+        expect(queues).toEqual(['orders-retry-64ms', 'orders'])
         expect(acked).toHaveLength(1)
       })
     })
@@ -1453,7 +1453,7 @@ describe('RabbitMqTransport', () => {
         await sut.stop()
         const returned = sut.returnMessage(message!, 10)
         await immediates()
-        expect(broker.sent).toEqual(['orders-retry-16ms'])
+        expect(broker.sent).toEqual(['orders-retry-64ms'])
         await returned
         await passStopDeadline()
       })
