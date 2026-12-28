@@ -972,8 +972,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Finds what the bus needs that doesn't exist: the schema, the tables and index, and unless it only sends, its
-   * queue and subscriptions
+   * Finds what the bus needs that doesn't exist: the schema, the tables and index, and unless it only sends, the columns
+   * that count deliveries, and its queue and subscriptions
    * @returns a description of each one that's missing
    */
   private async findMissingResources(
@@ -1011,6 +1011,23 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     if (missing.length || sendOnly) {
       return missing
     }
+
+    // The table may have been made before these were counted
+    const columns = ['failed_attempts', 'abandoned_deliveries']
+    const found = await this.postgres.query(
+      'select attname from pg_attribute where attrelid = to_regclass($1) and attname = any($2::text[]) and not attisdropped;',
+      [this.messagesTable(), columns]
+    )
+    const existingColumns = new Set(
+      (found.rows as { attname: string }[]).map(({ attname }) => attname)
+    )
+    columns
+      .filter(column => !existingColumns.has(column))
+      .forEach(column =>
+        missing.push(
+          `Postgres column ${column} of table ${this.messagesTable()}`
+        )
+      )
 
     const queue = await this.postgres.query(
       `select 1 from ${this.queuesTable()} where name = $1;`,

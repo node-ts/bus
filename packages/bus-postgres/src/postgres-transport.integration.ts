@@ -42,6 +42,7 @@ const connection = {
 
 const TRANSPORT_SCHEMA = 'transport_tests'
 const UNPROVISIONED_SCHEMA = 'transport_unprovisioned'
+const EARLIER_SCHEMA = 'transport_earlier_version'
 const DRY_RUN_SCHEMA = 'transport_dry_run'
 const RECEIVING_SCHEMA = 'transport_receiving'
 const OUTBOX_SCHEMA = 'transport_outbox'
@@ -50,6 +51,7 @@ const OVERLAP_SCHEMA = 'transport_outbox_overlap'
 const TEST_SCHEMAS = [
   TRANSPORT_SCHEMA,
   UNPROVISIONED_SCHEMA,
+  EARLIER_SCHEMA,
   DRY_RUN_SCHEMA,
   RECEIVING_SCHEMA,
   OUTBOX_SCHEMA,
@@ -281,6 +283,66 @@ describe('PostgresTransport', () => {
           `Postgres transport subscription ${TestCommand.NAME} -> ${configuration.queueName}`
         ])
       })
+    })
+  })
+
+  describe('when its messages table was made before it counted abandoned deliveries', () => {
+    const events = new EventEmitter()
+    const handled: string[] = []
+    let error: unknown
+    let bus: BusInstance
+
+    const createBus = () =>
+      Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new PostgresTransport({
+            ...configuration,
+            schemaName: EARLIER_SCHEMA
+          })
+        )
+        .withHandler(
+          handlerFor(TestCommand, ({ value }) => {
+            handled.push(value)
+            events.emit('handled')
+          })
+        )
+        .build()
+
+    beforeAll(async () => {
+      const earlierBus = createBus()
+      await earlierBus.provision()
+      await earlierBus.dispose()
+      await postgres.query(
+        `alter table "${EARLIER_SCHEMA}".transport_messages drop column failed_attempts, drop column abandoned_deliveries;`
+      )
+
+      const unprovisionedBus = createBus()
+      error = await unprovisionedBus.initialize().catch((e: unknown) => e)
+      await unprovisionedBus.dispose()
+
+      bus = createBus()
+      await bus.provision()
+      await bus.initialize()
+      await bus.start()
+      const received = once(events, 'handled')
+      await bus.send(new TestCommand('sent after', new Date()))
+      await received
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should not initialize, naming the missing columns', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect((error as ResourcesNotProvisioned).missingResources).toEqual([
+        `Postgres column failed_attempts of table "${EARLIER_SCHEMA}"."transport_messages"`,
+        `Postgres column abandoned_deliveries of table "${EARLIER_SCHEMA}"."transport_messages"`
+      ])
+    })
+
+    it('should handle messages once it is provisioned again', () => {
+      expect(handled).toEqual(['sent after'])
     })
   })
 

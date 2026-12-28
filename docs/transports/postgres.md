@@ -163,7 +163,7 @@ GRANT INSERT ON "bus"."transport_dead_letters" TO <runtime_role>;
 
 A send-only bus doesn't need the last one. Every queue is in the same tables, so a service can read the messages of other services' queues.
 
-At `initialize()`, the transport checks the schema, the tables and the index exist, and unless it only sends, that its queue and a subscription for each message it handles have been provisioned. It throws `ResourcesNotProvisioned` naming each one that's missing. `withResourceVerification(false)` turns the check off.
+At `initialize()`, the transport checks the schema, the tables and the index exist, and unless it only sends, that the messages table has the columns that count deliveries, and that its queue and a subscription for each message it handles have been provisioned. It throws `ResourcesNotProvisioned` naming each one that's missing. `withResourceVerification(false)` turns the check off.
 
 ## Replies
 
