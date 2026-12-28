@@ -558,6 +558,7 @@ describe('RabbitMqTransport', () => {
      * A channel whose consume, cancel and queue checks wait until the test resolves them
      */
     class FakeChannel extends EventEmitter {
+      readonly connection = { serverProperties: { version: '4.3.0' } }
       readonly consumers: {
         tag: string
         deliver: (message: ConsumeMessage | null) => void

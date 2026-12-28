@@ -23,6 +23,17 @@ export const ABANDONED_DELIVERIES_HEADER = 'abandonedDeliveries'
 export const DELIVERY_COUNT_HEADERS = ['x-acquired-count', 'x-delivery-count']
 
 /**
+ * Which of `DELIVERY_COUNT_HEADERS` a broker writes. It leaves the other as the sender set it.
+ * @param version the broker's version, such as `4.3.9`
+ */
+export const deliveryCountHeaderOf = (version: string): string => {
+  const [major, minor] = version.split('.').map(Number)
+  return major > 4 || (major === 4 && minor >= 3)
+    ? 'x-acquired-count'
+    : 'x-delivery-count'
+}
+
+/**
  * Names the headers that were left out of a dead letter because they didn't fit
  */
 export const DROPPED_HEADERS_HEADER = 'droppedHeaders'

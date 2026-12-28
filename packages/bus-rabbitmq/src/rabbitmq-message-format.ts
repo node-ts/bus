@@ -188,33 +188,35 @@ export const getFailedAttempts = (
 }
 
 /**
- * Removes the headers that a quorum queue counts deliveries in from a message that a classic queue delivered. It doesn't
- * write them, so they're the sender's, who could hide that the message was delivered before.
+ * Removes the headers for counting deliveries that the broker didn't write from a message it delivered. They're the
+ * sender's, who could otherwise hide that the message was delivered before, or have it dead-lettered unhandled.
+ * @param written the one that the broker writes, or undefined if the queue doesn't count deliveries
  */
-export const dropDeliveryCounts = ({ properties }: RabbitMqMessage): void => {
+export const dropSentDeliveryCounts = (
+  { properties }: RabbitMqMessage,
+  written: string | undefined
+): void => {
   for (const name of DELIVERY_COUNT_HEADERS) {
-    delete properties.headers?.[name]
+    if (name !== written) {
+      delete properties.headers?.[name]
+    }
   }
 }
 
 /**
- * How many deliveries the broker says weren't settled since the message was sent or copied. Each version of RabbitMQ
- * writes one of the headers and leaves the sender's value in the other, so the highest is used: a sender can't hide a
- * delivery. On a first delivery both are the sender's.
+ * How many deliveries the broker says weren't settled since the message was sent or copied. On a first delivery, any
+ * count is the sender's.
  * @returns undefined if the queue doesn't count them, as a classic one doesn't
  */
 const getBrokerDeliveryCount = ({
   fields,
   properties
-}: RabbitMqMessage): number | undefined => {
-  if (!fields.redelivered) {
-    return 0
-  }
-  const counts = DELIVERY_COUNT_HEADERS.map(
-    (name): unknown => properties.headers?.[name]
-  ).filter((count): count is number => Number.isInteger(count))
-  return counts.length ? Math.max(...counts) : undefined
-}
+}: RabbitMqMessage): number | undefined =>
+  fields.redelivered
+    ? DELIVERY_COUNT_HEADERS.map(
+        (name): unknown => properties.headers?.[name]
+      ).find((count): count is number => Number.isInteger(count))
+    : 0
 
 /**
  * Whether a message was delivered before by a queue that doesn't count that, so nothing says how often

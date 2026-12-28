@@ -3,11 +3,12 @@ import { Channel, ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
 import { ignoreIllegalOperation, isChannelLost } from './broker-error'
+import { deliveryCountHeaderOf } from './copy-headers'
 import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqDeliveries } from './rabbitmq-deliveries'
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
 import {
-  dropDeliveryCounts,
+  dropSentDeliveryCounts,
   getAbandonedDeliveries,
   isDeliveryUncounted
 } from './rabbitmq-message-format'
@@ -540,6 +541,10 @@ export class RabbitMqConsumer {
     const consumer = { channel, tag: randomUUID() }
     this.current = consumer
     this.serviceQueue.consuming(true)
+    const countHeader =
+      this.definition.queueType === 'quorum'
+        ? deliveryCountHeaderOf(channel.connection.serverProperties.version)
+        : undefined
     try {
       await channel.consume(
         this.definition.queueName,
@@ -548,9 +553,7 @@ export class RabbitMqConsumer {
             this.cancelledByBroker(consumer)
             return
           }
-          if (this.definition.queueType === 'classic') {
-            dropDeliveryCounts(msg)
-          }
+          dropSentDeliveryCounts(msg, countHeader)
           this.deliveries.received(msg, channel)
           this.unread.push(msg)
           this.unreadEvents.emit(UnreadEvent.Pushed)

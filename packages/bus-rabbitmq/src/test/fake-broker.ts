@@ -127,6 +127,7 @@ class FakeChannel extends EventEmitter {
   deliver: ((message: ConsumeMessage | null) => void) | undefined
   consumerTag: string | undefined
   isClosed = false
+  readonly connection = { serverProperties: { version: '4.3.0' } }
 
   constructor(private readonly broker: FakeBroker) {
     super()

@@ -5,6 +5,7 @@ import {
   MessageFailure
 } from '@node-ts/bus-core'
 import {
+  deliveryCountHeaderOf,
   fitDeadLetterHeaders,
   fitRetryHeaders,
   headersFit,
@@ -254,6 +255,18 @@ describe('copy headers', () => {
         failure
       )!
       expect(result.headers.droppedHeaders).toEqual(['x-old', 'x-large'])
+    })
+  })
+
+  describe('when choosing the header that a broker counts deliveries in', () => {
+    it.each([
+      ['3.13.7', 'x-delivery-count'],
+      ['4.2.9', 'x-delivery-count'],
+      ['4.3.0', 'x-acquired-count'],
+      ['4.10.0', 'x-acquired-count'],
+      ['5.0.0', 'x-acquired-count']
+    ])('should, for version %s, be %s', (version, header) => {
+      expect(deliveryCountHeaderOf(version)).toEqual(header)
     })
   })
 })

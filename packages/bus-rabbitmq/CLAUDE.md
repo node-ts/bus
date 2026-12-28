@@ -63,7 +63,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 **Deliveries that didn't finish** (#372). bus-core decides what they lead to; the transport only reports `abandonedDeliveries` and implements `setAside`.
 
-- Quorum queues count them: `x-acquired-count` on 4.3, and `x-delivery-count` before. Classic ones only say `redelivered`, so a redelivered message is replaced by a copy with one more in our `abandonedDeliveries` header, and the copy is what's handled.
+- Quorum queues count them: in `x-acquired-count` from 4.3, and `x-delivery-count` before. The broker leaves the other as the sender set it, so the consumer drops that by the broker's version. Classic ones only say `redelivered`, so a redelivered message is replaced by a copy with one more in our `abandonedDeliveries` header, and the copy is what's handled.
 - Every return raises the broker's count, those of `stop()` included. So `stop()` copies an unread message that was counted before, instead of returning it, or a service that restarts often would have healthy messages dead-lettered.
 - Copies never have the broker's headers (`isBrokerHeader`). On 3.13, a retry with the `x-death` of the delivery limit is dropped as a dead-letter cycle, without an error.
 
