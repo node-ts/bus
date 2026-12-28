@@ -15,7 +15,8 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   retry,
-  TransportHeaderReserved
+  TransportHeaderReserved,
+  TransportSendOptions
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
@@ -28,9 +29,15 @@ import {
   transportTests
 } from '@node-ts/bus-test'
 import { EventEmitter, once } from 'node:events'
+import { setTimeout as elapse } from 'node:timers/promises'
 import { It, Mock, Times } from 'typemoq'
 import { AzureServiceBusTransport } from './azure-service-bus-transport'
-import { AzureServiceBusMessageTooLarge } from './error'
+import { resolveTopicName } from './entity-names'
+import {
+  AzureServiceBusMessageTooLarge,
+  AzureServiceBusOperationTimedOut,
+  AzureServiceBusTransportDisposed
+} from './error'
 import { toMessageAttributes } from './message-properties'
 import {
   amqpBinaryId,
@@ -40,6 +47,7 @@ import {
   createProxiedEmulatorClient,
   deleteAllEntities,
   messageTypes,
+  startEmulatorProxy,
   TcpProxy,
   TestCommand
 } from './test'
@@ -50,18 +58,19 @@ const resourcePrefix = 'bus-asb'
 const systemMessageTopic = `${resourcePrefix}-test-system-message`
 
 /**
- * Reads the messages on a queue, waiting up to 5 seconds for the first, then completes them
+ * Reads the messages on a queue, waiting up to 5 seconds by default for the first, then completes them
  */
 const receiveAll = async (
   client: ServiceBusClient,
-  queueName: string
+  queueName: string,
+  maxWaitTimeInMs = 5_000
 ): Promise<ServiceBusReceivedMessage[]> => {
   const receiver = client.createReceiver(queueName, {
     skipParsingBodyAsJson: true
   })
   try {
     const messages = await receiver.receiveMessages(10, {
-      maxWaitTimeInMs: 5_000
+      maxWaitTimeInMs
     })
     await Promise.all(messages.map(async m => receiver.completeMessage(m)))
     return messages
@@ -69,6 +78,40 @@ const receiveAll = async (
     await receiver.close()
   }
 }
+
+/**
+ * Emits the native id of each message a client delivers, just before its transport is given it
+ */
+const emitDeliveries = (client: ServiceBusClient, delivered: EventEmitter) => {
+  const createReceiver = client.createReceiver.bind(client)
+  client.createReceiver = (...args: unknown[]) => {
+    const receiver = createReceiver(...(args as [string]))
+    const subscribe = receiver.subscribe.bind(receiver)
+    receiver.subscribe = (handlers, options) =>
+      subscribe(
+        {
+          ...handlers,
+          processMessage: async message => {
+            delivered.emit(message.messageId as string)
+            await handlers.processMessage(message)
+          }
+        },
+        options
+      )
+    return receiver
+  }
+}
+
+/**
+ * What a transport is prepared with when it's tested without a bus
+ */
+const plainDependencies = () => ({
+  loggerFactory: () => Mock.ofType<Logger>().object,
+  messageSerializer: {
+    serialize: (message: Message) => JSON.stringify(message),
+    deserialize: (body: string) => JSON.parse(body) as Message
+  }
+})
 
 const readBody = (message: ServiceBusReceivedMessage): Message =>
   JSON.parse((message.body as Buffer).toString('utf8')) as Message
@@ -841,6 +884,47 @@ describe('AzureServiceBusTransport', () => {
     })
   })
 
+  describe('when a bus that provisioned at startup sends a message', () => {
+    const queueName = `${resourcePrefix}-known-topics`
+    const createdTopics: string[] = []
+
+    beforeAll(async () => {
+      const countingClient = createEmulatorAdministrationClient()
+      const createTopic = countingClient.createTopic.bind(countingClient)
+      countingClient.createTopic = async (topicName, ...options) => {
+        createdTopics.push(topicName)
+        return createTopic(topicName, ...options)
+      }
+      const bus = Bus.configure()
+        .withAutoProvision()
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new AzureServiceBusTransport({ queueName }, client, countingClient)
+        )
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .asSendOnly()
+        .build()
+      await bus.initialize()
+      await bus.send(new TestCommand('provisioned'))
+      const unprovisioned = new TestSystemMessage()
+      await bus.publish(unprovisioned)
+      await bus.publish(unprovisioned)
+      await bus.dispose()
+    })
+
+    afterAll(async () => {
+      for (const topicName of new Set(createdTopics)) {
+        await administrationClient.deleteTopic(topicName)
+      }
+    })
+
+    it('should create the topic of each message once', () => {
+      expect(createdTopics.sort()).toEqual(
+        [TestCommand.NAME, TestSystemMessage.NAME].map(resolveTopicName).sort()
+      )
+    })
+  })
+
   describe('when outgoing middleware sets headers', () => {
     const queueName = `${resourcePrefix}-headers`
     const headersDeadLetterQueueName = `${queueName}-dead-letter`
@@ -1310,23 +1394,7 @@ describe('AzureServiceBusTransport', () => {
         forwardDeadLetteredMessagesTo: deadLetters
       })
       ;({ client: proxiedClient, proxy } = await createProxiedEmulatorClient())
-      const createReceiver = proxiedClient.createReceiver.bind(proxiedClient)
-      proxiedClient.createReceiver = (...args: unknown[]) => {
-        const receiver = createReceiver(...(args as [string]))
-        const subscribe = receiver.subscribe.bind(receiver)
-        receiver.subscribe = (handlers, options) =>
-          subscribe(
-            {
-              ...handlers,
-              processMessage: async message => {
-                delivered.emit(message.messageId as string)
-                await handlers.processMessage(message)
-              }
-            },
-            options
-          )
-        return receiver
-      }
+      emitDeliveries(proxiedClient, delivered)
       sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
       sut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object,
@@ -1409,6 +1477,459 @@ describe('AzureServiceBusTransport', () => {
         'after-reconnect',
         'held'
       ])
+    })
+  })
+
+  describe('when messages are sent while the connection is down', () => {
+    const queueName = `${resourcePrefix}-send-limit`
+    let error: unknown
+    let received: string[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName)
+      const { client: proxiedClient, proxy } =
+        await createProxiedEmulatorClient({
+          // By default each attempt takes up to 60 seconds, with 30 seconds between them
+          retryOptions: {
+            timeoutInMs: 2_000,
+            retryDelayInMs: 100,
+            maxRetries: 1_000
+          }
+        })
+      const sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer: {
+          serialize: message => JSON.stringify(message),
+          deserialize: body => JSON.parse(body) as Message
+        }
+      })
+      await sut.connect({ concurrency: 1 })
+      const send = async (value: string, options?: TransportSendOptions) =>
+        sut.sendToAddress(queueName, new TestCommand(value), undefined, options)
+
+      await send('before')
+      proxy.takeDown()
+      const waiting = send('without a time limit')
+      error = await send('with a time limit', { timeoutMs: 1_000 }).catch(
+        (e: unknown) => e
+      )
+      proxy.restore()
+      await waiting
+      received = (await receiveAll(client, queueName)).map(
+        message => (readBody(message) as TestCommand).value
+      )
+      await sut.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should make no more attempts to send a message once its time limit is up', () => {
+      expect(error).toMatchObject({ name: 'AbortError' })
+    })
+
+    it('should only send the one without a time limit once the connection is back', () => {
+      expect(received).toEqual(['before', 'without a time limit'])
+    })
+  })
+
+  describe('when the connection stalls after a message is written to it', () => {
+    const queueName = `${resourcePrefix}-stalled-answer`
+    let outcome: unknown
+    let received: string[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName)
+      const { client: proxiedClient, proxy } =
+        await createProxiedEmulatorClient()
+      const sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
+      sut.prepare(plainDependencies())
+      await sut.connect({ concurrency: 1 })
+      const send = async (value: string, options?: TransportSendOptions) =>
+        sut.sendToAddress(queueName, new TestCommand(value), undefined, options)
+
+      await send('before')
+      proxy.stall()
+      const sending = send('written', { timeoutMs: 500 }).then(
+        () => 'sent',
+        (e: unknown) => e
+      )
+      await elapse(1_000)
+      proxy.resume()
+      outcome = await sending
+      received = (await receiveAll(client, queueName)).map(
+        message => (readBody(message) as TestCommand).value
+      )
+      await sut.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should still report that it was sent after its time limit, so the bus does not send it again', () => {
+      expect(outcome).toEqual('sent')
+      expect(received).toEqual(['before', 'written'])
+    })
+  })
+
+  describe('when the time limit of a send ends while others are opening what it waits for', () => {
+    const queueName = `${resourcePrefix}-shared-link`
+    const values = ['a', 'b', 'c']
+    let proxiedClient: ServiceBusClient
+    let proxy: TcpProxy
+    let sut: AzureServiceBusTransport
+
+    const send = async (value: string, options?: TransportSendOptions) =>
+      sut.sendToAddress(queueName, new TestCommand(value), undefined, options)
+
+    const sendLimited = async () =>
+      Promise.all(
+        values.map(async () =>
+          send('limited', { timeoutMs: 2_000 }).catch((e: unknown) => e)
+        )
+      )
+
+    /**
+     * Has sends without a time limit open what isn't open, passes nothing on until the limited ones are out of time,
+     * and returns what the queue receives
+     */
+    const sendUnlimited = async () => {
+      const sending = Promise.all(values.map(async value => send(value)))
+      await elapse(4_000)
+      proxy.resume()
+      await sending
+      return (await receiveAll(client, queueName)).map(
+        message => (readBody(message) as TestCommand).value
+      )
+    }
+
+    beforeEach(async () => {
+      await administrationClient.createQueue(queueName)
+      ;({ client: proxiedClient, proxy } = await createProxiedEmulatorClient({
+        // One attempt each, so that a send fails if another one closes what it's waiting for
+        retryOptions: { timeoutInMs: 8_000, maxRetries: 0 }
+      }))
+      sut = new AzureServiceBusTransport({ queueName }, proxiedClient)
+      sut.prepare(plainDependencies())
+      await sut.connect({ concurrency: 1 })
+    })
+
+    afterEach(async () => {
+      await sut.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should leave the link open, so the others are only sent once', async () => {
+      // Connects without opening the queue's link
+      await sut
+        .sendToAddress(`${queueName}-missing`, new TestCommand('value'))
+        .catch(() => undefined)
+      proxy.stall()
+      const received = sendUnlimited()
+      const outcomes = await sendLimited()
+      expect(await received).toEqual(values)
+      expect(outcomes).toEqual(
+        values.map(() => expect.any(AzureServiceBusOperationTimedOut))
+      )
+    })
+
+    it('should go on opening the connection, so the others that wait for it are sent', async () => {
+      proxy.stall()
+      const limited = sendLimited()
+      const received = await sendUnlimited()
+      expect(received).toEqual(values)
+      expect(await limited).toEqual(
+        values.map(() => expect.any(AzureServiceBusOperationTimedOut))
+      )
+    })
+  })
+
+  describe('when locks are not renewed', () => {
+    const queueName = `${resourcePrefix}-no-renewal`
+    let redelivered: ServiceBusReceivedMessage[]
+    let settleError: unknown
+    let afterLostLock: string | undefined
+    let afterExpiring: string | undefined
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName, {
+        lockDuration: 'PT5S'
+      })
+      const ownClient = createEmulatorClient()
+      const delivered = new EventEmitter()
+      emitDeliveries(ownClient, delivered)
+      const sut = new AzureServiceBusTransport(
+        { queueName, maxAutoLockRenewalDurationInMs: 0 },
+        ownClient
+      )
+      sut.prepare(plainDependencies())
+      // It's only given another message once it has let go of the one before
+      await sut.connect({ concurrency: 1 })
+      await sut.start()
+      const sender = client.createSender(queueName)
+      const send = async (messageId: string) =>
+        sender.sendMessages({
+          body: Buffer.from(JSON.stringify(new TestCommand(messageId))),
+          messageId
+        })
+      const readValue = async () => {
+        const message = await sut.readNextMessage()
+        await sut.deleteMessage(message!)
+        return (message!.domainMessage as TestCommand).value
+      }
+
+      await send('handled too long')
+      const message = await sut.readNextMessage()
+      redelivered = await receiveAll(client, queueName, 20_000)
+      settleError = await sut.deleteMessage(message!).catch((e: unknown) => e)
+      const arrived = once(delivered, 'read too late')
+      await send('read too late')
+      await arrived
+      // Another receiver is only given it once its lock has expired
+      const other = client.createReceiver(queueName)
+      const [expired] = await other.receiveMessages(1, {
+        maxWaitTimeInMs: 20_000
+      })
+      afterLostLock = expired?.messageId as string
+      await other.abandonMessage(expired)
+      await other.close()
+      afterExpiring = await readValue()
+
+      await sut.stop()
+      await sut.dispose()
+      await ownClient.close()
+      await sender.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should lose the lock of a message that takes longer to handle', () => {
+      expect(redelivered.map(({ messageId }) => messageId)).toEqual([
+        'handled too long'
+      ])
+      expect(settleError).toMatchObject({ code: 'MessageLockLost' })
+    })
+
+    it('should receive another message after one it could not settle', () => {
+      expect(afterLostLock).toEqual('read too late')
+    })
+
+    it('should receive a message again if its lock expired before it was read', () => {
+      expect(afterExpiring).toEqual('read too late')
+    })
+  })
+
+  describe('when a message is delivered for the last time', () => {
+    const queueName = `${resourcePrefix}-last-delivery`
+    const maxDeliveryCount = 2
+    const warnings: { warning: string; context: Record<string, unknown> }[] = []
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName, { maxDeliveryCount })
+      const sender = client.createSender(queueName)
+      const body = Buffer.from(JSON.stringify(new TestCommand('value')))
+      await sender.sendMessages({ body, messageId: 'last' })
+      const other = client.createReceiver(queueName)
+      const [message] = await other.receiveMessages(1)
+      await other.abandonMessage(message)
+      await other.close()
+      await sender.sendMessages({ body, messageId: 'first' })
+      await sender.close()
+
+      const logger = Mock.ofType<Logger>()
+      logger
+        .setup(l => l.warn(It.isAny(), It.isAny()))
+        .callback((warning: string, context: Record<string, unknown>) =>
+          warnings.push({ warning, context })
+        )
+      const sut = new AzureServiceBusTransport(
+        { queueName, maxDeliveryCount },
+        client
+      )
+      sut.prepare({
+        ...plainDependencies(),
+        loggerFactory: () => logger.object
+      })
+      await sut.connect({ concurrency: 2 })
+      await sut.start()
+      const received = [
+        await sut.readNextMessage(),
+        await sut.readNextMessage()
+      ]
+      for (const message of received) {
+        await sut.deleteMessage(message!)
+      }
+      // It can't be settled twice
+      const last = received.find(message => message!.id === 'last')
+      await sut.deleteMessage(last!).catch(() => undefined)
+      await sut.stop()
+      await sut.dispose()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should warn about it with its delivery count, and not about others', () => {
+      expect(
+        warnings.filter(({ warning }) => warning.includes('last time'))
+      ).toEqual([
+        {
+          warning: expect.any(String),
+          context: { messageId: 'last', deliveryCount: 2, maxDeliveryCount }
+        }
+      ])
+    })
+
+    it('should log its delivery count if it can not be settled', () => {
+      expect(warnings.at(-1)).toMatchObject({
+        warning: 'Could not settle message',
+        context: { messageId: 'last', deliveryCount: 2 }
+      })
+    })
+  })
+
+  describe('when a message is delivered as the transport stops', () => {
+    const queueName = `${resourcePrefix}-late-delivery`
+    let received: ServiceBusReceivedMessage[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName, {
+        lockDuration: 'PT1M'
+      })
+      const ownClient = createEmulatorClient()
+      const delivered = new EventEmitter()
+      emitDeliveries(ownClient, delivered)
+      const sut = new AzureServiceBusTransport({ queueName }, ownClient)
+      sut.prepare(plainDependencies())
+      await sut.connect({ concurrency: 1 })
+      await sut.start()
+      const stopped = new Promise<void>((resolve, reject) => {
+        delivered.once('late', () => {
+          sut.stop().then(resolve, reject)
+        })
+      })
+      const sender = client.createSender(queueName)
+      await sender.sendMessages({ body: 'late', messageId: 'late' })
+      await sender.close()
+      await stopped
+      received = await receiveAll(client, queueName)
+      await sut.dispose()
+      await ownClient.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should abandon it, so it is delivered again before its lock expires', () => {
+      expect(received.map(({ messageId }) => messageId)).toEqual(['late'])
+    })
+  })
+
+  describe('when a transport that created its client is disposed', () => {
+    it('should close its connection', async () => {
+      const queueName = `${resourcePrefix}-own-client`
+      await administrationClient.createQueue(queueName)
+      const { proxy, connectionString } = await startEmulatorProxy()
+      const sut = new AzureServiceBusTransport({ queueName, connectionString })
+      sut.prepare(plainDependencies())
+      await sut.connect({ concurrency: 1 })
+      await sut.start()
+      await sut.sendToAddress(queueName, new TestCommand('sent'))
+      const message = await sut.readNextMessage()
+      await sut.deleteMessage(message!)
+      await sut.stop()
+      await sut.dispose()
+      await proxy.allClosed()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should not connect again for what was waiting when its time to close is up', async () => {
+      const queueName = `${resourcePrefix}-own-client-stalled`
+      await administrationClient.createQueue(queueName)
+      const { proxy, connectionString } = await startEmulatorProxy()
+      const sut = new AzureServiceBusTransport({ queueName, connectionString })
+      sut.prepare(plainDependencies())
+      await sut.connect({ concurrency: 2 })
+      await sut.start()
+      await sut.sendToAddress(queueName, new TestCommand('first'))
+      await sut.sendToAddress(queueName, new TestCommand('second'))
+      const messages = [
+        await sut.readNextMessage(),
+        await sut.readNextMessage()
+      ]
+      proxy.stall()
+      const connected = proxy.nextConnection().then(() => 'connected again')
+      // The first renews its lock, and the second waits for its turn to
+      const returned = messages.map(async message =>
+        sut.returnMessage(message!, 0).catch((e: unknown) => e)
+      )
+      await elapse(500)
+      await sut.dispose({ signal: AbortSignal.abort() })
+      expect(await Promise.all(returned)).toEqual(
+        messages.map(() => expect.any(AzureServiceBusTransportDisposed))
+      )
+      proxy.resume()
+      expect(
+        await Promise.race([connected, elapse(5_000, 'stayed closed')])
+      ).toEqual('stayed closed')
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+  })
+
+  describe('when a transport that was given its client is disposed, and its time to close is up', () => {
+    const queueName = `${resourcePrefix}-given-client`
+    let pendingError: unknown
+    let laterError: unknown
+    let received: string[]
+
+    beforeAll(async () => {
+      await administrationClient.createQueue(queueName)
+      const { client: proxiedClient, proxy } =
+        await createProxiedEmulatorClient()
+      const createTransport = async () => {
+        const transportOnClient = new AzureServiceBusTransport(
+          { queueName },
+          proxiedClient
+        )
+        transportOnClient.prepare(plainDependencies())
+        await transportOnClient.connect({ concurrency: 1 })
+        return transportOnClient
+      }
+      const sut = await createTransport()
+      const other = await createTransport()
+      const send = async (from: AzureServiceBusTransport, value: string) =>
+        from.sendToAddress(queueName, new TestCommand(value))
+      const errorOf = async (sending: Promise<void>) =>
+        sending.catch((e: unknown) => e)
+
+      await send(sut, 'before')
+      proxy.stall()
+      const pending = errorOf(send(sut, 'pending'))
+      await sut.dispose({ signal: AbortSignal.abort() })
+      pendingError = await pending
+      laterError = await errorOf(send(sut, 'later'))
+      proxy.resume()
+      await send(other, 'from another transport')
+      received = (await receiveAll(client, queueName)).map(
+        message => (readBody(message) as TestCommand).value
+      )
+      await other.dispose()
+      await proxiedClient.close()
+      await proxy.close()
+      await administrationClient.deleteQueue(queueName)
+    })
+
+    it('should reject what it was still sending', () => {
+      expect(pendingError).toBeInstanceOf(AzureServiceBusTransportDisposed)
+    })
+
+    it('should reject what it is asked to send later', () => {
+      expect(laterError).toBeInstanceOf(AzureServiceBusTransportDisposed)
+      expect(received).not.toContain('later')
+    })
+
+    it('should leave the client open for others', () => {
+      expect(received).toContain('from another transport')
     })
   })
 
