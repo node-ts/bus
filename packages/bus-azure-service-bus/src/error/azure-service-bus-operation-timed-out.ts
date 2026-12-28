@@ -1,6 +1,6 @@
 /**
- * Thrown when Service Bus doesn't confirm an operation on a received message in time, such as while the connection
- * is down. It may still have been carried out.
+ * Thrown when Service Bus doesn't answer in time, such as while the connection is down: to an operation on a received
+ * message, which may still have been carried out, or when opening the link to send a message, which isn't sent then.
  */
 export class AzureServiceBusOperationTimedOut extends Error {
   readonly help: string

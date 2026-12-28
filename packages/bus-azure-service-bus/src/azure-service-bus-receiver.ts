@@ -82,9 +82,10 @@ export class AzureServiceBusReceiver {
     // being handled settle by their lock tokens, which doesn't need the receiver they came from.
     // They don't use up the new receiver's concurrency either.
     this.releaseAll()
+    // Without a time limit, since giving up would fail the restart, and the link closes once the connection is back
     await withTimeLimit(
       'close the previous link',
-      OPERATION_TIMEOUT_MS,
+      undefined,
       this.clients.closed,
       async () => this.receiver?.close()
     )

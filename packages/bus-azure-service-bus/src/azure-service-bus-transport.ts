@@ -1,5 +1,4 @@
 import {
-  OperationOptionsBase,
   ServiceBusAdministrationClient,
   ServiceBusClient,
   ServiceBusMessage,
@@ -349,18 +348,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     try {
-      await attemptsWithin(
-        sendOptions?.timeoutMs,
-        this.clients.closed,
-        async abortSignal =>
-          this.sendTo(
-            address,
-            message,
-            abortSignal,
-            messageAttributes,
-            sendOptions
-          )
-      )
+      await this.sendTo(address, message, messageAttributes, sendOptions)
     } catch (error) {
       if (isEntityMissing(error)) {
         throw new EndpointNotFound(address, TRANSPORT_NAME, error)
@@ -565,46 +553,41 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     const topicName = this.topology.resolveTopicName(message.$name)
-    // Creating the topic counts towards the time limit too
-    await attemptsWithin(
-      sendOptions?.timeoutMs,
-      this.clients.closed,
-      async abortSignal => {
-        if (this.autoProvision) {
-          await this.provisioner.createTopicOnce(topicName)
-        }
-        try {
-          await this.sendTo(
-            topicName,
-            message,
-            abortSignal,
-            messageAttributes,
-            sendOptions
-          )
-        } catch (error) {
-          if (isEntityMissing(error)) {
-            throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
-              `Service Bus topic ${topicName}`
-            ])
+    try {
+      await this.sendTo(
+        topicName,
+        message,
+        messageAttributes,
+        sendOptions,
+        async () => {
+          if (this.autoProvision) {
+            await this.provisioner.createTopicOnce(topicName)
           }
-          throw error
         }
+      )
+    } catch (error) {
+      if (isEntityMissing(error)) {
+        throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
+          `Service Bus topic ${topicName}`
+        ])
       }
-    )
+      throw error
+    }
   }
 
   /**
    * Sends a message to a topic or queue, with its attributes and headers
+   * @param createEntity creates the topic or queue if it's needed, within the time limit of the send
    */
   private async sendTo(
     entityName: string,
     message: Message,
-    abortSignal: OperationOptionsBase['abortSignal'],
     messageAttributes: MessageAttributes = {
       attributes: {},
       stickyAttributes: {}
     },
-    sendOptions: TransportSendOptions = {}
+    sendOptions: TransportSendOptions = {},
+    createEntity: () => Promise<void> = async () => undefined
   ): Promise<void> {
     const properties = toSendableProperties(
       message.$name,
@@ -627,9 +610,21 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       messageId: messageAttributes.messageId
     })
     try {
-      await this.senderFor(entityName).sendMessages(serviceBusMessage, {
-        abortSignal
-      })
+      await attemptsWithin(
+        sendOptions.timeoutMs,
+        this.clients.closed,
+        async () => {
+          await createEntity()
+          // The only way the client has to open the link without sending
+          await this.senderFor(entityName).createMessageBatch({
+            abortSignal: this.clients.closed
+          })
+        },
+        async abortSignal =>
+          this.senderFor(entityName).sendMessages(serviceBusMessage, {
+            abortSignal
+          })
+      )
     } catch (error) {
       if (isMessageTooLarge(error)) {
         throw new AzureServiceBusMessageTooLarge(

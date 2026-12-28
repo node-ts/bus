@@ -1,5 +1,4 @@
 import {
-  OperationOptionsBase,
   ServiceBusAdministrationClient,
   ServiceBusClient,
   ServiceBusError,
@@ -33,7 +32,8 @@ import {
   AzureServiceBusConnectionNotConfigured,
   AzureServiceBusMessageTooLarge,
   AzureServiceBusOperationTimedOut,
-  AzureServiceBusTierNotSupported
+  AzureServiceBusTierNotSupported,
+  AzureServiceBusTransportDisposed
 } from './error'
 
 class TestEvent extends Event {
@@ -875,15 +875,8 @@ describe('AzureServiceBusTransport', () => {
       sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
     })
 
-    it('should have the client not try to send a message whose topic is only created after its time limit', async () => {
+    it('should not send a message whose topic is only created after its time limit', async () => {
       const { client, sender } = await startedTransport()
-      const outOfTime: (boolean | undefined)[] = []
-      sender
-        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
-        .callback((_, options: OperationOptionsBase) =>
-          outOfTime.push(options.abortSignal?.aborted)
-        )
-        .returns(async () => undefined)
       const administrationClient = Mock.ofType<ServiceBusAdministrationClient>()
       let createTopic: () => void
       administrationClient
@@ -907,13 +900,44 @@ describe('AzureServiceBusTransport', () => {
         verifyResources: false,
         autoProvision: true
       })
-      const published = sut.publish(new TestEvent(), undefined, {
-        timeoutMs: 1_000
-      })
+      const error = sut
+        .publish(new TestEvent(), undefined, { timeoutMs: 1_000 })
+        .catch(e => e)
       await jest.advanceTimersByTimeAsync(1_000)
+      expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
       createTopic!()
-      await published
-      expect(outOfTime).toEqual([true])
+      await jest.advanceTimersByTimeAsync(0)
+      sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
+    })
+
+    it('should start again once the previous link closes, however long that takes', async () => {
+      const { sut, receiver, client } = await startedTransport()
+      receiver.reset()
+      receiver
+        .setup(r => r.subscribe(It.isAny(), It.isAny()))
+        .returns(() => ({ close: async () => undefined }))
+      receiver
+        .setup(r => r.close())
+        .returns(
+          async () => new Promise(resolve => setTimeout(resolve, 15_000))
+        )
+      const started = sut.start()
+      await jest.advanceTimersByTimeAsync(15_000)
+      await expect(started).resolves.toBeUndefined()
+      client.verify(
+        c => c.createReceiver(It.isAny(), It.isAny()),
+        Times.exactly(2)
+      )
+    })
+
+    it('should not start again once it is disposed while it waits for the previous link', async () => {
+      const { sut, receiver, client } = await startedTransport()
+      receiver.reset()
+      receiver.setup(r => r.close()).returns(async () => unanswered())
+      const error = sut.start().catch(e => e)
+      await sut.dispose({ signal: AbortSignal.abort() })
+      expect(await error).toBeInstanceOf(AzureServiceBusTransportDisposed)
+      client.verify(c => c.createReceiver(It.isAny(), It.isAny()), Times.once())
     })
 
     it('should disconnect without it', async () => {

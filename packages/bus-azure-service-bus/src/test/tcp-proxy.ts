@@ -24,6 +24,10 @@ export interface TcpProxy {
    * Resolves once no connection is open
    */
   allClosed(): Promise<void>
+  /**
+   * Resolves once another connection is made
+   */
+  nextConnection(): Promise<void>
   close(): Promise<void>
 }
 
@@ -43,6 +47,7 @@ export const startTcpProxy = async (
   let isDown = false
   let isStalled = false
   const server = createServer(client => {
+    events.emit('connected')
     if (isDown) {
       client.destroy()
       return
@@ -93,6 +98,9 @@ export const startTcpProxy = async (
       while (clients.size) {
         await once(events, 'closed')
       }
+    },
+    nextConnection: async () => {
+      await once(events, 'connected')
     },
     close: async () => {
       cut()
