@@ -1021,6 +1021,30 @@ describe('BusInstance sendable messages', () => {
       )
     })
 
+    it('should also log what joined work threw, if the work caught it', async () => {
+      await expect(
+        bus.transaction(async ctx => {
+          sendUnawaited(ctx)
+          await bus
+            .transaction(async () => {
+              throw new RangeError('Joined work failed')
+            })
+            .catch(() => undefined)
+        })
+      ).rejects.toBeInstanceOf(MessageNotSendable)
+      verifyNothingSent()
+      logger.verify(
+        l =>
+          l.error(
+            It.is<string>(message => message.includes('joined')),
+            It.is<{ error: Error }>(
+              context => context.error.message === 'Joined work failed'
+            )
+          ),
+        Times.once()
+      )
+    })
+
     it('should fail the message being handled when it joined its transaction', async () => {
       handling = async () => bus.transaction(async ctx => sendUnawaited(ctx))
       await queue.receive({ stickyAttributes: {} })

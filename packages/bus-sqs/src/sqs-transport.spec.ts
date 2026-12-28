@@ -58,6 +58,7 @@ import {
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
 import { IMock, It, Mock, Times } from 'typemoq'
+import { SqsTransportDisposed } from './error'
 import {
   fromMessageAttributeMap,
   MAX_SQS_VISIBILITY_TIMEOUT_SECONDS,
@@ -1034,14 +1035,14 @@ describe('sqs-transport', () => {
     const regions = (count: number) =>
       Array.from({ length: count }, (_, i) => `eu-west-${i + 1}`)
 
-    const createSut = () => {
+    const createSut = (clientRegion = async () => 'us-west-2') => {
       const sqs = Mock.ofType<SQSClient>()
       sqs
         .setup(s => s.config)
         .returns(
           () =>
             ({
-              region: async () => 'us-west-2',
+              region: clientRegion,
               isCustomEndpoint: false
             }) as any
         )
@@ -1065,6 +1066,30 @@ describe('sqs-transport', () => {
         `https://sqs.${region}.amazonaws.com/87654321/orders-service`,
         reply
       )
+
+    describe('and the transport is disposed before the region of its client is known', () => {
+      let sut: HeldSqsTransport
+      let error: unknown
+
+      beforeAll(async () => {
+        const region = Promise.withResolvers<string>()
+        sut = createSut(async () => region.promise)
+        const sending = sendTo(sut, 'eu-west-1').catch(
+          (caught: unknown) => caught
+        )
+        await sut.dispose()
+        region.resolve('us-west-2')
+        error = await sending
+      })
+
+      it('should reject the send', () => {
+        expect(error).toBeInstanceOf(SqsTransportDisposed)
+      })
+
+      it('should not create a client that nothing destroys', () => {
+        expect(sut.created).toEqual([])
+      })
+    })
 
     describe('one after another', () => {
       const [first, second, ...others] = regions(MAX_REGIONAL_CLIENTS + 1)

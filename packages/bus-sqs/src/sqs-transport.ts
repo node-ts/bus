@@ -46,6 +46,7 @@ import {
   toNotSendable
 } from './assert-sendable'
 import { isMessageInvalid, isQueueMissing } from './aws-error'
+import { SqsTransportDisposed } from './error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
 import {
@@ -119,6 +120,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * sent
    */
   private autoProvision = false
+  private isDisposed = false
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -209,6 +211,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param options once its signal is aborted, the requests in progress are too, on any client
    */
   async dispose(options?: DisposeOptions): Promise<void> {
+    this.isDisposed = true
     await closeOrDestroy(
       async () => this.pendingRequests.settled(),
       () => this.pendingRequests.abort(),
@@ -475,6 +478,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * endpoint, so it's always used.
    * @param queueRegion the region of the queue to send to
    * @param command the message to send
+   * @throws SqsTransportDisposed if it's for another region and the transport was disposed
    */
   private async sendToRegion(
     queueRegion: string,
@@ -487,6 +491,10 @@ export class SqsTransport implements Transport<SQSMessage> {
     ) {
       await this.sqs.send(command)
       return
+    }
+    // It may have been disposed since, and would never destroy a client created now
+    if (this.isDisposed) {
+      throw new SqsTransportDisposed()
     }
     const regionalClient = this.regionalClients.get(queueRegion) ?? {
       client: this.createRegionalClient(queueRegion),
