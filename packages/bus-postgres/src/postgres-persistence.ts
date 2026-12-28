@@ -18,8 +18,16 @@ import {
   WorkflowStateQuery,
   WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
+import { Message } from '@node-ts/bus-messages'
 import { createHash } from 'node:crypto'
-import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
+import {
+  DatabaseError,
+  escapeIdentifier,
+  escapeLiteral,
+  Pool,
+  QueryResult
+} from 'pg'
+import { assertStorable, isStorable } from './assert-storable'
 import { PostgresConfiguration } from './postgres-configuration'
 import {
   PostgresPersistenceTransaction,
@@ -120,6 +128,18 @@ const insertOutgoingMessages = async (
   if (outgoingMessages.length === 0) {
     return []
   }
+  outgoingMessages.forEach(({ message, attributes, headers, destination }) =>
+    assertStorable(
+      'PostgresPersistence',
+      (message as Message).$name,
+      attributes,
+      headers,
+      {
+        body: message,
+        'return address': destination
+      }
+    )
+  )
   // Passed as one JSON parameter, so any number of messages is one statement
   const rows = outgoingMessages.map(
     ({
@@ -635,7 +655,7 @@ export class PostgresPersistence implements Persistence {
     this.logger.debug('Getting workflow state', {
       workflowStateName: workflowStateType.name
     })
-    if (typeof value === 'string' && !isStorableText(value)) {
+    if (!isStorable(value)) {
       // No stored field has it, and the query would fail each time the message is retried
       return []
     }
@@ -705,13 +725,19 @@ export class PostgresPersistence implements Persistence {
       $version: newVersion
     }
 
-    await this.upsertWorkflowState(
-      postgres,
-      qualifiedName,
-      workflowState,
-      plainWorkflowState,
-      newVersion
-    )
+    try {
+      await this.upsertWorkflowState(
+        postgres,
+        qualifiedName,
+        workflowState,
+        plainWorkflowState,
+        newVersion
+      )
+    } catch (error) {
+      // Where Postgres quotes state it can't store, and errors are logged
+      delete (error as Partial<DatabaseError>).where
+      throw error
+    }
   }
 
   private outgoingMessagesTable(): string {
@@ -1133,12 +1159,6 @@ const resolveQualifiedIndexLiteral = (
  */
 const resolveWorkflowStateField = (field: string): string =>
   `${WORKFLOW_DATA_FIELD_NAME}->>${escapeLiteral(field)}`
-
-/**
- * Whether Postgres can store a string. It refuses one with a NUL character or half of a surrogate pair in it.
- */
-const isStorableText = (value: string): boolean =>
-  !value.includes('\0') && value.isWellFormed()
 
 /**
  * Resolves how postgres deparses an index key on a workflow state field, as returned by

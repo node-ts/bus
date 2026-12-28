@@ -198,7 +198,11 @@ describe('PostgresTransport', () => {
     transport,
     publishSystemMessage,
     TestSystemMessage.NAME,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    {
+      accepted: [{ path: String.raw`C:\u0000 \\ud83d 😀` }],
+      refused: [{ text: 'a\0b' }, { text: 'a\ud83d' }, { 'a\0b': 1 }]
+    }
   )
 
   describe('when reading the endpoint name', () => {
