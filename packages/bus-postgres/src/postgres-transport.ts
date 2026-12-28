@@ -536,7 +536,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Makes a message visible again after `delay`, with one more failed attempt and no abandoned deliveries. Its stale `bus-failure` header, if it was replayed from the dead letter table, is removed.
+   * Makes a message visible again after `delay`, with one more failed attempt and no abandoned deliveries. Its stale
+   * `bus-failure` header, if it was replayed from the dead letter table, is removed.
    * @param message the message to return
    * @param delay how long until it can be received again, in milliseconds
    */

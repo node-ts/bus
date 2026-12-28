@@ -146,7 +146,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     )
     this.serviceQueue.connecting(this.publisher)
     this.consumer = new RabbitMqConsumer(
-      this.definition.queueName,
+      this.definition,
       this.connection,
       this.serviceQueue,
       this.publisher,

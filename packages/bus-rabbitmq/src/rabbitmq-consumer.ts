@@ -7,11 +7,13 @@ import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqDeliveries } from './rabbitmq-deliveries'
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
 import {
+  dropDeliveryCounts,
   getAbandonedDeliveries,
   isDeliveryUncounted
 } from './rabbitmq-message-format'
 import { RabbitMqPublisher } from './rabbitmq-publisher'
 import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
+import { RabbitMqTopologyDefinition } from './rabbitmq-topology'
 import { RepeatedErrorLog } from './repeated-error-log'
 import { settleBy } from './settle-by'
 
@@ -67,14 +69,14 @@ export class RabbitMqConsumer {
   private readonly notReceivingLog: RepeatedErrorLog
 
   /**
-   * @param queueName the service queue
+   * @param definition the name and type of the service queue
    * @param connection the connection to consume on
    * @param serviceQueue knows whether the queue may be missing, and gets it back
    * @param publisher holds the copies of messages that wait for the queue
    * @param logger the transport's logger
    */
   constructor(
-    private readonly queueName: string,
+    private readonly definition: RabbitMqTopologyDefinition,
     private readonly connection: RabbitMqConnection,
     private readonly serviceQueue: RabbitMqServiceQueue,
     private readonly publisher: RabbitMqPublisher,
@@ -155,7 +157,7 @@ export class RabbitMqConsumer {
       timeout = setTimeout(() => {
         this.logger.warn(
           'RabbitMQ did not confirm in time that it cancelled the consumer, so the transport stopped without waiting. The broker may be low on memory or disk',
-          { queueName: this.queueName }
+          { queueName: this.definition.queueName }
         )
         resolve()
       }, timeoutMs)
@@ -425,7 +427,7 @@ export class RabbitMqConsumer {
    * the retry or dead letter copy of a message being handled, which a deleted queue can't redeliver.
    */
   private cancelledByBroker(consumer: { tag: string }): void {
-    const { queueName } = this
+    const { queueName } = this.definition
     const wasCurrent = this.current === consumer
     if (wasCurrent) {
       this.current = undefined
@@ -455,7 +457,7 @@ export class RabbitMqConsumer {
    * connection.
    */
   private async recover(): Promise<void> {
-    const { queueName } = this
+    const { queueName } = this.definition
     const recovery = Symbol('consumer recovery')
     this.setRecovery(recovery)
     const isNeeded = () =>
@@ -539,11 +541,14 @@ export class RabbitMqConsumer {
     this.serviceQueue.consuming(true)
     try {
       await channel.consume(
-        this.queueName,
+        this.definition.queueName,
         (msg: ConsumeMessage | null) => {
           if (!msg) {
             this.cancelledByBroker(consumer)
             return
+          }
+          if (this.definition.queueType === 'classic') {
+            dropDeliveryCounts(msg)
           }
           this.deliveries.received(msg, channel)
           this.unread.push(msg)
@@ -572,7 +577,7 @@ export class RabbitMqConsumer {
     this.notReceivingLog.log(
       'Could not consume from the RabbitMQ queue, so no messages are being received. Trying again',
       {
-        queueName: this.queueName,
+        queueName: this.definition.queueName,
         attempt,
         error: serializeError(error)
       }

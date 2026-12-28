@@ -274,6 +274,41 @@ describe('RabbitMqTransport abandoned messages', () => {
           )
         })
       })
+
+      describe('when such a message is delivered again', () => {
+        const queueName = `@node-ts/bus-rabbitmq-counted-again-${queueType}-test`
+        let abandonedDeliveries: number | undefined
+        let bus: BusInstance
+
+        beforeAll(async () => {
+          await provision(queueName, queueType)
+          sendRaw(queueName, 'counted', {
+            'x-delivery-count': 0,
+            'x-acquired-count': 0
+          })
+          let message: GetMessage | false = false
+          while (!message) {
+            message = await channel.get(queueName)
+          }
+          channel.nack(message)
+
+          const events = new EventEmitter()
+          bus = createBus(createTransport(queueName, queueType), () => {
+            ;({ abandonedDeliveries } = bus.getHandlingContext()!)
+            events.emit('handled')
+          }).build()
+          await bus.initialize()
+          const handled = once(events, 'handled')
+          await bus.start()
+          await handled
+        })
+
+        afterAll(async () => bus.dispose())
+
+        it('should count its deliveries, whatever the client said', () => {
+          expect(abandonedDeliveries).toEqual(1)
+        })
+      })
     }
   )
 

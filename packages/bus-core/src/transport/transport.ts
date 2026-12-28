@@ -344,8 +344,8 @@ export interface Transport<TransportMessageType = {}> {
    * decide when a message has run out of attempts; the bus does, and calls `fail()` instead.
    *
    * The next time the message is read, its `failedAttempts` must be one more than it was, and its `abandonedDeliveries` 0
-   * if the transport reports that. A delay the transport can't
-   * honour exactly, such as below SQS's one second resolution, is rounded to the nearest it supports.
+   * if the transport reports that. A delay the transport can't honour exactly, such as below SQS's one second
+   * resolution, is rounded to the nearest it supports.
    *
    * A transport that retries by sending a copy may find that the broker would refuse it however often it's sent, such
    * as when the copy's headers would be too large. Leave the message as it is and throw `MessageNotSendable`: the bus

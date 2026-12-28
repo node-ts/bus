@@ -105,8 +105,8 @@ const messageNameOf = ({ content }: RabbitMqMessage): string | undefined => {
 }
 
 /**
- * Retries, sets aside and dead-letters received messages, by copying each to another queue and acking it once the broker confirms the
- * copy, so that it's always on at least one queue
+ * Retries, sets aside and dead-letters received messages, by copying each to another queue and acking it once the broker
+ * confirms the copy, so that it's always on at least one queue
  */
 export class RabbitMqMessageCopier {
   /**

@@ -189,7 +189,7 @@ A message can be lost:
 
 When a retry's delay ends, RabbitMQ moves it from its retry queue to the service queue.
 
-With quorum queues, it keeps the retry until the service queue has it, so a crash loses none. A retry can arrive late, though. If RabbitMQ can't move it, as may happen while a broker with hundreds of queues starts, it only tries again after 3 minutes. To shorten that, set this in the broker's `advanced.config`, in milliseconds:
+With quorum queues, it keeps the retry until the service queue has it, so a crash loses none. A retry can arrive late, though. If the service queue isn't ready yet when a broker restarts, RabbitMQ only tries again after 3 minutes. To shorten that, set this in the broker's `advanced.config`, in milliseconds:
 
 ```erlang
 [{rabbit, [{dead_letter_worker_publisher_confirm_timeout, 5000}]}].

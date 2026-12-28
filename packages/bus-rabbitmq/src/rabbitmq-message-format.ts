@@ -188,6 +188,16 @@ export const getFailedAttempts = (
 }
 
 /**
+ * Removes the headers that a quorum queue counts deliveries in from a message that a classic queue delivered. It doesn't
+ * write them, so they're the sender's, who could hide that the message was delivered before.
+ */
+export const dropDeliveryCounts = ({ properties }: RabbitMqMessage): void => {
+  for (const name of DELIVERY_COUNT_HEADERS) {
+    delete properties.headers?.[name]
+  }
+}
+
+/**
  * How many deliveries the broker says weren't settled since the message was sent or copied. On a first delivery a header
  * of that name is the sender's.
  * @returns undefined if the queue doesn't count them, as a classic one doesn't
