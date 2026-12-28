@@ -71,8 +71,9 @@ export type HandlerDefinition<
   | ClassConstructor<CustomHandler<TMessage>>
 
 /**
- * A naive but best guess effort into if a handler is class based and should be resolved from a container
+ * Whether a handler is a class with a `handle` method, which is resolved from a container or constructed, rather than a
+ * function. It doesn't need a name, since minifiers remove those of some classes.
  * @internal
  */
-export const isClassHandler = (handler: HandlerDefinition) =>
-  handler.prototype?.handle && handler.prototype?.constructor?.name
+export const isClassHandler = (handler: HandlerDefinition): boolean =>
+  typeof handler.prototype?.handle === 'function'

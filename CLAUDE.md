@@ -85,7 +85,7 @@ They apply to every API and change; [CONTRIBUTING.md](./CONTRIBUTING.md#design-p
 - JSDoc every public class, interface and method, with `@param`, `@returns`, `@throws`, `@default` and `@example`. Inline `//` comments only explain why.
 - Imports inside a package are relative and go through folder barrels (`'../util'`). Message base types come from `@node-ts/bus-messages`.
 - **Packaging**: tsc builds CJS only, and `src/index.mts` re-exports it, so `import` and `require` share one instance and `instanceof` works. Don't add an ESM build. Only the package root is exposed, so export anything consumers need from it, including errors thrown to them.
-- **Bundling**: esbuild can't bundle a `require()` of a Node.js built-in as ESM, and tsc turns imports into them. bus-core imports built-ins from `util/node-builtins.ts`, never directly, so that its bundles need no options. An adapter only needs this if its driver bundles without them too, as the AWS SDK can (`bus-sqs/src/sqs-resource-names.ts`).
+- **Bundling**: esbuild can't bundle a `require()` of a Node.js built-in as ESM, and tsc turns imports into them. bus-core imports built-ins from `util/node-builtins.ts`, never directly, so that its bundles need no options. An adapter only needs this if its driver bundles without them too, as the AWS SDK can (`bus-sqs/src/sqs-resource-names.ts`). Minifiers remove class names or reuse them, so only use one in text, never to decide anything (`workflow/is-workflow-state-class.ts`).
 
 ### Messages
 

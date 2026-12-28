@@ -1,3 +1,5 @@
+import { WORKFLOW_STATE } from './is-workflow-state-class'
+
 export enum WorkflowStatus {
   /**
    * The workflow is still active and has not yet finished
@@ -20,6 +22,8 @@ export enum WorkflowStatus {
  * its lifespan.
  */
 export abstract class WorkflowState {
+  private static readonly [WORKFLOW_STATE] = true
+
   /**
    * Unique identifier of the workflow state
    */

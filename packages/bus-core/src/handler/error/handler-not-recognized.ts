@@ -31,12 +31,6 @@ const describe = (
         : 'Pass what handlerFor(Message, handler) returns, or a class that implements Handler.'
     }
   }
-  if (typeof handler.prototype?.handle === 'function') {
-    return {
-      message: `The handler class${target} has no name, so the bus can't tell it from a function`,
-      help: 'Give the class a name, such as `class PlaceOrderHandler implements Handler<PlaceOrder>`.'
-    }
-  }
   const name = handler.name || 'The handler'
   if (isClass(handler)) {
     const isStatic =
@@ -57,8 +51,8 @@ const describe = (
 
 /**
  * Thrown when `withHandler()` or `withCustomHandler()` is given something the bus could never call to handle a message:
- * a class with no `handle` method, such as one that holds an arrow function in a `handle` property, a class with no
- * name, an instance of a handler class, a function with no message type, or `undefined` because of a circular import
+ * a class with no `handle` method, such as one that holds an arrow function in a `handle` property, an instance of a
+ * handler class, a function with no message type, or `undefined` because of a circular import
  */
 export class HandlerNotRecognized extends Error {
   readonly help: string
