@@ -4,18 +4,15 @@ import {
   Milliseconds,
   serializeError
 } from '@node-ts/bus-core'
-import { ConfirmChannel, IllegalOperationError, Options } from 'amqplib'
+import { ConfirmChannel, IllegalOperationError } from 'amqplib'
 import {
   RabbitMqMessageNotConfirmed,
   RabbitMqNotConfirmedReason,
   RabbitMqTopologyRefused
 } from './error'
+import { OutgoingRabbitMqMessage } from './rabbitmq-message-format'
+import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
 import { settleBy } from './settle-by'
-
-/**
- * The broker's default exchange, which routes a message to the queue named by its routing key
- */
-export const DEFAULT_EXCHANGE = ''
 
 /**
  * The most messages that are sent but not confirmed yet. It bounds what a lost connection can repeat, and what amqplib
@@ -46,53 +43,6 @@ const NOT_FOUND = 404
  */
 const CONTENT_TOO_LARGE =
   /message size \d+ is larger than configured max size (\d+)/
-
-/**
- * A message to send, or a copy of a received one
- */
-export interface OutgoingRabbitMqMessage {
-  /**
-   * The `$name` of the message, for errors and logs. A copy of a message that couldn't be parsed has none.
-   */
-  messageName?: string
-  /**
-   * Whether it's a copy of a received message, for errors
-   */
-  isCopy?: boolean
-  /**
-   * Whether it's sent even if the topology may be missing, because the message would be lost otherwise
-   */
-  isLastResort?: boolean
-  exchange: string
-  routingKey: string
-  content: Buffer
-  options: Options.Publish
-  /**
-   * Declares or checks the exchange. Returns undefined when that isn't needed.
-   * @param again whether to do it even if it was done before, because the broker says the exchange doesn't exist
-   */
-  ensureExchange?: (again: boolean) => Promise<void> | undefined
-}
-
-/**
- * Why the topology may be missing, so that RabbitMQ could confirm a message that needs it and then drop it
- */
-export interface TopologyRefusal {
-  queueName: string
-  /**
-   * Whether messages wait, because it may pass without anyone fixing it, such as while the node that has a queue is down.
-   * Otherwise they're rejected.
-   */
-  isTemporary: boolean
-  /**
-   * The error RabbitMQ refused to declare it with, once it has
-   */
-  error?: Error & { code: number }
-  /**
-   * Whether messages are only rejected because the bus has stopped, so they can't wait any longer
-   */
-  hasStopped?: boolean
-}
 
 /**
  * - `copy`: of a received message, which is only acked once its copy is confirmed
@@ -211,7 +161,6 @@ const splitSuspects = (sends: Send[]): Send[][] => {
  * A send never resolves unless the broker confirmed it.
  */
 export class RabbitMqPublisher {
-  private readonly maxUnconfirmed: number
   private channel: ConfirmChannel | undefined
   private isOpening = false
   private isClosing = false
@@ -252,9 +201,6 @@ export class RabbitMqPublisher {
    * the others.
    */
   private readonly held = new Set<Send>()
-  private readonly topologyRefusal: (
-    message: OutgoingRabbitMqMessage
-  ) => TopologyRefusal | undefined
 
   /**
    * How long each send gets, once the bus is stopping
@@ -269,22 +215,16 @@ export class RabbitMqPublisher {
   /**
    * @param openChannel opens a channel, waiting for the connection to be back. It rejects once it can't be recovered.
    * @param logger the transport's logger
-   * @param options how many messages can be unconfirmed at once, and why a message can't be sent yet, if it can't. That's
-   * asked just before a message is written, and again after `topologyChanged()`.
+   * @param serviceQueue knows why a message can't be sent yet, if it can't. That's asked just before a message is written,
+   * and again after `recheckHeld()`.
+   * @param maxUnconfirmed how many messages can be unconfirmed at once
    */
   constructor(
     private readonly openChannel: () => Promise<ConfirmChannel>,
     private readonly logger: Logger,
-    options: {
-      maxUnconfirmed?: number
-      topologyRefusal?: (
-        message: OutgoingRabbitMqMessage
-      ) => TopologyRefusal | undefined
-    } = {}
-  ) {
-    this.maxUnconfirmed = options.maxUnconfirmed ?? MAX_UNCONFIRMED
-    this.topologyRefusal = options.topologyRefusal ?? (() => undefined)
-  }
+    private readonly serviceQueue: RabbitMqServiceQueue,
+    private readonly maxUnconfirmed = MAX_UNCONFIRMED
+  ) {}
 
   /**
    * Whether the broker has stopped reading from the connection, because it's low on memory or disk
@@ -351,9 +291,9 @@ export class RabbitMqPublisher {
   }
 
   /**
-   * Checks again whether the sends that wait for the topology can be sent
+   * Checks again whether the sends that wait for the topology can be sent, or are still needed
    */
-  topologyChanged(): void {
+  recheckHeld(): void {
     this.releaseHeld()
     this.pump()
   }
@@ -613,7 +553,7 @@ export class RabbitMqPublisher {
       this.settle(send)
       return true
     }
-    const refusal = this.topologyRefusal(message)
+    const refusal = this.serviceQueue.refusalFor(message)
     if (refusal?.isTemporary) {
       this.hold(send)
       return true

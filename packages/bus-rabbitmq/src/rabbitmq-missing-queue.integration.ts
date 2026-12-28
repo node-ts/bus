@@ -1,6 +1,7 @@
 import {
   Bus,
   BusInstance,
+  EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
   handlerFor,
@@ -170,6 +171,7 @@ describe('RabbitMqTransport', () => {
 
     return {
       bus,
+      transport,
       failures,
       provision,
       queueName,
@@ -338,6 +340,15 @@ describe('RabbitMqTransport', () => {
     it('should not declare the queue', async () => {
       expect(await queueExists(sut.queueName)).toEqual(false)
     })
+
+    it('should reject a message sent straight to the queue, rather than wait for one it will not declare', async () => {
+      await expect(
+        sut.transport.sendToAddress(
+          sut.queueName,
+          new TestMissingQueueCommand('to-missing-queue')
+        )
+      ).rejects.toBeInstanceOf(EndpointNotFound)
+    })
   })
 
   describe('when a bus that provisions at startup reconnects to a broker that lost a retry queue and an exchange', () => {
@@ -442,6 +453,16 @@ describe('RabbitMqTransport', () => {
     it('should keep sending messages it does not handle', async () => {
       await sut.bus.send(new TestMissingQueueTask('task-while-refused'))
       expect(await sut.wasSent('task-while-refused')).toEqual(true)
+    })
+
+    it('should send a message straight to the queue, which is there', async () => {
+      await sut.transport.sendToAddress(
+        sut.queueName,
+        new TestMissingQueueCommand('to-queue')
+      )
+      expect(await sut.drain(sut.queueName)).toMatchObject([
+        { value: 'to-queue' }
+      ])
     })
 
     it('should report why it is not receiving', () => {
@@ -781,6 +802,42 @@ describe('RabbitMqTransport', () => {
 
     it('should still dead-letter the message', async () => {
       await expect(sut.nextDeadLetter()).resolves.toContain('dead-letter')
+    })
+  })
+
+  describe('when RabbitMQ refuses the consumer of a queue that is there again, while a message from the deleted one is being handled', () => {
+    const consumerTag = 'exclusive-while-retrying'
+    const sut = createSut('refused-while-retrying', false)
+    const delivered = new EventEmitter()
+
+    beforeAll(async () => {
+      await sut.start()
+      const handling = sut.handling()
+      await sut.bus.send(new TestMissingQueueCommand('retried', true))
+      await handling
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName),
+        // Before the bus does, since an exclusive consumer has to be the first
+        channel.consume(
+          sut.queueName,
+          message => delivered.emit('message', message?.content.toString()),
+          { consumerTag, exclusive: true }
+        ),
+        channel.bindQueue(sut.queueName, sut.queueName, '')
+      ])
+      await sut.outlastRetries()
+    })
+
+    afterAll(async () => {
+      await channel.cancel(consumerTag)
+      await sut.dispose()
+    })
+
+    it('should still return the message to the queue to be retried', async () => {
+      const returned = once(delivered, 'message')
+      sut.release('retry')
+      expect((await returned)[0]).toContain('retried')
     })
   })
 

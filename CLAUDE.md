@@ -52,6 +52,7 @@ The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold a
 - **Buses share nothing**, as if each ran in its own process. No module-level or `globalThis` state may hold per-bus or per-message data, caches included.
 - **Nothing is created at runtime** by default. Adapters create queues, topics and tables in `provision()`; `initialize()` only checks, with read-only calls.
 - **The bus decides what happens to a failed message.** Transports only carry out `deleteMessage`, `returnMessage` and `fail`.
+- **Sending a command that has no handler is allowed**, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped. Don't make a transport reject it (#434).
 - **A request's sender chooses** its return address, `correlationId` and sticky attributes. Errors and logs about them never hold their values, and nothing they contain may end the process or stop other messages.
 - **There's no global message type registry.** Each bus gets its generated types from `withMessageTypes()`. Without it, the compiler rejects handlers and workflows with fields JSON can't restore; once it's called, everything the bus handles needs an entry.
 

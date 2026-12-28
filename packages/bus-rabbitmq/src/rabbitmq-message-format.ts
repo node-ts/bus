@@ -17,6 +17,38 @@ import {
 } from './copy-headers'
 
 /**
+ * The broker's default exchange, which routes a message to the queue named by its routing key
+ */
+export const DEFAULT_EXCHANGE = ''
+
+/**
+ * A message to send, or a copy of a received one
+ */
+export interface OutgoingRabbitMqMessage {
+  /**
+   * The `$name` of the message, for errors and logs. A copy of a message that couldn't be parsed has none.
+   */
+  messageName?: string
+  /**
+   * Whether it's a copy of a received message, for errors
+   */
+  isCopy?: boolean
+  /**
+   * Whether it's sent even if the topology may be missing, because the message would be lost otherwise
+   */
+  isLastResort?: boolean
+  exchange: string
+  routingKey: string
+  content: Buffer
+  options: Options.Publish
+  /**
+   * Declares or checks the exchange. Returns undefined when that isn't needed.
+   * @param again whether to do it even if it was done before, because the broker says the exchange doesn't exist
+   */
+  ensureExchange?: (again: boolean) => Promise<void> | undefined
+}
+
+/**
  * Carries `sentAt`, because the AMQP `timestamp` property only has second precision
  */
 const SENT_AT_HEADER = 'sentAt'

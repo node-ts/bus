@@ -2,13 +2,12 @@ import { Logger, Milliseconds, serializeError } from '@node-ts/bus-core'
 import { Channel, ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
-import {
-  ignoreIllegalOperation,
-  isChannelLost,
-  isQueueUnavailable
-} from './broker-error'
+import { ignoreIllegalOperation, isChannelLost } from './broker-error'
 import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqDeliveries } from './rabbitmq-deliveries'
+import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
+import { RabbitMqPublisher } from './rabbitmq-publisher'
+import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
 import { RepeatedErrorLog } from './repeated-error-log'
 import { settleBy } from './settle-by'
 
@@ -21,34 +20,6 @@ enum UnreadEvent {
  * Emitted once a lost channel is open again
  */
 const CHANNEL_OPENED = 'opened'
-
-/**
- * What the consumer needs from the rest of the transport
- */
-export interface RabbitMqConsumerTransport {
-  /**
-   * Checks the service queue on a channel of its own
-   * @returns why the broker says it can't be used, or undefined if it can
-   */
-  serviceQueueError(): Promise<unknown>
-  /**
-   * Checks the service queue exists, or declares it with the rest of the topology when the bus provisioned at startup
-   * @throws if it's missing or refused
-   */
-  restoreServiceQueue(): Promise<void>
-  /**
-   * Called when the broker cancels the consumer, which it does when the queue is deleted
-   */
-  queueMayBeMissing(): void
-  /**
-   * Called when a channel closes, so the messages received on it can't be settled any more
-   */
-  channelLost(): void
-  /**
-   * Copies a message that wasn't read to another queue. It never throws.
-   */
-  keepUnread(message: ConsumeMessage): Promise<void>
-}
 
 /**
  * Receives from the service queue with one consumer, and buffers what it delivers until it's read.
@@ -78,26 +49,12 @@ export class RabbitMqConsumer {
    * The recovery of the consumer that's in progress, if any. Another one replaces it, and stopping ends it.
    */
   private recovery: symbol | undefined
-  /**
-   * Whether it had a consumer when it stopped, so the service queue was there and takes messages back
-   */
-  private wasConsuming = false
   private isStarted = false
   /**
    * The messages that were received but not read
    */
   private unread: ConsumeMessage[] = []
   private readonly unreadEvents = new EventEmitter()
-  /**
-   * The tags of the consumers that the broker cancelled. The queue that it delivered their messages from was probably
-   * deleted, so it wouldn't take one back, even if there's a new queue with that name.
-   */
-  private readonly cancelledTags = new Set<string>()
-  /**
-   * Whether the broker's last answer was that the queue is only unavailable. It then has the messages that weren't settled,
-   * so a copy of one would be another message.
-   */
-  private isQueueUnavailable = false
   /**
    * The copies being made of messages that weren't read, as their queue may be missing
    */
@@ -108,31 +65,19 @@ export class RabbitMqConsumer {
   /**
    * @param queueName the service queue
    * @param connection the connection to consume on
-   * @param transport the rest of the transport
+   * @param serviceQueue knows whether the queue may be missing, and gets it back
+   * @param publisher holds the copies of messages that wait for the queue
    * @param logger the transport's logger
    */
   constructor(
     private readonly queueName: string,
     private readonly connection: RabbitMqConnection,
-    private readonly transport: RabbitMqConsumerTransport,
+    private readonly serviceQueue: RabbitMqServiceQueue,
+    private readonly publisher: RabbitMqPublisher,
     private readonly logger: Logger
   ) {
     this.deliveries = new RabbitMqDeliveries(() => this.channel, logger)
     this.notReceivingLog = new RepeatedErrorLog(logger)
-  }
-
-  /**
-   * Whether the service queue is known to exist, because it's consumed from, or was when the transport stopped
-   */
-  get isQueueThere(): boolean {
-    return !!this.current || this.wasConsuming
-  }
-
-  /**
-   * Whether it's trying to consume again
-   */
-  get isRecovering(): boolean {
-    return !!this.recovery
   }
 
   /**
@@ -162,16 +107,16 @@ export class RabbitMqConsumer {
    */
   async start(): Promise<void> {
     this.isStarted = true
-    this.wasConsuming = false
+    this.serviceQueue.consuming(!!this.current)
     const channel = await this.getChannel()
     try {
-      if (await this.transport.serviceQueueError()) {
+      if (await this.serviceQueue.check()) {
         if (this.connection.recovery.enabled) {
           // It retries in the background and logs its own errors
           void this.recover()
           return
         }
-        await this.transport.restoreServiceQueue()
+        await this.serviceQueue.restore()
       }
       await this.consume(channel)
     } catch (error) {
@@ -186,17 +131,21 @@ export class RabbitMqConsumer {
   /**
    * Cancels the consumer, releases the reads still waiting, and returns the messages that were received but not read
    * @param timeoutMs how long to wait for the broker to confirm the cancel
+   * @param copier copies the messages that weren't read and that the queue doesn't take back
    */
-  async stop(timeoutMs: Milliseconds): Promise<void> {
+  async stop(
+    timeoutMs: Milliseconds,
+    copier: RabbitMqMessageCopier
+  ): Promise<void> {
     this.isStarted = false
     const consumer = this.current
-    this.wasConsuming = !!consumer
+    this.serviceQueue.consuming(!!consumer)
     // Cleared before waiting, so a start() in the meantime makes a consumer of its own
     this.current = undefined
-    this.recovery = undefined
+    this.setRecovery(undefined)
     // Each read that's still waiting returns undefined
     this.unreadEvents.emit(UnreadEvent.Stopped)
-    const stopped = this.cancel(consumer)
+    const stopped = this.cancel(consumer, copier)
     let timeout: NodeJS.Timeout | undefined
     const timedOut = new Promise<void>(resolve => {
       timeout = setTimeout(() => {
@@ -310,7 +259,8 @@ export class RabbitMqConsumer {
    * Cancels a consumer, if there is one, then returns the messages that weren't read
    */
   private async cancel(
-    consumer: { channel: Channel; tag: string } | undefined
+    consumer: { channel: Channel; tag: string } | undefined,
+    copier: RabbitMqMessageCopier
   ): Promise<void> {
     if (consumer) {
       try {
@@ -323,7 +273,7 @@ export class RabbitMqConsumer {
       }
     }
     // The broker can deliver messages until it confirms the cancel, so they're only returned now
-    this.returnUnreadMessages()
+    this.returnUnreadMessages(copier)
   }
 
   /**
@@ -331,22 +281,19 @@ export class RabbitMqConsumer {
    * there is if the transport started again before a slow broker confirmed the cancel. Those from a queue that may be gone
    * are copied elsewhere instead, since RabbitMQ would drop them without an error.
    */
-  private returnUnreadMessages(): void {
+  private returnUnreadMessages(copier: RabbitMqMessageCopier): void {
     const isCurrent = (message: ConsumeMessage) =>
       message.fields.consumerTag === this.current?.tag
     const unreadMessages = this.unread.filter(message => !isCurrent(message))
     this.unread = this.unread.filter(isCurrent)
     for (const message of unreadMessages) {
-      if (
-        this.cancelledTags.has(message.fields.consumerTag!) &&
-        !this.isQueueUnavailable
-      ) {
-        this.unreadCopies.push(this.transport.keepUnread(message))
-      } else {
+      if (this.serviceQueue.takesBack(message)) {
         this.deliveries.returnUnread(message)
+      } else {
+        this.unreadCopies.push(copier.keepUnread(message))
       }
     }
-    this.cancelledTags.clear()
+    this.serviceQueue.unreadReturned()
   }
 
   /**
@@ -386,6 +333,7 @@ export class RabbitMqConsumer {
     this.deliveries.channelClosed(channel)
     if (this.current?.channel === channel) {
       this.current = undefined
+      this.serviceQueue.consuming(false)
     }
     if (this.connection.isClosing) {
       return
@@ -395,7 +343,7 @@ export class RabbitMqConsumer {
       message => !this.deliveries.wasReceivedOn(message, channel)
     )
     // So a copy that's held for one of them is given up
-    this.transport.channelLost()
+    this.publisher.recheckHeld()
     if (channel !== this.channel) {
       return
     }
@@ -466,9 +414,17 @@ export class RabbitMqConsumer {
    * The channel stays open, so messages already received are still handled and settled on it. Closing it would skip
    * the retry or dead letter copy of a message being handled, which a deleted queue can't redeliver.
    */
-  private cancelledByBroker(): void {
+  private cancelledByBroker(consumer: { tag: string }): void {
     const { queueName } = this
-    this.current = undefined
+    const wasCurrent = this.current === consumer
+    if (wasCurrent) {
+      this.current = undefined
+    }
+    this.serviceQueue.consumerCancelled(consumer.tag, !!this.current)
+    if (!wasCurrent) {
+      // stop() had cancelled it already
+      return
+    }
     if (!this.connection.recovery.enabled) {
       this.logger.error(
         'RabbitMQ cancelled the consumer, and connection recovery is disabled. No more messages will be received until the bus is restarted',
@@ -491,7 +447,7 @@ export class RabbitMqConsumer {
   private async recover(): Promise<void> {
     const { queueName } = this
     const recovery = Symbol('consumer recovery')
-    this.recovery = recovery
+    this.setRecovery(recovery)
     const isNeeded = () =>
       this.recovery === recovery &&
       this.isStarted &&
@@ -501,15 +457,7 @@ export class RabbitMqConsumer {
     let attempt = 1
     while (isNeeded()) {
       try {
-        if (this.isQueueUnavailable) {
-          // Declaring it wouldn't tell whether it's back with its messages, or gone with its node
-          const error = await this.transport.serviceQueueError()
-          this.isQueueUnavailable = isQueueUnavailable(error, queueName)
-          if (!error) {
-            this.cancelledTags.clear()
-          }
-        }
-        await this.transport.restoreServiceQueue()
+        await this.serviceQueue.restoreToConsume()
         // Only now, since the channel may have been lost and reopened meanwhile
         await this.getChannel()
         if (await this.consumeOnNewChannel(isNeeded)) {
@@ -517,9 +465,7 @@ export class RabbitMqConsumer {
           this.logger.info('RabbitMQ consumer restored', { queueName })
         }
       } catch (error) {
-        if (!isChannelLost(error)) {
-          this.isQueueUnavailable = isQueueUnavailable(error, queueName)
-        }
+        this.serviceQueue.consumeFailed(error)
         if (isNeeded()) {
           this.logNotReceiving(attempt, error)
         }
@@ -530,8 +476,13 @@ export class RabbitMqConsumer {
     }
 
     if (this.recovery === recovery) {
-      this.recovery = undefined
+      this.setRecovery(undefined)
     }
+  }
+
+  private setRecovery(recovery: symbol | undefined): void {
+    this.recovery = recovery
+    this.serviceQueue.consumerRecovering(!!recovery)
   }
 
   /**
@@ -575,20 +526,13 @@ export class RabbitMqConsumer {
     // The tag is chosen here rather than by the broker, so stop() can cancel a consumer that's still being made
     const consumer = { channel, tag: randomUUID() }
     this.current = consumer
+    this.serviceQueue.consuming(true)
     try {
       await channel.consume(
         this.queueName,
         (msg: ConsumeMessage | null) => {
           if (!msg) {
-            this.cancelledTags.add(consumer.tag)
-            this.isQueueUnavailable = false
-            this.transport.queueMayBeMissing()
-            // stop() may have cancelled it already
-            if (this.current === consumer) {
-              this.cancelledByBroker()
-            } else {
-              this.wasConsuming = false
-            }
+            this.cancelledByBroker(consumer)
             return
           }
           this.deliveries.received(msg, channel)
@@ -600,6 +544,7 @@ export class RabbitMqConsumer {
     } catch (error) {
       if (this.current === consumer) {
         this.current = undefined
+        this.serviceQueue.consuming(false)
       }
       throw error
     }

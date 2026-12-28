@@ -1,106 +1,97 @@
 # bus-rabbitmq
 
-A RabbitMQ transport (amqplib). Read the root `CLAUDE.md` first.
+A RabbitMQ transport (amqplib), for RabbitMQ 3.13 and 4.x. Read the root `CLAUDE.md` first.
 
 ## Modules
 
-Each piece of state is written by one class only, and the others ask it. `RabbitMqTransport` creates them and passes each what it needs from the others, so the consumer and the topology keeper don't know of each other.
+Each piece of state is written by one class, and the others ask it. Calls go down this list, never up, other than the two interfaces the publisher implements: `RabbitMqConnectionWatcher` and `HeldMessages`.
 
-| File in `src`                 | What it owns                                                                                              |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `rabbitmq-transport.ts`       | The `Transport` methods, the wiring, and the order of connecting and stopping                             |
-| `rabbitmq-connection.ts`      | The connection, whether it's closing or given up on, and the waits between recovery attempts              |
-| `rabbitmq-consumer.ts`        | The channel it consumes on, the one consumer, the messages that weren't read, and recovering them         |
-| `rabbitmq-deliveries.ts`      | The channel each message was received on, and settling it there                                           |
-| `rabbitmq-topology.ts`        | The names and arguments of every exchange and queue, and the plan. No I/O                                 |
-| `rabbitmq-topology-keeper.ts` | Declaring and checking the topology, what's known to exist, and whether the broker refused it (`refusal`) |
-| `rabbitmq-publisher.ts`       | Every send, on a confirm channel that `open-publish-channel.ts` opens                                     |
-| `rabbitmq-message-copier.ts`  | Retries and dead letters                                                                                  |
-| `stop-period.ts`              | How long work gets once the transport stops                                                               |
-| `rabbitmq-message-format.ts`  | Bus messages to and from AMQP, with `assert-sendable.ts`, `copy-headers.ts` and `headers-size.ts`         |
-| `rabbitmq-binding-pruner.ts`  | `prune()`, with `rabbitmq-management-client.ts`                                                           |
-| `rabbitmq-limits.ts`          | The time limits that tests shorten                                                                        |
+| File in `src`                 | What it owns                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------- |
+| `rabbitmq-transport.ts`       | The `Transport` methods, the wiring, and the order of connecting and stopping                     |
+| `rabbitmq-consumer.ts`        | The channel it consumes on, the one consumer, the messages that weren't read, and recovering them |
+| `rabbitmq-message-copier.ts`  | Retries, dead letters, and messages that weren't read and can't be returned                       |
+| `rabbitmq-publisher.ts`       | Every send, on a confirm channel that `open-publish-channel.ts` opens                             |
+| `rabbitmq-service-queue.ts`   | Whether the service queue may be missing, getting it back, and what happens to messages meanwhile |
+| `rabbitmq-topology-keeper.ts` | Declaring and checking exchanges and queues, and which are known to exist                         |
+| `rabbitmq-deliveries.ts`      | The channel each message was received on, and settling it there                                   |
+| `rabbitmq-connection.ts`      | The connection, whether it's closing or given up on, and the waits between recovery attempts      |
+| `stop-period.ts`              | How long work gets once the transport stops                                                       |
 
-`broker-error.ts` tells the broker's errors apart, `settle-by.ts` waits for a promise until a deadline, and `repeated-error-log.ts` logs one that repeats once a minute, and the rest at debug.
+Without state: `rabbitmq-topology.ts` (names, arguments and the plan), `rabbitmq-message-format.ts` (bus messages to and from AMQP, with `assert-sendable.ts`, `copy-headers.ts` and `headers-size.ts`), `rabbitmq-binding-pruner.ts` with `rabbitmq-management-client.ts` (`prune()`), `rabbitmq-limits.ts` (the time limits that tests shorten) and `broker-error.ts` (telling the broker's errors apart).
 
-## Lifecycle
+A retry goes `returnMessage` → `copier.retry` → `copyThenAck` → `topology.ensureRetryQueue` → `publisher.publishCopy`, which asks `serviceQueue.refusalFor` just before writing → the broker's confirm → `deliveries.settle` acks the original.
 
-- `connect` opens the connection and channel, with prefetch set to `concurrency`.
-- `provision` (deploy time, or `withAutoProvision()`) declares the topology. Every queue comes from `queueDefinitions()`/`retryQueueDefinition()` (`durable` + exact `x-` arguments), and the plan lists the same definitions, so tooling that declares from the plan gets identical queues. A dry run doesn't touch the broker. `runtimePermissions.read` covers what the passive declares touch, since RabbitMQ 4.3.1 needs a permission for them (the `<queue>` and `<queue>-retry` exchanges share the queues' names).
-- `initialize` declares nothing. With `verifyResources` it checks what it receives through (nothing when send-only) with passive declares on throwaway channels, since the broker closes a channel on a 404. A 403 throws `RabbitMqResourceCheckRefused`. Bindings can't be checked. Without `autoProvision`, an exchange or retry queue is checked once, before it's first used, instead of declared. A missing exchange throws `ResourcesNotProvisioned`, and a missing retry queue counts as refusing the copy.
-- `start` first checks the service queue on a throwaway channel, even with `verifyResources: false`, since consuming from a missing queue closes the channel, which abandons every message still being handled. A missing queue is left to the consumer's `recover`, or with recovery disabled is redeclared (when auto-provisioned) or throws `ResourcesNotProvisioned`.
-- `stop` releases the reads still waiting (they return `undefined`), cancels the consumer, then nacks what wasn't read back to the queue. Nacking to a deleted queue loses them, so if the broker cancelled their consumer (`cancelledTags`) they're copied first (`keepUnread`). Not when the broker's last answer was that the queue only can't be used, as when its node is down (`isQueueUnavailable`): it still has them, so a copy would be another message. While that's so, `recover` checks the queue before declaring it again, since a declare can't tell a queue that's back from a new one, after its node was removed (`forget_cluster_node`). Messages being handled settle on the channel, which stays open until `dispose`. The transport chooses the consumer's tag, so `stop` can cancel one that's still being made, and a `start` during `stop` gets a new one. It waits up to `stopTimeoutMs` for the broker to confirm, since one with a memory or disk alarm doesn't answer.
-- Those nacks raise `x-delivery-count` on a quorum queue, so if queues become those (#372), the delivery limit must allow for deploys as well as crashes.
-- `dispose` waits for the publisher (`close`, see Sending), then has what's left of `stopTimeoutMs` for both channels and the connection. Every wait for those needs a limit: amqplib's `channel.close()` never settles if the connection is blocked, or is lost while it waits. So don't await the close of a throwaway channel while sending (`abandonChannel`). Last, `RabbitMqConnection` aborts its sockets' `signal`, since amqplib leaves them open if the broker never answers.
+## When the service queue may be missing
 
-## Recovery
+RabbitMQ confirms a message whose exchange has no queue bound to it, and then drops it. `mandatory` doesn't catch that if another service's queue is bound. **`RabbitMqServiceQueue` alone decides what to do about it**; don't add a condition on the queue anywhere else. The rule is in its JSDoc and `refusalFor()`. Why it's like that:
 
-- **Connection**: amqplib's own recovery, with `initialMaxRetries: 0` so the first connect still fails fast. `connection_name` is the queue name, which the integration tests use to force-close it.
-- amqplib only listens for a new connection to close a moment after it opens, so it kept one that closed in the same read as `connection.open-ok` for good. `assertConnectionOpen` makes a round trip first, and throws so that amqplib connects again. A channel can close in the same read as its last reply too, so anything that opens one listens for `close` before its first request, and checks after the last. Every channel and connection has an `error` listener, since an unhandled one crashes the process.
-- **Channel** (`reopenChannel`, up to `maxRetries`): it only restores prefetch. Declaring or consuming there would make a missing or refused queue close the channel and use up its attempts (#401).
-- **Consumer** (`recover`) is the only thing that consumes again: after the broker cancels the consumer, when `start` finds the queue missing, and once a lost channel is reopened. It never gives up, whatever `maxRetries` is. One runs at a time, and it outlives the channel.
-- It consumes on a **new channel**, which replaces the old one once the broker accepts the consumer. A refused consumer (403, such as while another is exclusive) closes its channel, and on the old one a message being handled couldn't be retried or dead-lettered, which a deleted queue can't redeliver. The old channel is closed once its messages are settled.
-- Delivery tags are only valid on the channel they came from, so settling a message of a closed one is skipped with a warning (the broker redelivers it). Acking it on the new channel would make the broker close that channel.
-- Every recovery wait ends when the connection returns, and the backoff starts again (`waitBeforeRecovering`). Once recovery gives up, or the connection is lost with it disabled, sends that need a channel throw `RabbitMqConnectionRecoveryFailed`.
-- **`refusal`**: a send must never resolve unless the message is safe, and the broker confirms and drops one whose exchange has no binding. `mandatory` doesn't catch that when another service's queue is bound. So from a cancelled consumer or a refused topology until one is accepted, `topologyRefusalFor` (in the transport) holds messages to handled exchanges (a 404 passes on its own: a classic queue whose node is down) or rejects them with `RabbitMqTopologyRefused` (403, 405, 406). Messages to other exchanges are sent. Straight to a queue is safe, since it's `mandatory`, but one for the service queue waits on a 404, or it'd be nacked. Retry copies wait while there's no consumer, since they come back through the service queue's exchange, and dead letters don't. Holding only applies with `withAutoProvision()` and recovery enabled, but a missing queue is recorded without them too, for unread messages. RabbitMQ only reports a deleted queue to its consumers, so without one it isn't noticed.
-- **Stopping while it's refused**: what's held gets `stopTimeoutMs` (`StopPeriod`). Then sends reject with `RabbitMqTopologyRefused` (`hasStopped`), and retries are dead-lettered with it, since the queue their original came from may be gone and a nack would lose it (`isQueueInDoubt`). Messages that weren't read are only copied from a cancelled consumer (see Lifecycle), which `dispose` waits for. If the DLQ refuses one too, it waits `LAST_RESORT_DELAY_MS` in a retry queue, and last the service queue is tried directly. The deadline allows as long again for the second copy. If the transport was still consuming when it stopped, the queue was there, so retries are made as usual.
-- An exchange or retry queue that exists is accepted when the user may no longer declare it (`declareOrCheck`).
+- A 404 can pass by itself (a classic queue whose node is down), so messages wait. 403, 405 and 406 need somebody to act, so sends are rejected with `RabbitMqTopologyRefused`.
+- Sends only wait or reject with `withAutoProvision()`, since the bus otherwise doesn't know what's bound, and may lack the permission to declare it. Retries always wait: they come back through the queue's exchange, so with no queue they'd be dropped. While it's consumed from, the queue is there.
+- When the transport stops, a retry that waits is dead-lettered. A `nack` to a deleted queue loses the message without an error.
+- Messages that weren't read are copied only if the broker cancelled their consumer. If its last answer was that the queue is unavailable, it still has them, so a copy would be another message. A declare can't tell a queue that's back from a new one, after its node was removed (`forget_cluster_node`), so then the queue is checked before it's declared.
+- RabbitMQ only reports a deleted queue to its consumers. Without one, as while stopping, it isn't noticed.
 
-## Topology and messages
+## Rules that must hold
 
-- Each message `$name`, and each external topic identifier, gets a durable **fanout exchange** bound to the service queue.
-- The service queue has a direct exchange with the same name.
-- `<queue>-retry-<n>ms` are durable retry queues (no TTL of their own) that dead-letter back to the service exchange, one per power of two from 1 ms to 2³² ms, provisioned with the service queue.
-- `<queue>-retry` is a direct exchange plus a queue with a 1 ms TTL that dead-letters back to the service exchange. It's legacy: nothing sends to it now, but the service queue's `x-dead-letter-*` arguments point at it, and changing a queue's arguments makes declaring an existing queue fail with `PRECONDITION_FAILED`. Keep it.
-- The DLQ is bound to the retry exchange with routing key `error`.
-- `sendToAddress` (for `ctx.reply()`) publishes through the default exchange (`''`) with the queue name as routing key. It's `mandatory`, so a missing queue throws `EndpointNotFound`. The return address is the AMQP `replyTo` property, so it needs no reserved header.
-- Attributes and sticky attributes are stored in message headers as JSON strings. The AMQP `messageId` property is the bus' `messageId` attribute (a new uuid only if the transport is called without one), and `sentAt` is a `sentAt` header because the AMQP `timestamp` only has second precision. Retry and DLQ copies keep the properties, other than `userId` and `expiration`, and the headers. `endpointName` is `queueName`.
-- Headers set by outgoing middleware (`TransportSendOptions.headers`) are spread into the AMQP `headers` as they are. `x-delay` alone doesn't delay anything, since the delayed-message plugin needs an `x-delayed-message` exchange and the transport declares fanout ones. `attributes`, `stickyAttributes`, `sentAt`, `failedAttempts`, `bus-failure`, `droppedHeaders`, `deadLetterPending`, `x-death` and names starting `x-first-death-`/`x-last-death-` are reserved (`getFailedAttempts` reads `x-death`) and throw `TransportHeaderReserved` from `toPublishOptions`, which `assertSendable` and every send share. It also throws `MessageNotSendable` (`assert-sendable.ts`, #409) for headers over `MAX_SENT_HEADERS`, a property or header name over 255 bytes, and a header number amqplib can't write. The publisher's own size check is a last resort. Retries and `fail` copy `properties`, so headers survive both.
+**Channels**
 
-## Pruning
+- The broker closes a channel for any refused request, which abandons every message received on it. So check, declare and consume on a channel where that does no harm: `openCheckChannel()`, or a new one for a consumer (`consumeOnNewChannel`), which only replaces the old one once it's accepted. Never declare or consume in `reopenChannel` (#401).
+- Settle a message on the channel it came from. An ack on another makes the broker close that one. A replaced channel stays open until its messages are settled.
+- Every channel and connection needs an `error` listener before its first request, or an error crashes the process. A channel can close in the same read as its last reply, so listen for `close` first too, and check after the last.
+- amqplib's `channel.close()` never settles if the connection is blocked, or lost meanwhile. Give every wait for it a limit (`settleBy`), or don't wait (`abandonChannel`).
+- A connection has 2,047 channels, so sends share one check per exchange.
 
-`prune()` (#283) needs `managementUrl` (`RabbitMqManagementUrlMissing` otherwise), read by `RabbitMqManagementClient` (global `fetch`, read-only; `resolveManagementSettings` takes credentials from `managementUrl` if it has a user, else from `connectionString`, default `guest`, and the vhost from the connection string's path as amqplib does; non-404 failures throw `RabbitMqManagementRequestFailed`). It lists `GET /api/queues/{vhost}/{queue}/bindings`, keeps bindings shaped like the bus' own (to the service queue, not from `''` or the `<queue>` exchange, routing key `''`, no arguments) whose source isn't a handled exchange, checks each source is `fanout` with `GET /api/exchanges/{vhost}/{name}`. First it throws core's `PruneResourcesMissing` unless the queue is bound to every exchange in `keep` (even with `allowMissing`), and exists and is bound to every handled exchange (skipped with `allowMissing`). A hand-made binding of that shape can't be told apart, so only `keep` saves it. With `only`, keeps those whose `exchange` and `queue` match and puts the rest of `only` in `notFound`. With `apply` it unbinds them over AMQP, one throwaway channel per binding (the broker closes a channel whose unbind it refuses), trying every one and returning failures in `failed`. With `allowMissing`, a missing queue (404) logs a warning and finds nothing. Requests time out after 30 s. `createManagementClient` is protected on the transport so the spec can mock it.
+**Sending**
 
-## Sending
+- A send only resolves on its confirm. What's written may still be in the process' buffers.
+- An ordinary send has no time limit, even after `stop()`: a workflow's state is already saved, and nothing would send its message again. Only stored messages have one (`timeoutMs`), and are never written after it.
+- What's unconfirmed when a channel is lost is sent again, with the same `messageId`, ahead of the rest.
+- Only a close with a numeric `code` can be because of a message (`'ECONNRESET'` isn't one, and 320 is an operator). Then what was unconfirmed is sent in groups of 16 with a `basic.qos` after each. The broker handles a channel's requests in order, so an answer means it accepted the group, even if a queue never confirms it. A message alone is refused after one channel error, or two connection errors, since something else on the connection can cause one of those.
+- While the connection is blocked (an alarm), stored messages and copies are held back, or they'd arrive as well as what's sent in their place. Closing it would lose what was written, so `dispose()` waits. amqplib emits no `unblocked` when a blocked connection is lost.
+- Returns have no delivery tag, so two mandatory messages with the same routing key and `messageId` are never unconfirmed together.
+- An error thrown in a confirm callback or a `return` listener becomes a channel error.
 
-`RabbitMqPublisher` sends on a confirm channel of its own, on the same connection, opened on first use. A bad publish makes the broker close its channel, and on the consumer's that would abandon every message being handled. Retry and dead letter copies are sent on it too (`publishCopy`, see Retry and failure).
+**Retries and dead letters**
 
-- **No time limit on ordinary sends.** Without `withOutbox()` a workflow's state is saved before its messages are sent, so a rejected send is never made again. Only a stored message (`TransportSendOptions.timeoutMs`) has a limit, which covers the exchange check too, and it's never written after that.
-- **Lost before the confirm** → sent again with the same `messageId`, first and in order. At most `MAX_UNCONFIRMED` (256) are unconfirmed. The queue's order is copies, stored messages, then the rest.
-- **Finding a message the broker refuses**: only a close with an error code can be because of a message (#419 tried 63 kinds of message, and 12,000 random ones, on 3.13 and 4.3), so any other loss sends everything again and blames nothing. After an error, what was unconfirmed is `suspects`: groups of 16 (`splitSuspects`), sent before anything else. `probe` writes one group and then a `basic.qos`. The broker handles a channel's requests in order, so an answer means it accepted the group, even if the queues never confirm it, and no timer is needed. A group it closes for is split into single messages. A message alone is refused for one channel error, or for two connection errors (`MAX_CONNECTION_ERRORS`), since something else on the connection can cause one of those. An answer in between starts the count again. An innocent message is refused only if that happens twice, each time in its own round trip.
-  - Not covered, because neither broker did it: a message that's accepted and only then makes the broker close the connection would be sent again for good.
-  - A 404 checks the exchanges again first.
-- **A quorum queue without a majority** holds up the whole channel: a channel's first publish to it is a synchronous call to its leader in the broker's channel process (`rabbit_fifo_client:enqueue`), which gives up after 65 s with a nack, and the next one waits again. It isn't the transport, and the probe waits with everything else.
-- **Whose error it is**: only a numeric `code` is the broker's (`'ECONNRESET'` isn't), and 320 is an operator or a stopping broker, for which amqplib emits no `error`. The connection's `error` comes just before its channels close, and is forgotten once the connection is gone.
-- **Exchange checks** (`ensureExchange`) use throwaway channels, share one per exchange, since a connection has 2,047 channels, and are made again if the channel is lost.
-- **Blocked** (a memory or disk alarm): ordinary sends are written, since nothing else sends them. Stored messages and copies are held back, or they'd arrive as well as what's sent in their place. amqplib emits no `unblocked` when a blocked connection is lost.
-- **A send never resolves without its confirm.** What's written isn't safe: with an alarm or a frozen broker, most of 600 sends were still in the process' buffers when the connection closed. After `stop()`, a stored message rejects with `Stopped` after `stopTimeoutMs`, and any other waits, with a warning every minute. Rejecting it would lose it and the handler's messages after it.
-- **`close()`** (from `dispose`) waits for ordinary messages for as long as the connection is blocked, then `stopTimeoutMs`, and rejects what's left.
-- **`mayArrive`** is tracked for each send: once a connection was lost with it unconfirmed, a queue may have it, whatever happens to a later attempt.
-- **Held** sends wait for the topology (`topologyRefusal`, asked just before each write). They leave the queue, so they hold nothing up, and go back ahead of later sends with `topologyChanged()` or when the channel closes. Unlike sends that were written, they don't outlast `stop()`.
-- **Returns** have no delivery tag, but come before the confirm of the same message, so they're matched by routing key and `messageId`, and two mandatory messages with the same key aren't unconfirmed together.
-- **Headers**: amqplib encodes them into a 64 KiB buffer and silently cuts off the rest, and the broker then closes the connection. `sizeOfHeaders` never returns less than amqplib's size. Sends are limited to `MAX_SENT_HEADERS`, which leaves 8 KiB for what a copy adds. `copy-headers.ts` makes the headers of a copy fit, for messages from other clients or earlier versions.
-- **amqplib** fails every unconfirmed callback from its own `close` listener, so the publisher prepends its own and ignores callbacks of a closed channel. An error thrown in a confirm callback or a `return` listener becomes a channel error.
+- The original is only acked once a copy is confirmed (`copyThenAck`). A copy whose original can't be acked any more isn't sent, since the broker delivers it again.
+- A `nack` puts a message at the head of the queue, where at concurrency 1 it holds up everything else. So it's the last resort, after the back of the service queue.
+- Copies have no time limit, since giving up would run the handler again without counting an attempt. Stopping only ends the wait, and a late confirm still acks.
+- `failedAttempts` is our header. For messages returned by earlier versions, it falls back to `x-death` on the legacy retry exchange. A sender can set either to anything.
+- `deadLetterPending` marks a dead letter that waits, and its value is the `failedAt` of its failure, not `true`. An older version would copy `true` to its own dead letter, and every replay would go straight back to the dead letter queue.
+- Retry queues are per power of two, since a TTL only expires at the head of a queue.
 
-## Retry and failure
+**Headers**
 
-- `returnMessage(message, delay)` copies the message into a retry queue with `expiration` set to the delay core passes in (from the recoverability policy), then acks it once the copy is confirmed. On expiry it goes to the **back** of the service queue. It never dead-letters; core calls `fail` when the policy says so.
-- **A broker crash can lose a retry that has fallen due** (#419), because classic queues dead-letter without confirms: the message can be off the retry queue's disk before it's on the service queue's. It was reproduced with raw amqplib on 3.13 and 4.3, up to 10 s after the move when nothing else was sent to the service queue, and also when the message had been delivered but not acked. A confirmed send to the service queue flushes it. Nothing that hadn't moved was lost. Quorum retry queues only fix it with `x-dead-letter-strategy: at-least-once` and `x-overflow: reject-publish` (#372); with the default strategy they lose messages too, including those that fall due while the broker is down. After a crash, 3.13 sometimes held what was due for 3 minutes before moving it (`dead_letter_worker_publisher_confirm_timeout`); none was lost.
-- The retry queue is picked by `toRetryQueueDelay` (`retry-delay.ts`): the next power of two ms. Per-message TTLs only expire at the head of a queue, so one queue for every delay would hold short delays behind long ones. Bucketing caps that at 2x the delay. The delayed-message plugin was avoided because it needs installing and doesn't replicate.
-- The attempt count is the `failedAttempts` header, which `returnMessage` sets on the copy and `toTransportMessage` reads into `TransportMessage.failedAttempts`. For messages returned by earlier versions, it falls back to the `x-death` count on the legacy retry exchange.
-- `fail(message, failure)` (`deadLetter`) copies the raw content and properties to the DLQ with a `bus-failure` header and without the `failedAttempts` header (so a shovelled replay starts again), then acks it once the copy is confirmed. Unparseable messages go the same way with the parse error as the failure.
-- **`copyThenAck`** makes every copy, always persistent and `mandatory`. It tries queues in order until one accepts it, acks the original only after the confirm, and nacks it if they all refuse. A nack puts the message at the head of the queue, where at concurrency 1 it holds up everything else, so it's the last resort: a dead letter tries the DLQ (twice when auto-provisioned, declaring the topology again first), the 30 s retry queue, then the back of the service queue after a 5 s pause. A retry tries its retry queue, then the back of the service queue.
-  - It has no time limit, since the original is safe and giving up would run the handler again without counting an attempt. After `stop()` only the wait ends (`StopPeriod.deadline`: `stopTimeoutMs`, and at least `MIN_COPY_MS` after the copy began), so a late confirm still acks the original until `dispose`.
-  - A copy whose original can't be acked any more, because its channel closed, isn't sent. The broker delivers the original again.
-- **`deadLetterPending`** marks a dead letter that waits. `readNextMessage` sends it to the DLQ again instead of returning it, then reads the next, since returning `undefined` makes the worker sleep. Its value is the `failedAt` of its `bus-failure`, not `true`: an older version handles the message and copies the marker to its own dead letter with a new failure, and `true` would then send every replay straight back to the DLQ. `pendingFailureOf` compares the two. The marker is left off the copy in the DLQ and off retries, and the headers the broker adds while it waits are left out.
-- Another client can send headers amqplib decodes but can't encode (NaN, deep tables, a `!` key, which amqplib reads as a type), so copies leave them out (`canEncode` in `copy-headers.ts`), or the message could never be settled. The same goes for a property or header name of up to 255 bytes that isn't valid UTF-8, since amqplib decodes each bad byte as a character of three (`findLongProperties`). A sender can set `x-death` and `failedAttempts` to anything too.
-- A retry whose headers don't fit throws `MessageNotSendable`. A dead letter leaves out headers until it fits, and names them in `droppedHeaders`. A copy that waits comes back through the service queue, and RabbitMQ drops it silently if that's full with `reject-publish` by then, so logs mustn't say that it's kept. If `attributes`, `stickyAttributes` and `sentAt` alone leave no room for the failure, `keepWithoutFailure` puts the message in the 30 s retry queue as it was, so it doesn't hold up the queue.
+- amqplib encodes headers into a 64 KiB buffer and silently cuts off the rest, and the broker then closes the connection. `sizeOfHeaders` must never return less than amqplib's size. Sends are limited to `MAX_SENT_HEADERS`, which leaves 8 KiB for what a copy adds.
+- Other clients can send headers amqplib decodes but can't encode (NaN, deep tables, a `!` key, names that aren't UTF-8). Copies leave them out, or the message could never be settled.
+- Add any header the transport writes to `RESERVED_HEADERS`.
+
+**Topology**
+
+- A queue's arguments can't change: declaring it with others fails with a 406. So keep `<queue>-retry` (an exchange, and a queue with a 1 ms TTL), though nothing sends to it: the service queue's `x-dead-letter-*` arguments point at it.
+- The plan and the declares use the same definitions, so tools that declare from the plan get identical queues.
+- RabbitMQ 4.3.1 needs `read` permission for a passive declare, so `runtimePermissions` covers what's checked.
+- `prune()` can't tell a hand-made binding of the bus' shape from its own; only `keep` saves it. It unbinds on a channel each, since the broker closes one whose unbind it refuses.
+
+## Easy mistakes
+
+- Awaiting something in `stop()` or `dispose()` that a frozen or blocked broker never answers. Every wait needs a limit, and `dispose()` must abort the sockets (`destroy`), which amqplib leaves open.
+- Reading `stopPeriod.signal` once and keeping it. `start()` replaces it, and can run while `stop()` still does.
+- Logging that a waiting dead letter is kept. RabbitMQ drops it silently if the service queue is full with `reject-publish` when the wait ends.
+- Taking `maxRetries` for a limit on the consumer. It only covers the connection and its channels; `recover` never gives up, since sends still work and nothing would show that receiving had stopped.
+- Keeping an open connection that amqplib missed closing: it only listens a moment after opening it, so `assertConnectionOpen` makes a round trip first.
+
+## Known limits
+
+- **A broker crash can lose a retry that has just fallen due** (#419): classic queues dead-letter without confirms. Quorum retry queues only fix it with `x-dead-letter-strategy: at-least-once` and `x-overflow: reject-publish` (#372). After a crash, 3.13 can hold what's due for 3 minutes.
+- The nacks of `stop()` raise `x-delivery-count` on a quorum queue, so a delivery limit must allow for deploys as well as crashes (#372).
+- A quorum queue without a majority holds up the whole channel for 65 s per publish.
 
 ## Tests
 
-- Integration tests need a broker at `amqp://guest:guest@0.0.0.0` (override with `RABBITMQ_URL`): `docker compose up -d rabbitmq` from the repo root. The recovery tests also use the management API at `http://127.0.0.1:15672` (override with `RABBITMQ_MANAGEMENT_URL`) to force-close connections.
-- `rabbitmq-publisher.integration.ts` puts `src/test/tcp-proxy.ts` between the transport and the broker, to lose, hold back or delay bytes, to lose confirms or make bytes invalid UTF-8, and to inject `connection.blocked` and `connection.close` frames, which CI can't cause any other way. It holds whole frames only, so a frame can be injected at any time.
-- `rabbitmq-missing-queue.integration.ts` covers a service queue that's missing, recreated with other arguments or refuses the consumer. CI has no cluster, so the 404 of a queue whose node is down is covered by specs with a fake channel. Check changes to it on a real one: declare the queue on one node, connect the bus to another, stop the first and drop the connection.
-- `rabbitmq-settling.integration.ts` does the same for retries and dead letters, with the queues deleted or full. Empty a full queue with a purge rather than by deleting it: RabbitMQ confirms what's in a queue when that's deleted, so a message can be lost with it.
-- To shorten a time limit, wrap the configuration: `new RabbitMqTransport(withLimits(configuration, { stopTimeoutMs: 100 }))` (`rabbitmq-limits.ts`).
-- `rabbitmq-recovery.spec.ts` covers what recovery has to forget or keep, with fake timers and a fake broker.
+- They need a broker: `docker compose up -d rabbitmq`, or `RABBITMQ_URL` and `RABBITMQ_MANAGEMENT_URL`.
+- `src/test/tcp-proxy.ts` sits between the transport and the broker, to lose, hold back or change bytes and inject frames, which CI can't cause any other way. `src/test/fake-broker.ts` is for what depends on timers, or a broker can't be made to do.
+- CI has no cluster, so the 404 of a queue whose node is down is only faked. Check changes to it on a real one: declare the queue on one node, connect the bus to another, stop the first and drop the connection.
+- Empty a full queue with a purge. RabbitMQ confirms what's in a queue when that's deleted, so a message can be lost with it.
+- Shorten a time limit with `withLimits(configuration, { stopTimeoutMs: 100 })`.
