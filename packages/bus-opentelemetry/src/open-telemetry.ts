@@ -150,7 +150,9 @@ const toException = (error: unknown): { message: string } => {
   const { name, code, message, stack } = serialized as Record<string, unknown>
   const exception = {
     name,
-    code,
+    // The SDK calls its toString(), which anything else may not have
+    code:
+      typeof code === 'string' || typeof code === 'number' ? code : undefined,
     message:
       typeof message === 'string' ? message : 'A value without a message',
     stack

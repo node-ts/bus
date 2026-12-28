@@ -625,6 +625,10 @@ describe('openTelemetry', () => {
       () => Object.assign(new Error('Odd'), { constructor: undefined })
     ],
     [
+      'an error whose code has a toString that is not a function',
+      () => Object.assign(new Error('Odd'), { code: { toString: 5 } })
+    ],
+    [
       'a revoked proxy',
       () => {
         const { proxy, revoke } = Proxy.revocable({}, {})
