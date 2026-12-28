@@ -9,7 +9,9 @@ import {
   OutgoingMessage,
   Persistence,
   retry,
-  TransportSendOptions
+  TransportSendOptions,
+  WorkflowStateVersionConflict,
+  WorkflowStatus
 } from '@node-ts/bus-core'
 import { Event, Message, MessageAttributes } from '@node-ts/bus-messages'
 import { randomUUID } from 'node:crypto'
@@ -82,8 +84,8 @@ class OutboxTestQueue extends InMemoryQueue {
  * A suite that checks a persistence keeps the guarantees of `withOutbox()`: the workflow state and outgoing messages
  * of a message are kept together or not at all, a handler that fails leaves nothing behind for its retry to repeat,
  * a message or reply the transport fails to send after the transaction is committed is still sent,
- * `bus.transaction()` sends its messages only once it's committed, and a message stored with a lease isn't claimed until
- * the lease ends.
+ * `bus.transaction()` sends its messages only once it's committed, a transaction that saves stale workflow state throws
+ * `WorkflowStateVersionConflict`, and a message stored with a lease isn't claimed until the lease ends.
  *
  * It runs a bus with an in-memory queue, a workflow and handlers that fail on purpose. The bus provisions with
  * `bus.provision()`, then initializes without provisioning, so `initialize()` only checks that what `provision()`
@@ -334,6 +336,45 @@ export const outboxTests = (persistence: Persistence): void => {
 
       it('should not send what the work sent', () => {
         expect(receivedFrom(runId, 'transaction')).toHaveLength(0)
+      })
+    })
+
+    describe('and a transaction saves workflow state that another saved since it began', () => {
+      let error: unknown
+      let savedVersions: number[]
+
+      beforeAll(async () => {
+        const runId = randomUUID()
+        const state = Object.assign(new TestOutboxWorkflowState(), {
+          $workflowId: randomUUID(),
+          $status: WorkflowStatus.Running,
+          $version: 0,
+          runId
+        })
+        await persistence.saveWorkflowState(state)
+        const stale = await persistence.beginTransaction!()
+        const [read] = await stale.getWorkflowState({
+          workflowStateType: TestOutboxWorkflowState,
+          field: 'runId',
+          value: runId,
+          includeCompleted: false
+        })
+        const other = await persistence.beginTransaction!()
+        await other.saveWorkflowState(read)
+        await other.commit()
+        error = await stale.saveWorkflowState(read).catch((e: unknown) => e)
+        await stale.rollback()
+        savedVersions = (await workflowStateOf(runId)).map(
+          ({ $version }) => $version
+        )
+      })
+
+      it('should throw WorkflowStateVersionConflict', () => {
+        expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
+      })
+
+      it('should keep what the other saved', () => {
+        expect(savedVersions).toEqual([2])
       })
     })
 

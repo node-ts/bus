@@ -12,14 +12,19 @@ export class WorkflowStateVersionConflict extends Error {
    * @param expectedVersion the `$version` of the workflow state being saved
    * @param actualVersion the `$version` currently held in persistence, or undefined if none is held or the
    * persistence doesn't know it
+   * @param cause the database's own error, if it refused the save with one
    */
   constructor(
     readonly workflowStateName: string,
     readonly workflowId: string,
     readonly expectedVersion: number,
-    readonly actualVersion?: number
+    readonly actualVersion?: number,
+    cause?: unknown
   ) {
-    super(`Workflow state version conflict`)
+    super(
+      `Workflow state version conflict`,
+      cause === undefined ? undefined : { cause }
+    )
     this.help =
       'The workflow state was modified by another handler after it was read. Retry the operation using the latest workflow state.'
 

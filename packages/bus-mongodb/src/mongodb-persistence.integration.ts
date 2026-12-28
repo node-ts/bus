@@ -15,7 +15,14 @@ import {
   scheduledMessageRoundTripTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
-import { Collection, Db, Document, MongoClient } from 'mongodb'
+import {
+  Collection,
+  Db,
+  Document,
+  MongoClient,
+  MongoErrorLabel,
+  MongoServerError
+} from 'mongodb'
 import { randomUUID } from 'node:crypto'
 import { inspect } from 'node:util'
 import { Mock } from 'typemoq'
@@ -663,6 +670,36 @@ describe('MongodbPersistence', () => {
           expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
         })
       })
+    })
+  })
+
+  describe('when two open transactions save the same workflow state', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      const workflowState = Object.assign(new TestWorkflowState(), {
+        $workflowId: randomUUID(),
+        $status: WorkflowStatus.Running,
+        $version: 0,
+        property1: randomUUID()
+      })
+      await sut.saveWorkflowState(workflowState)
+      const read = { ...workflowState, $version: 1 }
+      const first = await sut.beginTransaction()
+      const second = await sut.beginTransaction()
+      await first.saveWorkflowState(read)
+      error = await second.saveWorkflowState(read).catch((e: unknown) => e)
+      await second.rollback()
+      await first.commit()
+    })
+
+    it("should throw WorkflowStateVersionConflict, whose cause is the driver's error with its labels", () => {
+      expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
+      const { cause } = error as { cause: MongoServerError }
+      expect(cause).toBeInstanceOf(MongoServerError)
+      expect(
+        cause.hasErrorLabel(MongoErrorLabel.TransientTransactionError)
+      ).toEqual(true)
     })
   })
 

@@ -27,7 +27,8 @@ import {
   Document,
   Filter,
   MongoBulkWriteError,
-  MongoClient
+  MongoClient,
+  MongoError
 } from 'mongodb'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
@@ -756,28 +757,50 @@ export class MongodbPersistence implements Persistence {
         oldVersion,
         newVersion
       })
-      const result = await collection.findOneAndUpdate(
-        {
-          id: { $eq: workflowId },
-          version: oldVersion
-        },
-        {
-          $set: {
-            version: newVersion,
-            [WORKFLOW_DATA_FIELD_NAME]: plainWorkflowState
-          }
-        },
-        // mongodb 6+ returns the bare document by default while 5.x returns the
-        // metadata wrapper. Ask for the wrapper so the check below behaves the
-        // same whichever driver a user-supplied MongoClient comes from.
-        { includeResultMetadata: true, session }
-      )
+      const result = await collection
+        .findOneAndUpdate(
+          {
+            id: { $eq: workflowId },
+            version: oldVersion
+          },
+          {
+            $set: {
+              version: newVersion,
+              [WORKFLOW_DATA_FIELD_NAME]: plainWorkflowState
+            }
+          },
+          // mongodb 6+ returns the bare document by default while 5.x returns the
+          // metadata wrapper. Ask for the wrapper so the check below behaves the
+          // same whichever driver a user-supplied MongoClient comes from.
+          { includeResultMetadata: true, session }
+        )
+        .catch((error: unknown) => {
+          // In a transaction, MongoDB refuses to update what another changed since this one began, rather than find
+          // no document
+          throw isWriteConflict(error)
+            ? new WorkflowStateVersionConflict(
+                $name,
+                workflowId,
+                oldVersion,
+                undefined,
+                error
+              )
+            : error
+        })
       if (!result?.value) {
         throw new WorkflowStateVersionConflict($name, workflowId, oldVersion)
       }
     }
   }
 }
+
+/**
+ * MongoDB's error code for a write in a transaction to a document that changed since the transaction began
+ */
+const WRITE_CONFLICT_CODE = 112
+
+const isWriteConflict = (error: unknown): boolean =>
+  error instanceof MongoError && error.code === WRITE_CONFLICT_CODE
 
 /**
  * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
