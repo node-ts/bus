@@ -658,11 +658,9 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
     this.senders.delete(entityName)
     try {
       await sender?.close()
-    } catch (error) {
-      this.logger.debug('Could not close the sender of a missing entity', {
-        entityName,
-        error: serializeError(error)
-      })
+    } catch {
+      // Without its name or the error, which names it too, since it can be a return address
+      this.logger.debug('Could not close the sender of a missing entity')
     }
   }
 }
