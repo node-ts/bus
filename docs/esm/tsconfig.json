@@ -1,0 +1,11 @@
+{
+  // Compiles as an ES module application does, which gets a dependency's types for `import`. The packages are CommonJS and
+  // get those for `require`, and TypeScript treats a class with private fields as a different one in each.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext"
+  },
+  "include": ["."],
+  "exclude": []
+}
