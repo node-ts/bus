@@ -798,10 +798,13 @@ export class BusConfiguration {
    *
    * On the first signal the bus disposes itself once the messages being handled are finished, so that the process can
    * end. If anything other than a bus listens for that signal too, it only stops, and the application calls
-   * `bus.dispose()` when it's done sending. Signals within a second of the first are taken for repeats of it. After that
-   * the bus no longer listens, so the next one ends the process.
+   * `bus.dispose()` when it's done sending. If it hasn't 5 seconds after the bus stopped, the bus logs a warning.
+   *
+   * Signals within a second of the first are taken for repeats of it. After that the bus no longer listens, so the next
+   * one ends the process.
    *
    * When every bus in the process is send-only or still initializing, the signal is left to the application or Node.js.
+   * Linux ignores it if the process is process 1 of a container, so a bus that's initializing is then disposed.
    * @param signals The signals that shut the bus down
    * @default ['SIGINT', 'SIGTERM']
    * @throws BusAlreadyInitialized if called after the bus has been built

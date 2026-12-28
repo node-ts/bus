@@ -291,9 +291,13 @@ Once the cause is fixed, move the messages back to the service queue with a [sho
    ```
 
    If it lists `replay` as `terminated`, a queue name is wrong and nothing was moved. Remove it with `rabbitmqctl clear_parameter shovel replay` and start again.
+   If the queues are on another virtual host, such as `prod`, change both URIs to `amqp:///prod`.
+
    On RabbitMQ 3.13, leave out the two `predeclared` lines, which it doesn't know. Check the names first: without those, it creates a queue that's missing and moves the messages there.
 
 Every message in the dead letter queue is moved, so give each service [its own](#configuration). The service can keep running: a message that fails again goes back to the dead letter queue, and isn't moved twice.
+
+If the broker restarts or you remove the shovel before it's done, no message is lost, but some can be delivered twice. With `withOutbox()`, the [inbox](/guide/outbox#the-inbox) skips the copies. Without it, handlers can run again for a message.
 
 A replayed message keeps its attributes, `messageId` included, and gets all its attempts again. It still has the `bus-failure` header of the last time on its first attempt. If it's dead-lettered again, that's replaced with the new failure.
 
