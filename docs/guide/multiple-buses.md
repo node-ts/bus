@@ -26,6 +26,10 @@ A serializer or a persistence can be shared, since each bus passes its own messa
 
 <<< @/snippets/multiple-buses.ts#shared
 
+## Shutting down
+
+On `SIGINT` or `SIGTERM`, every bus finishes its messages and closes its own connections, send-only ones too. If your application listens for the signal, call `dispose()` on each of them. See [Shutting down cleanly](/getting-started/shutting-down).
+
 ## See also
 
 - [Transports](/transports)

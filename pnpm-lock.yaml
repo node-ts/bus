@@ -628,6 +628,9 @@ importers:
       '@node-ts/bus-core':
         specifier: workspace:^
         version: link:../bus-core
+      '@node-ts/bus-postgres':
+        specifier: workspace:^
+        version: link:../bus-postgres
       '@node-ts/bus-test':
         specifier: workspace:^
         version: link:../bus-test

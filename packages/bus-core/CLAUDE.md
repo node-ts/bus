@@ -6,7 +6,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 
 `Bus.configure()` returns a `BusConfiguration`, whose `build()` creates a `BusInstance`. That is only the public API and the lifecycle: its constructor wires up internal classes, one set per bus, which take what they use, never the `BusInstance`, and aren't exported from a barrel. Put new behaviour in the class that owns it. Paths are under `src/`.
 
-- `service-bus/`: `bus-configuration.ts` has the options, the checks at `build()` and `prepare()`. `bus-instance.ts` has the startup order, polling loops, stop and dispose, `work-in-progress.ts` what that waits for, and `close-period.ts` for how long. `message-processor.ts` takes one received message from its contexts to being settled.
+- `service-bus/`: `bus-configuration.ts` has the options, the checks at `build()` and `prepare()`. `bus-instance.ts` has the startup order, polling loops, stop and dispose, `work-in-progress.ts` what that waits for, and `close-period.ts` for how long, and `interrupt-signals.ts` which signals it acts on. `message-processor.ts` takes one received message from its contexts to being settled.
 - `receiver/batch-receiver.ts`: batches a `Receiver`'s host passes to `bus.receive()`.
 - `handler/handler-dispatcher.ts`: the inbox check, handler contexts and calling handlers.
 - `recoverability/abandoned-message-guard.ts`: what to do with a message whose earlier deliveries never finished.
@@ -44,6 +44,10 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - Lifecycle steps run one at a time (`inTurn`), so an adapter never gets two at once. `start()` and `stop()` change the state when called, and a later call cancels a start that's still waiting (`startStopCalls`).
 - `dispose()` stops receiving, waits for the user's code that had begun by then, however long it takes, and then gives the broker and database 25 s (`ClosePeriod`). Nothing closes before that code ends, and what begins later isn't waited for. `stop()` waits the same way, but closes nothing.
 - `WorkInProgress` knows what had begun: whatever a worker, `receive()` or `transaction()` starts belongs to it. Call the user's code through `runUserCode()`, and what the bus does for it, such as `next()`, through `runBusWork()`, during which the caller only waits. The 25 s run while there's only bus work, so a store that hangs under a message can't hold up `dispose()` for good. If the store does answer and the message's handler begins, they start once that ends. When they're up, the bus logs the messages it was settling and aborts the `signal` adapters get in `dispose()`, which must destroy their connections.
+
+- **Signals** (`InterruptSignals`): a bus disposes itself, unless something other than a bus listens for that signal, when it only stops. Listeners of buses are told apart by a symbol on the function, so there's no shared state. It must look before any listener runs (`prependListener`), since one added with `once()` is gone afterwards, and act after they all have, since the application may stop the bus itself. It listens on for a second, even once it's disposed, because one Ctrl+C can arrive several times, and then stops, so that the next signal ends the process. Never call `process.exit()`.
+- When no bus has anything to finish (send-only or initializing), the signal goes back to Node.js. A process that only sends would otherwise survive Ctrl+C if it also runs, say, an HTTP server.
+- After a signal, nothing may reject that the application is likely to be awaiting (`initialize()`, `start()`): an unhandled rejection would end the process while another bus finishes its messages.
 
 ## Provisioning and pruning
 
@@ -134,3 +138,4 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - bus-core can't depend on bus-cli, so message types come from `testMessageTypes` and `messageTypesFor(...)` in `src/test`, not a generated file.
 - Inbox cleanup starts after a random delay: mock `Math.random` to 0 to run it at once. `LifecycleQueue` fails or holds up any lifecycle call.
 - Types are tested with `@ts-expect-error` in `*-types.spec.ts`.
+- `bus-instance-signals.integration.ts` sends real signals to `test/signalled-service.mts`, which runs the built package, so build first.
