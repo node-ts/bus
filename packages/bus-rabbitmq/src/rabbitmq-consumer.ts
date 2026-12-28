@@ -457,7 +457,7 @@ export class RabbitMqConsumer {
     let attempt = 1
     while (isNeeded()) {
       try {
-        await this.serviceQueue.restoreToConsume()
+        await this.serviceQueue.restoreForConsumer()
         // Only now, since the channel may have been lost and reopened meanwhile
         await this.getChannel()
         if (await this.consumeOnNewChannel(isNeeded)) {

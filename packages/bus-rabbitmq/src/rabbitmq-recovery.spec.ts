@@ -138,6 +138,27 @@ describe('RabbitMqTransport', () => {
     })
   })
 
+  describe('when its queue goes missing with the channel of a new consumer, while a message of the earlier one is being handled', () => {
+    let returned: Promise<void>
+
+    beforeEach(async () => {
+      await start({ autoProvision: true })
+      const message = await receive()
+      await loseQueue()
+      broker.isQueueMissing = false
+      await jest.advanceTimersByTimeAsync(1_000)
+      broker.isQueueMissing = true
+      await broker.consuming.close()
+      await jest.advanceTimersByTimeAsync(1_000)
+      returned = sut.returnMessage(message, 1)
+    })
+
+    it('should hold a retry, which would be dropped on its way back to the queue', async () => {
+      expect(await isPending(returned)).toEqual(true)
+      expect(broker.sent).toEqual([])
+    })
+  })
+
   describe('when RabbitMQ is slow to confirm a retry after the transport was stopped and started again', () => {
     let returned: Promise<void>
 
@@ -234,6 +255,15 @@ describe('RabbitMqTransport', () => {
         await stopUnread()
         expect(broker.sent).toEqual(['dead-letter'])
         expect(broker.returned).toEqual(0)
+      })
+
+      it('should leave it to its queue when a channel is lost while the node of that is down', async () => {
+        await loseQueueUnread(isDown)
+        broker.losesChecks = true
+        await jest.advanceTimersByTimeAsync(60_000)
+        await stopUnread()
+        expect(broker.sent).toEqual([])
+        expect(broker.returned).toEqual(1)
       })
 
       it('should leave it to its queue once the node of that is back', async () => {

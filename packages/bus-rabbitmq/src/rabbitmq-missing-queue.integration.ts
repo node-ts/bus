@@ -841,6 +841,43 @@ describe('RabbitMqTransport', () => {
     })
   })
 
+  describe('when the queue of a bus that does not provision at startup is deleted again, before RabbitMQ accepted a consumer', () => {
+    const consumerTag = 'exclusive-before-deleted-again'
+    const sut = createSut('deleted-again', false)
+    let receivedAgain = false
+
+    beforeAll(async () => {
+      await sut.start()
+      const handling = sut.handling()
+      await sut.bus.send(new TestMissingQueueCommand('deleted-again', true))
+      await handling
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName),
+        channel.consume(sut.queueName, () => undefined, {
+          consumerTag,
+          exclusive: true
+        })
+      ])
+      await sut.outlastRetries()
+      await channel.deleteQueue(sut.queueName)
+      await sut.outlastRetries()
+      const handledAgain = sut.handling().then(() => (receivedAgain = true))
+      sut.release('retry')
+      // For longer than the retry's delay
+      await sut.outlastRetries()
+      await sut.provision()
+      await Promise.race([handledAgain, sleep(5_000)])
+      sut.release('retry')
+    })
+
+    afterAll(sut.dispose)
+
+    it('should keep a retry until the queue exists, then receive it', () => {
+      expect(receivedAgain).toEqual(true)
+    })
+  })
+
   describe('when the connection returns after the queue does, while the bus waits to try again', () => {
     const sut = createSut('long-wait', false, {
       // The second attempt is made after 50 ms, and the third 10 s after that

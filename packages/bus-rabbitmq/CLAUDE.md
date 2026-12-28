@@ -27,10 +27,10 @@ A retry goes `returnMessage` → `copier.retry` → `copyThenAck` → `topology.
 RabbitMQ confirms a message whose exchange has no queue bound to it, and then drops it. `mandatory` doesn't catch that if another service's queue is bound. **`RabbitMqServiceQueue` alone decides what to do about it**; don't add a condition on the queue anywhere else. The rule is in its JSDoc and `refusalFor()`. Why it's like that:
 
 - A 404 can pass by itself (a classic queue whose node is down), so messages wait. 403, 405 and 406 need somebody to act, so sends are rejected with `RabbitMqTopologyRefused`.
-- Sends only wait or reject with `withAutoProvision()`, since the bus otherwise doesn't know what's bound, and may lack the permission to declare it. Retries always wait: they come back through the queue's exchange, so with no queue they'd be dropped. While it's consumed from, the queue is there.
+- Sends only wait or reject with `withAutoProvision()`, since the bus otherwise doesn't know what's bound, and may lack the permission to declare it. Retries always wait once the queue is known to be missing: they come back through the queue's exchange, so with no queue they'd be dropped. While it's consumed from, the queue is there.
 - When the transport stops, a retry that waits is dead-lettered. A `nack` to a deleted queue loses the message without an error.
 - Messages that weren't read are copied only if the broker cancelled their consumer. If its last answer was that the queue is unavailable, it still has them, so a copy would be another message. A declare can't tell a queue that's back from a new one, after its node was removed (`forget_cluster_node`), so then the queue is checked before it's declared.
-- RabbitMQ only reports a deleted queue to its consumers. Without one, as while stopping, it isn't noticed.
+- RabbitMQ only reports a deleted queue to its consumers. Without one, as while stopping, or while the broker refuses the consumer, it's only noticed by the next check (`restore`), and a retry whose delay ends before that is lost.
 
 ## Rules that must hold
 
@@ -86,6 +86,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 - **A broker crash can lose a retry that has just fallen due** (#419): classic queues dead-letter without confirms. Quorum retry queues only fix it with `x-dead-letter-strategy: at-least-once` and `x-overflow: reject-publish` (#372). After a crash, 3.13 can hold what's due for 3 minutes.
 - The nacks of `stop()` raise `x-delivery-count` on a quorum queue, so a delivery limit must allow for deploys as well as crashes (#372).
+- A message that the broker accepts, and only then closes the connection for, would be sent again forever. Neither 3.13 nor 4.3 did that with any message tried (#419).
 - A quorum queue without a majority holds up the whole channel for 65 s per publish.
 
 ## Tests
