@@ -23,7 +23,7 @@ A command is handled by a single service, unlike an event, which can have many s
 
 <<< @/snippets/commands.ts#send
 
-Sending a command that has no handler is allowed, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped, without a warning. So [provision](/guide/provisioning) the service that handles a command before you send it.
+Sending a command that has no handler is allowed, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped without a warning, and if its exchange doesn't exist either, `send()` rejects with `ResourcesNotProvisioned`. Redis and PostgreSQL drop a command that no service subscribes to, and log a warning. So [provision](/guide/provisioning) the service that handles a command before you send it.
 
 ## Handling a command
 
