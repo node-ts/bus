@@ -1,6 +1,9 @@
 ---
 title: Handling messages
 description: Declare a message, handle it with a function, send it, and test the handler.
+next:
+  text: Broker and database
+  link: /getting-started/broker-and-database
 ---
 
 # Handling messages
@@ -67,4 +70,5 @@ To test a handler that reads attributes, pass them to `messageAttributes()`, suc
 - [Messages](/guide/messages), for commands, events and messages declared without a class
 - [Testing](/guide/testing), for class handlers, workflows and integration tests
 - [Message attributes](/guide/message-attributes), for the metadata that travels with a message
+- [Broker and database](/getting-started/broker-and-database), to run the app on RabbitMQ and Postgres
 - [Shutting down cleanly](/getting-started/shutting-down)

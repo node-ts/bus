@@ -30,6 +30,10 @@ const gettingStarted: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Installation', link: '/getting-started/installation' },
       { text: 'Handling messages', link: '/getting-started/handling-messages' },
+      {
+        text: 'Broker and database',
+        link: '/getting-started/broker-and-database'
+      },
       { text: 'Shutting down cleanly', link: '/getting-started/shutting-down' }
     ]
   }
@@ -91,8 +95,13 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
       { text: 'Transactional outbox', link: '/guide/outbox' },
       { text: 'OpenTelemetry', link: '/guide/opentelemetry' },
+      { text: 'Application styles', link: '/guide/application-styles' },
       { text: 'Dependency injection', link: '/guide/dependency-injection' },
       { text: 'NestJS', link: '/guide/nestjs' },
+      {
+        text: 'Distributed services',
+        link: '/guide/distributed-services'
+      },
       {
         text: 'Long running processes',
         link: '/guide/long-running-processes'
