@@ -1,243 +1,231 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { basename, join, relative, resolve } from 'node:path'
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { basename, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { CliIo, processIo } from './cli-io'
-import { createApp, findTarballs } from './create-app'
-import { DirectoryNotEmpty, OptionNotFound } from './error'
-import { formatNextSteps } from './next-steps'
-import {
-  defaultOption,
-  OPTION_KINDS,
-  OptionKind,
-  OptionManifest,
-  readOptionManifests,
-  TemplateOptions
-} from './option-manifest'
-import { detectPackageManager } from './package-manager'
-import { toProjectName } from './project-name'
-import { promptOption, promptText } from './prompt'
+import { createApp, servicesOf } from './create-app'
+import { Options, PERSISTENCES, TRANSPORTS } from './options'
+import { processTerminal, Terminal } from './terminal'
 
-/**
- * The directory the app is created in when none is given
- */
-export const DEFAULT_DIRECTORY = 'bus-app'
+const EXAMPLE =
+  'npm create @node-ts/bus-app my-service -- --transport rabbitmq --persistence postgres'
 
-/**
- * Where the published package keeps the template, and the versions of the packages it was released with
- */
-const TEMPLATE_DIRECTORY = join(__dirname, '..', 'template')
-const VERSIONS_FILE = join(__dirname, 'versions.json')
-
-/**
- * Packed packages to depend on instead of the published ones. Undocumented: CI uses it to test apps before their
- * packages are published.
- */
-const TARBALLS_VARIABLE = 'CREATE_BUS_APP_TARBALLS'
-
-/**
- * What the command line runs with, so tests can change it
- */
-export interface CliContext {
-  /**
-   * The directory a relative directory argument is resolved against
-   */
-  cwd: string
-  /**
-   * The environment variables
-   */
-  env: NodeJS.ProcessEnv
-  /**
-   * The template's directory
-   */
-  templateDirectory: string
-  /**
-   * The version of each @node-ts package
-   */
-  readVersions: () => Record<string, string>
-}
-
-const defaultContext = (): CliContext => ({
-  cwd: process.cwd(),
-  env: process.env,
-  templateDirectory: TEMPLATE_DIRECTORY,
-  readVersions: () =>
-    JSON.parse(readFileSync(VERSIONS_FILE, 'utf8')) as Record<string, string>
-})
-
-const formatUsage = (options: TemplateOptions): string => {
-  const describe = (kind: OptionKind) =>
-    options[kind].map(
-      option =>
-        `  ${option.name.padEnd(10)} ${option.label}: ${option.description}`
+const describeOptions = (options: Options): string =>
+  Object.entries(options)
+    .map(
+      ([name, { label, description }]) =>
+        `  ${name.padEnd(10)} ${label}: ${description}`
     )
-  return [
-    'Usage: npm create @node-ts/bus-app [directory] -- [options]',
-    '',
-    'Creates a TypeScript service on @node-ts/bus in a new directory, with a transport, persistence,',
-    `tests, docker compose and a Dockerfile. The directory is ${DEFAULT_DIRECTORY} unless one is given.`,
-    '',
-    'Options:',
-    `  -t, --transport <name>    The transport (default: ${defaultOption(options.transport).name})`,
-    `  -p, --persistence <name>  The persistence (default: ${defaultOption(options.persistence).name})`,
-    "  -y, --yes                 Ask nothing, and take the defaults for what isn't given",
-    '  -h, --help                Show this help',
-    '',
-    'Transports:',
-    ...describe('transport'),
-    '',
-    'Persistence:',
-    ...describe('persistence'),
-    '',
-    "Without --yes, it asks for what isn't given when it runs in a terminal."
-  ].join('\n')
-}
+    .join('\n')
 
-const parseOptions = (args: string[]) =>
-  parseArgs({
-    args,
-    options: {
-      transport: { type: 'string', short: 't' },
-      persistence: { type: 'string', short: 'p' },
-      yes: { type: 'boolean', short: 'y', default: false },
-      help: { type: 'boolean', short: 'h', default: false }
-    },
-    allowPositionals: true,
-    strict: true
-  })
+const USAGE = `Usage: npm create @node-ts/bus-app [directory] -- [options]
 
-const findOption = (
-  options: TemplateOptions,
-  kind: OptionKind,
-  name: string | undefined
-): OptionManifest | undefined => {
-  if (name === undefined) {
+Creates a TypeScript service on @node-ts/bus in a new directory, named after it. In a terminal, it asks for what
+isn't given.
+
+Options:
+  -t, --transport <name>    What it sends and receives messages with
+  -p, --persistence <name>  Where it keeps workflows and messages to send later
+  -h, --help                Show this help
+
+Transports:
+${describeOptions(TRANSPORTS)}
+
+Persistences:
+${describeOptions(PERSISTENCES)}
+
+Example:
+  ${EXAMPLE}`
+
+/**
+ * Longest name of an app, so that its dead letter queue's fits in the 80 characters that SQS allows
+ */
+const MAX_NAME_LENGTH = 60
+
+/**
+ * Says why an app can't be created in a directory, if it can't
+ */
+const findDirectoryProblem = (directory: string): string | undefined => {
+  const name = basename(directory)
+  if (!/^[a-z][a-z0-9-]*$/.test(name) || name.length > MAX_NAME_LENGTH) {
+    return `"${name}" can't be the name of a service, since its queue is named after it. Use at most ${MAX_NAME_LENGTH} lowercase letters, digits and hyphens, starting with a letter, such as my-service.`
+  }
+  if (!existsSync(directory)) {
     return undefined
   }
-  const found = options[kind].find(option => option.name === name)
-  if (!found) {
-    throw new OptionNotFound(
-      `--${kind}`,
-      name,
-      options[kind].map(option => option.name)
-    )
+  if (!statSync(directory).isDirectory()) {
+    return `${directory} is a file. Choose another name.`
   }
-  return found
+  // A new git repository is as good as empty
+  return readdirSync(directory).some(entry => entry !== '.git')
+    ? `${directory} isn't empty, and nothing in it is overwritten. Choose another name, or empty it first.`
+    : undefined
 }
 
-const isUsable = (directory: string): boolean =>
-  !existsSync(directory) ||
-  (statSync(directory).isDirectory() && readdirSync(directory).length === 0)
+const findOptionProblem = (
+  flag: string,
+  name: string | undefined,
+  options: Options
+): string | undefined =>
+  name === undefined || Object.hasOwn(options, name)
+    ? undefined
+    : `There's no ${flag} "${name}". Choose one of: ${Object.keys(options).join(', ')}.`
 
-const describeError = (error: unknown): string => {
-  if (error instanceof Error) {
-    const help = (error as { help?: unknown }).help
-    return typeof help === 'string'
-      ? `${error.message}\n${help}`
-      : error.message
+const askDirectory = async (
+  terminal: Terminal,
+  cwd: string
+): Promise<string | undefined> => {
+  for (;;) {
+    const answer = await terminal.ask('Name of the service (my-service): ')
+    if (answer === undefined) {
+      return undefined
+    }
+    const directory = resolve(cwd, answer.trim() || 'my-service')
+    const problem = findDirectoryProblem(directory)
+    if (!problem) {
+      return directory
+    }
+    terminal.log(problem)
   }
-  return String(error)
+}
+
+const askOption = async (
+  terminal: Terminal,
+  kind: string,
+  options: Options
+): Promise<string | undefined> => {
+  const names = Object.keys(options)
+  terminal.log(`\n${kind}:`)
+  names.forEach((name, index) =>
+    terminal.log(
+      `  ${index + 1}. ${options[name].label}: ${options[name].description}`
+    )
+  )
+  for (;;) {
+    const answer = await terminal.ask(`Choose 1-${names.length} (1): `)
+    if (answer === undefined) {
+      return undefined
+    }
+    const choice = answer.trim().toLowerCase() || '1'
+    const name = names.includes(choice) ? choice : names[Number(choice) - 1]
+    if (name) {
+      return name
+    }
+    terminal.log(`Type a number from 1 to ${names.length}.`)
+  }
 }
 
 /**
  * Runs `npm create @node-ts/bus-app`
  * @param args the arguments after the command
- * @param io where to write, and ask questions
- * @param context the directory and environment it runs in, and where its template is
- * @returns the process exit code: 0 once the app is created, 1 if it fails, and 2 for a usage error
+ * @param terminal where to write, and ask questions
+ * @param cwd the directory that a relative one is resolved against
+ * @returns the process exit code: 0 once the app is created, 1 if it can't be, 2 for a usage error, and 130 if the
+ * questions were interrupted
  */
 export const runCli = async (
   args: string[],
-  io: CliIo = processIo(),
-  context: CliContext = defaultContext()
+  terminal: Terminal = processTerminal,
+  cwd: string = process.cwd()
 ): Promise<number> => {
-  const options = readOptionManifests(context.templateDirectory)
-  let parsed: ReturnType<typeof parseOptions>
+  const fail = (message: string, exitCode: number) => {
+    terminal.error(message)
+    return exitCode
+  }
+  const parse = () =>
+    parseArgs({
+      args,
+      options: {
+        transport: { type: 'string', short: 't' },
+        persistence: { type: 'string', short: 'p' },
+        help: { type: 'boolean', short: 'h' }
+      },
+      allowPositionals: true
+    })
+  let parsed: ReturnType<typeof parse>
   try {
-    parsed = parseOptions(args)
-    if (parsed.positionals.length > 1) {
-      throw new Error(
-        `Give one directory, not ${parsed.positionals.length}: ${parsed.positionals.join(' ')}`
-      )
-    }
+    parsed = parse()
   } catch (error) {
-    io.error(`${describeError(error)}\n\n${formatUsage(options)}`)
-    return 2
+    return fail(`${(error as Error).message}\n\n${USAGE}`, 2)
   }
   const { values, positionals } = parsed
+
   if (values.help) {
-    io.log(formatUsage(options))
+    terminal.log(USAGE)
     return 0
   }
+  if (positionals.length > 1) {
+    // npm keeps the options before a `--` for itself, and passes on their values
+    return fail(
+      `Expected one directory, but got: ${positionals.join(' ')}\nWith npm, options go after a \`--\`, such as:\n  ${EXAMPLE}`,
+      2
+    )
+  }
+  const optionProblem =
+    findOptionProblem('transport', values.transport, TRANSPORTS) ??
+    findOptionProblem('persistence', values.persistence, PERSISTENCES)
+  if (optionProblem) {
+    return fail(optionProblem, 2)
+  }
+  const missing = [
+    ...(positionals.length ? [] : ['a directory']),
+    ...(values.transport ? [] : ['--transport']),
+    ...(values.persistence ? [] : ['--persistence'])
+  ]
+  if (missing.length && !terminal.isInteractive) {
+    return fail(
+      `There's no terminal to ask in, so give ${missing.join(' and ')} too.\n\n${USAGE}`,
+      2
+    )
+  }
 
+  const given = positionals.length ? resolve(cwd, positionals[0]) : undefined
+  const directoryProblem = given && findDirectoryProblem(given)
+  if (directoryProblem) {
+    return fail(directoryProblem, 1)
+  }
+
+  const cancelled = () => fail('\nCancelled. Nothing was created.', 130)
+  const directory = given ?? (await askDirectory(terminal, cwd))
+  if (directory === undefined) {
+    return cancelled()
+  }
+  const transport =
+    values.transport ?? (await askOption(terminal, 'Transport', TRANSPORTS))
+  if (transport === undefined) {
+    return cancelled()
+  }
+  const persistence =
+    values.persistence ??
+    (await askOption(terminal, 'Persistence', PERSISTENCES))
+  if (persistence === undefined) {
+    return cancelled()
+  }
+
+  const app = { name: basename(directory), transport, persistence }
   try {
-    const given = Object.fromEntries(
-      OPTION_KINDS.map(kind => [kind, findOption(options, kind, values[kind])])
-    ) as Record<OptionKind, OptionManifest | undefined>
-    const interactive = !values.yes && io.isInteractive
-
-    const directoryArgument =
-      positionals[0] ??
-      (interactive
-        ? await promptText(io, 'Where should the app go?', DEFAULT_DIRECTORY)
-        : DEFAULT_DIRECTORY)
-    const directory = resolve(context.cwd, directoryArgument)
-    if (!isUsable(directory)) {
-      throw new DirectoryNotEmpty(directoryArgument)
-    }
-    const projectName = toProjectName(basename(directory))
-
-    const choose = async (kind: OptionKind, question: string) =>
-      given[kind] ??
-      (interactive
-        ? await promptOption(
-            io,
-            question,
-            options[kind],
-            defaultOption(options[kind])
-          )
-        : defaultOption(options[kind]))
-    const transport = await choose(
-      'transport',
-      'Which transport should it send and receive messages with?'
-    )
-    const persistence = await choose(
-      'persistence',
-      'Where should it keep workflow state and the outbox?'
-    )
-
-    const versions = context.readVersions()
-    const tarballFolder = context.env[TARBALLS_VARIABLE]
-    const packageManager = detectPackageManager(
-      context.env.npm_config_user_agent
-    )
-    createApp({
-      directory,
-      projectName,
-      templateDirectory: context.templateDirectory,
-      options,
-      transport,
-      persistence,
-      versions,
-      packageManager,
-      tarballs: tarballFolder
-        ? findTarballs(resolve(context.cwd, tarballFolder), versions)
-        : undefined
-    })
-
-    for (const line of formatNextSteps({
-      directory: relative(context.cwd, directory) || '.',
-      projectName,
-      transport,
-      persistence,
-      packageManager
-    })) {
-      io.log(line)
-    }
-    return 0
+    createApp(directory, app)
   } catch (error) {
-    io.error(describeError(error))
-    return error instanceof OptionNotFound ? 2 : 1
-  } finally {
-    io.close()
+    return fail(
+      `${app.name} could not be created: ${(error as Error).message}`,
+      1
+    )
   }
+
+  const path = relative(cwd, directory)
+  terminal.log(
+    [
+      '',
+      `Created ${app.name}, with ${TRANSPORTS[transport].label} as its transport and ${PERSISTENCES[persistence].label} as its persistence.`,
+      '',
+      'Next, with Docker running:',
+      '',
+      ...(path ? [`  cd ${/^[\w./-]+$/.test(path) ? path : `"${path}"`}`] : []),
+      '  npm install',
+      `  docker compose up -d --wait ${servicesOf(app).join(' ')}`,
+      '  npm run provision',
+      '  npm run dev',
+      '',
+      'README.md says what these do, and what to change first.'
+    ].join('\n')
+  )
+  return 0
 }

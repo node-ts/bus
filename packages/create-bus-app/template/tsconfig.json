@@ -1,10 +1,20 @@
 {
-  "extends": "@tsconfig/node24/tsconfig.json",
+  // Type checks the template in this repo. It isn't published.
+  "extends": "./app/tsconfig.json",
   "compilerOptions": {
-    "rootDir": "src",
-    "outDir": "dist",
-    "types": ["node"],
-    "sourceMap": true
+    "noEmit": true,
+    "rootDir": ".",
+    // Apps get one transport.ts and one persistence.ts, next to the rest of
+    // their code
+    "rootDirs": [
+      "app/src",
+      "transports/postgres",
+      "transports/rabbitmq",
+      "transports/sqs",
+      "transports/redis",
+      "persistences/postgres",
+      "persistences/mongodb"
+    ]
   },
-  "include": ["src"]
+  "include": ["app/src", "transports", "persistences"]
 }

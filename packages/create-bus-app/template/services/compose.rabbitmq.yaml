@@ -1,0 +1,16 @@
+services:
+  # Its management UI is at http://localhost:15672 (guest/guest)
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    environment:
+      # After a restart, retries that fell due arrive within seconds instead of
+      # minutes. Set it on your own broker too.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit dead_letter_worker_publisher_confirm_timeout 5000
+    ports:
+      - '5672:5672'
+      - '15672:15672'
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 5s
+      timeout: 10s
+      retries: 30

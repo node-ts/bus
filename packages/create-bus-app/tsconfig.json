@@ -1,12 +1,12 @@
 {
   "extends": "../../tsconfig.json",
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.spec.ts", "src/**/*.integration.ts", "src/**/test"],
+  "exclude": ["src/**/*.spec.ts", "src/**/*.integration.ts"],
   "compilerOptions": {
     "rootDir": "./src",
     "outDir": "./dist",
     "types": ["node"],
-    // A command line with no runtime dependencies, so no tslib
+    // It has no runtime dependencies, tslib included
     "importHelpers": false,
     "declaration": false
   }

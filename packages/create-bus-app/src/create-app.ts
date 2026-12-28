@@ -1,216 +1,188 @@
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync
-} from 'node:fs'
-import { dirname, join, relative } from 'node:path'
-import { buildComposeFile, composeFilesOf } from './build-compose-file'
-import { buildEnvExample } from './build-env-example'
-import { buildPackageJson, TemplatePackageJson } from './build-package-json'
-import { OptionManifest, TemplateOptions } from './option-manifest'
-import { PackageManager } from './package-manager'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { PERSISTENCES, TRANSPORTS } from './options'
+
+const PACKAGE = join(__dirname, '..')
+const TEMPLATE = join(PACKAGE, 'template')
 
 /**
- * The template's package name. Every occurrence of it in the template, such as in message names and the generated
- * message types, is replaced with the project's name.
+ * What to create
  */
-export const TEMPLATE_NAME = 'create-bus-app-template'
-
-/**
- * Files that npm leaves out of packages are stored under another name in the template
- */
-const RENAMED: Record<string, string> = {
-  _gitignore: '.gitignore',
-  _dockerignore: '.dockerignore'
+export interface App {
+  /**
+   * The app's name, which replaces `my-service` in the template
+   */
+  name: string
+  /**
+   * One of `TRANSPORTS`
+   */
+  transport: string
+  /**
+   * One of `PERSISTENCES`
+   */
+  persistence: string
 }
 
-/**
- * Template paths that aren't copied as they are: build output, the option manifests and the files of every option,
- * of which only the chosen ones are copied, and package.json, which is built
- */
-const isCopiedAsIs = (path: string): boolean =>
-  ![
-    'node_modules',
-    'dist',
-    'options',
-    'package.json',
-    'tsconfig.tsbuildinfo',
-    'Dockerfile',
-    'Dockerfile.pnpm',
-    'src/transport',
-    'src/transport.ts',
-    'src/persistence',
-    'src/persistence.ts'
-  ].includes(path) && !/^compose\..+\.yaml$/.test(path)
-
-export interface CreateAppOptions {
-  /**
-   * The directory to create the app in, which must be empty or not exist
-   */
-  directory: string
-  /**
-   * The app's package and queue name
-   */
-  projectName: string
-  /**
-   * The template's directory
-   */
-  templateDirectory: string
-  /**
-   * Every option the template offers
-   */
-  options: TemplateOptions
-  /**
-   * The transport chosen
-   */
-  transport: OptionManifest
-  /**
-   * The persistence chosen
-   */
-  persistence: OptionManifest
-  /**
-   * The version of each @node-ts package, which `workspace:` dependencies become a `^` range of
-   */
-  versions: Record<string, string>
-  /**
-   * The package manager that's creating the app
-   */
-  packageManager: PackageManager
-  /**
-   * Packed @node-ts packages to depend on instead of the published ones, by package name, with each tarball's path.
-   * They're copied into the app's `tarballs` folder. Only CI uses it, to test apps before their packages are
-   * published.
-   */
-  tarballs?: Map<string, string>
-}
+const readTemplate = (path: string): string =>
+  readFileSync(join(TEMPLATE, path), 'utf8')
 
 /**
- * Creates an app from the template, with the chosen transport and persistence
- * @param options what to create, and where
+ * The options chosen for an app
  */
-export const createApp = ({
-  directory,
-  projectName,
-  templateDirectory,
-  options,
-  transport,
-  persistence,
-  versions,
-  packageManager,
-  tarballs = new Map()
-}: CreateAppOptions): void => {
-  const chosen = [transport, persistence]
-  const read = (path: string) =>
-    readFileSync(join(templateDirectory, path), 'utf8').replaceAll(
-      TEMPLATE_NAME,
-      projectName
+const optionsOf = ({ transport, persistence }: App) => [
+  TRANSPORTS[transport],
+  PERSISTENCES[persistence]
+]
+
+/**
+ * The Docker Compose services that an app needs, such as `rabbitmq` and `postgres`
+ * @param app the app
+ */
+export const servicesOf = (app: App): string[] => [
+  ...new Set(optionsOf(app).map(({ service }) => service))
+]
+
+/**
+ * Builds the app's package.json. Its version ranges are the devDependencies of this package, so that Renovate keeps
+ * them up to date, and `pnpm pack` replaces `workspace:^` with the versions that this one was released with.
+ */
+const buildPackageJson = (app: App): string => {
+  const { devDependencies: ranges } = JSON.parse(
+    readFileSync(join(PACKAGE, 'package.json'), 'utf8')
+  ) as { devDependencies: Record<string, string> }
+  const withRanges = (names: string[]) =>
+    Object.fromEntries(
+      [...new Set(names)].sort().map(name => [name, ranges[name]])
     )
-  const write = (path: string, content: string) => {
-    const target = join(directory, path)
-    mkdirSync(dirname(target), { recursive: true })
-    writeFileSync(target, content)
-  }
 
-  const copyDirectory = (path: string) => {
-    for (const entry of readdirSync(join(templateDirectory, path), {
-      withFileTypes: true
-    })) {
-      const entryPath = path ? `${path}/${entry.name}` : entry.name
-      if (!isCopiedAsIs(entryPath)) {
-        continue
-      }
-      if (entry.isDirectory()) {
-        copyDirectory(entryPath)
-      } else {
-        const target = path
-          ? `${path}/${entry.name}`
-          : (RENAMED[entry.name] ?? entry.name)
-        write(target, read(entryPath))
-      }
+  const manifest = {
+    ...(JSON.parse(readTemplate('app/package.json')) as object),
+    name: app.name,
+    dependencies: withRanges([
+      '@node-ts/bus-core',
+      '@node-ts/bus-messages',
+      ...optionsOf(app).map(option => option.package)
+    ]),
+    devDependencies: withRanges([
+      '@node-ts/bus-cli',
+      '@types/node',
+      'typescript'
+    ])
+  }
+  return `${JSON.stringify(manifest, null, 2)}\n`
+}
+
+const buildEnvFile = (app: App): string => {
+  const variables = Object.assign({}, ...optionsOf(app).map(({ env }) => env))
+  return [
+    '# The settings for running the service on your machine, with the containers in',
+    '# compose.yaml. There are no secrets in it, so commit it, and keep it that way.',
+    '# Variables that are already set win over it.',
+    ...Object.entries(variables).map(([name, value]) => `${name}=${value}`),
+    ''
+  ].join('\n')
+}
+
+const buildComposeFile = (app: App): string => {
+  const services = servicesOf(app)
+  const environment = Object.assign(
+    {},
+    ...optionsOf(app).map(({ env, service }) =>
+      Object.fromEntries(
+        Object.entries(env).map(([name, value]) => [
+          name,
+          value.replace('localhost', service)
+        ])
+      )
+    )
+  )
+  return readTemplate('app/compose.yaml')
+    .replace(
+      /^ *# services\n/m,
+      services
+        .map(service =>
+          readTemplate(`services/compose.${service}.yaml`).replace(
+            'services:\n',
+            ''
+          )
+        )
+        .join('\n')
+    )
+    .replace(
+      /^ *# environment\n/m,
+      Object.entries(environment)
+        .map(([name, value]) => `      ${name}: '${value}'\n`)
+        .join('')
+    )
+    .replace(
+      /^ *# depends_on\n/m,
+      services
+        .map(
+          service => `      ${service}:\n        condition: service_healthy\n`
+        )
+        .join('')
+    )
+}
+
+/**
+ * Builds the files of an app
+ * @param app what to create
+ * @returns the content of each file, by its path in the app
+ */
+export const buildApp = (app: App): Map<string, string> => {
+  const files = new Map<string, string>()
+  for (const entry of readdirSync(join(TEMPLATE, 'app'), {
+    recursive: true,
+    withFileTypes: true
+  })) {
+    if (entry.isFile()) {
+      const path = join(entry.parentPath, entry.name)
+        .slice(join(TEMPLATE, 'app').length + 1)
+        .replaceAll('\\', '/')
+      files.set(path, readTemplate(`app/${path}`))
     }
   }
 
-  mkdirSync(directory, { recursive: true })
-  copyDirectory('')
-  write('src/transport.ts', read(`src/transport/${transport.name}.ts`))
-  write('src/persistence.ts', read(`src/persistence/${persistence.name}.ts`))
-  write(
-    'Dockerfile',
-    read(packageManager.name === 'pnpm' ? 'Dockerfile.pnpm' : 'Dockerfile')
-  )
-  for (const file of composeFilesOf(chosen)) {
-    write(file, read(file))
-  }
-  write('compose.yaml', buildComposeFile(chosen))
-  write('.env.example', buildEnvExample(chosen))
+  // npm leaves .gitignore files out of packages
+  files.set('.gitignore', files.get('_gitignore')!)
+  files.delete('_gitignore')
 
-  const overrides = copyTarballs(directory, tarballs)
-  const template = JSON.parse(
-    readFileSync(join(templateDirectory, 'package.json'), 'utf8')
-  ) as TemplatePackageJson
-  const packageJson = buildPackageJson({
-    projectName,
-    template,
-    options,
-    chosen,
-    versions,
-    packageManager,
-    overrides
-  })
-  write('package.json', `${JSON.stringify(packageJson, null, 2)}\n`)
-  if (Object.keys(overrides).length) {
-    // pnpm reads overrides from its workspace file rather than package.json
-    write(
-      'pnpm-workspace.yaml',
-      [
-        'overrides:',
-        ...Object.entries(overrides).map(
-          ([name, spec]) => `  '${name}': ${spec}`
-        ),
-        ''
-      ].join('\n')
+  files.set('package.json', buildPackageJson(app))
+  files.set('.env', buildEnvFile(app))
+  files.set('compose.yaml', buildComposeFile(app))
+  files.set(
+    'src/transport.ts',
+    readTemplate(`transports/${app.transport}/transport.ts`)
+  )
+  files.set(
+    'src/persistence.ts',
+    readTemplate(`persistences/${app.persistence}/persistence.ts`)
+  )
+
+  const [transport, persistence] = optionsOf(app)
+  for (const [path, content] of files) {
+    files.set(
+      path,
+      content
+        .replaceAll('my-service', app.name)
+        .replaceAll('{{transport}}', transport.label)
+        .replaceAll('{{persistence}}', persistence.label)
+        .replaceAll('{{services}}', servicesOf(app).join(' '))
     )
   }
+  return files
 }
 
 /**
- * Copies packed packages into the app
- * @returns the dependency spec of each package, relative to the app
+ * Creates an app
+ * @param directory where to create it
+ * @param app what to create
+ * @throws if one of its files already exists, which is left as it is
  */
-const copyTarballs = (
-  directory: string,
-  tarballs: Map<string, string>
-): Record<string, string> => {
-  const overrides: Record<string, string> = {}
-  for (const [name, path] of tarballs) {
-    const target = join(directory, 'tarballs', path.split(/[/\\]/).pop()!)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(path, target)
-    overrides[name] =
-      `file:${relative(directory, target).replaceAll('\\', '/')}`
+export const createApp = (directory: string, app: App): void => {
+  for (const [path, content] of buildApp(app)) {
+    const file = join(directory, path)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, content, { flag: 'wx' })
   }
-  return overrides
 }
-
-/**
- * Finds the packed @node-ts packages in a folder, as `pnpm pack` names them, such as `node-ts-bus-core-1.3.3.tgz`
- * @param folder the folder
- * @param versions the version of each package to find
- * @returns the path of each tarball found, by package name
- */
-export const findTarballs = (
-  folder: string,
-  versions: Record<string, string>
-): Map<string, string> =>
-  new Map(
-    Object.entries(versions).flatMap(([name, version]) => {
-      const path = join(
-        folder,
-        `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`
-      )
-      return existsSync(path) ? [[name, path] as const] : []
-    })
-  )
