@@ -1,13 +1,31 @@
 import { Message, MessageTypes } from '@node-ts/bus-messages'
 import { HandlerRegistry } from '../handler'
 import { ClassConstructor } from '../util'
+import { ReceivedMessageInvalid } from './error'
 import { JsonSerializer } from './json-serializer'
 import { MessageSerializer } from './message-serializer'
 import { Serializer } from './serializer'
 
 /**
+ * Parses a message, leaving out the error of `JSON.parse`, which quotes the message
+ */
+const parseMessage = (serializedMessage: string): Message => {
+  let message: unknown
+  try {
+    message = JSON.parse(serializedMessage)
+  } catch {
+    throw new ReceivedMessageInvalid("its body isn't JSON")
+  }
+  if (typeof message !== 'object' || message === null) {
+    throw new ReceivedMessageInvalid("its body is JSON, but isn't an object")
+  }
+  return message as Message
+}
+
+/**
  * The `MessageSerializer` of a bus, which reads each message with the serializer the bus is configured with, as the class
  * of the handler registered for it. Each bus has its own, with its handlers and message types.
+ * @internal
  */
 export class DefaultMessageSerializer implements MessageSerializer {
   /**
@@ -33,9 +51,10 @@ export class DefaultMessageSerializer implements MessageSerializer {
    * messages that have a handler, since it may not use message types.
    * @param serializedMessage the message as it was received
    * @returns the message
+   * @throws ReceivedMessageInvalid if it isn't JSON, or is a JSON value that isn't an object
    */
   deserialize(serializedMessage: string): Message {
-    const naiveDeserializedMessage = JSON.parse(serializedMessage) as Message
+    const naiveDeserializedMessage = parseMessage(serializedMessage)
     const messageName = naiveDeserializedMessage.$name
     const messageType =
       this.handlerRegistry.getMessageConstructor(messageName) ??

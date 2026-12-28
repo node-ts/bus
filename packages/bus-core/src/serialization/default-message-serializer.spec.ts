@@ -1,8 +1,10 @@
 import { Message, MessageTypes } from '@node-ts/bus-messages'
+import { inspect } from 'node:util'
 import { DefaultHandlerRegistry } from '../handler'
 import { randomWords } from '../test'
 import { ClassConstructor } from '../util'
 import { DefaultMessageSerializer } from './default-message-serializer'
+import { ReceivedMessageInvalid } from './error'
 import { JsonSerializer } from './json-serializer'
 import { Serializer } from './serializer'
 
@@ -105,6 +107,31 @@ describe('DefaultMessageSerializer', () => {
       it('should parse it without the custom serializer, as for any message without a handler', () => {
         expect(result).toEqual(JSON.parse(payload))
       })
+    })
+  })
+
+  describe.each([
+    ['text that is not JSON', 'recognisable text', "isn't JSON"],
+    ['null', 'null', "isn't an object"],
+    ['a JSON string', '"recognisable text"', "isn't an object"]
+  ])('when deserializing %s', (_, body, problem) => {
+    let error: unknown
+
+    beforeAll(() => {
+      try {
+        messageSerializer.deserialize(body)
+      } catch (caught) {
+        error = caught
+      }
+    })
+
+    it('should throw ReceivedMessageInvalid', () => {
+      expect(error).toBeInstanceOf(ReceivedMessageInvalid)
+      expect((error as ReceivedMessageInvalid).problem).toContain(problem)
+    })
+
+    it('should not quote the message', () => {
+      expect(inspect(error)).not.toContain('recognisable')
     })
   })
 })

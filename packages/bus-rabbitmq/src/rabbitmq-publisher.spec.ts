@@ -1,4 +1,4 @@
-import { EndpointNotFound, Logger } from '@node-ts/bus-core'
+import { EndpointNotFound, Logger, serializeError } from '@node-ts/bus-core'
 import { ConfirmChannel, IllegalOperationError, Options } from 'amqplib'
 import { EventEmitter } from 'node:events'
 import { IMock, It, Mock, Times } from 'typemoq'
@@ -244,6 +244,22 @@ describe('RabbitMqPublisher', () => {
       channel().confirm('a')
       await settle()
       expect(results.get('a')).toEqual('resolved')
+    })
+
+    it('should not have the return address in the error of a nacked reply, which is logged', async () => {
+      track(
+        'a',
+        sut.publish(
+          message('a', { exchange: '', routingKey: 'requester-queue' }),
+          100
+        )
+      )
+      channel().confirm('a', new Error('message nacked'))
+      await settle()
+      expect(results.get('a')).toBeInstanceOf(RabbitMqMessageNotConfirmed)
+      expect(JSON.stringify(serializeError(results.get('a')))).not.toContain(
+        'requester-queue'
+      )
     })
 
     it('should reject a nacked message, which other queues may have', async () => {
@@ -779,7 +795,10 @@ describe('RabbitMqPublisher', () => {
       channel().confirm('a')
       await settle()
       expect(results.get('a')).toBeInstanceOf(EndpointNotFound)
-      expect(results.get('a')).toMatchObject({ address: 'missing-queue' })
+      // The sender of the request chose the address, and the error is logged
+      expect(JSON.stringify(serializeError(results.get('a')))).not.toContain(
+        'missing-queue'
+      )
     })
 
     it('should not write another with the same key until it is confirmed', async () => {

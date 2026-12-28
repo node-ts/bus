@@ -16,7 +16,8 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
-  WorkflowStateQuery
+  WorkflowStateQuery,
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
 import {
   AnyBulkWriteOperation,
@@ -25,9 +26,11 @@ import {
   Db,
   Document,
   Filter,
-  MongoClient
+  MongoBulkWriteError,
+  MongoClient,
+  MongoError
 } from 'mongodb'
-import { ReplicaSetRequired, WorkflowStateNotFound } from './error'
+import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
 import {
@@ -127,7 +130,7 @@ export class MongodbPersistence implements Persistence {
 
   prepare(dependencies: PersistenceDependencies): void {
     this.logger = dependencies.loggerFactory(
-      '@node-ts/bus-persistence:mongodb-persistence'
+      '@node-ts/bus-mongodb:mongodb-persistence'
     )
   }
 
@@ -453,7 +456,10 @@ export class MongodbPersistence implements Persistence {
     if (!includeCompleted) {
       findObject[resolveWorkflowStateFieldPath('$status')] = 'running'
     }
-    this.logger.debug('Querying workflow state', { findObject })
+    this.logger.debug('Querying workflow state', {
+      collection: tableName,
+      field
+    })
     const documents = await collection.find(findObject, { session }).toArray()
 
     this.logger.debug('Got workflow state', {
@@ -492,9 +498,8 @@ export class MongodbPersistence implements Persistence {
     await this.upsertWorkflowState(
       session,
       collectionName,
-      workflowState.$workflowId,
+      workflowState,
       plainWorkflowState,
-      oldVersion,
       newVersion
     )
   }
@@ -574,10 +579,12 @@ export class MongodbPersistence implements Persistence {
           }
         })
       )
-    const result = await this.outgoingMessages().bulkWrite(operations, {
-      ordered: false,
-      session
-    })
+    const result = await this.outgoingMessages()
+      .bulkWrite(operations, { ordered: false, session })
+      .catch((error: unknown) => {
+        removeOperations(error)
+        throw error
+      })
     // Only inserted messages are upserted, so the rest were already stored
     const upsertedIndexes = new Set(Object.keys(result.upsertedIds).map(Number))
     return outgoingMessages
@@ -722,9 +729,8 @@ export class MongodbPersistence implements Persistence {
   private async upsertWorkflowState(
     session: ClientSession | undefined,
     collectionName: string,
-    workflowId: string,
+    { $name, $workflowId: workflowId, $version: oldVersion }: WorkflowState,
     plainWorkflowState: object,
-    oldVersion: number,
     newVersion: number
   ): Promise<void> {
     const collection = this.database.collection(collectionName)
@@ -751,27 +757,60 @@ export class MongodbPersistence implements Persistence {
         oldVersion,
         newVersion
       })
-      const result = await collection.findOneAndUpdate(
-        {
-          id: { $eq: workflowId },
-          version: oldVersion
-        },
-        {
-          $set: {
-            version: newVersion,
-            [WORKFLOW_DATA_FIELD_NAME]: plainWorkflowState
-          }
-        },
-        // mongodb 6+ returns the bare document by default while 5.x returns the
-        // metadata wrapper. Ask for the wrapper so the check below behaves the
-        // same whichever driver a user-supplied MongoClient comes from.
-        { includeResultMetadata: true, session }
-      )
+      const result = await collection
+        .findOneAndUpdate(
+          {
+            id: { $eq: workflowId },
+            version: oldVersion
+          },
+          {
+            $set: {
+              version: newVersion,
+              [WORKFLOW_DATA_FIELD_NAME]: plainWorkflowState
+            }
+          },
+          // mongodb 6+ returns the bare document by default while 5.x returns the
+          // metadata wrapper. Ask for the wrapper so the check below behaves the
+          // same whichever driver a user-supplied MongoClient comes from.
+          { includeResultMetadata: true, session }
+        )
+        .catch((error: unknown) => {
+          // In a transaction, MongoDB refuses to update what another changed since this one began, rather than find
+          // no document
+          throw isWriteConflict(error)
+            ? new WorkflowStateVersionConflict(
+                $name,
+                workflowId,
+                oldVersion,
+                undefined,
+                error
+              )
+            : error
+        })
       if (!result?.value) {
-        throw new WorkflowStateNotFound(workflowId, collectionName, oldVersion)
+        throw new WorkflowStateVersionConflict($name, workflowId, oldVersion)
       }
     }
   }
+}
+
+/**
+ * MongoDB's error code for a write in a transaction to a document that changed since the transaction began
+ */
+const WRITE_CONFLICT_CODE = 112
+
+const isWriteConflict = (error: unknown): boolean =>
+  error instanceof MongoError && error.code === WRITE_CONFLICT_CODE
+
+/**
+ * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
+ * logged
+ */
+const removeOperations = (error: unknown): void => {
+  const { writeErrors = [] } = error as Partial<MongoBulkWriteError>
+  ;[writeErrors].flat().forEach(({ err }) => {
+    delete (err as { op?: unknown } | undefined)?.op
+  })
 }
 
 /**

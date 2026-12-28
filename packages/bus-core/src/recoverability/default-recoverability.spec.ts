@@ -110,7 +110,7 @@ describe('defaultRecoverability', () => {
       'TransportReplyNotSupported',
       new TransportReplyNotSupported('MyTransport', 'reply')
     ],
-    ['EndpointNotFound', new EndpointNotFound('requester', 'MyTransport')],
+    ['EndpointNotFound', new EndpointNotFound('MyTransport')],
     [
       'ReturnAddressInvalid',
       new ReturnAddressInvalid('MyTransport', 'Use a queue name.')

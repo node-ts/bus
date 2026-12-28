@@ -32,6 +32,7 @@ import {
   TransportMessage,
   TransportReplyNotSupported
 } from '../transport'
+import { describeMessage } from '../transport/describe-message'
 import { isInstanceOf } from '../util/error-text'
 import { assertMessageName } from './assert-message-name'
 import { DelayedDelivery } from './delayed-delivery'
@@ -93,7 +94,7 @@ export class MessageSender {
     event: TEvent,
     options: SendOptions = {}
   ): Promise<void> {
-    this.logger.debug('Publishing event', { event, options })
+    this.logger.debug('Publishing event', { messageName: event.$name })
     const dueAt = this.delayedDelivery.resolveDueAt(event, options)
     await this.dispatchOutgoing(
       {
@@ -113,7 +114,7 @@ export class MessageSender {
     command: TCommand,
     options: SendOptions = {}
   ): Promise<void> {
-    this.logger.debug('Sending command', { command, options })
+    this.logger.debug('Sending command', { messageName: command.$name })
     const dueAt = this.delayedDelivery.resolveDueAt(command, options)
     await this.dispatchOutgoing(
       {
@@ -177,9 +178,8 @@ export class MessageSender {
       throw error
     }
     this.logger.debug('Replying to message', {
-      message,
-      destination,
-      messageAttributes
+      ...describeMessage(request),
+      replyName: message.$name
     })
     await this.dispatchOutgoing(
       {
@@ -342,7 +342,8 @@ export class MessageSender {
       )
       this.logger.debug('Outgoing message was dropped by middleware', {
         kind: context.kind,
-        message: context.message
+        messageName: context.message.$name,
+        messageId: context.attributes.messageId
       })
     }
   }
@@ -401,8 +402,6 @@ export class MessageSender {
     if (replyTo) {
       messageAttributes.replyTo = replyTo
     }
-
-    this.logger.debug('Prepared transport options', { messageAttributes })
 
     return messageAttributes
   }

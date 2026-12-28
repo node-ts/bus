@@ -170,18 +170,28 @@ export const toEnvelopeAttributes = (
  * Reads the SNS envelope that a bus message is wrapped in from the body of an SQS message
  * @param body the body of the SQS message
  * @returns the envelope, whose `Message` is the serialized bus message
- * @throws SyntaxError if the body isn't JSON
- * @throws SnsEnvelopeMissing if the body is JSON but not an envelope, such as an S3 or EventBridge notification sent
- * straight to the queue
+ * @throws SnsEnvelopeMissing if the body isn't an envelope, such as an S3 or EventBridge notification sent straight to
+ * the queue, or text that isn't JSON
+ * @internal
  */
 export const parseSnsEnvelope = (body: string | undefined): SQSMessageBody => {
-  const envelope = JSON.parse(body ?? '') as SQSMessageBody | null
+  let envelope: SQSMessageBody | null
+  try {
+    envelope = JSON.parse(body ?? '') as SQSMessageBody | null
+  } catch {
+    // The error of JSON.parse quotes the body
+    throw new SnsEnvelopeMissing()
+  }
   if (!envelope?.Message || typeof envelope.Message !== 'string') {
     throw new SnsEnvelopeMissing()
   }
   return envelope
 }
 
+/**
+ * Reads the attributes of a message from those of its SNS envelope
+ * @internal
+ */
 export function fromMessageAttributeMap(
   sqsAttributes: SqsMessageAttributes | undefined
 ): MessageAttributes {

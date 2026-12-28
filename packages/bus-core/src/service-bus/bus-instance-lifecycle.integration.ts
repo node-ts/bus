@@ -86,6 +86,93 @@ describe('BusInstance', () => {
     }
   }
 
+  describe('when stop() is called while its workers wait to read an empty queue again', () => {
+    let warnings: Error[]
+    let stopTookMs: number
+    let handledAfterRestart: boolean
+
+    beforeAll(async () => {
+      warnings = []
+      const collect = (warning: Error) => warnings.push(warning)
+      process.on('warning', collect)
+      const { bus, queue, handleOne } = createSut(c => c.withConcurrency(20))
+      const readNextMessage = queue.readNextMessage.bind(queue)
+      let reads = 0
+      let onEveryWorkerRead = () => {}
+      const everyWorkerRead = new Promise<void>(resolve => {
+        onEveryWorkerRead = resolve
+      })
+      // Comes back at once with nothing, as a short polling transport does
+      queue.readNextMessage = async () => {
+        if (++reads === 20) {
+          setImmediate(onEveryWorkerRead)
+        }
+        return undefined
+      }
+      await bus.initialize()
+      await bus.start()
+      await everyWorkerRead
+
+      const stopping = performance.now()
+      await bus.stop()
+      stopTookMs = performance.now() - stopping
+
+      queue.readNextMessage = readNextMessage
+      await bus.start()
+      await handleOne()
+      handledAfterRestart = true
+      await bus.dispose()
+      process.off('warning', collect)
+    })
+
+    it('should stop without waiting for them', () => {
+      expect(stopTookMs).toBeLessThan(300)
+    })
+
+    it('should handle messages once it is started again', () => {
+      expect(handledAfterRestart).toEqual(true)
+    })
+
+    it('should not cause a warning of Node', () => {
+      expect(warnings).toEqual([])
+    })
+  })
+
+  describe('when the bus is started again and reads of its queue come back at once with nothing', () => {
+    const concurrency = 5
+    let reads = 0
+
+    beforeAll(async () => {
+      const { bus, queue } = createSut(c => c.withConcurrency(concurrency))
+      const events = new EventEmitter()
+      queue.readNextMessage = async () => {
+        // Lets the test run even if the workers never wait
+        await new Promise(resolve => setImmediate(resolve))
+        if (++reads === concurrency) {
+          events.emit('every worker read')
+        }
+        return undefined
+      }
+      await bus.initialize()
+      await bus.start()
+      await bus.stop()
+
+      reads = 0
+      const everyWorkerRead = once(events, 'every worker read')
+      await bus.start()
+      await everyWorkerRead
+      for (let turn = 0; turn < 100; turn++) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      await bus.dispose()
+    })
+
+    it('should wait before each worker reads again', () => {
+      // Without the wait, each reads about 100 times. A slow machine could be past the first wait.
+      expect(reads).toBeLessThan(concurrency * 10)
+    })
+  })
+
   describe('when the transport fails to connect', () => {
     describe.each<[string, (bus: BusInstance) => Promise<unknown>]>([
       ['initialize()', async bus => bus.initialize()],

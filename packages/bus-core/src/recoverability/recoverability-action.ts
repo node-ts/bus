@@ -49,6 +49,7 @@ export const deadLetter = (): RecoverabilityAction => ({ action: 'deadLetter' })
  * 0 or more
  * @param action what the policy returned
  * @returns true if the bus can carry it out
+ * @internal
  */
 export const isRecoverabilityAction = (
   action: unknown

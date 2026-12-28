@@ -302,7 +302,7 @@ describe('RabbitMqTransport settling', () => {
       const message = await nextMessage(deadLetterQueueName)
       expect(message.content.toString()).toEqual('{not json')
       expect(failureOf(message)).toMatchObject({
-        error: { name: 'SyntaxError' }
+        error: { name: 'ReceivedMessageInvalid' }
       })
     })
   })

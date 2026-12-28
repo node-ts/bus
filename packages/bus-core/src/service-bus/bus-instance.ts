@@ -1,4 +1,5 @@
 import { Command, Event } from '@node-ts/bus-messages'
+import { setTimeout } from 'node:timers/promises'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import { BusSender, HandlerRegistry } from '../handler'
@@ -43,6 +44,7 @@ import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
 import { Transport, TransportMessage } from '../transport'
+import { describeMessage } from '../transport/describe-message'
 import { serializeError, sleep } from '../util'
 import {
   Persistence,
@@ -109,6 +111,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * The application loops of the last `start()`
    */
   private workers: Promise<void>[] = []
+  /**
+   * Aborted by `stop()`, to wake workers that are waiting to read again
+   */
+  private stopping = new AbortController()
   private logger: Logger
   private isInitialized = false
   private readonly provisioner: BusProvisioner
@@ -733,12 +739,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.logger.error(
       'The broker or database did not answer in time, so the bus stops waiting for it. The messages it was still settling are delivered again if it never does',
       {
-        unsettledMessages: [...this.messagesBeingHandled].map(
-          ({ domainMessage, attributes }) => ({
-            messageName: domainMessage.$name,
-            messageId: attributes.messageId
-          })
-        )
+        unsettledMessages: [...this.messagesBeingHandled].map(describeMessage)
       }
     )
   }
@@ -840,6 +841,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
 
     this.internalState = BusState.Started
+    this.stopping = new AbortController()
     this.workers = Array.from({ length: this.concurrency }, async () =>
       this.dependencies.workInProgress.runBusWork(async () =>
         this.applicationLoop()
@@ -863,6 +865,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
   private async stopInTurn(): Promise<void> {
     this.internalState = BusState.Stopping
+    this.stopping.abort()
     this.logger.info('Bus stopping...')
     const call = ++this.startStopCalls
     await this.inTurn(async () => this.stopTransportAndWorkers(call))
@@ -901,7 +904,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       if (!messageRead) {
         const readDuration = Date.now() - readStartedAt
         if (readDuration < EMPTY_QUEUE_SLEEP_MS) {
-          await sleep(EMPTY_QUEUE_SLEEP_MS - readDuration)
+          // Rejects once stop() is called
+          await setTimeout(EMPTY_QUEUE_SLEEP_MS - readDuration, undefined, {
+            signal: this.stopping.signal
+          }).catch(() => undefined)
         }
       }
     }

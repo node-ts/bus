@@ -689,7 +689,6 @@ describe('WorkflowRegistry', () => {
                 messageName: TestPaymentTimedOut.NAME,
                 workflowName: TestFunctionTimeoutWorkflowState.NAME,
                 mapsTo: '$workflowId',
-                lookupValue: 'workflow-1',
                 completedInstances: 1,
                 workflowIds: ['workflow-1']
               })
@@ -747,7 +746,6 @@ describe('WorkflowRegistry', () => {
                   context.workflowName ===
                     TestFunctionTimeoutWorkflowState.NAME &&
                   context.mapsTo === '$workflowId' &&
-                  context.lookupValue === 'workflow-1' &&
                   context.lookupValueType === 'string' &&
                   String(context.help).includes(
                     'the $workflowId of an instance, with the type it has in the state: it returned a value of type string.'
@@ -803,7 +801,8 @@ describe('WorkflowRegistry', () => {
             l.warn(
               NOT_FOUND_LOG,
               It.is<Record<string, unknown>>(
-                context => 'lookupValue' in context && !context.lookupValue
+                context =>
+                  'lookupValueType' in context && !context.lookupValueType
               )
             ),
           Times.once()

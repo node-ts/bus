@@ -1,6 +1,7 @@
 import {
   CoreDependencies,
   FAILURE_HEADER,
+  ReceivedMessageInvalid,
   TransportHeaderReserved,
   TransportHeaders,
   TransportMessage
@@ -115,11 +116,30 @@ export const toPublishOptions = (
 }
 
 /**
+ * Reads the attributes a received message has in a header
+ * @throws ReceivedMessageInvalid if the header isn't JSON. The error of `JSON.parse` would quote it.
+ */
+const parseAttributes = (
+  { properties }: ConsumeMessage,
+  header: 'attributes' | 'stickyAttributes'
+): MessageAttributeMap => {
+  const value: unknown = properties.headers?.[header]
+  if (!value) {
+    return {}
+  }
+  try {
+    return JSON.parse(value as string) as MessageAttributeMap
+  } catch {
+    throw new ReceivedMessageInvalid(`its ${header} header isn't JSON`)
+  }
+}
+
+/**
  * Reads a received message
  * @param rabbitMessage the message as amqplib delivered it
  * @param messageSerializer the bus' serializer
  * @param retryQueueExchange the exchange that earlier versions counted attempts on (see `getFailedAttempts`)
- * @throws if its content or attributes can't be parsed
+ * @throws ReceivedMessageInvalid if its content or attributes can't be parsed
  */
 export const toTransportMessage = (
   rabbitMessage: ConsumeMessage,
@@ -136,20 +156,8 @@ export const toTransportMessage = (
     messageId: rabbitMessage.properties.messageId as string | undefined,
     sentAt: typeof sentAt === 'string' ? sentAt : undefined,
     ...(typeof replyTo === 'string' && replyTo ? { replyTo } : {}),
-    attributes:
-      rabbitMessage.properties.headers &&
-      rabbitMessage.properties.headers.attributes
-        ? (JSON.parse(
-            rabbitMessage.properties.headers.attributes as string
-          ) as MessageAttributeMap)
-        : {},
-    stickyAttributes:
-      rabbitMessage.properties.headers &&
-      rabbitMessage.properties.headers.stickyAttributes
-        ? (JSON.parse(
-            rabbitMessage.properties.headers.stickyAttributes as string
-          ) as MessageAttributeMap)
-        : {}
+    attributes: parseAttributes(rabbitMessage, 'attributes'),
+    stickyAttributes: parseAttributes(rabbitMessage, 'stickyAttributes')
   } as unknown as MessageAttributes
 
   return {

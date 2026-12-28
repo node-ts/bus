@@ -72,6 +72,7 @@ export type HandlerDefinition<
 
 /**
  * A naive but best guess effort into if a handler is class based and should be resolved from a container
+ * @internal
  */
 export const isClassHandler = (handler: HandlerDefinition) =>
   handler.prototype?.handle && handler.prototype?.constructor?.name

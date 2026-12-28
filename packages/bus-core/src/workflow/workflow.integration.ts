@@ -176,7 +176,7 @@ describe('Workflow', () => {
         .callback((message: string, meta: FailureLog) => {
           if (message === FAILURE_LOG) {
             loggedFailures.push(meta)
-            failureLogs.emit(meta.busMessage.domainMessage.$name, meta)
+            failureLogs.emit(meta.messageName, meta)
           }
         })
 
@@ -261,7 +261,7 @@ describe('Workflow', () => {
           await failureLogged
 
           failures = loggedFailures.filter(
-            failure => failure.busMessage.domainMessage.$name === failing.$name
+            failure => failure.messageName === failing.$name
           )
           rejection = failures[0].error.rejections[0]
           const [startedState] = await persistence.getWorkflowState({
@@ -417,6 +417,6 @@ interface SerializedWorkflowHandlerFailed {
  * The context the bus logs a failed message with
  */
 interface FailureLog {
-  busMessage: { domainMessage: { $name: string } }
+  messageName: string
   error: { message: string; rejections: SerializedWorkflowHandlerFailed[] }
 }

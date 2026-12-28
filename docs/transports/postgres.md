@@ -173,6 +173,8 @@ A [reply](/guide/workflows/request-reply) from `ctx.reply()` is inserted straigh
 
 The message's attributes are stored as JSON with it, and its headers from [outgoing middleware](/guide/middleware#outgoing-middleware) as JSON of their own, so only the `bus-failure` header is reserved. The `TransportMessage.id` is the row's id, which is different for each queue's copy of a published message: the [`messageId`](/guide/message-attributes/message-id) is the same.
 
+Postgres can't store a NUL character or half of a surrogate pair, so the transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message with one in an attribute or header, with `MessageNotSendable`.
+
 ## Running Postgres locally
 
 ```sh

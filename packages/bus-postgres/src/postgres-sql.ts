@@ -1,5 +1,11 @@
 import { Logger, serializeError } from '@node-ts/bus-core'
-import { escapeIdentifier, Pool, PoolClient } from 'pg'
+import {
+  DatabaseError,
+  escapeIdentifier,
+  Pool,
+  PoolClient,
+  QueryResult
+} from 'pg'
 import { InvalidSchemaName } from './error'
 
 /**
@@ -28,6 +34,25 @@ const UNDEFINED_TABLE_ERROR_CODE = '42P01'
  * Runs queries on the pool, or on a client checked out of it, such as one in a transaction
  */
 export type Queryable = Pick<Pool | PoolClient, 'query'>
+
+/**
+ * Runs a statement that writes rows holding messages or workflow state. Its error is logged, so what Postgres quotes
+ * from the row is removed. What's left has the constraint and table that refused it.
+ */
+export const queryStoredData = async (
+  postgres: Queryable,
+  sql: string,
+  values: unknown[]
+): Promise<QueryResult> => {
+  try {
+    return await postgres.query(sql, values)
+  } catch (error) {
+    const quoting = error as Partial<DatabaseError>
+    delete quoting.detail
+    delete quoting.where
+    throw error
+  }
+}
 
 /**
  * Throws if the schema name can't be used as a postgres identifier

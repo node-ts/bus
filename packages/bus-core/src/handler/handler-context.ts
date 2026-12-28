@@ -16,8 +16,9 @@ import { BusSender } from './bus-sender'
  * doesn't reject. Once every handler has finished, the message being handled fails with the transport's error, and
  * nothing is sent. A handler can't catch that error.
  *
- * It's an interface so a handler can be unit tested by calling it with a fake, such as the recording one from
- * `handlerContext()`.
+ * It's an interface so a handler can be unit tested by calling it with a fake. Get that from `handlerContext()`, or
+ * `workflowContext()` for a workflow, which stay compatible: a minor version can add members here, and an object of your
+ * own would then lack them.
  * @example
  * const placeOrderHandler = handlerFor(PlaceOrder, async (message, _attributes, ctx) => {
  *   await ctx.publish(new OrderPlaced(message.orderId))

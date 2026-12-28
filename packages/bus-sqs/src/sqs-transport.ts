@@ -46,6 +46,7 @@ import {
   toNotSendable
 } from './assert-sendable'
 import { isMessageInvalid, isQueueMissing } from './aws-error'
+import { SqsTransportDisposed } from './error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
 import {
@@ -108,8 +109,6 @@ export class SqsTransport implements Transport<SQSMessage> {
 
   private coreDependencies: CoreDependencies
   private logger: Logger
-  queueUrl: string
-  deadLetterQueueUrl: string
   private readonly names: SqsResourceNames
   private provisioner: SqsProvisioner
   private pruner: SqsSubscriptionPruner
@@ -121,6 +120,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * sent
    */
   private autoProvision = false
+  private isDisposed = false
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -169,6 +169,21 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
+   * The URL of the queue this transport reads from. It's set once the bus is initialized or provisioned, and stays
+   * `undefined` if the bus only sends.
+   */
+  get queueUrl(): string | undefined {
+    return this.names.queueUrl
+  }
+
+  /**
+   * The URL of the queue that messages are moved to once they've failed too often. It's set when `queueUrl` is.
+   */
+  get deadLetterQueueUrl(): string | undefined {
+    return this.names.deadLetterQueueUrl
+  }
+
+  /**
    * The URL of the service queue, which the bus stamps on the messages it sends as their return address, so a
    * replier in any account or region sends replies to it as it is. It's resolved from `queueArn`, or from
    * `awsAccountId`, `awsRegion` and `queueName`, and is `undefined` without them.
@@ -196,6 +211,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param options once its signal is aborted, the requests in progress are too, on any client
    */
   async dispose(options?: DisposeOptions): Promise<void> {
+    this.isDisposed = true
     await closeOrDestroy(
       async () => this.pendingRequests.settled(),
       () => this.pendingRequests.abort(),
@@ -325,12 +341,15 @@ export class SqsTransport implements Transport<SQSMessage> {
         toAttributeMap(messageAttributes, sendOptions.headers)
       )
     })
-    this.logger.debug('Sending message straight to sqs queue', { command })
+    this.logger.debug('Sending message straight to sqs queue', {
+      messageName: message.$name,
+      messageId: messageAttributes.messageId
+    })
     try {
       await this.sendToRegion(region, command)
     } catch (error) {
       if (isQueueMissing(error)) {
-        throw new EndpointNotFound(queueUrl, 'SqsTransport', error)
+        throw new EndpointNotFound('SqsTransport', error)
       }
       if (isMessageInvalid(error)) {
         throw toNotSendable(message.$name, 'SQS', error)
@@ -459,6 +478,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * endpoint, so it's always used.
    * @param queueRegion the region of the queue to send to
    * @param command the message to send
+   * @throws SqsTransportDisposed if it's for another region and the transport was disposed
    */
   private async sendToRegion(
     queueRegion: string,
@@ -471,6 +491,10 @@ export class SqsTransport implements Transport<SQSMessage> {
     ) {
       await this.sqs.send(command)
       return
+    }
+    // It may have been disposed since, and would never destroy a client created now
+    if (this.isDisposed) {
+      throw new SqsTransportDisposed()
     }
     const regionalClient = this.regionalClients.get(queueRegion) ?? {
       client: this.createRegionalClient(queueRegion),
@@ -574,7 +598,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageAttributes: sqsMessage.MessageAttributes,
       // Standard queues reject a deduplication id. The message id, unlike the message's own deduplication id, is new
       // each time a message is replayed, so SQS doesn't drop the copy when it's dead-lettered again.
-      ...(this.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
+      ...(this.names.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
         ? {
             MessageGroupId: sqsMessage.Attributes?.MessageGroupId,
             MessageDeduplicationId: sqsMessage.MessageId
@@ -651,7 +675,9 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
 
     const sqsMessage = result.Messages[0]
-    this.logger.debug('Received message from SQS', { sqsMessage })
+    this.logger.debug('Received message from SQS', {
+      sqsMessageId: sqsMessage.MessageId
+    })
 
     let messageId: string | undefined
     try {
@@ -663,10 +689,6 @@ export class SqsTransport implements Transport<SQSMessage> {
       const snsMessage = parseSnsEnvelope(sqsMessage.Body)
 
       const attributes = fromMessageAttributeMap(snsMessage.MessageAttributes)
-      this.logger.debug('Received message attributes', {
-        transportAttributes: snsMessage.MessageAttributes,
-        messageAttributes: attributes
-      })
       messageId = attributes.messageId
 
       const domainMessage = this.coreDependencies.messageSerializer.deserialize(
@@ -686,7 +708,11 @@ export class SqsTransport implements Transport<SQSMessage> {
       // Reading it fails the same way on every delivery, so retrying can't help
       this.logger.warn(
         'Could not read message. It will be sent to the dead letter queue',
-        { sqsMessage, error }
+        {
+          sqsMessageId: sqsMessage.MessageId,
+          messageId,
+          error: serializeError(error)
+        }
       )
 
       await this.deadLetterSqsMessage(
@@ -735,7 +761,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws ResourcesNotProvisioned if a queue, topic, subscription or the policy doesn't exist
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
-    this.resolveNames(options.sendOnly)
+    this.names.resolve(options.sendOnly)
     this.autoProvision = options.autoProvision
     if (!options.sendOnly) {
       // Before the first message is received, since checking its return address can't wait
@@ -765,7 +791,7 @@ export class SqsTransport implements Transport<SQSMessage> {
   async provision(
     options: TransportProvisionOptions
   ): Promise<ProvisioningPlan> {
-    this.resolveNames(options.sendOnly)
+    this.names.resolve(options.sendOnly)
     const resources = planResources(this.names, this.sqsConfiguration, options)
     const plan = describeProvisioning(
       resources,
@@ -810,22 +836,11 @@ export class SqsTransport implements Transport<SQSMessage> {
    * isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
-    this.resolveNames(false)
+    this.names.resolve(false)
     return this.pruner.prune(
       planResources(this.names, this.sqsConfiguration, options),
       options
     )
-  }
-
-  /**
-   * Resolves the names of the queues and topics, and keeps the queue URLs that it receives from and dead-letters to
-   */
-  private resolveNames(sendOnly: boolean): void {
-    this.names.resolve(sendOnly)
-    if (!sendOnly) {
-      this.queueUrl = this.names.queueUrl
-      this.deadLetterQueueUrl = this.names.deadLetterQueueUrl
-    }
   }
 
   private async publishMessage(
@@ -844,10 +859,6 @@ export class SqsTransport implements Transport<SQSMessage> {
 
     const topicName = this.names.topicName(message.$name)
     const topicArn = this.names.topicArn(topicName)
-    this.logger.trace('Publishing message to sns', { message, topicArn })
-
-    this.logger.debug('Resolved message attributes', { attributeMap })
-
     const command = new PublishCommand({
       TopicArn: topicArn,
       Subject: message.$name,
@@ -855,7 +866,11 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageAttributes: attributeMap
     })
 
-    this.logger.debug('Sending message to SNS', { command })
+    this.logger.debug('Sending message to SNS', {
+      messageName: message.$name,
+      messageId: messageAttributes.messageId,
+      topicArn
+    })
 
     try {
       await this.sns.send(command)
@@ -888,7 +903,9 @@ export class SqsTransport implements Transport<SQSMessage> {
       QueueUrl: this.queueUrl,
       ReceiptHandle: sqsMessage.ReceiptHandle!
     })
-    this.logger.debug('Deleting message from sqs queue', { command })
+    this.logger.debug('Deleting message from sqs queue', {
+      sqsMessageId: sqsMessage.MessageId
+    })
     await this.sqs.send(command)
   }
 }
@@ -897,6 +914,7 @@ export class SqsTransport implements Transport<SQSMessage> {
  * Works out how many times handling an SQS message has failed from how many times it has been received
  * @param approximateReceiveCount the message's `ApproximateReceiveCount` system attribute
  * @returns one less than the receive count, or 0 if it's missing
+ * @internal
  */
 export const toFailedAttempts = (
   approximateReceiveCount: string | undefined

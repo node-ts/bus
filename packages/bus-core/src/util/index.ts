@@ -1,4 +1,3 @@
-export * from './assert-unreachable'
 export * from './class-constructor'
 export * from './close-or-destroy'
 export * from './core-dependencies'

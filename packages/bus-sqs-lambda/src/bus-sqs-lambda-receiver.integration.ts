@@ -73,7 +73,7 @@ interface ReadMessage {
  * Reads messages from the queue until `count` have arrived, or until `waitMs` passes when no count is given
  */
 const receiveRaw = async (
-  queueUrl: string,
+  queueUrl: string | undefined,
   { count, waitMs }: { count?: number; waitMs: number }
 ): Promise<SqsMessage[]> => {
   const messages: SqsMessage[] = []
@@ -101,7 +101,7 @@ const receiveRaw = async (
  * Reads messages as `receiveRaw` does, with the id of the bus message in each one's SNS envelope
  */
 const readMessages = async (
-  queueUrl: string,
+  queueUrl: string | undefined,
   options: { count?: number; waitMs: number }
 ): Promise<ReadMessage[]> =>
   (await receiveRaw(queueUrl, options)).map(sqsMessage => ({
@@ -109,7 +109,10 @@ const readMessages = async (
     sqsMessage
   }))
 
-const deleteMessages = async (queueUrl: string, messages: SqsMessage[]) =>
+const deleteMessages = async (
+  queueUrl: string | undefined,
+  messages: SqsMessage[]
+) =>
   Promise.all(
     messages.map(message =>
       sqs.send(
@@ -124,7 +127,7 @@ const deleteMessages = async (queueUrl: string, messages: SqsMessage[]) =>
 /**
  * Reads every message that comes back to the queue and deletes it, returning the ids of the messages
  */
-const drainQueue = async (queueUrl: string): Promise<string[]> => {
+const drainQueue = async (queueUrl: string | undefined): Promise<string[]> => {
   // Wait past the visibility timeout so that failed records have had the chance to reappear
   const messages = await readMessages(queueUrl, {
     waitMs: (VISIBILITY_TIMEOUT_SECONDS + 3) * 1000
