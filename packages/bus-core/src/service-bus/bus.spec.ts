@@ -4,16 +4,14 @@ import { Logger } from '../logger'
 import { Receiver } from '../receiver'
 import { deadLetter } from '../recoverability'
 import { Serializer } from '../serialization'
-import { testMessageTypes } from '../test'
+import { LifecycleQueue, testMessageTypes } from '../test'
 import { TestEventClassHandler } from '../test/test-event-class-handler'
-import { InMemoryQueue, Transport } from '../transport'
-import { sleep } from '../util'
+import { Transport } from '../transport'
 import { Persistence, WorkflowNameAlreadyRegistered } from '../workflow'
 import { TestWorkflow } from '../workflow/test'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import { BusInstance } from './bus-instance'
-import { BusState } from './bus-state'
 import { BusAlreadyInitialized } from './error'
 
 describe('Bus', () => {
@@ -62,6 +60,10 @@ describe('Bus', () => {
         config => config.withRecoverability(() => deadLetter())
       ],
       [
+        'withUnhandledMessages',
+        config => config.withUnhandledMessages({ discard: true })
+      ],
+      [
         'withInterruptSignals',
         config => config.withInterruptSignals(['SIGUSR2'])
       ],
@@ -105,47 +107,6 @@ describe('Bus', () => {
           .withWorkflow(TestWorkflow)
           .withWorkflow(TestWorkflow)
       ).toThrow(WorkflowNameAlreadyRegistered)
-    })
-  })
-
-  describe('when interrupt signals are sent', () => {
-    const waitForStopped = async (bus: BusInstance) => {
-      while (bus.state !== BusState.Stopped) {
-        await sleep(10)
-      }
-    }
-
-    it('should stop the bus on SIGINT', async () => {
-      const bus = Bus.configure().withMessageTypes(testMessageTypes).build()
-      await bus.initialize()
-      await bus.start()
-      process.emit('SIGINT')
-      expect(bus.state).toBe(BusState.Stopping)
-      await waitForStopped(bus)
-      await bus.dispose()
-    })
-
-    it('should stop the bus on SIGTERM', async () => {
-      const bus = Bus.configure().withMessageTypes(testMessageTypes).build()
-      await bus.initialize()
-      await bus.start()
-      process.emit('SIGTERM')
-      expect(bus.state).toBe(BusState.Stopping)
-      await waitForStopped(bus)
-      await bus.dispose()
-    })
-
-    it('should stop the bus on the signals given to withInterruptSignals', async () => {
-      const bus = Bus.configure()
-        .withMessageTypes(testMessageTypes)
-        .withInterruptSignals(['SIGUSR2'])
-        .build()
-      await bus.initialize()
-      await bus.start()
-      process.emit('SIGUSR2')
-      expect(bus.state).toBe(BusState.Stopping)
-      await waitForStopped(bus)
-      await bus.dispose()
     })
   })
 
@@ -193,37 +154,36 @@ describe('Bus', () => {
     })
   })
 
-  describe('when the bus fails to stop on an interrupt signal', () => {
+  describe('when the bus fails to close on an interrupt signal', () => {
     const logger = Mock.ofType<Logger>()
-    const stopError = new Error('Transport failed to stop')
-    let bus: BusInstance
 
     beforeAll(async () => {
-      const transport: Transport = new InMemoryQueue()
-      transport.stop = async () => {
-        throw stopError
-      }
-      bus = Bus.configure()
+      const transport = new LifecycleQueue()
+      transport.next.dispose = async () =>
+        Promise.reject(new Error('Not closed'))
+      const isLogged = new Promise(resolve =>
+        logger
+          .setup(l => l.error(It.isAnyString(), It.isAny()))
+          .callback(resolve)
+      )
+      const bus = Bus.configure()
         .withMessageTypes(testMessageTypes)
         .withTransport(transport)
         .withLogger(() => logger.object)
         .build()
       await bus.initialize()
       await bus.start()
+      // Without the signal's name, as code that imitates a signal does
       process.emit('SIGINT')
-      while (bus.state === BusState.Started) {
-        await sleep(10)
-      }
-      await sleep(50)
+      await isLogged
+      await bus.dispose()
     })
-
-    afterAll(async () => bus.dispose())
 
     it('should log the error', () => {
       logger.verify(
         l =>
           l.error(
-            'Failed to stop bus after an interrupt signal',
+            'Failed to dispose bus after an interrupt signal',
             It.isObjectWith({ signal: 'SIGINT' })
           ),
         Times.once()

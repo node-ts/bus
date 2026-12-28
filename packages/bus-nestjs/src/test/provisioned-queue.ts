@@ -30,7 +30,7 @@ export class ProvisionedQueue extends InMemoryQueue {
     }
   }
 
-  async initialize(options?: TransportInitializationOptions): Promise<void> {
+  async initialize(options: TransportInitializationOptions): Promise<void> {
     if (this.failToInitializeWith) {
       throw this.failToInitializeWith
     }

@@ -9,7 +9,7 @@ This page declares the state of a workflow and the workflow itself, and register
 
 ## Declaring the state
 
-The state is a class that extends `WorkflowState`. Give it a static `NAME` and a `$name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments.
+The state is a class that extends `WorkflowState`. Give it a `static readonly NAME` and a `readonly $name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments, and its fields are set as the workflow runs. So declare them with a `!`, or `strict` reports that they have no initializer.
 
 <<< @/snippets/workflows/fulfilment-workflow-state.ts
 
@@ -25,7 +25,7 @@ With functions, `defineWorkflow(State)` returns a workflow that `startedBy` and 
 
 :::
 
-A function workflow reaches its dependencies through closures and needs no container. A class workflow is constructed with no arguments, or resolved from a [container](/guide/dependency-injection) when the bus has one, for each message it handles.
+A function workflow reaches its dependencies through closures and needs no container. A class workflow is constructed with no arguments, or resolved from a [container](/guide/dependency-injection) when the bus has one, for each message it handles. Without a container, `build()` throws `ContainerNotRegistered` for a class workflow whose constructor takes arguments.
 
 The bus calls `configureWorkflow` once when it provisions or initializes, on an instance created from the class' prototype without running its constructor, so it can't use the workflow's fields or dependencies; use those in the handler methods. Declare it as a method, not as a property holding an arrow function, and pass the mapper the message, handler name and lookup directly rather than from a field. If it throws, or passes the mapper an undefined value, `provision()` or `initialize()` throws `WorkflowConfigurationFailed`, naming the workflow.
 
@@ -39,7 +39,7 @@ Name the class in the mapper's type. `WorkflowMapper<FulfilmentWorkflowState, th
 
 ## Registering the workflow
 
-Register the workflow with `withWorkflow()`. The bus needs message types for the workflow state as well as its messages, so generate them from the file that declares the state too. `initialize()` checks that every workflow state has an entry.
+Register the workflow with `withWorkflow()`. If its state or messages have fields that JSON can't restore, such as a `Date`, the bus needs [message types](/guide/serializers#when-you-need-message-types), so call `withMessageTypes()` first. Generate them from the file that declares the state too: `initialize()` checks that every workflow state has an entry.
 
 <<< @/snippets/workflows/creating.ts#register
 

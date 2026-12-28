@@ -1,14 +1,15 @@
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
+  defineWorkflow,
+  handlerFor,
+  InMemoryQueue,
   Logger,
-  MessageWorkflowMapping,
   PersistedWorkflow,
   ResourcesNotProvisioned,
+  retry,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { MessageAttributes } from '@node-ts/bus-messages'
 import {
   inboxTests,
   outboxTests,
@@ -16,8 +17,9 @@ import {
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
 import { Pool } from 'pg'
-import { Mock } from 'typemoq'
+import { It, Mock } from 'typemoq'
 import {
   messageTypes,
   TestCommand,
@@ -26,6 +28,7 @@ import {
 } from '../test'
 import { PostgresConfiguration } from './postgres-configuration'
 import { PostgresPersistence } from './postgres-persistence'
+import { postgresTransaction } from './postgres-transaction'
 
 const configuration: PostgresConfiguration = {
   connection: {
@@ -63,13 +66,11 @@ const expectedIndexDefinitions = [
 ]
 
 /**
- * The test workflow state, looked up by the given mappings
+ * The test workflow state, looked up by the given fields
  */
-const testWorkflow = (
-  messageWorkflowMappings: MessageWorkflowMapping[]
-): PersistedWorkflow => ({
+const testWorkflow = (...lookupFields: string[]): PersistedWorkflow => ({
   workflowStateType: TestWorkflowState,
-  messageWorkflowMappings
+  lookupFields
 })
 
 /**
@@ -180,24 +181,15 @@ describe('PostgresPersistence', () => {
 
     describe('when getting the workflow state by property', () => {
       const testCommand = new TestCommand(workflowState.property1)
-      const messageOptions: MessageAttributes = {
-        attributes: {},
-        stickyAttributes: {}
-      }
       let dataV1: TestWorkflowState
-      let mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState>
 
       it('should retrieve the item', async () => {
-        mapping = {
-          lookup: message => message.property1,
-          mapsTo: 'property1'
-        }
-        const results = await sut.getWorkflowState(
-          TestWorkflowState,
-          mapping,
-          testCommand,
-          messageOptions
-        )
+        const results = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
         expect(results).toHaveLength(1)
         dataV1 = results[0]
         expect(dataV1).toMatchObject({ ...workflowState, $version: 1 })
@@ -214,12 +206,12 @@ describe('PostgresPersistence', () => {
           }
           await sut.saveWorkflowState(updates)
 
-          const results = await sut.getWorkflowState(
-            TestWorkflowState,
-            mapping,
-            testCommand,
-            messageOptions
-          )
+          const results = await sut.getWorkflowState({
+            workflowStateType: TestWorkflowState,
+            field: 'property1',
+            value: testCommand.property1!,
+            includeCompleted: false
+          })
           dataV2 = results[0]
         })
 
@@ -240,34 +232,24 @@ describe('PostgresPersistence', () => {
       $version: 0,
       property1: randomUUID()
     })
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
     const testCommand = new TestCommand(workflowState.property1)
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
     let runningOnly: TestWorkflowState[]
     let includingCompleted: TestWorkflowState[]
 
     beforeAll(async () => {
       await sut.saveWorkflowState(workflowState)
-      runningOnly = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        false
-      )
-      includingCompleted = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        true
-      )
+      runningOnly = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: false
+      })
+      includingCompleted = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: true
+      })
     })
 
     it('should not find it without includeCompleted', () => {
@@ -280,38 +262,6 @@ describe('PostgresPersistence', () => {
         $workflowId: workflowState.$workflowId,
         $status: WorkflowStatus.Complete
       })
-    })
-  })
-
-  describe('when a message whose lookup has no value is looked up in a transaction', () => {
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
-    let result: TestWorkflowState[]
-
-    beforeAll(async () => {
-      const transaction = await sut.beginTransaction()
-      try {
-        const workflowState = new TestWorkflowState()
-        workflowState.$workflowId = randomUUID()
-        workflowState.$status = WorkflowStatus.Running
-        workflowState.$version = 0
-        workflowState.property1 = ''
-        await transaction.saveWorkflowState({ ...workflowState })
-        result = await transaction.getWorkflowState(
-          TestWorkflowState,
-          mapping,
-          new TestCommand(''),
-          { attributes: {}, stickyAttributes: {} }
-        )
-      } finally {
-        await transaction.rollback()
-      }
-    })
-
-    it('should return no workflow state, even one whose mapped field is empty', () => {
-      expect(result).toEqual([])
     })
   })
 
@@ -335,11 +285,6 @@ describe('PostgresPersistence', () => {
     workflowState.$version = 0
     workflowState.property1 = randomUUID()
 
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
-
     beforeAll(async () => {
       quotedPool = new Pool(configuration.connection)
       quotedSut = new PostgresPersistence(
@@ -356,9 +301,7 @@ describe('PostgresPersistence', () => {
       await quotedBus.initialize()
 
       // Provisioning again must be a no-op, including the index checks, and finds everything it created
-      const workflow = testWorkflow([
-        mapping as unknown as MessageWorkflowMapping
-      ])
+      const workflow = testWorkflow('property1')
       await provision(quotedSut, workflow)
       await quotedSut.initialize({
         workflows: [workflow],
@@ -374,12 +317,12 @@ describe('PostgresPersistence', () => {
       )
 
       await quotedSut.saveWorkflowState(workflowState)
-      results = await quotedSut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        new TestCommand(workflowState.property1),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      results = await quotedSut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: workflowState.property1,
+        includeCompleted: false
+      })
     })
 
     afterAll(async () => {
@@ -399,7 +342,7 @@ describe('PostgresPersistence', () => {
 
   describe('with a mapped property name that contains quotes', () => {
     const schemaName = 'workflows_quoted_property'
-    const mapsTo = `it's "quoted"`
+    const field = `it's "quoted"`
     let quotedPool: Pool
     let quotedSut: PostgresPersistence
     let quotedBus: BusInstance
@@ -411,12 +354,7 @@ describe('PostgresPersistence', () => {
     workflowState.$status = WorkflowStatus.Running
     workflowState.$version = 0
     const lookupValue = randomUUID()
-    ;(workflowState as unknown as Record<string, string>)[mapsTo] = lookupValue
-
-    const mapping = {
-      lookup: () => lookupValue,
-      mapsTo
-    } as unknown as MessageWorkflowMapping<TestCommand, TestWorkflowState>
+    ;(workflowState as unknown as Record<string, string>)[field] = lookupValue
 
     beforeAll(async () => {
       quotedPool = new Pool(configuration.connection)
@@ -433,23 +371,22 @@ describe('PostgresPersistence', () => {
         .build()
       await quotedBus.initialize()
 
-      const mappings = [mapping] as unknown as MessageWorkflowMapping[]
-      await provision(quotedSut, testWorkflow(mappings))
-      await provision(quotedSut, testWorkflow(mappings))
+      await provision(quotedSut, testWorkflow(field))
+      await provision(quotedSut, testWorkflow(field))
 
       const indexResult = await quotedPool.query(
         'select count(*) from pg_indexes where schemaname = $1 and indexname = $2',
-        [schemaName, `${schemaName}_testworkflowstate_${mapsTo}_idx`]
+        [schemaName, `${schemaName}_testworkflowstate_${field}_idx`]
       )
       indexCount = Number((indexResult.rows[0] as { count: string }).count)
 
       await quotedSut.saveWorkflowState(workflowState)
-      results = await quotedSut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        new TestCommand(undefined),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      results = await quotedSut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: field as keyof TestWorkflowState & string,
+        value: lookupValue,
+        includeCompleted: false
+      })
     })
 
     afterAll(async () => {
@@ -472,10 +409,7 @@ describe('PostgresPersistence', () => {
     const schemaName = 'workflows_with_a_schema_name_long_enough_to_truncate'
     const legacyPrimaryIndexName = `${schemaName}_testworkflowstate_id_version_idx`
     const legacySecondaryIndexName = `${schemaName}_testworkflowstate_property1_idx`
-    const mappings = [
-      { lookup: () => undefined, mapsTo: 'property1' },
-      { lookup: () => undefined, mapsTo: 'eventValue' }
-    ] as unknown as MessageWorkflowMapping[]
+    const lookupFields = ['property1', 'eventValue']
     let longPool: Pool
     let longSut: PostgresPersistence
 
@@ -486,7 +420,7 @@ describe('PostgresPersistence', () => {
       )
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       return persistence
     }
 
@@ -505,8 +439,8 @@ describe('PostgresPersistence', () => {
 
       beforeAll(async () => {
         await longPool.query(`drop schema if exists "${schemaName}" cascade`)
-        await provision(longSut, testWorkflow(mappings))
-        await provision(longSut, testWorkflow(mappings))
+        await provision(longSut, testWorkflow(...lookupFields))
+        await provision(longSut, testWorkflow(...lookupFields))
         indexes = await getWorkflowIndexes(longPool, schemaName)
       })
 
@@ -531,7 +465,9 @@ describe('PostgresPersistence', () => {
         const persistences = Array.from({ length: 5 }, createLongSut)
         await provision(longSut)
         await Promise.all(
-          persistences.map(async p => provision(p, testWorkflow(mappings)))
+          persistences.map(async p =>
+            provision(p, testWorkflow(...lookupFields))
+          )
         )
         indexes = await getWorkflowIndexes(longPool, schemaName)
       })
@@ -560,7 +496,7 @@ describe('PostgresPersistence', () => {
         `)
         verificationError = await longSut
           .initialize({
-            workflows: [testWorkflow([])],
+            workflows: [testWorkflow()],
             verifyResources: true
           })
           .catch((e: unknown) => e)
@@ -603,11 +539,11 @@ describe('PostgresPersistence', () => {
             create index "${legacyIndexName}"
               on "${schemaName}"."testworkflowstate" ${legacyIndexColumns};
           `)
-          await provision(longSut, testWorkflow(mappings))
+          await provision(longSut, testWorkflow(...lookupFields))
           indexes = await getWorkflowIndexes(longPool, schemaName)
           verificationError = await longSut
             .initialize({
-              workflows: [testWorkflow(mappings)],
+              workflows: [testWorkflow(...lookupFields)],
               verifyResources: true
             })
             .catch((e: unknown) => e)
@@ -646,16 +582,15 @@ describe('PostgresPersistence', () => {
         )
         persistence.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
+        })
         return persistence
       })
-      const mappings = [
-        { lookup: () => undefined, mapsTo: 'property1' },
-        { lookup: () => undefined, mapsTo: 'eventValue' }
-      ] as unknown as MessageWorkflowMapping[]
+      const lookupFields = ['property1', 'eventValue']
       try {
         await Promise.all(
-          persistences.map(async p => provision(p, testWorkflow(mappings)))
+          persistences.map(async p =>
+            provision(p, testWorkflow(...lookupFields))
+          )
         )
       } finally {
         await Promise.all(persistences.map(async p => p.dispose()))
@@ -700,14 +635,6 @@ describe('PostgresPersistence', () => {
 
       const schemaName = 'workflows_shared_table'
       const lookupValue = randomUUID()
-      const mapping = {
-        lookup: () => lookupValue,
-        mapsTo: 'property1'
-      } as unknown as MessageWorkflowMapping<TestCommand, TestWorkflowState>
-      const messageAttributes: MessageAttributes = {
-        attributes: {},
-        stickyAttributes: {}
-      }
 
       const firstState = new FirstWorkflowState()
       firstState.$workflowId = randomUUID()
@@ -728,17 +655,16 @@ describe('PostgresPersistence', () => {
         )
         sharedSut.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
-        const mappings = [mapping] as unknown as MessageWorkflowMapping[]
+        })
         await provision(
           sharedSut,
           {
             workflowStateType: FirstWorkflowState,
-            messageWorkflowMappings: mappings
+            lookupFields: ['property1']
           },
           {
             workflowStateType: SecondWorkflowState,
-            messageWorkflowMappings: mappings
+            lookupFields: ['property1']
           }
         )
 
@@ -746,12 +672,12 @@ describe('PostgresPersistence', () => {
         const lookup = async (
           workflowState: typeof FirstWorkflowState | typeof SecondWorkflowState
         ) =>
-          sharedSut.getWorkflowState(
-            workflowState,
-            mapping,
-            new TestCommand(lookupValue),
-            messageAttributes
-          )
+          sharedSut.getWorkflowState({
+            workflowStateType: workflowState,
+            field: 'property1',
+            value: lookupValue,
+            includeCompleted: false
+          })
         firstResults = await lookup(FirstWorkflowState)
         secondResults = await lookup(SecondWorkflowState)
       })
@@ -777,9 +703,7 @@ describe('PostgresPersistence', () => {
 
   describe('when initializing before provisioning', () => {
     const schemaName = 'workflows_unprovisioned'
-    const workflow = testWorkflow([
-      { lookup: () => undefined, mapsTo: 'property1' }
-    ] as unknown as MessageWorkflowMapping[])
+    const workflow = testWorkflow('property1')
     let unprovisionedPool: Pool
     let missingSchemaError: unknown
     let missingTableError: unknown
@@ -795,7 +719,7 @@ describe('PostgresPersistence', () => {
       )
       unprovisionedSut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       const initialize = async () =>
         unprovisionedSut
           .initialize({ workflows: [workflow], verifyResources: true })
@@ -848,7 +772,7 @@ describe('PostgresPersistence', () => {
       )
       withoutInboxSut.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       await provision(withoutInboxSut)
       await withoutInboxPool.query(`drop table "${schemaName}"."inbox"`)
       error = await withoutInboxSut
@@ -871,6 +795,168 @@ describe('PostgresPersistence', () => {
           `Postgres index "${schemaName}"."inbox_processed_at_idx"`
         ]
       })
+    })
+  })
+
+  describe('when claiming from many outgoing messages of both kinds', () => {
+    const schemaName = 'workflows_claim_indexes'
+    let claimPool: Pool
+    let plans: { sends: string; replies: string }
+
+    /**
+     * Claims messages, and returns the plan Postgres makes for the statement it claimed them with
+     */
+    const explainClaim = async (
+      persistence: PostgresPersistence,
+      replies: boolean
+    ): Promise<string> => {
+      const query = jest.spyOn(claimPool, 'query')
+      await persistence.claimDueOutgoingMessages({
+        replies,
+        limit: 10,
+        leaseMs: 1_000,
+        maxLeaseMs: 1_000
+      })
+      const [sql, values] = query.mock.calls[0] as unknown as [
+        string,
+        unknown[]
+      ]
+      query.mockRestore()
+      const result = await claimPool.query(`explain ${sql}`, values)
+      return (result.rows as { 'QUERY PLAN': string }[])
+        .map(row => row['QUERY PLAN'])
+        .join('\n')
+    }
+
+    beforeAll(async () => {
+      claimPool = new Pool(configuration.connection)
+      await claimPool.query(`drop schema if exists "${schemaName}" cascade`)
+      const persistence = new PostgresPersistence(
+        { ...configuration, schemaName },
+        claimPool
+      )
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      await provision(persistence)
+      await claimPool.query(`
+        insert into "${schemaName}"."outgoing_messages"
+          (id, kind, message, attributes, headers, due_at, available_at)
+        select kind || i, kind, '{}', '{}', '{}', now(), now() - interval '1 hour'
+        from generate_series(1, 5000) as i, unnest(array['send', 'reply']) as kind;
+      `)
+      await claimPool.query(`analyze "${schemaName}"."outgoing_messages"`)
+      plans = {
+        sends: await explainClaim(persistence, false),
+        replies: await explainClaim(persistence, true)
+      }
+    })
+
+    afterAll(async () => {
+      await claimPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await claimPool.end()
+    })
+
+    it('should claim sends and publishes through their own index', () => {
+      expect(plans.sends).toContain(
+        'Index Scan using outgoing_messages_available_at_idx'
+      )
+    })
+
+    it('should claim replies through their own index', () => {
+      expect(plans.replies).toContain(
+        'Index Scan using outgoing_messages_replies_available_at_idx'
+      )
+    })
+  })
+
+  describe('when the outgoing messages were provisioned before replies had an index of their own', () => {
+    const schemaName = 'workflows_without_replies_index'
+    let upgradedPool: Pool
+    let error: unknown
+    let claimedBeforeProvisioning: string[]
+    let claimedAfterProvisioning: string[]
+    let indexes: string[]
+
+    beforeAll(async () => {
+      upgradedPool = new Pool(configuration.connection)
+      await upgradedPool.query(`drop schema if exists "${schemaName}" cascade`)
+      const persistence = new PostgresPersistence(
+        { ...configuration, schemaName },
+        upgradedPool
+      )
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      await provision(persistence)
+      await upgradedPool.query(`
+        drop index if exists "${schemaName}"."outgoing_messages_replies_available_at_idx";
+        drop index "${schemaName}"."outgoing_messages_available_at_idx";
+        create index "outgoing_messages_available_at_idx"
+          on "${schemaName}"."outgoing_messages" (available_at);
+        insert into "${schemaName}"."outgoing_messages"
+          (id, kind, message, attributes, headers, due_at, available_at)
+        select kind || i, kind, '{}', '{}', '{}', now(), now()
+        from generate_series(1, 2) as i, unnest(array['send', 'reply']) as kind;
+      `)
+      const initialize = async () =>
+        persistence
+          .initialize({ workflows: [], verifyResources: true })
+          .catch((e: unknown) => e)
+      const claimOneOfEach = async () =>
+        (
+          await Promise.all(
+            [false, true].map(async replies =>
+              persistence.claimDueOutgoingMessages({
+                replies,
+                limit: 1,
+                leaseMs: 60_000,
+                maxLeaseMs: 60_000
+              })
+            )
+          )
+        ).map(([{ kind }]) => kind)
+
+      error = await initialize()
+      claimedBeforeProvisioning = await claimOneOfEach()
+      await provision(persistence)
+      await persistence.initialize({ workflows: [], verifyResources: true })
+      claimedAfterProvisioning = await claimOneOfEach()
+      const result = await upgradedPool.query(
+        `select indexname from pg_indexes
+          where schemaname = $1 and tablename = 'outgoing_messages' order by indexname`,
+        [schemaName]
+      )
+      indexes = (result.rows as { indexname: string }[]).map(
+        ({ indexname }) => indexname
+      )
+    })
+
+    afterAll(async () => {
+      await upgradedPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await upgradedPool.end()
+    })
+
+    it('should fail at startup naming the index that is missing', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect(error).toMatchObject({
+        missingResources: [
+          `Postgres index "${schemaName}"."outgoing_messages_replies_available_at_idx"`
+        ]
+      })
+    })
+
+    it('should still claim each kind of message without it', () => {
+      expect(claimedBeforeProvisioning).toEqual(['send', 'reply'])
+    })
+
+    it('should create it, and keep what is stored, when provisioned again', () => {
+      expect(indexes).toEqual([
+        'outgoing_messages_available_at_idx',
+        'outgoing_messages_pkey',
+        'outgoing_messages_replies_available_at_idx'
+      ])
+      expect(claimedAfterProvisioning).toEqual(['send', 'reply'])
     })
   })
 
@@ -900,5 +986,170 @@ describe('PostgresPersistence', () => {
       ...configuration,
       schemaName: inboxSchemaName
     })
+  )
+})
+
+describe('PostgresPersistence', () => {
+  const schemaName = 'workflows_lost_connections'
+  const applicationName = 'bus-postgres-persistence-lost-connections'
+  const admin = new Pool(configuration.connection)
+
+  /**
+   * A logger that emits each warning's message, so a test can wait for one
+   */
+  const warningLogger = (warnings: EventEmitter) => {
+    const logger = Mock.ofType<Logger>()
+    logger
+      .setup(l => l.warn(It.isAny(), It.isAny()))
+      .callback((message: string, meta: object) =>
+        warnings.emit('warn', message, meta)
+      )
+    return () => logger.object
+  }
+
+  const createSut = () =>
+    new PostgresPersistence({
+      connection: {
+        ...configuration.connection,
+        application_name: applicationName
+      },
+      schemaName
+    })
+
+  beforeAll(async () => {
+    await admin.query(`drop schema if exists ${schemaName} cascade;`)
+  })
+
+  afterAll(async () => admin.end())
+
+  describe('when the idle connections of its pool are terminated', () => {
+    const queue = new InMemoryQueue()
+    let bus: BusInstance
+    const logged: unknown[][] = []
+    let terminated: number | null
+    let savedStates: string[]
+
+    beforeAll(async () => {
+      const warnings = new EventEmitter()
+      warnings.on('warn', (...warning) => logged.push(warning))
+      bus = Bus.configure()
+        .withLogger(warningLogger(warnings))
+        .withTransport(queue)
+        .withMessageTypes(messageTypes)
+        .withPersistence(createSut())
+        .withWorkflow(
+          defineWorkflow(TestWorkflowState).startedBy(
+            TestCommand,
+            ({ property1 }) => ({ property1 })
+          )
+        )
+        // So nothing else queries the pool while its connections are terminated
+        .withDelayedDelivery({ dispatch: false })
+        .withAutoProvision()
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand('before'))
+      await queue.idle()
+
+      // Only this persistence's connections, and only those with no query or transaction in progress
+      ;({ rowCount: terminated } = await admin.query(
+        `select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1 and state = 'idle';`,
+        [applicationName]
+      ))
+      // The pool may have several, and each is only dropped once its error is read
+      while (logged.length < terminated!) {
+        await once(warnings, 'warn')
+      }
+
+      await bus.send(new TestCommand('after'))
+      await queue.idle()
+      const { rows } = await admin.query(
+        `select data->>'property1' as property1 from ${schemaName}.testworkflowstate order by 1;`
+      )
+      savedStates = (rows as { property1: string }[]).map(
+        ({ property1 }) => property1
+      )
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should have terminated a connection', () => {
+      expect(terminated).toBeGreaterThan(0)
+    })
+
+    it('should log a warning without the pg client', () => {
+      expect(logged[0]).toEqual([
+        'Lost an idle connection to Postgres. The pool connects again when one is needed.',
+        { error: expect.objectContaining({ code: '57P01' }) }
+      ])
+      expect(logged[0]![1]).not.toHaveProperty('error.client')
+    })
+
+    it('should keep handling messages', () => {
+      expect(savedStates).toEqual(['after', 'before'])
+    })
+  })
+
+  describe.each([
+    ['a pool it made', false],
+    ['a pool it was given', true]
+  ])(
+    'when the connection of a transaction on %s is terminated',
+    (_, isPoolGiven) => {
+      const queue = new InMemoryQueue()
+      const events = new EventEmitter()
+      let bus: BusInstance
+      let pool: Pool | undefined
+      let attempts = 0
+
+      beforeAll(async () => {
+        pool = isPoolGiven ? new Pool(configuration.connection) : undefined
+        // A passed in pool's idle connections are the user's to handle
+        pool?.on('error', () => undefined)
+        const sut = pool
+          ? new PostgresPersistence({ connection: {}, schemaName }, pool)
+          : createSut()
+        bus = Bus.configure()
+          .withLogger(warningLogger(events))
+          .withTransport(queue)
+          .withMessageTypes(messageTypes)
+          .withPersistence(sut)
+          .withOutbox()
+          .withRecoverability(() => retry(0))
+          .withHandler(
+            handlerFor(TestCommand, async (_message, _attributes, ctx) => {
+              attempts++
+              if (attempts > 1) {
+                events.emit('handled')
+                return
+              }
+              const { rows } = await postgresTransaction(ctx).query(
+                'select pg_backend_pid() as pid;'
+              )
+              const warned = once(events, 'warn')
+              await admin.query('select pg_terminate_backend($1);', [
+                (rows[0] as { pid: number }).pid
+              ])
+              // Nothing is querying the connection when it's lost
+              await warned
+            })
+          )
+          .withAutoProvision()
+          .build()
+        await bus.initialize()
+        await bus.start()
+        const handled = once(events, 'handled')
+        await bus.send(new TestCommand('transaction'))
+        await handled
+        await queue.idle()
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should retry the message', () => {
+        expect(attempts).toEqual(2)
+      })
+    }
   )
 })

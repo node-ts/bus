@@ -2,12 +2,20 @@ import {
   Bus,
   BusInstance,
   defaultRecoverability,
+  HandlerContext,
   handlerFor,
   MessageFailure,
+  MessageNotSendable,
+  ResourcesNotProvisioned,
+  retry,
   sleep,
   Transport
 } from '@node-ts/bus-core'
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
+import {
+  Message,
+  MessageAttributeMap,
+  MessageAttributes
+} from '@node-ts/bus-messages'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { It, Mock, Times } from 'typemoq'
@@ -17,9 +25,14 @@ import {
   TestCommand,
   TestEvent,
   TestFailMessage,
+  TestLimitsCommand,
+  TestLimitsRequest,
   TestPoisonedMessage,
   TestReply,
   TestReplyRequest,
+  TestRetryLaterMessage,
+  TestUnhandledMessage,
+  TestUnparseableMessage,
   TestUnrecoverableError,
   TestUnrecoverableMessage
 } from './helpers'
@@ -28,6 +41,8 @@ import {
   messageRoundTripCases,
   RoundTripReceiver
 } from './message-round-trip-cases'
+import { RecordingLogger } from './recording-logger'
+import { TestSerializer } from './test-serializer'
 
 const RETRY_DELAY = 5
 /**
@@ -38,6 +53,12 @@ const SETTLE_WAIT_MS = 1_000
  * How many times the suite's recoverability policy attempts a message before dead-lettering it
  */
 const MAX_ATTEMPTS = 5
+/**
+ * The delay the suite's recoverability policy retries a `TestRetryLaterMessage` with, and the least that must pass before
+ * it's delivered again, as a transport may round a delay to the nearest its broker supports
+ */
+const LONG_RETRY_DELAY = 2_000
+const MIN_LONG_RETRY_DELAY = 1_000
 
 /**
  * A message read from a transport's dead letter queue
@@ -58,6 +79,47 @@ export interface DeadLetteredMessage {
 }
 
 /**
+ * Sticky attributes at the limits of a transport's broker. `accepted` and `refused` are for messages sent with `send()`
+ * and `publish()`, and for replies unless they're given limits of their own. Give each
+ * limit a pair of them, one just within it and one just over.
+ */
+export interface TransportAttributeLimits {
+  /**
+   * Sticky attributes the broker accepts, which must arrive as they were sent
+   */
+  accepted: MessageAttributeMap[]
+  /**
+   * Sticky attributes the broker refuses, for which `assertSendable()` must throw `MessageNotSendable`
+   */
+  refused: MessageAttributeMap[]
+  /**
+   * The same for a reply, which a transport may send another way, with other limits
+   * @default the `accepted` and `refused` above
+   */
+  replies?: Pick<TransportAttributeLimits, 'accepted' | 'refused'>
+}
+
+/**
+ * What a transport can't be tested for
+ */
+export interface TransportTestOptions {
+  /**
+   * Whether the transport parses the messages it reads. Set it to false only for one that keeps message objects as they
+   * are, like `InMemoryQueue`. Otherwise the suite checks that a message that can't be parsed is dead-lettered the first
+   * time it's read.
+   * @default true
+   */
+  parsesMessages?: boolean
+  /**
+   * Whether `initialize()` can tell that the service queue isn't subscribed to the topic of a message, when the topic
+   * exists. Set it to false only if the broker has no way to ask, as with AMQP. The suite checks that a topic
+   * that doesn't exist is found missing either way, unless the transport has no `provision()`.
+   * @default true
+   */
+  checksSubscriptions?: boolean
+}
+
+/**
  * A suite of tests that get wrapped by the integration test setup/tear-down of an
  * implementation of a transport. The suite sends messages with nested types (Dates, class
  * instances, arrays, Maps, Sets, optional and null fields) and checks they arrive with their
@@ -70,25 +132,56 @@ export interface DeadLetteredMessage {
  * the source topic of the system message
  * @param readAllFromDeadLetterQueue A callback that waits for a message to be dead-lettered, then reads and deletes
  * all messages on the dead letter queue, with the failure metadata in each one's `bus-failure` header
+ * @param attributeLimits Sticky attributes just within and just over what the transport's broker accepts. Leave it out
+ * for a broker that accepts whatever it can deliver.
+ * @param options What the transport can't be tested for
  *
  * The suite provisions with `bus.provision()`, then initializes without provisioning, so `initialize()` only checks
- * that what `provision()` created exists. A transport that needs resources must implement `provision()`.
+ * that what `provision()` created exists. A transport that needs resources must implement `provision()`. Before that, it
+ * calls `initialize()` with messages that aren't provisioned, which must throw `ResourcesNotProvisioned`, and must not
+ * stop the transport from being initialized afterwards. One of them was only provisioned in a dry run.
+ *
+ * It doesn't check that `dispose()` closes the transport's connections, only that it can be called twice. Run
+ * `transportConnectionTests` too, which does.
  *
  * The transport must implement `sendToAddress`, so handlers can reply with `ctx.reply()`. The suite checks that a
  * message sent to the transport's own return address is received without a subscription to it, and that every
  * message the bus sends arrives with the transport's `returnAddress` (or `endpointName`) as its `replyTo`.
+ *
+ * The suite also sends a message that has no handler to that address. The transport must deliver it to the bus, and
+ * return and dead-letter it when the bus asks, like any message that fails.
+ *
+ * Finally, it checks that nothing logged for messages that fail, by the bus or the transport and at any level, holds
+ * their body, attributes, correlation id or return address, which whoever sent them chose.
  */
 export const transportTests = (
   transport: Transport,
   publishSystemMessage: (testSystemAttributeValue: string) => Promise<void>,
   systemMessageTopicIdentifier: string | undefined,
-  readAllFromDeadLetterQueue: () => Promise<DeadLetteredMessage[]>
+  readAllFromDeadLetterQueue: () => Promise<DeadLetteredMessage[]>,
+  attributeLimits: TransportAttributeLimits = { accepted: [], refused: [] },
+  {
+    parsesMessages = true,
+    checksSubscriptions = true
+  }: TransportTestOptions = {}
 ): void => {
   const testCommandHandlerEmitter = new EventEmitter()
   const testEventHandlerEmitter = new EventEmitter()
   const testPoisonedMessageHandlerEmitter = new EventEmitter()
   const testSystemMessageHandlerEmitter = new EventEmitter()
   const testReplyEmitter = new EventEmitter()
+  const testLimitsEmitter = new EventEmitter()
+  /**
+   * What the handler of a `TestLimitsRequest` does, by the id of the request
+   */
+  const limitsHandlers = new Map<
+    string,
+    (ctx: HandlerContext) => Promise<void>
+  >()
+  /**
+   * What `next()` rejected with in the outgoing middleware, for each message the transport refused
+   */
+  const refusals: unknown[] = []
   // What the bus stamps as replyTo on the messages it sends
   const returnAddress = () => transport.returnAddress || transport.endpointName
   const replyRequestAttributes: MessageAttributes[] = []
@@ -97,18 +190,70 @@ export const transportTests = (
   let poisonedMessageReceiptAttempts = 0
   const poisonedMessageAttemptAttributes: MessageAttributes[] = []
   const poisonedMessageFailedAttempts: number[] = []
+  // The transport message of each delivery of the poisoned message, as the bus got it from the transport
+  const poisonedTransportMessages: object[] = []
   let unrecoverableMessageReceiptAttempts = 0
   let failMessageReceiptAttempts = 0
+  let unparseableMessageReceiptAttempts = 0
+  /**
+   * When each delivery of the `TestRetryLaterMessage` was handled
+   */
+  const retryLaterHandledAt: number[] = []
+  const testRetryLaterEmitter = new EventEmitter()
+  // Unique to a run, so that no earlier one can have created its topic
+  const unprovisionedMessageName = `@node-ts/bus-test/test-${randomUUID()}`
+  /**
+   * What `initialize()` rejects with when the bus also handles a message, or undefined if it resolves
+   */
+  const initializeWith = async (messageName: string): Promise<unknown> => {
+    try {
+      await transport.initialize?.({
+        handledMessageNames: [messageName],
+        topicIdentifiers: [],
+        isHandled: () => true,
+        sendOnly: false,
+        verifyResources: true,
+        autoProvision: false
+      })
+      return undefined
+    } catch (error) {
+      return error
+    }
+  }
+  let unprovisionedError: unknown
+  let unsubscribedError: unknown
   let bus: BusInstance
+  const logger = new RecordingLogger()
 
   describe('when the transport has been initialized', () => {
+    const recoverability = defaultRecoverability({
+      maxAttempts: MAX_ATTEMPTS,
+      delay: RETRY_DELAY,
+      unrecoverable: [TestUnrecoverableError]
+    })
+
     beforeAll(async () => {
       // With the fixtures' generated message types, this checks the transport (de)serializes through the
       // bus' serializer, so nested types survive the round trip
       bus = roundTripReceiver
-        .withHandlers(Bus.configure())
-        .withMessageTypes(messageTypes)
+        .withHandlers(Bus.configure().withMessageTypes(messageTypes))
+        .withSerializer(new TestSerializer())
+        .withLogger(logger.factory)
         .withTransport(transport)
+        .withHandler(
+          handlerFor(TestUnparseableMessage, () => {
+            unparseableMessageReceiptAttempts++
+          })
+        )
+        .withHandler(
+          handlerFor(TestRetryLaterMessage, () => {
+            retryLaterHandledAt.push(Date.now())
+            if (retryLaterHandledAt.length === 1) {
+              throw new Error('Failed the first time')
+            }
+            testRetryLaterEmitter.emit('retried')
+          })
+        )
         .withHandler(
           handlerFor(TestCommand, (message, attributes) => {
             handleChecker.object.check(message, attributes)
@@ -172,22 +317,77 @@ export const transportTests = (
             throw new TestUnrecoverableError(message.id)
           })
         )
-        .withRecoverability(
-          defaultRecoverability({
-            maxAttempts: MAX_ATTEMPTS,
-            delay: RETRY_DELAY,
-            unrecoverable: [TestUnrecoverableError]
+        .withHandler(
+          handlerFor(TestLimitsRequest, async ({ id }, _attributes, ctx) =>
+            limitsHandlers.get(id)!(ctx)
+          )
+        )
+        .withHandler(
+          handlerFor(TestLimitsCommand, ({ id }, attributes) => {
+            testLimitsEmitter.emit(id, attributes)
           })
+        )
+        .withMiddleware({
+          outgoing: async (_context, next) => {
+            try {
+              await next()
+            } catch (error) {
+              refusals.push(error)
+              throw error
+            }
+          },
+          incoming: async (context, next) => {
+            if (context.message.$name === TestPoisonedMessage.NAME) {
+              poisonedTransportMessages.push(context.transportMessage)
+            }
+            await next()
+          }
+        })
+        .withRecoverability(failure =>
+          failure.message.$name === TestRetryLaterMessage.NAME
+            ? retry(LONG_RETRY_DELAY)
+            : recoverability(failure)
         )
         .build()
 
       // Provisioned as a deploy would, so initialize() only checks the resources exist and creates nothing
       await bus.provision()
+      if (transport.provision) {
+        await transport.provision({
+          handledMessageNames: [unprovisionedMessageName],
+          topicIdentifiers: [],
+          messageNames: [unprovisionedMessageName],
+          sendOnly: false,
+          sendsAnyMessage: false,
+          dryRun: true
+        })
+        unprovisionedError = await initializeWith(unprovisionedMessageName)
+        if (checksSubscriptions) {
+          // Its topic is provisioned, since the bus has its message type, but the bus has no handler for it
+          unsubscribedError = await initializeWith(TestUnhandledMessage.NAME)
+        }
+      }
       await bus.initialize()
       await bus.start()
     })
 
     afterAll(async () => bus.dispose())
+
+    if (transport.provision) {
+      describe('when it was initialized for a message that was only provisioned in a dry run', () => {
+        it('should throw ResourcesNotProvisioned', () => {
+          expect(unprovisionedError).toBeInstanceOf(ResourcesNotProvisioned)
+        })
+      })
+    }
+
+    if (transport.provision && checksSubscriptions) {
+      describe('when it was initialized for a message whose topic its queue is not subscribed to', () => {
+        it('should throw ResourcesNotProvisioned', () => {
+          expect(unsubscribedError).toBeInstanceOf(ResourcesNotProvisioned)
+        })
+      })
+    }
 
     describe('when a system message is received', () => {
       const attrValue = randomUUID()
@@ -434,6 +634,13 @@ export const transportTests = (
         )
       })
 
+      it('should read each delivery as a different transport message', () => {
+        expect(poisonedTransportMessages).toHaveLength(MAX_ATTEMPTS)
+        const [first, ...retries] = poisonedTransportMessages
+        retries.forEach(retry => expect(retry).not.toBe(first))
+        expect(new Set(poisonedTransportMessages).size).toEqual(MAX_ATTEMPTS)
+      })
+
       it('should dead-letter it once it has been attempted maxAttempts times', () => {
         expect(poisonedMessageReceiptAttempts).toEqual(MAX_ATTEMPTS)
       })
@@ -500,6 +707,189 @@ export const transportTests = (
       })
     })
 
+    describe('when a message is retried after a longer delay', () => {
+      beforeAll(async () => {
+        const retried = once(testRetryLaterEmitter, 'retried')
+        await bus.send(new TestRetryLaterMessage(randomUUID()))
+        await retried
+      })
+
+      it('should not deliver it again before the delay ends', () => {
+        const [failedAt, retriedAt] = retryLaterHandledAt
+        expect(retriedAt - failedAt).toBeGreaterThanOrEqual(
+          MIN_LONG_RETRY_DELAY
+        )
+      })
+    })
+
+    if (parsesMessages) {
+      describe('when a message cannot be parsed', () => {
+        const unparseableMessage = new TestUnparseableMessage(randomUUID())
+        const messageId = randomUUID()
+        let deadMessages: DeadLetteredMessage[]
+
+        beforeAll(async () => {
+          await bus.send(unparseableMessage, { messageId })
+          deadMessages = await readAllFromDeadLetterQueue()
+
+          const nextMessageHandled = once(testCommandHandlerEmitter, 'received')
+          await bus.send(new TestCommand(randomUUID(), new Date()))
+          await nextMessageHandled
+        })
+
+        it('should dead-letter it without handling it', () => {
+          expect(deadMessages).toHaveLength(1)
+          expect(deadMessages[0].message).toMatchObject({
+            ...unparseableMessage
+          })
+          expect(unparseableMessageReceiptAttempts).toEqual(0)
+        })
+
+        it('should add the error to the failure metadata, on its first attempt', () => {
+          expect(deadMessages[0].failure).toMatchObject({
+            error: {
+              name: 'SyntaxError',
+              message: 'The body of the message cannot be parsed'
+            },
+            failedAttempts: 1,
+            endpoint: transport.endpointName,
+            messageId
+          })
+        })
+      })
+    }
+
+    const testAccepted = (
+      method: string,
+      accepted: MessageAttributeMap[],
+      send: (
+        ctx: HandlerContext,
+        command: TestLimitsCommand,
+        stickyAttributes: MessageAttributeMap
+      ) => Promise<void>
+    ) =>
+      accepted.forEach((stickyAttributes, index) =>
+        describe(`when a handler calls ${method} with accepted sticky attributes ${index}`, () => {
+          const request = new TestLimitsRequest(randomUUID())
+          let received: MessageAttributes
+
+          beforeAll(async () => {
+            limitsHandlers.set(request.id, async ctx =>
+              send(ctx, new TestLimitsCommand(request.id), stickyAttributes)
+            )
+            const arrived = once(testLimitsEmitter, request.id)
+            await bus.send(request)
+            ;[received] = (await arrived) as [MessageAttributes]
+          })
+
+          it('should receive it with them', () => {
+            expect(received.stickyAttributes).toEqual(stickyAttributes)
+          })
+        })
+      )
+
+    const testRefused = (
+      methods: string,
+      refused: MessageAttributeMap[],
+      sendEach: ((
+        ctx: HandlerContext,
+        command: TestLimitsCommand,
+        stickyAttributes: MessageAttributeMap
+      ) => Promise<void>)[]
+    ) =>
+      refused.forEach((stickyAttributes, index) =>
+        describe(`when a handler calls ${methods} with refused sticky attributes ${index}`, () => {
+          const request = new TestLimitsRequest(randomUUID())
+          let deadMessages: DeadLetteredMessage[]
+
+          beforeAll(async () => {
+            refusals.length = 0
+            limitsHandlers.set(request.id, async ctx => {
+              for (const send of sendEach) {
+                await send(
+                  ctx,
+                  new TestLimitsCommand(request.id),
+                  stickyAttributes
+                )
+              }
+            })
+            await bus.send(request)
+            deadMessages = await readAllFromDeadLetterQueue()
+          })
+
+          it('should refuse each message before any is sent', () => {
+            expect(refusals).toHaveLength(sendEach.length * MAX_ATTEMPTS)
+            refusals.forEach(refusal =>
+              expect(refusal).toBeInstanceOf(MessageNotSendable)
+            )
+          })
+
+          it('should retry the message being handled, then dead-letter it', () => {
+            expect(deadMessages).toHaveLength(1)
+            expect(deadMessages[0].message).toMatchObject({ ...request })
+            expect(deadMessages[0].failure).toMatchObject({
+              error: { name: 'MessageNotSendable' },
+              failedAttempts: MAX_ATTEMPTS
+            })
+          })
+        })
+      )
+
+    const { accepted, refused, replies = attributeLimits } = attributeLimits
+    testAccepted('ctx.send()', accepted, async (ctx, command, attributes) =>
+      ctx.send(command, { stickyAttributes: attributes })
+    )
+    testAccepted(
+      'ctx.reply()',
+      replies.accepted,
+      async (ctx, command, attributes) =>
+        ctx.reply(command, { stickyAttributes: attributes })
+    )
+    testRefused('ctx.send() and ctx.publish()', refused, [
+      async (ctx, command, stickyAttributes) =>
+        ctx.send(command, { stickyAttributes }),
+      async (ctx, _command, stickyAttributes) =>
+        ctx.publish(new TestEvent(), { stickyAttributes }),
+      async (ctx, command, stickyAttributes) =>
+        ctx.send(command, { stickyAttributes, deliverAfter: 1 })
+    ])
+    testRefused('ctx.reply()', replies.refused, [
+      async (ctx, command, stickyAttributes) =>
+        ctx.reply(command, { stickyAttributes })
+    ])
+
+    describe('when a message has no handler', () => {
+      const unhandledMessage = new TestUnhandledMessage(randomUUID())
+      const messageId = randomUUID()
+      let deadMessages: DeadLetteredMessage[]
+
+      beforeAll(async () => {
+        await transport.sendToAddress!(returnAddress(), unhandledMessage, {
+          messageId,
+          attributes: {},
+          stickyAttributes: {}
+        })
+        deadMessages = await readAllFromDeadLetterQueue()
+      })
+
+      it('should dead-letter it rather than delete it', () => {
+        expect(deadMessages).toHaveLength(1)
+        expect(deadMessages[0].message).toMatchObject({ ...unhandledMessage })
+      })
+
+      it('should retry it first, and name it in the failure metadata', () => {
+        expect(deadMessages[0].failure).toMatchObject({
+          error: {
+            name: 'HandlerNotRegistered',
+            message: `No handler is registered for message ${TestUnhandledMessage.NAME}`
+          },
+          failedAttempts: MAX_ATTEMPTS,
+          endpoint: transport.endpointName,
+          messageId
+        })
+      })
+    })
+
     describe('when failing a message', () => {
       const messageToFail = new TestFailMessage(randomUUID())
       const correlationId = randomUUID()
@@ -560,6 +950,71 @@ export const transportTests = (
           endpoint: transport.endpointName,
           messageId
         })
+      })
+    })
+
+    describe('when messages with recognisable values fail', () => {
+      const values = {
+        body: `body-${randomUUID()}`,
+        attribute: `attribute-${randomUUID()}`,
+        'sticky attribute': `sticky-${randomUUID()}`,
+        'correlation id': `correlation-${randomUUID()}`,
+        'return address': `address-${randomUUID()}`
+      }
+      const attributes: Partial<MessageAttributes> = {
+        correlationId: values['correlation id'],
+        replyTo: values['return address'],
+        attributes: { attribute1: values.attribute },
+        stickyAttributes: { attribute2: values['sticky attribute'] }
+      }
+      const failures: Record<string, (ctx: HandlerContext) => Promise<void>> = {
+        throw: async () => {
+          throw new TestUnrecoverableError('of a message')
+        },
+        fail: async ctx => ctx.failMessage(),
+        // To a queue that doesn't exist
+        reply: async ctx => ctx.reply(new TestReply(values.body)),
+        // The first attempt returns it
+        return: async ctx =>
+          bus.getHandlingContext()!.failedAttempts
+            ? ctx.failMessage()
+            : ctx.returnMessage()
+      }
+      const deadMessages: DeadLetteredMessage[] = []
+
+      beforeAll(async () => {
+        for (const [name, fail] of Object.entries(failures)) {
+          const request = new TestLimitsRequest(`${values.body}-${name}`)
+          limitsHandlers.set(request.id, fail)
+          await bus.send(request, attributes)
+          deadMessages.push(...(await readAllFromDeadLetterQueue()))
+        }
+        if (parsesMessages) {
+          await bus.send(new TestUnparseableMessage(values.body), attributes)
+          deadMessages.push(...(await readAllFromDeadLetterQueue()))
+        }
+      })
+
+      it('should dead-letter each of them', () => {
+        expect(deadMessages.map(({ failure }) => failure?.error.name)).toEqual([
+          'TestUnrecoverableError',
+          'FailMessageRequested',
+          'EndpointNotFound',
+          'FailMessageRequested',
+          ...(parsesMessages ? ['SyntaxError'] : [])
+        ])
+      })
+
+      it.each(Object.entries(values))('should not log the %s', (_, value) => {
+        expect(logger.logs).not.toEqual([])
+        expect(logger.holding(value)).toEqual([])
+      })
+    })
+
+    describe('when the bus is disposed twice', () => {
+      it('should dispose the transport without an error', async () => {
+        await bus.dispose()
+        await expect(bus.dispose()).resolves.toBeUndefined()
       })
     })
   })

@@ -1,6 +1,6 @@
 import { handlerFor } from '@node-ts/bus-core'
-import { ReserveRoom, RoomReserved } from '../messages'
-import { reservationService } from '../services'
+import { ReserveRoom, RoomReserved } from '../messages/reserve-room.js'
+import { reservationService } from '../services/reservation-service.js'
 
 export const reserveRoomHandler = handlerFor(
   ReserveRoom,

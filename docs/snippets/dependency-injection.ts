@@ -1,6 +1,12 @@
-import { Bus, ClassConstructor, Handler, handlerFor } from '@node-ts/bus-core'
-import { messageTypes } from './message-types.generated'
-import { ChargeCreditCard } from './messages'
+import {
+  Bus,
+  ClassConstructor,
+  ContainerContext,
+  Handler,
+  handlerFor
+} from '@node-ts/bus-core'
+import { messageTypes } from './message-types.generated.js'
+import { ChargeCreditCard } from './messages/index.js'
 
 // #region closure
 interface PaymentGateway {
@@ -33,6 +39,8 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
  */
 interface Container {
   get<T>(type: ClassConstructor<T>): T
+  isBound(type: ClassConstructor<unknown>): boolean
+  createChild(): Container
 }
 declare const container: Container
 declare const gateway: PaymentGateway
@@ -42,10 +50,37 @@ const bus = Bus.configure()
   .withMessageTypes(messageTypes)
   .withHandler(ChargeCreditCardHandler)
   .withContainer({
-    get: <T>(type: ClassConstructor<T>) => container.get<T>(type)
+    get: <T>(type: ClassConstructor<T>) => container.get<T>(type),
+    // Checks every class handler and workflow when the bus initializes
+    isRegistered: type => container.isBound(type)
   })
   .build()
 // #endregion container
+
+// #region scope-per-delivery
+// One child container for each delivery, shared by the handlers and workflows that handle it
+const scopes = new WeakMap<object, Container>()
+
+export const scopedBus = Bus.configure()
+  .withMessageTypes(messageTypes)
+  .withHandler(ChargeCreditCardHandler)
+  .withContainer({
+    get: <T>(type: ClassConstructor<T>, context?: ContainerContext) => {
+      const delivery = context?.transportMessage
+      if (!delivery) {
+        return container.get<T>(type)
+      }
+      let scope = scopes.get(delivery)
+      if (!scope) {
+        scope = container.createChild()
+        scopes.set(delivery, scope)
+      }
+      return scope.get<T>(type)
+    },
+    isRegistered: type => container.isBound(type)
+  })
+  .build()
+// #endregion scope-per-delivery
 
 Bus.configure()
   .withMessageTypes(messageTypes)

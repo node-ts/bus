@@ -36,7 +36,8 @@ export interface RecordingHandlerContext
  *
  * It checks what the bus checks: `send` and `publish` throw `InvalidDeliveryOptions` for a `deliverAfter` or
  * `deliverAt` the bus would reject, and `reply` throws `DelayedReplyNotSupported` when it's given either, and
- * `ReturnAddressMissing` when the message being handled has no return address. Replies are recorded as sent to
+ * `ReturnAddressMissing` when the message being handled has no return address, which on a bus fails the message once its
+ * handlers finish. Replies are recorded as sent to
  * `TEST_RETURN_ADDRESS` unless `replyTo` is given. The `correlationId` is `undefined` unless it's overridden.
  * @param overrides the members to replace, such as the `correlationId` of the message being handled, and its
  * `replyTo`. Replacing a function stops it from being recorded.

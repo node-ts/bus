@@ -1,9 +1,9 @@
 import { Bus, handlerFor } from '@node-ts/bus-core'
 import { MongodbPersistence, mongoSession } from '@node-ts/bus-mongodb'
 import { Collection, MongoClient } from 'mongodb'
-import { messageTypes } from './message-types.generated'
-import { ItemPurchased, ItemShipped, ShipItem } from './messages'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { ItemPurchased, ItemShipped, ShipItem } from './messages/index.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 interface Shipment {
   itemId: string
@@ -47,6 +47,20 @@ const bus = Bus.configure()
 // Throws ReplicaSetRequired if the server is standalone
 await bus.initialize()
 await bus.start()
+
+const shutDown = () => {
+  bus
+    .dispose()
+    // The bus doesn't close a client that it was given
+    .finally(async () => client.close())
+    .catch(error => {
+      console.error('Failed to shut down', error)
+      process.exitCode = 1
+    })
+}
+
+process.once('SIGINT', shutDown)
+process.once('SIGTERM', shutDown)
 // #endregion configure
 
 // #region transaction

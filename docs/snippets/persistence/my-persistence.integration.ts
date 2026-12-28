@@ -6,8 +6,8 @@ import {
   scheduledMessageRoundTripTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
-import { documentStore } from './document-store'
-import { MyPersistence } from './my-persistence'
+import { documentStore } from './document-store.js'
+import { MyPersistence } from './my-persistence.js'
 
 jest.setTimeout(30_000)
 

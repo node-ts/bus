@@ -1,9 +1,6 @@
-// Stand-ins for an application's own services, so the snippets compile. They
-// aren't shown on the site.
-
-export const reservationService = {
-  reserveRoom: async (_roomId: string, _bookingId: string): Promise<void> => {}
-}
+// Stand-ins for an application's own services, so the snippets compile. Only
+// the quick start's reservation-service.ts is shown on the site.
+export * from './reservation-service.js'
 
 export const paymentService = {
   charge: async (_creditCardToken: string, _amount: number): Promise<void> => {}

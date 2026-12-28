@@ -1,9 +1,8 @@
-import { Command, Event, MessageAttributes } from '@node-ts/bus-messages'
+import { Command, Event } from '@node-ts/bus-messages'
 import { randomUUID } from 'node:crypto'
 import { Bus, BusInstance } from '../service-bus'
 import { messageTypesFor } from '../test'
-import { sleep } from '../util'
-import { MessageWorkflowMapping } from './message-workflow-mapping'
+import { InMemoryQueue } from '../transport'
 import { InMemoryPersistence } from './persistence'
 import { Workflow, WorkflowMapper } from './workflow'
 import { WorkflowState, WorkflowStatus } from './workflow-state'
@@ -169,7 +168,7 @@ describe('Workflow', () => {
   const event = new AssignmentCreated('abc')
   let bus: BusInstance
 
-  const CONSUME_TIMEOUT = 2000
+  const queue = new InMemoryQueue()
   const inMemoryPersistence = new InMemoryPersistence()
 
   beforeAll(async () => {
@@ -186,6 +185,7 @@ describe('Workflow', () => {
           'assignment-workflow-state'
         )
       )
+      .withTransport(queue)
       .withPersistence(inMemoryPersistence)
       .withContainer({
         get: type => new type(bus)
@@ -196,7 +196,7 @@ describe('Workflow', () => {
     await bus.initialize()
     await bus.start()
     await bus.send(event)
-    await sleep(CONSUME_TIMEOUT)
+    await queue.idle()
   })
 
   afterAll(async () => {
@@ -204,24 +204,15 @@ describe('Workflow', () => {
   })
 
   describe('when a message that starts a workflow is received', () => {
-    const propertyMapping: MessageWorkflowMapping<
-      AssignmentCreated,
-      AssignmentWorkflowState & WorkflowState
-    > = {
-      lookup: message => message.assignmentId,
-      mapsTo: 'assignmentId'
-    }
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
     let workflowState: AssignmentWorkflowState[]
 
     beforeAll(async () => {
-      workflowState = await inMemoryPersistence.getWorkflowState<
-        AssignmentWorkflowState,
-        AssignmentCreated
-      >(AssignmentWorkflowState, propertyMapping, event, messageOptions)
+      workflowState = await inMemoryPersistence.getWorkflowState({
+        workflowStateType: AssignmentWorkflowState,
+        field: 'assignmentId',
+        value: event.assignmentId,
+        includeCompleted: false
+      })
     })
 
     it('should start a new workflow', () => {
@@ -242,15 +233,14 @@ describe('Workflow', () => {
 
       beforeAll(async () => {
         await bus.publish(assignmentAssigned)
-        await sleep(CONSUME_TIMEOUT)
+        await queue.idle()
 
-        startedWorkflowState = await inMemoryPersistence.getWorkflowState(
-          AssignmentWorkflowState,
-          propertyMapping,
-          assignmentAssigned,
-          messageOptions,
-          true
-        )
+        startedWorkflowState = await inMemoryPersistence.getWorkflowState({
+          workflowStateType: AssignmentWorkflowState,
+          field: 'assignmentId',
+          value: assignmentAssigned.assignmentId,
+          includeCompleted: true
+        })
       })
 
       it('should handle that message', () => {
@@ -267,15 +257,14 @@ describe('Workflow', () => {
           await bus.publish(assignmentReassigned, {
             correlationId: startedWorkflowState[0].$workflowId
           })
-          await sleep(CONSUME_TIMEOUT)
+          await queue.idle()
 
-          nextWorkflowState = await inMemoryPersistence.getWorkflowState(
-            AssignmentWorkflowState,
-            propertyMapping,
-            assignmentAssigned,
-            messageOptions,
-            true
-          )
+          nextWorkflowState = await inMemoryPersistence.getWorkflowState({
+            workflowStateType: AssignmentWorkflowState,
+            field: 'assignmentId',
+            value: assignmentAssigned.assignmentId,
+            includeCompleted: true
+          })
         })
 
         it('should handle that message', () => {
@@ -290,15 +279,14 @@ describe('Workflow', () => {
             await bus.publish(finalTask, {
               correlationId: nextWorkflowState[0].$workflowId
             })
-            await sleep(CONSUME_TIMEOUT)
+            await queue.idle()
 
-            finalWorkflowState = await inMemoryPersistence.getWorkflowState(
-              AssignmentWorkflowState,
-              propertyMapping,
-              finalTask,
-              messageOptions,
-              true
-            )
+            finalWorkflowState = await inMemoryPersistence.getWorkflowState({
+              workflowStateType: AssignmentWorkflowState,
+              field: 'assignmentId',
+              value: finalTask.assignmentId,
+              includeCompleted: true
+            })
           })
 
           it('should mark the workflow as complete', () => {

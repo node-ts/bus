@@ -1,15 +1,20 @@
 import {
   Message,
-  MessageAttributes,
   MessageDeclaration,
   MessageTypes,
   mergeMessageTypes
 } from '@node-ts/bus-messages'
 import { ContainerAdapter } from '../container'
-import { ContainerNotRegistered } from '../error'
+import { assertConstructibleWithoutContainer } from '../container/assert-classes-resolvable'
 import { CustomResolver, DefaultHandlerRegistry, Handler } from '../handler'
-import { HandlerDefinition, isClassHandler } from '../handler/handler'
+import {
+  assertHandlerRecognized,
+  assertRegistrationRecognized
+} from '../handler/assert-handler-recognized'
+import { getMessageName } from '../handler/get-message-name'
+import { HandlerDefinition } from '../handler/handler'
 import { LoggerFactory, createDefaultLoggerFactory } from '../logger'
+import { createNonThrowingLoggerFactory } from '../logger/non-throwing-logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { BusMiddleware } from '../middleware'
@@ -20,24 +25,37 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { DelayedDeliveryOptions } from '../outgoing-message'
 import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
-import { JsonSerializer, Serializer } from '../serialization'
-import { MessageSerializer } from '../serialization/message-serializer'
+import {
+  DefaultMessageSerializer,
+  JsonSerializer,
+  Serializer
+} from '../serialization'
 import { InMemoryQueue, Transport } from '../transport'
 import { ClassConstructor, CoreDependencies } from '../util'
-import {
-  FunctionWorkflow,
-  Persistence,
-  Workflow,
-  WorkflowState
-} from '../workflow'
+import { Persistence } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
+import { BusDependencies } from './bus-dependencies'
 import { BusInstance } from './bus-instance'
+import { discardUnhandledMessages } from './discard-unhandled-messages'
 import {
+  AbandonedMessageLimitInvalid,
   BusAlreadyInitialized,
+  ConcurrencyInvalid,
   InvalidOperation,
-  TransportAlreadyInUse
+  TransportAlreadyInUse,
+  UnhandledMessagesOptionsInvalid
 } from './error'
+import {
+  HandlerRegistration,
+  NeedsMessageTypes,
+  UnrestoredCustomMessage,
+  UnrestoredHandled,
+  UnrestoredWorkflow,
+  WorkflowRegistration
+} from './needs-message-types'
+import { UnhandledMessagesOptions } from './unhandled-messages-options'
+import { WorkInProgress } from './work-in-progress'
 
 /**
  * Gets the message type a class handler handles. A `messageType` getter is read from the prototype without
@@ -55,16 +73,6 @@ const resolveClassHandlerMessageType = (
  */
 const TRANSPORTS_IN_USE = new WeakSet<Transport>()
 
-export interface BusInitializeOptions {
-  /**
-   * If true, will initialize the bus in send only mode.
-   * This will provide a bus instance that is capable of sending/publishing
-   * messages only and won't handle incoming messages or workflows
-   * @default false
-   */
-  sendOnly: boolean
-}
-
 export class BusConfiguration {
   private configuredTransport: Transport | undefined
   private concurrency = 1
@@ -77,6 +85,8 @@ export class BusConfiguration {
   private persistence: Persistence = new InMemoryPersistence()
   private middleware: BusMiddleware[] = []
   private recoverability: RecoverabilityPolicy = defaultRecoverability()
+  private abandonedMessageLimit = 10
+  private discardUnhandled: UnhandledMessagesOptions['discard'] = false
   private delayedDelivery: Required<DelayedDeliveryOptions> = { dispatch: true }
   private scheduler = false
   private outbox = false
@@ -85,12 +95,15 @@ export class BusConfiguration {
   private sendOnly = false
   private interruptSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM']
   private receiver: Receiver | undefined
-  private messageTypes: MessageTypes[] = []
+  // Undefined until withMessageTypes() is called
+  private messageTypes: MessageTypes[] | undefined
+  private sentMessageNames: string[] | undefined
 
   /**
    * Constructs an instance of a bus from the configuration
    * @throws BusAlreadyInitialized if the bus has already been built
-   * @throws ContainerNotRegistered if a class handler's constructor takes arguments and no container is registered
+   * @throws ContainerNotRegistered if the constructor of a class handler or class workflow takes arguments and no
+   * container is registered
    * @throws TransportAlreadyInUse if the transport is already used by another bus
    * @throws OutboxNotSupported if `withOutbox()` was called and the persistence doesn't support it
    * @throws MessageTypesConflict if the message types passed to `withMessageTypes()` define a `$name` or type
@@ -104,13 +117,11 @@ export class BusConfiguration {
     }
 
     if (!this.container) {
-      // Without a container class handlers are constructed with no arguments, so fail now rather than on each message
-      const classHandlerWithArguments = (
-        this.handlerRegistry.getClassHandlers() as unknown as ClassConstructor<Handler>[]
-      ).find(classHandler => classHandler.length > 0)
-      if (classHandlerWithArguments) {
-        throw new ContainerNotRegistered(classHandlerWithArguments.name)
-      }
+      // Fail now rather than on each message
+      assertConstructibleWithoutContainer(
+        this.handlerRegistry,
+        this.workflowRegistry
+      )
     }
 
     if (this.scheduler) {
@@ -127,30 +138,37 @@ export class BusConfiguration {
     }
 
     const serializer = this.serializer ?? new JsonSerializer()
-    const messageTypes = mergeMessageTypes(this.messageTypes)
+    const messageTypes = mergeMessageTypes(this.messageTypes ?? [])
     const messageHandlingContext = new MessageHandlingContext()
     const messageLifecycleContext = new MessageLifecycleContext()
     const unitOfWorkContext = new UnitOfWorkContext()
 
+    // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
+    const loggerFactory = createNonThrowingLoggerFactory(this.loggerFactory)
     const coreDependencies: CoreDependencies = {
-      container: this.container,
-      handlerRegistry: this.handlerRegistry,
-      loggerFactory: this.loggerFactory,
-      serializer,
-      messageSerializer: new MessageSerializer(
+      loggerFactory,
+      messageSerializer: new DefaultMessageSerializer(
         serializer,
         this.handlerRegistry,
         messageTypes
-      ),
+      )
+    }
+    const busDependencies: BusDependencies = {
+      ...coreDependencies,
+      container: this.container,
+      handlerRegistry: this.handlerRegistry,
+      serializer,
       messageTypes,
-      interruptSignals: this.interruptSignals
+      hasMessageTypes: !!this.messageTypes,
+      interruptSignals: this.interruptSignals,
+      workInProgress: new WorkInProgress()
     }
 
     // Send-only buses use the persistence too, to store messages sent with deliverAfter or deliverAt
-    this.persistence.prepare(coreDependencies)
+    this.persistence.prepare({ loggerFactory })
     if (!this.sendOnly) {
       this.workflowRegistry.prepare(
-        coreDependencies,
+        busDependencies,
         this.persistence,
         messageHandlingContext,
         messageLifecycleContext,
@@ -161,12 +179,15 @@ export class BusConfiguration {
     transport.prepare(coreDependencies)
     TRANSPORTS_IN_USE.add(transport)
 
-    this.busInstance = new BusInstance(
+    this.busInstance = BusInstance['create'](
       transport,
       this.concurrency,
       this.workflowRegistry,
-      coreDependencies,
-      new MiddlewarePipeline(this.middleware),
+      busDependencies,
+      new MiddlewarePipeline(
+        busDependencies.workInProgress,
+        this.buildMiddleware(loggerFactory)
+      ),
       this.handlerRegistry,
       this.container,
       this.sendOnly,
@@ -174,6 +195,7 @@ export class BusConfiguration {
       messageHandlingContext,
       messageLifecycleContext,
       this.recoverability,
+      this.abandonedMessageLimit,
       this.persistence,
       this.delayedDelivery,
       this.scheduler,
@@ -181,10 +203,28 @@ export class BusConfiguration {
       unitOfWorkContext,
       {
         autoProvision: this.autoProvision,
-        verifyResources: this.verifyResources
+        verifyResources: this.verifyResources,
+        sentMessageNames: this.sentMessageNames
       }
     )
     return this.busInstance
+  }
+
+  /**
+   * Gets the user's middleware, with the middleware that discards unhandled messages inside it if it's configured
+   * @param loggerFactory creates loggers that don't throw
+   */
+  private buildMiddleware(loggerFactory: LoggerFactory): BusMiddleware[] {
+    if (!this.discardUnhandled) {
+      return this.middleware
+    }
+    return [
+      ...this.middleware,
+      discardUnhandledMessages(
+        this.discardUnhandled,
+        loggerFactory('@node-ts/bus-core:discard-unhandled-messages')
+      )
+    ]
   }
 
   /**
@@ -324,7 +364,8 @@ export class BusConfiguration {
 
   /**
    * Configure the bus to only send messages and not receive them. No queues or subscriptions are provisioned for
-   * this service, only a topic or exchange for each message in its message types (see `withMessageTypes()`).
+   * this service, only a topic or exchange for each message it lists with `withSentMessages()` or has message types
+   * for (see `withMessageTypes()`).
    * @throws BusAlreadyInitialized if called after the bus has been built
    */
   asSendOnly(): this {
@@ -337,46 +378,40 @@ export class BusConfiguration {
   }
 
   /**
-   * Register a handler for a specific message type. When Bus is initialized it will configure
-   * the transport to subscribe to this type of message and upon receipt will forward the message
-   * through to the provided message handler
-   * @param messageType Which message will be subscribed to and routed to the handler
-   * @param messageHandler A callback that will be invoked when the message is received
-   * @param customResolver Subscribe to a topic that's created and maintained outside of the application
+   * Registers handlers, each for one type of message. The transport subscribes to these messages, and passes each one
+   * it receives to its handlers.
+   *
+   * Messages travel as JSON, so a message with a field that JSON can't restore, such as a `Date`, doesn't compile here.
+   * Call `withMessageTypes()` with its generated message types first, and register the handler on what that returns.
+   * @param handlers what `handlerFor` returns, or classes that implement `Handler`
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws HandlerNotRecognized if a handler is neither declared with `handlerFor` nor a class with a `handle`
+   * method, such as a class that holds an arrow function in a `handle` property
    */
-  withHandler(...classHandler: ClassConstructor<Handler>[]): this
-  withHandler<
-    MessageType extends Message,
-    TMessageAttributes extends MessageAttributes = MessageAttributes
-  >(
-    ...functionHandler: {
-      messageType: MessageDeclaration<MessageType>
-      messageHandler: HandlerDefinition<MessageType, TMessageAttributes>
-    }[]
-  ): this
-  withHandler<MessageType extends Message>(
-    ...handler:
-      | ClassConstructor<Handler>[]
-      | {
-          messageType: MessageDeclaration<MessageType>
-          messageHandler: HandlerDefinition<MessageType>
-        }[]
+  withHandler<TMessages extends readonly unknown[]>(
+    ...handlers: {
+      [K in keyof TMessages]: HandlerRegistration<TMessages[K]> &
+        NeedsMessageTypes<UnrestoredHandled<TMessages[K]>>
+    }
   ): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    for (const handlerToAdd of handler) {
+    // The compiler has checked each one against its own message
+    for (const handlerToAdd of handlers as readonly unknown[] as readonly HandlerRegistration<any>[]) {
+      assertRegistrationRecognized(handlerToAdd)
       if ('messageHandler' in handlerToAdd) {
         this.handlerRegistry.register(
           handlerToAdd.messageType,
-          handlerToAdd.messageHandler
+          handlerToAdd.messageHandler as HandlerDefinition
         )
-      } else if (isClassHandler(handlerToAdd)) {
+      } else {
         this.handlerRegistry.register(
-          resolveClassHandlerMessageType(handlerToAdd),
-          handlerToAdd
+          resolveClassHandlerMessageType(
+            handlerToAdd as ClassConstructor<Handler>
+          ),
+          handlerToAdd as ClassConstructor<Handler>
         )
       }
     }
@@ -386,26 +421,36 @@ export class BusConfiguration {
 
   /**
    * Registers a custom handler that receives messages from external systems, or messages that don't implement the
-   * Message interface from @node-ts/bus-messages
+   * Message interface from @node-ts/bus-messages. As with `withHandler()`, a message with a field that JSON can't
+   * restore doesn't compile, unless it's typed `any` or `unknown`.
    * @param messageHandler A handler that receives the custom message
    * @param customResolver A discriminator that determines if an incoming message should be mapped to this handler.
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws HandlerNotRecognized if the handler is neither a function nor a class with a `handle` method
    */
   withCustomHandler<MessageType>(
-    messageHandler: HandlerDefinition<MessageType>,
+    // The indexed access stops MessageType being inferred from the check
+    messageHandler: HandlerDefinition<MessageType> &
+      NeedsMessageTypes<
+        UnrestoredCustomMessage<
+          [MessageType][MessageType extends any ? 0 : never]
+        >
+      >,
     customResolver: CustomResolver<MessageType>
   ): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
+    assertHandlerRecognized(messageHandler)
     this.handlerRegistry.registerCustom(messageHandler, customResolver)
     return this
   }
 
   /**
    * Register a workflow definition so that all of the messages it depends on will be subscribed to
-   * and forwarded to the handlers inside the workflow
+   * and forwarded to the handlers inside the workflow. As with `withHandler()`, a workflow whose state or messages have
+   * a field that JSON can't restore, such as a `Date`, needs `withMessageTypes()` first.
    * @param workflow Classes that extend `Workflow`, or workflows declared with `defineWorkflow`
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @throws WorkflowNotRecognized if a workflow is neither a class that extends `Workflow` nor declared with
@@ -413,17 +458,17 @@ export class BusConfiguration {
    * @example
    * Bus.configure().withWorkflow(OrderWorkflow, defineWorkflow(ShippingState).startedBy(OrderPaid, ...))
    */
-  withWorkflow(
-    ...workflow: (
-      | ClassConstructor<Workflow<WorkflowState>>
-      | FunctionWorkflow<WorkflowState>
-    )[]
+  withWorkflow<const TWorkflows extends readonly WorkflowRegistration[]>(
+    ...workflow: {
+      [K in keyof TWorkflows]: TWorkflows[K] &
+        NeedsMessageTypes<UnrestoredWorkflow<TWorkflows[K]>>
+    }
   ): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    workflow.forEach(workflowToRegister =>
+    ;(workflow as readonly WorkflowRegistration[]).forEach(workflowToRegister =>
       this.workflowRegistry.register(workflowToRegister)
     )
     return this
@@ -432,14 +477,15 @@ export class BusConfiguration {
   /**
    * Configures Bus to use a different transport than the default MemoryQueue. A transport instance holds one
    * queue and one connection, so each bus needs its own instance.
+   * @param transport the transport to send and receive messages with
    * @throws BusAlreadyInitialized if called after the bus has been built
    */
-  withTransport(transportConfiguration: Transport): this {
+  withTransport(transport: Transport): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    this.configuredTransport = transportConfiguration
+    this.configuredTransport = transport
     return this
   }
 
@@ -476,12 +522,18 @@ export class BusConfiguration {
   /**
    * Gives the bus the message types generated by `bus generate-message-types` (from `@node-ts/bus-cli`), which
    * say how to restore the Dates, Maps, Sets, bigints and classes of each message and workflow state it
-   * receives. Pass the `messageTypes` export of every generated file whose messages the bus handles. Calling
-   * this again adds to the message types already passed.
+   * receives. A bus whose messages and workflow state only have fields that JSON restores, such as strings, numbers,
+   * booleans, and objects and arrays of them, doesn't need it.
    *
-   * A bus that receives messages must have message types for every message it handles and every workflow state
-   * it persists, or `initialize()` throws `MessageTypesMissing`. Send-only buses don't need them.
+   * **Call it before registering handlers and workflows, and register them on what it returns.** The compiler rejects
+   * messages with fields that JSON can't restore on a configuration that hasn't been given message types.
+   *
+   * Once it's called, even with no arguments, every message the bus handles and every workflow state it persists needs
+   * message types, including those with only JSON fields, or `initialize()` throws `MessageTypesMissing`. So pass the
+   * `messageTypes` export of every generated file whose messages the bus handles. Calling this again adds to the
+   * message types already passed. Send-only buses aren't checked.
    * @param messageTypes the message types of one or more generated files
+   * @returns the same configuration, typed so that handlers and workflows of any message can be registered on it
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @example
    * import { messageTypes as orderMessageTypes } from '@my-org/order-messages'
@@ -492,12 +544,45 @@ export class BusConfiguration {
    *   .withHandler(orderPlacedHandler)
    *   .build()
    */
-  withMessageTypes(...messageTypes: MessageTypes[]): this {
+  withMessageTypes(
+    ...messageTypes: MessageTypes[]
+  ): BusConfigurationWithMessageTypes & SubclassOf<BusConfiguration, this> {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    this.messageTypes.push(...messageTypes)
+    this.messageTypes = [...(this.messageTypes ?? []), ...messageTypes]
+    return this as unknown as BusConfigurationWithMessageTypes &
+      SubclassOf<BusConfiguration, this>
+  }
+
+  /**
+   * Lists the messages the bus sends or publishes, from its handlers or anywhere else, so that `bus provision` creates
+   * a topic or exchange for each, and allows the service to send to it. Messages it handles, or has message types for
+   * (see `withMessageTypes()`), are already known and can be left out.
+   *
+   * Only transports that route each message through a topic or exchange of its own need it, such as SQS, RabbitMQ and
+   * Azure Service Bus. The fields of the messages aren't checked, since it's their receiver that restores them. Call it
+   * with no arguments if the bus sends nothing else. Calling it again adds to the messages already listed.
+   * @param messages message classes, or definitions from `defineCommand` or `defineEvent`
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws MessageNameMissing if a message has no static `NAME`, or is `undefined` because of a circular import
+   * @throws MessageNameInherited if a message class only has the `NAME` of the class it extends
+   * @example
+   * Bus.configure()
+   *   .withTransport(sqsTransport)
+   *   .withHandler(reserveRoomHandler)
+   *   .withSentMessages(RoomReserved) // reserveRoomHandler publishes it
+   */
+  withSentMessages(...messages: MessageDeclaration<any>[]): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    this.sentMessageNames = [
+      ...(this.sentMessageNames ?? []),
+      ...messages.map(getMessageName)
+    ]
     return this
   }
 
@@ -522,18 +607,19 @@ export class BusConfiguration {
   /**
    * Sets the message handling concurrency beyond the default value of 1, which will increase the number of messages
    * handled in parallel.
+   * @param concurrency how many messages to handle at once, an integer of 1 or more
    * @default 1
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws ConcurrencyInvalid if it isn't a positive integer, such as `NaN` from an environment variable that isn't
+   * set
    */
   withConcurrency(concurrency: number): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    if (concurrency < 1) {
-      throw new Error(
-        'Invalid concurrency setting. Must be set to 1 or greater'
-      )
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+      throw new ConcurrencyInvalid(concurrency)
     }
 
     this.concurrency = concurrency
@@ -542,7 +628,7 @@ export class BusConfiguration {
 
   /**
    * Use a local dependency injection/IoC container to resolve handlers
-   * and workflows.
+   * and workflows. If the adapter has `isRegistered`, `initialize()` checks every class handler and workflow with it.
    * @param container An adapter to an existing DI container to fetch class instances from
    * @throws BusAlreadyInitialized if called after the bus has been built
    */
@@ -612,7 +698,8 @@ export class BusConfiguration {
   /**
    * Sets the recoverability policy, which decides what happens each time handling a message fails: retry it after
    * a delay, or move it to the dead letter queue with its failure metadata. Messages failed with `failMessage()`
-   * always go to the dead letter queue without consulting it.
+   * always go to the dead letter queue without consulting it. A message the bus has no handler for fails with a
+   * `HandlerNotRegistered` error (see `withUnhandledMessages()`), so a policy that never dead-letters keeps retrying it.
    * @param policy a function of the failure that returns `retry(delay)` or `deadLetter()`, such as one built by
    * `defaultRecoverability()`
    * @default defaultRecoverability(), which makes 10 attempts with exponentially growing delays
@@ -637,17 +724,95 @@ export class BusConfiguration {
   }
 
   /**
-   * Sets the process signals that gracefully stop the bus, replacing the defaults. Pass an empty array to listen
-   * for none, so a host such as NestJS or AWS Lambda can own shutdown and call `bus.stop()` or `bus.dispose()` itself.
-   * Send-only buses never listen for signals.
-   * @param signals The signals that stop the bus
+   * Sets how many times in a row a message may be handled without finishing, because the process stopped or its lease ran
+   * out, before it's moved to the dead letter queue. Other messages that are also on their last attempt wait for it.
+   * `Infinity` turns it off. Failures that the bus catches aren't counted: those are for `withRecoverability()`.
+   *
+   * It has no effect with SQS, AWS Lambda and Azure Service Bus, which dead-letter such a message themselves after
+   * `maxReceiveCount` or `maxDeliveryCount` deliveries.
+   *
+   * Use 2 or more with RabbitMQ. It counts a message that was received but not handled yet when the bus stopped, so a
+   * limit of 1 can dead-letter one that no handler ever got.
+   * @param limit how many times, an integer of 1 or more, or `Infinity`
+   * @default 10
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws AbandonedMessageLimitInvalid if it isn't a positive integer or `Infinity`
+   * @example
+   * // Handlers that need a lot of memory: stop a message that runs out of it sooner
+   * Bus.configure().withAbandonedMessageLimit(3)
+   */
+  withAbandonedMessageLimit(limit: number): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    if (limit !== Infinity && (!Number.isInteger(limit) || limit < 1)) {
+      throw new AbandonedMessageLimitInvalid(limit)
+    }
+
+    this.abandonedMessageLimit = limit
+    return this
+  }
+
+  /**
+   * Sets which of the messages that the bus has no handler for are discarded. By default none are: the message fails
+   * with a `HandlerNotRegistered` error, which the recoverability policy retries and then moves to the dead letter
+   * queue. During a rolling deployment that keeps a new message type that's read by an old instance, until a new
+   * instance reads it.
+   *
+   * Discard the messages of a subscription that's no longer needed until the subscription is removed, or those of
+   * another system that no custom handler matches. Middleware sees a discarded message as handled. The bus logs a
+   * warning the first time it deletes a message of each name.
+   * @param options which messages to discard
+   * @default { discard: false }
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws UnhandledMessagesOptionsInvalid if `discard` is anything but a boolean or a function
+   * @example
+   * // Delete the messages of a handler that was removed, and keep any other
+   * Bus.configure().withUnhandledMessages({
+   *   discard: ({ $name }) => $name === 'my-app/order-archived'
+   * })
+   * @example
+   * // Delete every message without a handler
+   * Bus.configure().withUnhandledMessages({ discard: true })
+   */
+  withUnhandledMessages(options: UnhandledMessagesOptions): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    // Checked at runtime for JavaScript, where a mistake would silently discard nothing
+    const discard: unknown = (options as UnhandledMessagesOptions | undefined)
+      ?.discard
+    if (typeof discard !== 'boolean' && typeof discard !== 'function') {
+      throw new UnhandledMessagesOptionsInvalid(discard)
+    }
+
+    this.discardUnhandled = options.discard
+    return this
+  }
+
+  /**
+   * Sets the process signals that shut the bus down, replacing the defaults. Pass an empty array to listen for none, so
+   * a host such as NestJS or AWS Lambda can own shutdown and call `bus.stop()` or `bus.dispose()` itself.
+   *
+   * On the first signal the bus disposes itself once the messages being handled are finished, so that the process can
+   * end. If anything other than a bus listens for that signal too, it only stops, and the application calls
+   * `bus.dispose()` when it's done sending. If it hasn't 5 seconds after the bus stopped, the bus logs a warning.
+   *
+   * Signals within a second of the first are taken for repeats of it. After that the bus no longer listens, so the next
+   * one ends the process.
+   *
+   * When every bus in the process is send-only or still initializing, the signal is left to the application or Node.js.
+   * Linux ignores it if the process is process 1 of a container, so a bus that's initializing is then disposed.
+   * @param signals The signals that shut the bus down
    * @default ['SIGINT', 'SIGTERM']
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @example
    * // Let the host handle SIGINT and SIGTERM
    * Bus.configure().withInterruptSignals([])
    * @example
-   * // Also stop on SIGUSR2
+   * // Also shut down on SIGUSR2
    * Bus.configure().withInterruptSignals(['SIGINT', 'SIGTERM', 'SIGUSR2'])
    */
   withInterruptSignals(signals: NodeJS.Signals[]): this {
@@ -679,4 +844,55 @@ export class BusConfiguration {
     this.receiver = receiver
     return this
   }
+}
+
+/** A subclass, to keep its own methods, or `unknown` for the base class, which would only repeat its signatures */
+type SubclassOf<TBase, TSubclass> = [TBase] extends [TSubclass]
+  ? unknown
+  : TSubclass
+
+declare const messageTypesGiven: unique symbol
+
+/**
+ * A configuration that was given message types with `withMessageTypes()`. The compiler doesn't check what's registered
+ * on it: `initialize()` checks that every handled message and workflow state has message types instead.
+ *
+ * Take it as a parameter in a helper that registers any message. A configuration without message types isn't
+ * assignable to it.
+ * @example
+ * const registerHandlers = (bus: BusConfigurationWithMessageTypes) => bus.withHandler(paymentTakenHandler)
+ *
+ * registerHandlers(Bus.configure().withMessageTypes(messageTypes))
+ */
+export interface BusConfigurationWithMessageTypes extends BusConfiguration {
+  /**
+   * Only exists in the types, so a configuration without message types isn't mistaken for one with them
+   */
+  readonly [messageTypesGiven]: true
+
+  /**
+   * Registers handlers, as `BusConfiguration.withHandler()` does, of messages with any fields
+   * @param handlers what `handlerFor` returns, or classes that implement `Handler`
+   */
+  withHandler<TMessages extends readonly unknown[]>(
+    ...handlers: { [K in keyof TMessages]: HandlerRegistration<TMessages[K]> }
+  ): this
+
+  /**
+   * Registers a custom handler, as `BusConfiguration.withCustomHandler()` does, of a message with any fields
+   * @param messageHandler A handler that receives the custom message
+   * @param customResolver A discriminator that determines if an incoming message should be mapped to this handler.
+   */
+  withCustomHandler<MessageType>(
+    messageHandler: HandlerDefinition<MessageType>,
+    customResolver: CustomResolver<MessageType>
+  ): this
+
+  /**
+   * Registers workflows, as `BusConfiguration.withWorkflow()` does, with any fields in their state and messages
+   * @param workflow Classes that extend `Workflow`, or workflows declared with `defineWorkflow`
+   */
+  withWorkflow<const TWorkflows extends readonly WorkflowRegistration[]>(
+    ...workflow: { [K in keyof TWorkflows]: TWorkflows[K] }
+  ): this
 }

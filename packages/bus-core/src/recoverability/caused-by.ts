@@ -17,8 +17,8 @@ const MAX_ERROR_DEPTH = 10
  * @param errorTypes the classes of error to look for
  * @returns true if any error found is an instance of one of `errorTypes`
  * @example
- * const policy: RecoverabilityPolicy = failure =>
- *   causedBy(failure.error, [ValidationError]) ? deadLetter() : retry(1_000)
+ * const policy: RecoverabilityPolicy = ({ error, failedAttempts }) =>
+ *   causedBy(error, [ValidationError]) || failedAttempts >= 10 ? deadLetter() : retry(1_000)
  */
 export const causedBy = (error: unknown, errorTypes: ErrorType[]): boolean => {
   const visit = (candidate: unknown, depth: number): boolean => {

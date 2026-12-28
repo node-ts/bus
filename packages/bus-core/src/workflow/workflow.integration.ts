@@ -1,8 +1,4 @@
-import {
-  Message,
-  MessageAttributes,
-  messageAttributes
-} from '@node-ts/bus-messages'
+import { Message } from '@node-ts/bus-messages'
 import debug from 'debug'
 import { EventEmitter, once } from 'node:events'
 import { It, Mock } from 'typemoq'
@@ -11,7 +7,6 @@ import { retry } from '../recoverability'
 import { Bus, BusInstance } from '../service-bus'
 import { messageTypesFor, testMessageTypes } from '../test'
 import { ClassConstructor, sleep } from '../util'
-import { MessageWorkflowMapping } from './message-workflow-mapping'
 import { InMemoryPersistence } from './persistence'
 import { TaskRan, TestCommand, TestWorkflow, TestWorkflowState } from './test'
 import {
@@ -32,7 +27,7 @@ import {
   TestWorkflowStartedByDiscard,
   TestWorkflowStartedByDiscardData
 } from './test/test-workflow-startedby-discard'
-import { WorkflowState, WorkflowStatus } from './workflow-state'
+import { WorkflowStatus } from './workflow-state'
 
 describe('Workflow', () => {
   const command = new TestCommand('abc')
@@ -77,24 +72,14 @@ describe('Workflow', () => {
   })
 
   describe('when a message that starts a workflow is received', () => {
-    const propertyMapping: MessageWorkflowMapping<
-      TestCommand,
-      TestWorkflowState
-    > = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
     let workflowState: TestWorkflowState[]
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
-
     beforeAll(async () => {
-      workflowState = await inMemoryPersistence.getWorkflowState<
-        TestWorkflowState,
-        TestCommand
-      >(TestWorkflowState, propertyMapping, command, messageOptions)
+      workflowState = await inMemoryPersistence.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: command.property1!,
+        includeCompleted: false
+      })
     })
 
     it('should start a new workflow', () => {
@@ -113,10 +98,12 @@ describe('Workflow', () => {
         await bus.publish(event)
         await sleep(CONSUME_TIMEOUT)
 
-        nextWorkflowState = await inMemoryPersistence.getWorkflowState<
-          TestWorkflowState,
-          TestCommand
-        >(TestWorkflowState, propertyMapping, command, messageOptions, true)
+        nextWorkflowState = await inMemoryPersistence.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: command.property1!,
+          includeCompleted: true
+        })
       })
 
       it('should handle that message', () => {
@@ -129,10 +116,12 @@ describe('Workflow', () => {
         let finalWorkflowState: TestWorkflowState[]
 
         beforeAll(async () => {
-          finalWorkflowState = await inMemoryPersistence.getWorkflowState<
-            TestWorkflowState,
-            TestCommand
-          >(TestWorkflowState, propertyMapping, command, messageOptions, true)
+          finalWorkflowState = await inMemoryPersistence.getWorkflowState({
+            workflowStateType: TestWorkflowState,
+            field: 'property1',
+            value: command.property1!,
+            includeCompleted: true
+          })
         })
 
         it('should mark the workflow as complete', () => {
@@ -145,29 +134,13 @@ describe('Workflow', () => {
   })
 
   describe('when a workflow is completed in a StartedBy handler', () => {
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
-    const propertyMapping: MessageWorkflowMapping<
-      TestCommand,
-      TestWorkflowStartedByCompletesData
-    > = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
-
     it('should persist the workflow as completed', async () => {
-      const workflowState = await inMemoryPersistence.getWorkflowState<
-        TestWorkflowStartedByCompletesData,
-        TestCommand
-      >(
-        TestWorkflowStartedByCompletesData,
-        propertyMapping,
-        command,
-        messageOptions,
-        true
-      )
+      const workflowState = await inMemoryPersistence.getWorkflowState({
+        workflowStateType: TestWorkflowStartedByCompletesData,
+        field: 'property1',
+        value: command.property1!,
+        includeCompleted: true
+      })
       expect(workflowState).toHaveLength(1)
 
       const data = workflowState[0]
@@ -176,29 +149,13 @@ describe('Workflow', () => {
   })
 
   describe('when a StartedBy handler returns undefined', () => {
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
-    const propertyMapping: MessageWorkflowMapping<
-      TestCommand,
-      TestWorkflowStartedByDiscardData
-    > = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
-
     it('should not persist the workflow', async () => {
-      const workflowState = await inMemoryPersistence.getWorkflowState<
-        TestWorkflowStartedByDiscardData,
-        TestCommand
-      >(
-        TestWorkflowStartedByDiscardData,
-        propertyMapping,
-        command,
-        messageOptions,
-        true
-      )
+      const workflowState = await inMemoryPersistence.getWorkflowState({
+        workflowStateType: TestWorkflowStartedByDiscardData,
+        field: 'property1',
+        value: command.property1!,
+        includeCompleted: true
+      })
 
       expect(workflowState).toHaveLength(0)
     })
@@ -219,7 +176,7 @@ describe('Workflow', () => {
         .callback((message: string, meta: FailureLog) => {
           if (message === FAILURE_LOG) {
             loggedFailures.push(meta)
-            failureLogs.emit(meta.busMessage.domainMessage.$name, meta)
+            failureLogs.emit(meta.messageName, meta)
           }
         })
 
@@ -304,19 +261,15 @@ describe('Workflow', () => {
           await failureLogged
 
           failures = loggedFailures.filter(
-            failure => failure.busMessage.domainMessage.$name === failing.$name
+            failure => failure.messageName === failing.$name
           )
           rejection = failures[0].error.rejections[0]
-          const [startedState] = await persistence.getWorkflowState<
-            WorkflowState & { key: string },
-            Message & { key: string }
-          >(
-            stateType,
-            { lookup: message => message.key, mapsTo: 'key' },
-            failing,
-            messageAttributes(),
-            true
-          )
+          const [startedState] = await persistence.getWorkflowState({
+            workflowStateType: stateType,
+            field: 'key',
+            value: failing.key,
+            includeCompleted: true
+          })
           startedWorkflowId = startedState?.$workflowId
         })
 
@@ -464,6 +417,6 @@ interface SerializedWorkflowHandlerFailed {
  * The context the bus logs a failed message with
  */
 interface FailureLog {
-  busMessage: { domainMessage: { $name: string } }
+  messageName: string
   error: { message: string; rejections: SerializedWorkflowHandlerFailed[] }
 }

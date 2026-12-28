@@ -1,3 +1,4 @@
+import { unreadableErrors } from '../../test'
 import { HandlerAlreadyRegistered } from './handler-already-registered'
 import { HandlerDispatchRejected } from './handler-dispatch-rejected'
 
@@ -12,7 +13,7 @@ describe('HandlerDispatchRejected', () => {
 
     it('should put the handler error in the message', () => {
       expect(sut.message).toEqual(
-        'Message handling failed in 1 handler, so the recoverability policy will retry or dead-letter the message: TypeError: orderId is undefined'
+        'Message handling failed with 1 error, so the recoverability policy will retry or dead-letter the message: TypeError: orderId is undefined'
       )
     })
 
@@ -45,7 +46,7 @@ describe('HandlerDispatchRejected', () => {
 
     it('should list every handler error in the message', () => {
       expect(sut.message).toEqual(
-        'Message handling failed in 2 handlers, so the recoverability policy will retry or dead-letter the message: Error: first; second'
+        'Message handling failed with 2 errors, so the recoverability policy will retry or dead-letter the message: Error: first; second'
       )
     })
 
@@ -58,4 +59,16 @@ describe('HandlerDispatchRejected', () => {
       expect(sut.rejections).toEqual(rejections)
     })
   })
+
+  describe.each(unreadableErrors)(
+    'when a handler threw $name',
+    ({ create }) => {
+      it('should still list its error and keep it in rejections', () => {
+        const rejection = create() as Error
+        const sut = new HandlerDispatchRejected([rejection])
+        expect(sut.message).toMatch(/ dead-letter the message: ./)
+        expect(sut.rejections[0] === rejection).toBe(true)
+      })
+    }
+  )
 })

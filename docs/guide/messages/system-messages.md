@@ -24,11 +24,17 @@ Describe the message with an interface or class. If the other system doesn't pub
 Register the handler with `withCustomHandler()`. Its second argument has:
 
 - `resolveWith`, which is called with every message read from the queue and returns whether this handler handles it. Messages could be anything, so check their shape.
-- `topicIdentifier`, optionally, the topic the other system publishes to. The transport subscribes the service queue to it: for Amazon SQS it's an SNS topic ARN, and for RabbitMQ an exchange name. Without it, subscribe the queue yourself.
+- `topicIdentifier`, optionally, the topic the other system publishes to. The transport subscribes the service queue to it: for Amazon SQS it's an SNS topic ARN, and for RabbitMQ an exchange name. Without it, subscribe the queue yourself. On Amazon SQS, messages have to come through a topic: one sent [straight to the queue](/transports/amazon-sqs#messages-that-can-t-be-read) can't be read.
 
 <<< @/snippets/system-messages.ts#custom-handler
 
-Messages handled this way don't need [message types](/guide/serializers).
+Messages handled this way aren't in the bus' [message types](/guide/serializers), so they arrive as JSON. The compiler checks the fields you declare for them, as it does for other handlers: declare a time as a string, not a `Date`.
+
+## Messages no resolver matches
+
+Other systems can send messages you didn't expect. S3, for example, sends a test event when you set up its notifications. A message that no resolver or handler takes is [retried, then moved to the dead letter queue](/guide/recoverability#messages-with-no-handler). To delete the ones you know you don't need, match them by their shape, since they have no `$name`:
+
+<<< @/snippets/system-messages.ts#discard
 
 ## See also
 

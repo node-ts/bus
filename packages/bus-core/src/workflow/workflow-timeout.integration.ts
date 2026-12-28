@@ -1,4 +1,4 @@
-import { Message, messageAttributes } from '@node-ts/bus-messages'
+import { Message } from '@node-ts/bus-messages'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { IMock, It, Mock, Times } from 'typemoq'
@@ -36,13 +36,12 @@ const COMPLETED_LOG =
 const NOT_FOUND_LOG = 'No workflow instance found for message. Ignoring.'
 
 /**
- * Matches a log context for the message named `messageName` for `orderId`
+ * Matches a log context for the message named `messageName` for `orderId`, which `sendAndHandle` sends it with as its id
  */
 const forMessage = (messageName: string, orderId: string) =>
-  It.is<{ messageName?: string; busMessage?: { orderId?: string } }>(
+  It.is<{ messageName?: string; messageId?: string }>(
     context =>
-      context?.messageName === messageName &&
-      context?.busMessage?.orderId === orderId
+      context?.messageName === messageName && context?.messageId === orderId
   )
 
 describe('Workflow', () => {
@@ -92,23 +91,19 @@ describe('Workflow', () => {
         options?: Parameters<BusInstance['send']>[1]
       ): Promise<void> => {
         const messageHandled = handledMessage(message.$name, message.orderId)
-        await bus.send(message, options)
+        await bus.send(message, { ...options, messageId: message.orderId })
         await messageHandled
       }
 
       const getWorkflowState = async (
         orderId: string
       ): Promise<TestTimeoutWorkflowState> => {
-        const [state] = await persistence.getWorkflowState(
-          workflowStateType,
-          {
-            lookup: (message: TestPaymentReceived) => message.orderId,
-            mapsTo: 'orderId'
-          },
-          TestPaymentReceived({ orderId }),
-          messageAttributes(),
-          true
-        )
+        const [state] = await persistence.getWorkflowState({
+          workflowStateType: workflowStateType,
+          field: 'orderId',
+          value: orderId,
+          includeCompleted: true
+        })
         return state
       }
 

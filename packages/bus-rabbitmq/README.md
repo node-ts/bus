@@ -1,6 +1,6 @@
 # @node-ts/bus-rabbitmq
 
-A [RabbitMQ](https://www.rabbitmq.com/) transport for [@node-ts/bus](https://node-ts.github.io/bus). It declares the exchanges and queues your handlers need, and retries failed messages after the delay the bus' recoverability policy chooses, with no broker plugins.
+A [RabbitMQ](https://www.rabbitmq.com/) transport for [@node-ts/bus](https://node-ts.github.io/bus). It declares the exchanges and queues your handlers need, and retries failed messages after the delay the bus' recoverability policy chooses, with no broker plugins. It runs on RabbitMQ 3.13 and 4.x.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-rabbitmq)](https://www.npmjs.com/package/@node-ts/bus-rabbitmq)
 
@@ -26,22 +26,21 @@ import {
   RabbitMqTransport,
   RabbitMqTransportConfiguration
 } from '@node-ts/bus-rabbitmq'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { RoomReserved } from './messages/reserve-room.js'
 
 const rabbitConfiguration: RabbitMqTransportConfiguration = {
   queueName: 'reservations-service',
   deadLetterQueueName: 'reservations-service-dead-letter',
-  connectionString: 'amqp://guest:guest@localhost',
-  // Survive a broker restart
-  persistentMessages: true
+  connectionString: 'amqp://guest:guest@localhost'
 }
 const rabbitMqTransport = new RabbitMqTransport(rabbitConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(rabbitMqTransport)
   .withHandler(reserveRoomHandler)
+  // The handler publishes it, so it needs an exchange
+  .withSentMessages(RoomReserved)
   // For local development: declares the exchanges and queues, and binds them, when the bus initializes. In
   // production, declare them at deploy time with `bus provision` instead.
   .withAutoProvision()
@@ -53,8 +52,6 @@ await bus.start()
 
 The example uses top-level `await`, so it runs as an ES module. In CommonJS, wrap it in an `async` function.
 
-> **Set `persistentMessages: true` in production.** Messages are transient by default, so a broker restart loses every message in the queues.
-
 ## Configuration
 
 | Option                | Default       | Description                                                                                                                                                                                         |
@@ -62,13 +59,15 @@ The example uses top-level `await`, so it runs as an ES module. In CommonJS, wra
 | `queueName`           |               | The service queue to create and read messages from.                                                                                                                                                 |
 | `connectionString`    |               | An AMQP connection string, such as `amqp://guest:guest@localhost`.                                                                                                                                  |
 | `deadLetterQueueName` | `dead-letter` | Where messages go once they're out of attempts, or when a handler fails them. Every service shares the default, so give each its own.                                                               |
-| `persistentMessages`  | `false`       | Whether messages are sent as persistent, so they survive a broker restart.                                                                                                                          |
+| `queueType`           | `quorum`      | The type of the queues it declares: `quorum` or `classic`. RabbitMQ can't change it later, so set it to `classic` to upgrade a service from 1.x.                                                    |
+| `persistentMessages`  | `true`        | Whether messages are sent as persistent, so they survive a broker restart.                                                                                                                          |
+| `managementUrl`       |               | The URL of the management API, such as `http://rabbitmq:15672`, which only `bus prune` uses to list the queue's bindings. It must be the same broker as `connectionString`.                         |
 | `connectionRecovery`  | enabled       | How to reconnect when the connection or channel is lost: `{ enabled: true, initialDelay: 100, maxDelay: 30000, factor: 2, jitter: 0.2, maxRetries: Infinity }`. The first connection isn't retried. |
 
 Retried messages wait in durable `<queue>-retry-<n>ms` queues until their delay expires, and then go back to the service queue. How many attempts a message gets, and how long it waits between them, is up to the bus' recoverability policy. Dead-lettered messages carry why they failed in a `bus-failure` header.
 
 ## Learn more
 
-- [RabbitMQ](https://node-ts.github.io/bus/transports/rabbitmq): the topology `bus provision` declares, the permissions it needs at runtime, persistent messages and connection recovery
+- [RabbitMQ](https://node-ts.github.io/bus/transports/rabbitmq): queue types, the topology `bus provision` declares, the permissions it needs at runtime, publisher confirms, persistent messages and connection recovery
 - [Recoverability](https://node-ts.github.io/bus/guide/recoverability)
 - [Upgrading to 2.0](https://node-ts.github.io/bus/upgrading/v2#node-ts-bus-rabbitmq)

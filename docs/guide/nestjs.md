@@ -11,20 +11,20 @@ description: Run a bus in a NestJS application with @node-ts/bus-nestjs, with ha
 
 ## Installation
 
-It works with NestJS 11 and 12.
+It works with NestJS 11 and 12. `@node-ts/bus-messages` has the base classes for your messages, and `@node-ts/bus-rabbitmq` is the [transport](/transports) these examples use.
 
 ::: code-group
 
 ```sh [npm]
-npm i @node-ts/bus-nestjs @node-ts/bus-core
+npm i @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
 
 ```sh [pnpm]
-pnpm add @node-ts/bus-nestjs @node-ts/bus-core
+pnpm add @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
 
 ```sh [yarn]
-yarn add @node-ts/bus-nestjs @node-ts/bus-core
+yarn add @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
 
 :::
@@ -53,7 +53,17 @@ Class handlers and workflows can also be registered by listing them in `BusModul
 
 <<< @/snippets/nestjs.ts#for-feature
 
-When the application starts, it fails with `BusClassNotProvided` if a class handler or workflow isn't a provider, and with `BusNotRegistered` if they're registered with a bus no `forRoot()` registers.
+### Messages that need generated types
+
+A message or workflow state with a field that JSON can't restore, such as a `Date`, needs [generated message types](/guide/serializers/message-types). The compiler can't see from a feature module whether the bus has them, so it rejects these registrations, naming the fields, until you set `generatedTypes: true`. The decorators, `forFeature()` and `forFeatureAsync()` all take it:
+
+<<< @/snippets/nestjs.ts#generated-types
+
+Then pass the types to the bus in `forRoot()`, with `withMessageTypes()`. If you don't, the application fails to start with `MessageTypesMissing`, which lists the messages. Once the bus has message types, everything it handles needs an entry in them, so generate them for every message. See [What JSON restores](/guide/serializers#what-json-restores) for the fields that need them.
+
+### Registration errors
+
+When the application starts, it fails with `BusClassNotProvided` if a class handler or workflow isn't a provider, and with `BusNotRegistered` if they're registered with a bus no `forRoot()` registers. Classes added to the bus in `forRoot()`'s `configure` are checked when the bus initializes, which throws `ContainerRegistrationsMissing`, listing every one that isn't a provider.
 
 ## Sending from a service
 
@@ -75,12 +85,12 @@ Each bus needs a transport of its own. See [Several buses](/guide/multiple-buses
 
 `BusModule` runs the bus with the application:
 
-| Nest hook                | What happens to the bus                                                                                                                 |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `onModuleInit`           | Built, with the handlers and workflows of every module                                                                                  |
-| `onApplicationBootstrap` | Initialized, then started, unless it's send-only or has a `Receiver`. If either fails, it's disposed and the application fails to start |
-| `onModuleDestroy`        | Stopped, after the `onModuleDestroy` of every module that isn't global: it takes no more messages and finishes those it's handling      |
-| `onApplicationShutdown`  | Disposed, after the `onApplicationShutdown` of every module that isn't global                                                           |
+| Nest hook                | What happens to the bus                                                                                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onModuleInit`           | Built, with the handlers and workflows of every module                                                                                                     |
+| `onApplicationBootstrap` | Initialized, then started, unless it's send-only or has a `Receiver`. If either fails, it's disposed and the application fails to start                    |
+| `onModuleDestroy`        | Stopped, after the `onModuleDestroy` of every module that isn't global: it takes no more messages and finishes those it's handling, however long they take |
+| `onApplicationShutdown`  | Disposed, after the `onApplicationShutdown` of every module that isn't global                                                                              |
 
 `BusModule` is global, and Nest runs each shutdown hook of global modules after that hook of every module that isn't. So while other modules' `onModuleDestroy` run, the bus is still handling messages, and taking new ones. Release what handlers use, such as a database pool, in `beforeApplicationShutdown` or `onApplicationShutdown`, which run once the bus has stopped. Other `@Global()` modules run their hooks in import order relative to `BusModule`: one imported before `BusModule.forRoot()` shouldn't send from its `onApplicationBootstrap`, since the bus isn't initialized yet, and one imported after it runs its `onModuleDestroy` while the bus is still handling messages, so it should release resources in `beforeApplicationShutdown` or `onApplicationShutdown` too:
 
@@ -98,13 +108,17 @@ It's still stopped and disposed with the application. To stop it before anything
 
 <<< @/snippets/nestjs.ts#manual-stop
 
+Provide class handlers and workflows in modules the application imports, not in ones loaded with Nest's `LazyModuleLoader`. The `ModuleRef` the bus resolves them with keeps the list of providers from the first time it's used, so it doesn't find a module loaded after that, even if you call `initialize()` again.
+
 ## Request-scoped providers
 
-The bus resolves class handlers and workflows for each message. Request-scoped providers, and providers that depend on them, get a request scope for each received message, shared by every handler and workflow that handles it. Nest's `REQUEST` is a `BusRequest`, with the message and its attributes:
+The bus resolves class handlers and workflows for each message. Request-scoped providers, and providers that depend on them, get a request scope for each delivery of a message, shared by every handler and workflow that handles it, including all the workflow instances a `when` matches. A retry of the message is a new delivery, so it gets new request-scoped providers rather than those of the attempt that failed, and so does each send of the same message object. Nest's `REQUEST` is a `BusRequest`, with the message and its attributes:
 
 <<< @/snippets/nestjs.ts#request-scope
 
 Class workflows are only resolved to handle a message, so a request-scoped workflow, and the request-scoped providers it depends on, can read `REQUEST` in their constructors. The bus reads a class workflow's `configureWorkflow()` without creating it (see [Creating a workflow](/guide/workflows/creating-a-workflow#declaring-the-workflow)).
+
+[Durable providers](https://docs.nestjs.com/fundamentals/injection-scopes#durable-providers) are also created for each delivery, since the bus doesn't apply Nest's `ContextIdStrategy`.
 
 Outside `BusModule`, `nestContainer(moduleRef)` gives `withContainer()` the same container adapter.
 

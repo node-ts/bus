@@ -1,26 +1,24 @@
-const describeRejection = (rejection: unknown): string =>
-  rejection instanceof Error
-    ? // The bus' own errors don't set name, so it's always "Error"; the class name says what failed
-      `${rejection.constructor.name}: ${rejection.message}`
-    : String(rejection)
+import { summarizeError } from '../../util/error-text'
 
 /**
- * Thrown when at least one handler or workflow handler fails for a message, so the bus' recoverability policy decides
- * whether the message is retried or dead-lettered. Each handler's error is listed in `message` and kept in `rejections`. The `cause` is the error itself
- * when one handler failed, or an `AggregateError` of all of them.
+ * Thrown when at least one handler or workflow handler fails for a message, or the transport refuses a message they
+ * sent, so the bus' recoverability policy decides whether the message is retried or dead-lettered. Each error is listed
+ * in `message` and kept in `rejections`: those the handlers threw, then that of the first message that was refused. With
+ * a refusal, they include what `bus.transaction()` work in a handler threw, even if the handler caught it. The `cause`
+ * is the error itself when there's one, or an `AggregateError` of all of them.
  */
 export class HandlerDispatchRejected extends Error {
   readonly help: string
 
   /**
-   * @param rejections All errors thrown by handlers for the message
+   * @param rejections All errors thrown by handlers for the message, then that of the first message that was refused
    */
   constructor(readonly rejections: Error[]) {
     const count =
-      rejections.length === 1 ? '1 handler' : `${rejections.length} handlers`
+      rejections.length === 1 ? '1 error' : `${rejections.length} errors`
     super(
-      `Message handling failed in ${count}, so the recoverability policy will retry or dead-letter the message: ` +
-        rejections.map(describeRejection).join('; '),
+      `Message handling failed with ${count}, so the recoverability policy will retry or dead-letter the message: ` +
+        rejections.map(summarizeError).join('; '),
       {
         cause:
           rejections.length === 1
@@ -29,7 +27,7 @@ export class HandlerDispatchRejected extends Error {
       }
     )
     this.help =
-      'Each handler error is in `rejections`. Fix the failing handler, or call `ctx.failMessage()` from it to send a' +
+      'Each error is in `rejections`. Fix the failing handler, or call `ctx.failMessage()` from it to send a' +
       ' message that can never succeed straight to the dead letter queue.'
 
     Object.setPrototypeOf(this, new.target.prototype)

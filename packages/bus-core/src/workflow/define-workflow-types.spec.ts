@@ -5,6 +5,7 @@ import {
 } from '@node-ts/bus-messages'
 import { Bus } from '../service-bus'
 import { defineWorkflow, WorkflowHandlerFunction } from './define-workflow'
+import { MessageWorkflowMapping } from './message-workflow-mapping'
 import { TestWorkflow } from './test'
 import { WorkflowContext } from './workflow-context'
 import { WorkflowState } from './workflow-state'
@@ -25,6 +26,8 @@ class OrderState extends WorkflowState {
   meta: unknown
   settings: Record<string, unknown>
   payload: object
+  status: 'open' | 'closed' | undefined
+  reference: bigint
 }
 
 const OrderPlaced = defineCommand(
@@ -115,12 +118,52 @@ describe('defineWorkflow', () => {
         ) => ({ orderId: ctx.attributes.attributes.tenant })
       )
 
+      // A lookup that returns the type of the field it maps to
+      workflow.when(
+        OrderPlaced,
+        { lookup: m => m.total, mapsTo: 'total' },
+        () => undefined
+      )
+      workflow.when(
+        OrderPlaced,
+        { lookup: m => new Date(m.total), mapsTo: 'placedAt' },
+        () => undefined
+      )
+      workflow.when(
+        OrderPlaced,
+        { lookup: m => BigInt(m.total), mapsTo: 'reference' },
+        () => undefined
+      )
+      workflow.when(
+        OrderPlaced,
+        { lookup: m => m.orderId, mapsTo: 'status' },
+        () => undefined
+      )
+      workflow.when(
+        OrderPlaced,
+        { lookup: m => m.total, mapsTo: 'meta' },
+        () => undefined
+      )
+      workflow.when(
+        OrderPlaced,
+        {
+          lookup: (m, { attributes }) =>
+            m.total > 1 ? attributes.orderId : undefined,
+          mapsTo: 'orderId'
+        },
+        () => undefined
+      )
+      // An annotation hides what the lookup returns, so it isn't checked
+      const annotatedMapping: MessageWorkflowMapping<OrderPlaced, OrderState> =
+        { lookup: m => m.total, mapsTo: 'orderId' }
+      workflow.when(OrderPlaced, annotatedMapping, () => undefined)
+
       // A handler declared separately without an annotation is still checked
       const placed = async (m: OrderPlaced) => ({ orderId: m.orderId })
       workflow.startedBy(OrderPlaced, placed)
 
       // A class workflow and a function workflow in one call
-      Bus.configure().withWorkflow(TestWorkflow, workflow)
+      Bus.configure().withMessageTypes().withWorkflow(TestWorkflow, workflow)
 
       expect(workflow.name).toEqual(OrderState.NAME)
     })
@@ -170,6 +213,34 @@ describe('defineWorkflow', () => {
         OrderPlaced,
         // @ts-expect-error mapsTo must be a field of the workflow state
         { lookup: m => m.orderId, mapsTo: 'orderNumber' },
+        () => undefined
+      )
+
+      workflow.when(
+        OrderPlaced,
+        // @ts-expect-error orderId is a string, which a number never matches
+        { lookup: m => m.total, mapsTo: 'orderId' },
+        () => undefined
+      )
+
+      workflow.when(
+        OrderPlaced,
+        // @ts-expect-error total is a number, which a string never matches
+        { lookup: m => m.orderId, mapsTo: 'total' },
+        () => undefined
+      )
+
+      workflow.when(
+        OrderPlaced,
+        // @ts-expect-error customer is an object, which can't be looked up
+        { lookup: m => m.orderId, mapsTo: 'customer' },
+        () => undefined
+      )
+
+      workflow.when(
+        OrderPlaced,
+        // @ts-expect-error a lookup can't return an object
+        { lookup: m => m, mapsTo: 'meta' },
         () => undefined
       )
 

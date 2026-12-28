@@ -1,25 +1,29 @@
 import { Bus } from '@node-ts/bus-core'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { ReserveRoom } from './messages/reserve-room.js'
 
 // #region dispose
-const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
-  .withHandler(reserveRoomHandler)
-  // Don't stop on signals, since the app handles them below
-  .withInterruptSignals([])
-  .build()
-
+const bus = Bus.configure().withHandler(reserveRoomHandler).build()
 await bus.initialize()
 await bus.start()
 
-const shutDown = (signal: NodeJS.Signals) => {
-  console.log(`Received ${signal}, shutting down...`)
-  // Waits for the messages being handled, then disconnects from the transport
-  // and persistence so the process can exit
-  bus.dispose().catch(error => {
-    console.error('Failed to shut down the bus', error)
-    process.exitCode = 1
+const server = createServer((_request, response) => {
+  bus.send(new ReserveRoom(randomUUID(), randomUUID())).then(
+    () => response.writeHead(202).end(),
+    () => response.writeHead(500).end()
+  )
+}).listen(3000)
+
+const shutDown = () => {
+  // The bus has stopped receiving by itself. Requests that are still in progress can send.
+  server.close(() => {
+    // Waits for the messages being handled, then closes the connections, so the process can end
+    bus.dispose().catch(error => {
+      console.error('Failed to shut down the bus', error)
+      process.exitCode = 1
+    })
   })
 }
 
@@ -28,6 +32,6 @@ process.once('SIGTERM', shutDown)
 // #endregion dispose
 
 // #region signals
-// Also stop on SIGUSR2, as well as the default SIGINT and SIGTERM
+// Also shut down on SIGUSR2, as well as the default SIGINT and SIGTERM
 Bus.configure().withInterruptSignals(['SIGINT', 'SIGTERM', 'SIGUSR2'])
 // #endregion signals

@@ -1,6 +1,8 @@
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
+  DisposeOptions,
   EndpointNotFound,
   FAILURE_HEADER,
   Logger,
@@ -9,12 +11,14 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
@@ -27,7 +31,6 @@ import {
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { createClient, TimeoutError } from 'redis'
-import { serializeError } from 'serialize-error'
 import {
   InvalidRedisKeyName,
   InvalidRedisTransportDuration,
@@ -95,7 +98,7 @@ const REPLY_TIMEOUT_MS = 15_000
 const STOP_TIMEOUT_MS = READ_BLOCK_MS + 2_000
 
 /**
- * The longest `disconnect()` waits to leave the consumer group, and for the connection to close cleanly, before it
+ * The longest `dispose()` waits to leave the consumer group, and for the connection to close cleanly, before it
  * closes it at once
  */
 const DISCONNECT_TIMEOUT_MS = 3_000
@@ -124,6 +127,7 @@ const BODY_FIELD = 'body'
 const ATTRIBUTES_FIELD = 'attributes'
 const HEADERS_FIELD = 'headers'
 const FAILED_ATTEMPTS_FIELD = 'failedAttempts'
+const ABANDONED_DELIVERIES_FIELD = 'abandonedDeliveries'
 
 /**
  * A stream entry as Redis returns it: its id and its fields and values, one after the other
@@ -221,6 +225,15 @@ const settleWithin = async <T>(
 }
 
 /**
+ * Closes a client at once, if it's open or connecting, so that whatever waits on it rejects
+ */
+const destroyClient = (client: RedisClient): void => {
+  if (client.isOpen) {
+    client.destroy()
+  }
+}
+
+/**
  * Closes a client cleanly, or at once if that takes longer than `DISCONNECT_TIMEOUT_MS`, such as when its connection
  * stopped answering
  */
@@ -313,6 +326,10 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private readonly consumerName = `${hostname()}-${process.pid}-${randomUUID()}`
   private client: RedisClient | undefined
   private reader: RedisClient | undefined
+  /**
+   * The clients that are connecting. The Redis client goes on trying until it can, so `dispose()` has to end them.
+   */
+  private readonly connecting = new Set<RedisClient>()
   private isStarted = false
   /**
    * Whether the transport has received as a consumer of the queue's group, so it leaves the group when it disconnects
@@ -396,25 +413,23 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     }
     this.logger.info('Connecting redis transport')
     const client = this.createMainClient()
-    await client.connect()
+    await this.open(client)
     this.client = client
     this.startWatchdog()
   }
 
   /**
-   * Closes the connection to Redis. If the transport received messages and nothing is pending to it any more, it's
-   * removed from the queue's consumer group first, so stopped processes don't leave consumers behind.
+   * Connects a client, and leaves none open if that fails or the transport is disposed first
    */
-  async disconnect(): Promise<void> {
-    this.stopWatchdog()
-    if (this.hasStarted) {
-      // The bus disconnects once its workers have settled the messages they were handling
-      await settleWithin(this.leaveConsumerGroup(), DISCONNECT_TIMEOUT_MS)
-    }
-    const client = this.client
-    this.client = undefined
-    if (client) {
-      await closeClient(client)
+  private async open(client: RedisClient): Promise<void> {
+    this.connecting.add(client)
+    try {
+      await client.connect()
+    } catch (error) {
+      destroyClient(client)
+      throw error
+    } finally {
+      this.connecting.delete(client)
     }
   }
 
@@ -523,11 +538,11 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
 
   /**
    * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * @param outgoing the message that will be sent, with its headers
    * @throws TransportHeaderReserved if a header is named `bus-failure`
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({ headers }: TransportOutgoingMessage): void {
+    assertHeadersNotReserved(headers)
   }
 
   /**
@@ -580,7 +595,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   ): Promise<void> {
     const fields = this.toFields(message, messageAttributes, sendOptions)
     if (!isValidKeyName(address)) {
-      throw new EndpointNotFound(address, 'RedisTransport')
+      throw new EndpointNotFound('RedisTransport')
     }
     // NOMKSTREAM adds nothing to a stream that doesn't exist, rather than creating one nothing reads
     const id = await nameTimeout(
@@ -595,7 +610,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       'sending'
     )
     if (id === null) {
-      throw new EndpointNotFound(address, 'RedisTransport')
+      throw new EndpointNotFound('RedisTransport')
     }
   }
 
@@ -608,7 +623,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     }
     this.getClient()
     const reader = this.createReader()
-    await reader.connect()
+    await this.open(reader)
     this.reader = reader
     this.isStarted = true
     this.hasStarted = true
@@ -705,21 +720,26 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     delay: Milliseconds
   ): Promise<void> {
     const raw = message.raw as RedisTransportMessage
-    const settled = await this.runScript(
-      RETURN_SCRIPT,
-      [
-        this.keys.queue(this.endpointName),
-        this.keys.delayed(this.endpointName)
-      ],
-      [
-        ...this.receiptArguments(raw),
-        String(Math.max(0, Math.round(delay))),
-        ...this.fieldsOf(raw),
-        FAILED_ATTEMPTS_FIELD,
-        String(failedAttemptsOf(raw) + 1)
-      ]
-    )
-    this.warnIfTakenOver(settled, raw, 'returned')
+    await this.addAgain(raw, delay, 'returned', {
+      [FAILED_ATTEMPTS_FIELD]: raw.failedAttempts + 1
+    })
+  }
+
+  /**
+   * Puts a message back to be received again after `delay`, unhandled, with the same failed attempts and abandoned
+   * deliveries
+   * @param message the message to put back
+   * @param delay how long until it can be received again, in milliseconds
+   */
+  async setAside(
+    message: TransportMessage<unknown>,
+    delay: Milliseconds
+  ): Promise<void> {
+    const raw = message.raw as RedisTransportMessage
+    await this.addAgain(raw, delay, 'set aside', {
+      [FAILED_ATTEMPTS_FIELD]: raw.failedAttempts,
+      [ABANDONED_DELIVERIES_FIELD]: raw.abandonedDeliveries
+    })
   }
 
   /**
@@ -739,11 +759,36 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   }
 
   /**
-   * Stops receiving and closes the connections
+   * Stops receiving and closes the connections to Redis. If the transport received messages and nothing is pending to
+   * it any more, it's removed from the queue's consumer group first, so stopped processes don't leave consumers behind.
+   * @param options once its signal is aborted, it only closes the connections
    */
-  async dispose(): Promise<void> {
-    await this.stop()
-    await this.disconnect()
+  async dispose(options?: DisposeOptions): Promise<void> {
+    this.connecting.forEach(destroyClient)
+    this.stopWatchdog()
+    const { reader, client } = this
+    await closeOrDestroy(
+      async () => {
+        await this.stop()
+        if (this.hasStarted) {
+          // The bus disposes it once its workers have settled the messages they were handling
+          await settleWithin(this.leaveConsumerGroup(), DISCONNECT_TIMEOUT_MS)
+        }
+        this.client = undefined
+        if (client) {
+          await closeClient(client)
+        }
+      },
+      () => {
+        this.client = undefined
+        for (const open of [reader, client]) {
+          if (open) {
+            destroyClient(open)
+          }
+        }
+      },
+      options?.signal
+    )
   }
 
   private async sendToSubscribers(
@@ -833,16 +878,17 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   }
 
   /**
-   * The fields of a received message to copy when it's returned or dead-lettered, without its failed attempts
+   * The fields of a received message to copy when it's returned or dead-lettered, without its failed attempts. The
+   * JSON is copied as it was received, because writing deeply nested values again would throw.
    */
   private fieldsOf(raw: RedisTransportMessage): string[] {
     return [
       BODY_FIELD,
       raw.body,
       ATTRIBUTES_FIELD,
-      JSON.stringify(raw.attributes),
+      raw.attributesJson,
       HEADERS_FIELD,
-      JSON.stringify(raw.headers)
+      raw.headersJson
     ]
   }
 
@@ -1013,15 +1059,17 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       attributes: storedAttributes.attributes ?? {},
       stickyAttributes: storedAttributes.stickyAttributes ?? {}
     }
-    const failedAttemptsBefore = Number(fields[FAILED_ATTEMPTS_FIELD] ?? 0)
     const raw: RedisTransportMessage = {
       id: entry.id,
       body: fields[BODY_FIELD] ?? '',
       attributes,
+      attributesJson: fields[ATTRIBUTES_FIELD] ?? '{}',
       headers: parseJsonField<TransportHeaders>(fields[HEADERS_FIELD]) ?? {},
-      failedAttemptsBefore: Number.isFinite(failedAttemptsBefore)
-        ? failedAttemptsBefore
-        : 0,
+      headersJson: fields[HEADERS_FIELD] ?? '{}',
+      failedAttempts: toCount(fields[FAILED_ATTEMPTS_FIELD]),
+      // Each delivery of an entry before this one was taken over, as settling it would have removed the entry
+      abandonedDeliveries:
+        toCount(fields[ABANDONED_DELIVERIES_FIELD]) + entry.deliveries - 1,
       deliveries: entry.deliveries
     }
     try {
@@ -1032,7 +1080,8 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
         ),
         raw,
         attributes,
-        failedAttempts: failedAttemptsOf(raw)
+        failedAttempts: raw.failedAttempts,
+        abandonedDeliveries: raw.abandonedDeliveries
       }
     } catch (error) {
       // Parsing fails the same way every time, so retrying can't help
@@ -1043,13 +1092,42 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       await this.deadLetter(
         raw,
         createMessageFailure(error, {
-          failedAttempts: failedAttemptsOf(raw) + 1,
+          failedAttempts: raw.failedAttempts + 1,
           endpoint: this.endpointName,
           messageId: attributes.messageId
         })
       )
       return undefined
     }
+  }
+
+  /**
+   * Replaces a message with a copy that's received after `delay`
+   * @param counts the fields that count its deliveries, for the copy
+   */
+  private async addAgain(
+    raw: RedisTransportMessage,
+    delay: Milliseconds,
+    action: string,
+    counts: Record<string, number>
+  ): Promise<void> {
+    const settled = await this.runScript(
+      RETURN_SCRIPT,
+      [
+        this.keys.queue(this.endpointName),
+        this.keys.delayed(this.endpointName)
+      ],
+      [
+        ...this.receiptArguments(raw),
+        String(Math.max(0, Math.round(delay))),
+        ...this.fieldsOf(raw),
+        ...Object.entries(counts).flatMap(([field, count]) => [
+          field,
+          String(count)
+        ])
+      ]
+    )
+    this.warnIfTakenOver(settled, raw, action)
   }
 
   private async deadLetter(
@@ -1270,7 +1348,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       ),
       REPLY_TIMEOUT_MS
     )
-    // It may have been replaced, or closed by stop() or disconnect(), in the meantime
+    // It may have been replaced, or closed by stop() or dispose(), in the meantime
     if (answer !== TIMED_OUT || this[role] !== client) {
       return
     }
@@ -1283,7 +1361,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     this[role] = replacement
     client.destroy()
     replacement.connect().catch(error => {
-      // A replacement closed by disconnect() or stop(), or replaced in turn, fails to connect as expected
+      // A replacement closed by dispose() or stop(), or replaced in turn, fails to connect as expected
       if (this[role] === replacement) {
         this.logger.warn('Could not reconnect to Redis', {
           error: serializeError(error)
@@ -1303,14 +1381,13 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
    * The message names the bus' queue is subscribed to: those it handles and the topics of its custom handlers
    */
   private subscribedMessageNames({
-    handlerRegistry
-  }: Pick<TransportProvisionOptions, 'handlerRegistry'>): string[] {
-    return [
-      ...new Set([
-        ...handlerRegistry.getMessageNames(),
-        ...handlerRegistry.getExternallyManagedTopicIdentifiers()
-      ])
-    ]
+    handledMessageNames,
+    topicIdentifiers
+  }: Pick<
+    TransportProvisionOptions,
+    'handledMessageNames' | 'topicIdentifiers'
+  >): string[] {
+    return [...new Set([...handledMessageNames, ...topicIdentifiers])]
   }
 
   private consumerGroupDescription(): string {
@@ -1403,8 +1480,9 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
 }
 
 /**
- * How many times handling a message failed before this delivery: the failed attempts it was returned with, plus each
- * earlier delivery of this stream entry that was never settled, such as one to a process that stopped
+ * Reads a field that counts something, which is `0` when an entry doesn't have it
  */
-const failedAttemptsOf = (raw: RedisTransportMessage): number =>
-  raw.failedAttemptsBefore + raw.deliveries - 1
+const toCount = (field: string | undefined): number => {
+  const count = Number(field ?? 0)
+  return Number.isFinite(count) ? count : 0
+}

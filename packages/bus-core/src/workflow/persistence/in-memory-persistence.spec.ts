@@ -1,7 +1,5 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { TransactionNotActive, TransactionNotActiveReason } from '../../outbox'
 import { OutgoingMessage } from '../../outgoing-message'
-import { MessageWorkflowMapping } from '../message-workflow-mapping'
 import { TestCommand, TestWorkflowState } from '../test'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
 import {
@@ -14,77 +12,33 @@ import { PersistenceTransaction } from './persistence-transaction'
 
 describe('InMemoryPersistence', () => {
   let sut: InMemoryPersistence
-  const propertyMapping: MessageWorkflowMapping<
-    TestCommand,
-    TestWorkflowState
-  > = {
-    lookup: message => message.property1,
-    mapsTo: 'property1'
-  }
-
   beforeEach(() => {
     sut = new InMemoryPersistence()
   })
 
   describe('when getting workflow state', () => {
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
-
     beforeEach(async () => {
-      const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-        lookup: message => message.property1,
-        mapsTo: 'property1'
-      }
       await sut.initialize({
         workflows: [
           {
             workflowStateType: TestWorkflowState,
-            messageWorkflowMappings: [
-              mapping as MessageWorkflowMapping<Message, WorkflowState>
-            ]
+            lookupFields: ['property1']
           }
         ],
         verifyResources: true
       })
     })
 
-    describe("when the mapper doesn't resolve", () => {
-      let result: TestWorkflowState[]
-
-      beforeEach(async () => {
-        const message = new TestCommand(undefined)
-        result = await sut.getWorkflowState(
-          TestWorkflowState,
-          propertyMapping,
-          message,
-          messageOptions
-        )
-      })
-
-      it('should return an empty result', () => {
-        expect(result).toHaveLength(0)
-      })
-    })
-
     describe("that doesn't exist", () => {
       let result: TestWorkflowState[]
-      const unmatchedMapping: MessageWorkflowMapping<
-        TestCommand,
-        TestWorkflowState
-      > = {
-        lookup: message => message.$name,
-        mapsTo: '$workflowId'
-      }
 
       beforeEach(async () => {
-        result = await sut.getWorkflowState(
-          TestWorkflowState,
-          unmatchedMapping,
-          new TestCommand('abc'),
-          messageOptions
-        )
+        result = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: '$workflowId',
+          value: 'abc',
+          includeCompleted: false
+        })
       })
 
       it('should return an empty result', () => {
@@ -94,19 +48,12 @@ describe('InMemoryPersistence', () => {
   })
 
   describe('when saving workflow state', () => {
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
-
     beforeEach(async () => {
       await sut.initialize({
         workflows: [
           {
             workflowStateType: TestWorkflowState,
-            messageWorkflowMappings: [
-              propertyMapping as MessageWorkflowMapping<Message, WorkflowState>
-            ]
+            lookupFields: ['property1']
           }
         ],
         verifyResources: true
@@ -142,21 +89,21 @@ describe('InMemoryPersistence', () => {
         workflowState.property1 = testCommand.property1!
         await sut.saveWorkflowState(workflowState)
 
-        const [storedWorkflowState] = await sut.getWorkflowState(
-          TestWorkflowState,
-          propertyMapping,
-          testCommand,
-          messageOptions
-        )
+        const [storedWorkflowState] = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
         storedWorkflowState.eventValue = 'b'
         await sut.saveWorkflowState(storedWorkflowState)
 
-        savedWorkflowState = await sut.getWorkflowState(
-          TestWorkflowState,
-          propertyMapping,
-          testCommand,
-          messageOptions
-        )
+        savedWorkflowState = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
       })
 
       it('should save in place', () => {
@@ -253,7 +200,7 @@ describe('InMemoryPersistence', () => {
           workflows: [
             {
               workflowStateType: UnnamedWorkflowState,
-              messageWorkflowMappings: []
+              lookupFields: []
             }
           ],
           verifyResources: true
@@ -270,10 +217,6 @@ describe('InMemoryPersistence', () => {
   })
 
   describe('when using a transaction', () => {
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
     const testCommand = new TestCommand('in-transaction')
     let transaction: PersistenceTransaction
 
@@ -296,41 +239,25 @@ describe('InMemoryPersistence', () => {
     })
 
     const claimAll = async () =>
-      sut.claimDueOutgoingMessages(100, 1_000, 1_000, new Date(1_000))
+      sut.claimDueOutgoingMessages({
+        replies: false,
+        limit: 100,
+        leaseMs: 1_000,
+        maxLeaseMs: 1_000,
+        now: new Date(1_000)
+      })
 
     beforeEach(async () => {
       await sut.initialize({
         workflows: [
           {
             workflowStateType: TestWorkflowState,
-            messageWorkflowMappings: [
-              propertyMapping as MessageWorkflowMapping<Message, WorkflowState>
-            ]
+            lookupFields: ['property1']
           }
         ],
         verifyResources: true
       })
       transaction = await sut.beginTransaction()
-    })
-
-    describe('and a message whose lookup has no value is looked up in it', () => {
-      let result: TestWorkflowState[]
-
-      beforeEach(async () => {
-        const workflowState = createWorkflowState('empty-lookup')
-        workflowState.property1 = ''
-        await transaction.saveWorkflowState(workflowState)
-        result = await transaction.getWorkflowState(
-          TestWorkflowState,
-          propertyMapping,
-          new TestCommand(''),
-          messageOptions
-        )
-      })
-
-      it('should return no workflow state, even one whose mapped field is empty', () => {
-        expect(result).toEqual([])
-      })
     })
 
     describe('and workflow state is saved in it', () => {
@@ -339,18 +266,18 @@ describe('InMemoryPersistence', () => {
 
       beforeEach(async () => {
         await transaction.saveWorkflowState(createWorkflowState('saved'))
-        readInTransaction = await transaction.getWorkflowState(
-          TestWorkflowState,
-          propertyMapping,
-          testCommand,
-          messageOptions
-        )
-        readOutside = await sut.getWorkflowState(
-          TestWorkflowState,
-          propertyMapping,
-          testCommand,
-          messageOptions
-        )
+        readInTransaction = await transaction.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
+        readOutside = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
       })
 
       it('should read it back in the transaction, at its next version', () => {
@@ -417,12 +344,12 @@ describe('InMemoryPersistence', () => {
       })
 
       it('should keep none of its changes', async () => {
-        const [stored] = await sut.getWorkflowState(
-          TestWorkflowState,
-          propertyMapping,
-          testCommand,
-          messageOptions
-        )
+        const [stored] = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
         expect(stored.$version).toEqual(1)
         expect(await claimAll()).toHaveLength(0)
       })
@@ -462,6 +389,42 @@ describe('InMemoryPersistence', () => {
             'new'
           ])
         })
+      })
+    })
+
+    describe('and an outgoing message is stored in it with a lease', () => {
+      const leaseMs = 60_000
+      let claimedDuringLease: OutgoingMessage[]
+      let claimedAfterLease: OutgoingMessage[]
+
+      beforeEach(async () => {
+        await transaction.storeOutgoingMessages([
+          { ...createOutgoingMessage('leased'), leaseMs }
+        ])
+        await transaction.commit()
+        claimedDuringLease = await sut.claimDueOutgoingMessages({
+          replies: false,
+          limit: 100,
+          leaseMs: 1_000,
+          maxLeaseMs: 1_000
+        })
+        claimedAfterLease = await sut.claimDueOutgoingMessages({
+          replies: false,
+          limit: 100,
+          leaseMs: 1_000,
+          maxLeaseMs: 1_000,
+          now: new Date(Date.now() + leaseMs)
+        })
+      })
+
+      it('should not claim it once it is committed until the lease ends', () => {
+        expect(claimedDuringLease).toHaveLength(0)
+      })
+
+      it('should claim it once the lease ends, without the lease', () => {
+        expect(claimedAfterLease).toStrictEqual([
+          { ...createOutgoingMessage('leased'), attempts: 1 }
+        ])
       })
     })
 

@@ -2,10 +2,10 @@ import { WorkflowState } from '@node-ts/bus-core'
 
 // #region state
 export class CreditCheckState extends WorkflowState {
-  static NAME = 'my-app/credit/credit-check-state'
-  $name = CreditCheckState.NAME
+  static readonly NAME = 'my-app/credit/credit-check-state'
+  readonly $name = CreditCheckState.NAME
 
-  orderId: string
-  approved: boolean
+  orderId!: string
+  approved!: boolean
 }
 // #endregion state

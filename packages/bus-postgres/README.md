@@ -26,8 +26,8 @@ import {
   PostgresConfiguration,
   PostgresPersistence
 } from '@node-ts/bus-postgres'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const postgresConfiguration: PostgresConfiguration = {
   // Passed to a pg Pool
@@ -52,6 +52,8 @@ await bus.initialize()
 await bus.start()
 ```
 
+`messageTypes` is [generated from your messages](https://node-ts.github.io/bus/guide/serializers#generated-message-types). This workflow needs it because its messages and state have a `Date`, which JSON can't restore. One with only JSON fields doesn't.
+
 To keep the bus' queues in Postgres too, configure a `PostgresTransport`. It needs Postgres 13 or later:
 
 <!-- <<< @/snippets/postgres-transport.ts -->
@@ -63,8 +65,7 @@ import {
   PostgresTransport,
   PostgresTransportConfiguration
 } from '@node-ts/bus-postgres'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 
 const connection = {
   connectionString: 'postgres://postgres:password@localhost:5432/postgres'
@@ -80,7 +81,6 @@ const transportConfiguration: PostgresTransportConfiguration = {
 const postgresTransport = new PostgresTransport(transportConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(postgresTransport)
   // Optional: workflow state and delayed messages in the same database
   .withPersistence(
@@ -107,7 +107,7 @@ The examples use top-level `await`, so they run as ES modules. In CommonJS, wrap
 | `connection` |         | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                                                           |
 | `schemaName` |         | The schema of the workflow tables, such as `workflows`. Provisioning creates it if it doesn't exist. The name is quoted, so it's case-sensitive and used exactly as given. `public` works too. |
 
-To share a pool with the rest of your application, pass your `Pool` as the second constructor argument.
+To share a pool with the rest of your application, pass your `Pool` as the second constructor argument of either class. Give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`, or losing an idle connection ends the process.
 
 ### PostgresTransport
 
@@ -117,7 +117,7 @@ To share a pool with the rest of your application, pass your `Pool` as the secon
 | `connection`          |         | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                   |
 | `schemaName`          |         | The schema of the transport's tables, such as `bus`. It can be the schema of `PostgresPersistence`.                                                    |
 | `visibilityTimeoutMs` | `30000` | How long a handler has, in milliseconds, before the message is received again. Set it above how long your slowest handler takes.                       |
-| `pollIntervalMs`      | `1000`  | How often the queue is checked for messages when no notification arrives, in milliseconds.                                                             |
+| `pollIntervalMs`      | `1000`  | How often the queue is checked for messages when no notification arrives, in milliseconds. Each wait varies randomly by up to half of it.              |
 | `listen`              | `true`  | Whether to listen for notifications of new messages. Turn it off behind a pooler that doesn't support `LISTEN`, such as PgBouncer in transaction mode. |
 
 ## Learn more

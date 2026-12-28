@@ -1,9 +1,16 @@
-import { MessageTypes } from '@node-ts/bus-messages'
-import { It, Mock, Times } from 'typemoq'
-import { handlerFor } from '../handler'
+import { defineCommand, MessageTypes } from '@node-ts/bus-messages'
+import { It, Mock } from 'typemoq'
+import {
+  handlerFor,
+  MessageNameInherited,
+  MessageNameMissing
+} from '../handler'
 import { Logger } from '../logger'
+import { DelayedDeliveryNotSupported } from '../outgoing-message'
 import { ProvisioningPlan, ResourcesNotProvisioned } from '../provisioning'
+import { MessageTypesMissing } from '../serialization'
 import { messageTypesFor, testMessageTypes } from '../test'
+import { TestCommand } from '../test/test-command'
 import { TestEvent } from '../test/test-event'
 import {
   InMemoryQueue,
@@ -27,6 +34,7 @@ import { TestWorkflowState } from '../workflow/test/test-workflow-state'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import { BusInstance } from './bus-instance'
+import { BusAlreadyInitialized, InvalidOperation } from './error'
 
 /**
  * A workflow whose configureWorkflow() throws, so registering it fails
@@ -55,13 +63,16 @@ const OtherCopyWorkflowState = (() => {
  * An in-memory queue that records how it's connected, provisioned and initialized, in order
  */
 class ProvisioningQueue extends InMemoryQueue {
+  readonly hasMessageTopics: boolean = true
   readonly calls: string[] = []
+  connectionOptions: TransportConnectionOptions | undefined
   provisionOptions: TransportProvisionOptions | undefined
   initializationOptions: TransportInitializationOptions | undefined
   missingResources: string[] = []
 
-  async connect(_: TransportConnectionOptions): Promise<void> {
+  async connect(options: TransportConnectionOptions): Promise<void> {
     this.calls.push('transport.connect')
+    this.connectionOptions = options
   }
 
   async provision(
@@ -122,6 +133,17 @@ class ProvisioningPersistence extends InMemoryPersistence {
   }
 }
 
+/**
+ * Creates a persistence that only stores workflow state, not messages to send later
+ */
+const workflowOnlyPersistence = (calls: string[]): ProvisioningPersistence => {
+  const persistence = new ProvisioningPersistence(calls)
+  Object.defineProperty(persistence, 'storeOutgoingMessages', {
+    value: undefined
+  })
+  return persistence
+}
+
 describe('BusInstance provisioning', () => {
   let transport: ProvisioningQueue
   let persistence: ProvisioningPersistence
@@ -177,10 +199,10 @@ describe('BusInstance provisioning', () => {
       expect(persistence.initializationOptions?.outbox).toEqual(false)
     })
 
-    it('should pass the transport every message handled or typed, without the state of its workflows', () => {
-      const messageNames = transport.initializationOptions!.messageNames
-      expect(messageNames).toContain(TestEvent.NAME)
-      expect(messageNames).not.toContain(TestFunctionWorkflowState.NAME)
+    it('should pass the transport every message handled, without the state of its workflows', () => {
+      const { handledMessageNames } = transport.initializationOptions!
+      expect(handledMessageNames).toContain(TestEvent.NAME)
+      expect(handledMessageNames).not.toContain(TestFunctionWorkflowState.NAME)
     })
   })
 
@@ -375,29 +397,152 @@ describe('BusInstance provisioning', () => {
     })
   })
 
-  describe('when a send-only bus without message types is provisioned', () => {
-    let sut: BusInstance
-    const logger = Mock.ofType<Logger>()
+  describe('when the bus lists what it sends with withSentMessages()', () => {
+    const SentCommand = defineCommand('@node-ts/bus-core/sent-command')()
 
-    beforeAll(async () => {
-      sut = Bus.configure()
-        .withLogger(() => logger.object)
-        .withTransport(new ProvisioningQueue())
-        .asSendOnly()
+    it('should provision a class and a definition once each, with what it handles', async () => {
+      const sut = configure()
+        .withSentMessages(TestCommand, SentCommand)
+        .withSentMessages(SentCommand, TestEvent)
         .build()
-      await sut.provision({ dryRun: true })
+      await sut.provision()
+      const { messageNames } = transport.provisionOptions!
+      expect(messageNames).toEqual([...new Set(messageNames)])
+      expect(messageNames).toEqual(
+        expect.arrayContaining([
+          TestEvent.NAME,
+          TestCommand.NAME,
+          SentCommand.NAME
+        ])
+      )
+      await sut.dispose()
     })
 
-    afterAll(async () => sut.dispose())
+    it('should provision them on a send-only bus without message types', async () => {
+      transport = new ProvisioningQueue()
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(transport)
+        .withSentMessages(TestCommand, SentCommand)
+        .asSendOnly()
+        .build()
+      await sut.provision()
+      expect(transport.provisionOptions?.messageNames).toEqual([
+        TestCommand.NAME,
+        SentCommand.NAME
+      ])
+      await sut.dispose()
+    })
 
-    it('should warn that it provisions nothing to send to', () => {
-      logger.verify(
-        l =>
-          l.warn(
-            It.is((message: string) => message.includes('withMessageTypes()'))
-          ),
-        Times.once()
+    it('should not subscribe to them', async () => {
+      const sut = configure().withSentMessages(SentCommand).build()
+      await sut.provision()
+      expect(transport.provisionOptions?.handledMessageNames).not.toContain(
+        SentCommand.NAME
       )
+      await sut.dispose()
+    })
+
+    it('should throw for a message without a NAME of its own', () => {
+      class InheritsName extends TestCommand {}
+      const withoutName = undefined as unknown as typeof TestCommand
+      expect(() => Bus.configure().withSentMessages(InheritsName)).toThrow(
+        MessageNameInherited
+      )
+      expect(() => Bus.configure().withSentMessages(withoutName)).toThrow(
+        MessageNameMissing
+      )
+    })
+
+    it('should throw once the bus is built', async () => {
+      const configuration = Bus.configure().withLogger(
+        () => Mock.ofType<Logger>().object
+      )
+      const sut = configuration.build()
+      expect(() => configuration.withSentMessages(SentCommand)).toThrow(
+        BusAlreadyInitialized
+      )
+      await sut.dispose()
+    })
+  })
+
+  describe('when the bus is not told what it sends', () => {
+    /**
+     * Counts the warnings about it while a bus with no message types is provisioned
+     */
+    const countWarnings = async (
+      complete: (configuration: BusConfiguration) => BusConfiguration,
+      run = async (bus: BusInstance): Promise<unknown> =>
+        bus.provision({ dryRun: true }),
+      queue: InMemoryQueue = new ProvisioningQueue()
+    ): Promise<number> => {
+      const warnings: string[] = []
+      const logger = Mock.ofType<Logger>()
+      logger
+        .setup(l => l.warn(It.isAnyString(), It.isAny()))
+        .callback((message: string) => warnings.push(message))
+      const sut = complete(
+        Bus.configure()
+          .withLogger(() => logger.object)
+          .withTransport(queue)
+      ).build()
+      await run(sut)
+      await sut.dispose()
+      return warnings.filter(warning => warning.includes('withSentMessages()'))
+        .length
+    }
+    const testEventHandler = handlerFor(TestEvent, () => undefined)
+
+    it('should warn on a receiving bus', async () => {
+      expect(await countWarnings(c => c.withHandler(testEventHandler))).toEqual(
+        1
+      )
+    })
+
+    it('should warn on a send-only bus', async () => {
+      expect(await countWarnings(c => c.asSendOnly())).toEqual(1)
+    })
+
+    it('should not warn with message types', async () => {
+      expect(
+        await countWarnings(c =>
+          c.withMessageTypes(testMessageTypes).withHandler(testEventHandler)
+        )
+      ).toEqual(0)
+    })
+
+    it('should not warn once withSentMessages() says it sends nothing else', async () => {
+      expect(
+        await countWarnings(c =>
+          c.withHandler(testEventHandler).withSentMessages()
+        )
+      ).toEqual(0)
+    })
+
+    it('should not warn on a scheduler', async () => {
+      expect(await countWarnings(c => c.asScheduler())).toEqual(0)
+    })
+
+    it('should not warn with withAutoProvision(), which creates topics as messages are sent', async () => {
+      expect(
+        await countWarnings(
+          c => c.asSendOnly().withAutoProvision(),
+          async bus => bus.initialize()
+        )
+      ).toEqual(0)
+    })
+
+    it('should not warn when the transport has no topic per message', async () => {
+      class TopiclessQueue extends ProvisioningQueue {
+        readonly hasMessageTopics = false
+      }
+      expect(
+        await countWarnings(
+          c => c.asSendOnly(),
+          undefined,
+          new TopiclessQueue()
+        )
+      ).toEqual(0)
     })
   })
 
@@ -452,6 +597,211 @@ describe('BusInstance provisioning', () => {
 
     it('should fail initializing with the same error, rather than skip registering', () => {
       expect(initializeError).toBe(provisionError)
+    })
+  })
+
+  describe('when the bus is configured with a concurrency', () => {
+    let sut: BusInstance
+
+    beforeAll(async () => {
+      sut = configure().withConcurrency(7).build()
+      await sut.provision()
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should pass it to the transport when connecting', () => {
+      expect(transport.connectionOptions).toEqual({ concurrency: 7 })
+    })
+  })
+
+  describe('when the persistence is only needed for some of what it stores', () => {
+    const provisionAndInitialize = async (
+      persistenceFor: (calls: string[]) => ProvisioningPersistence,
+      withWorkflow: boolean
+    ): Promise<string[]> => {
+      const queue = new ProvisioningQueue()
+      const configuration = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withMessageTypes(testMessageTypes)
+        .withTransport(queue)
+        .withPersistence(persistenceFor(queue.calls))
+        .withHandler(handlerFor(TestEvent, () => undefined))
+      if (withWorkflow) {
+        configuration.withWorkflow(testFunctionWorkflow)
+      }
+      const sut = configuration.build()
+      await sut.provision()
+      await sut.initialize()
+      await sut.dispose()
+      return queue.calls.filter(call => call.startsWith('persistence.'))
+    }
+
+    it('should provision and initialize it for its workflows', async () => {
+      expect(
+        await provisionAndInitialize(workflowOnlyPersistence, true)
+      ).toEqual(['persistence.provision', 'persistence.initialize'])
+    })
+
+    it('should provision and initialize it for the messages it stores', async () => {
+      expect(
+        await provisionAndInitialize(
+          calls => new ProvisioningPersistence(calls),
+          false
+        )
+      ).toEqual(['persistence.provision', 'persistence.initialize'])
+    })
+
+    it('should leave it alone when the bus stores nothing in it', async () => {
+      expect(
+        await provisionAndInitialize(workflowOnlyPersistence, false)
+      ).toEqual([])
+    })
+  })
+
+  describe('when a handled message has no message type', () => {
+    let sut: BusInstance
+
+    beforeAll(async () => {
+      transport = new ProvisioningQueue()
+      sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(transport)
+        .withHandler(handlerFor(TestEvent, () => undefined))
+        .build()
+      await sut.provision()
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should still provision it', () => {
+      expect(transport.provisionOptions?.messageNames).toEqual([TestEvent.NAME])
+    })
+  })
+
+  describe('when a bus with withAutoProvision() is not configured correctly', () => {
+    let sut: BusInstance
+
+    afterEach(async () => sut.dispose())
+
+    it('should fail for missing message types before anything is connected or provisioned', async () => {
+      transport = new ProvisioningQueue()
+      sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(transport)
+        .withPersistence(new ProvisioningPersistence(transport.calls))
+        .withMessageTypes()
+        .withHandler(handlerFor(TestEvent, () => undefined))
+        .withAutoProvision()
+        .build()
+      await expect(sut.initialize()).rejects.toBeInstanceOf(MessageTypesMissing)
+      expect(transport.calls).toEqual([])
+    })
+
+    it('should fail for a scheduler that cannot dispatch before anything is connected or provisioned', async () => {
+      transport = new ProvisioningQueue()
+      sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(transport)
+        .withPersistence(workflowOnlyPersistence(transport.calls))
+        .asScheduler()
+        .withAutoProvision()
+        .build()
+      await expect(sut.initialize()).rejects.toBeInstanceOf(
+        DelayedDeliveryNotSupported
+      )
+      expect(transport.calls).toEqual([])
+    })
+  })
+
+  describe('when a bus that only sends is initialized', () => {
+    it.each<[string, (configuration: BusConfiguration) => BusConfiguration]>([
+      ['a send-only bus', c => c.asSendOnly()],
+      ['a scheduler', c => c.asScheduler()]
+    ])(
+      'should tell the transport %s has no queue to check',
+      async (_, configureRole) => {
+        const queue = new ProvisioningQueue()
+        const sut = configureRole(
+          Bus.configure()
+            .withLogger(() => Mock.ofType<Logger>().object)
+            .withMessageTypes(testMessageTypes)
+            .withTransport(queue)
+            .withPersistence(new InMemoryPersistence())
+        ).build()
+        await sut.initialize()
+        await sut.dispose()
+        expect(queue.initializationOptions).toMatchObject({
+          sendOnly: true,
+          verifyResources: true
+        })
+      }
+    )
+  })
+
+  describe('when the bus is initialized twice', () => {
+    let sut: BusInstance
+    let callsOnce: string[]
+    let error: unknown
+
+    beforeAll(async () => {
+      sut = configure().build()
+      await sut.initialize()
+      callsOnce = [...transport.calls]
+      error = await sut.initialize().catch((e: unknown) => e)
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should throw InvalidOperation, without initializing anything again', () => {
+      expect(error).toBeInstanceOf(InvalidOperation)
+      expect(transport.calls).toEqual(callsOnce)
+    })
+  })
+
+  describe('when initializing fails and what was missing is then provisioned', () => {
+    let sut: BusInstance
+
+    beforeAll(async () => {
+      sut = configure().build()
+      transport.missingResources = ['queue orders']
+      await sut.initialize().catch(() => undefined)
+      transport.missingResources = []
+      await sut.initialize()
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should initialize, without connecting again', () => {
+      expect(transport.calls).toEqual([
+        'persistence.initialize',
+        'transport.connect',
+        'transport.initialize',
+        'persistence.initialize',
+        'transport.initialize'
+      ])
+    })
+  })
+
+  describe('when the bus is provisioned twice at once', () => {
+    let sut: BusInstance
+    let plans: ProvisioningPlan[][]
+
+    beforeAll(async () => {
+      sut = configure().build()
+      plans = await Promise.all([
+        sut.provision({ dryRun: true }),
+        sut.provision({ dryRun: true })
+      ])
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should register the workflows once, and plan the same both times', () => {
+      expect(plans[0][0].resources).toEqual([
+        { type: 'table', name: TestFunctionWorkflowState.NAME }
+      ])
+      expect(plans[1]).toEqual(plans[0])
     })
   })
 })

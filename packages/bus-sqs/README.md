@@ -23,8 +23,8 @@ Configure an `SqsTransport` and pass it to the bus configuration:
 ```ts
 import { Bus } from '@node-ts/bus-core'
 import { SqsTransport, SqsTransportConfiguration } from '@node-ts/bus-sqs'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { RoomReserved } from './messages/reserve-room.js'
 
 const sqsConfiguration: SqsTransportConfiguration = {
   awsRegion: process.env.AWS_REGION,
@@ -35,9 +35,10 @@ const sqsConfiguration: SqsTransportConfiguration = {
 const sqsTransport = new SqsTransport(sqsConfiguration)
 
 const bus = Bus.configure()
-  .withMessageTypes(messageTypes)
   .withTransport(sqsTransport)
   .withHandler(reserveRoomHandler)
+  // The handler publishes it, so it needs a topic
+  .withSentMessages(RoomReserved)
   // For local development: creates the queues, topics and subscriptions when the bus initializes. In production,
   // create them at deploy time with `bus provision` instead.
   .withAutoProvision()
@@ -50,6 +51,8 @@ await bus.start()
 The example uses top-level `await`, so it runs as an ES module. In CommonJS, wrap it in an `async` function.
 
 The transport uses the AWS SDK's default credentials. To configure the clients, pass your own `SQSClient` and `SNSClient` as the second and third constructor arguments.
+
+The default clients use `AWS_ENDPOINT_URL` when it's set, such as to LocalStack. An `SQSClient` you pass in must also set `endpoint` or `useQueueUrlAsEndpoint: false`, or the AWS SDK sends its queue requests to AWS instead. See [Running SQS locally](https://node-ts.github.io/bus/transports/amazon-sqs#running-sqs-locally).
 
 ## Configuration
 
@@ -65,6 +68,7 @@ Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAcco
 | `deadLetterQueueArn`     |                                            | The ARN of an existing dead letter queue. Takes precedence over `deadLetterQueueName`.                                             |
 | `maxReceiveCount`        | `15`                                       | How many receives before SQS's redrive policy moves a message to the dead letter queue. Keep it above the bus' `maxAttempts`.      |
 | `visibilityTimeout`      | `30`                                       | The service queue's visibility timeout in seconds (0 to 43200), which is how long a handler has before the message is redelivered. |
+| `maxMessageSize`         | `262144` (256 KiB)                         | The most bytes a message can have, with its attributes. Raise it with the topics' `MaximumMessageSize`.                            |
 | `waitTimeSeconds`        | `10`                                       | The long polling wait when receiving. `0` turns on short polling. Longer waits make shutdown slower.                               |
 | `messageRetentionPeriod` | `1209600` (14 days)                        | How long the dead letter queue keeps messages, in seconds.                                                                         |
 | `queuePolicy`            | allows SNS topics in the same account      | The access policy `bus provision` sets on the service queue. It's never set at runtime.                                            |

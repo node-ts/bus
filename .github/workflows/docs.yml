@@ -37,7 +37,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install pnpm
-        run: npm install --global pnpm@12.4.1
+        run: npm install --global pnpm@12.10.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build the packages

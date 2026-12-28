@@ -9,13 +9,13 @@ Handlers and workflows are plain functions, so a unit test calls them directly, 
 
 ## Testing a handler
 
-`handlerContext()` makes a fake `HandlerContext` that records what the handler does instead of doing it:
+`handlerContext()` makes a fake `HandlerContext` that records what the handler does instead of doing it. Use it, or `workflowContext()`, rather than an object of your own, since a minor version can add members to `HandlerContext`:
 
 - `sent`, `published` and `replied` hold each message with the options it was given, such as `deliverAfter` or attributes. The options are `{}` when none were given. A reply also has its `destination`, the return address of the message being handled.
 - `sentOf(Type)`, `publishedOf(Type)` and `repliedOf(Type)` narrow them to one message type, typed as that type, so a test can read their fields.
 - `messageFailed` and `messageReturned` say whether the handler called `failMessage()` or `returnMessage()`.
 
-It checks what the bus checks. `send()` and `publish()` throw `InvalidDeliveryOptions` for a `deliverAfter` that isn't a number of 0 or more, a `deliverAt` that isn't a valid date, or both. `reply()` throws `DelayedReplyNotSupported` when it's given either, and `ReturnAddressMissing` when the message being handled has no return address.
+It checks what the bus checks. `send()` and `publish()` throw `InvalidDeliveryOptions` for a `deliverAfter` that isn't a number of 0 or more, a `deliverAt` that isn't a valid date, or both. `reply()` throws `DelayedReplyNotSupported` when it's given either, and `ReturnAddressMissing` when the message being handled has no return address. On a bus, `reply()` doesn't throw that one: the message [fails with it](/guide/workflows/request-reply#the-return-address) once its handlers finish.
 
 Call a function handler's `messageHandler` with the message, its attributes and the context. `messageAttributes()` from `@node-ts/bus-messages` fills in empty attributes.
 

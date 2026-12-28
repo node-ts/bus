@@ -1,14 +1,14 @@
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   EndpointNotFound,
   FAILURE_HEADER,
   JsonSerializer,
   Logger,
-  MessageSerializer,
   ProvisioningPlan,
   TransportHeaderReserved,
-  TransportMessage
+  TransportMessage,
+  TransportOutgoingMessage
 } from '@node-ts/bus-core'
 import { Command } from '@node-ts/bus-messages'
 import { Pool, QueryResult } from 'pg'
@@ -27,6 +27,15 @@ const configuration = {
   queueName: 'orders',
   schemaName: 'bus',
   connection: {}
+}
+
+/**
+ * A message to check, before a test sets its headers
+ */
+const outgoing: TransportOutgoingMessage = {
+  message: new TestTransportCommand(),
+  attributes: { attributes: {}, stickyAttributes: {} },
+  headers: {}
 }
 
 /**
@@ -51,12 +60,12 @@ describe('PostgresTransport', () => {
     logger = Mock.ofType<Logger>()
     sut.prepare({
       loggerFactory: () => logger.object,
-      messageSerializer: new MessageSerializer(
+      messageSerializer: new DefaultMessageSerializer(
         new JsonSerializer(),
         new DefaultHandlerRegistry(),
         { messages: {}, types: {} }
       )
-    } as unknown as CoreDependencies)
+    })
   }
 
   describe('when a send-only bus provisions as a dry run', () => {
@@ -67,7 +76,8 @@ describe('PostgresTransport', () => {
       sut = new PostgresTransport(configuration, pool.object)
       prepare()
       plan = await sut.provision({
-        handlerRegistry: new DefaultHandlerRegistry(),
+        handledMessageNames: [],
+        topicIdentifiers: [],
         sendOnly: true,
         messageNames: [TestTransportCommand.NAME],
         sendsAnyMessage: false,
@@ -144,9 +154,10 @@ describe('PostgresTransport', () => {
       prepare()
       try {
         await sut.initialize({
-          handlerRegistry: new DefaultHandlerRegistry(),
+          handledMessageNames: [],
+          topicIdentifiers: [],
           sendOnly: false,
-          messageNames: [],
+          isHandled: () => false,
           verifyResources: true,
           autoProvision: false
         })
@@ -168,13 +179,13 @@ describe('PostgresTransport', () => {
 
     it('should reject the bus-failure header', () => {
       expect(() =>
-        sut.assertSendOptions({ headers: { [FAILURE_HEADER]: 'x' } })
+        sut.assertSendable({ ...outgoing, headers: { [FAILURE_HEADER]: 'x' } })
       ).toThrow(TransportHeaderReserved)
     })
 
     it('should accept other headers', () => {
       expect(() =>
-        sut.assertSendOptions({ headers: { traceparent: 'x' } })
+        sut.assertSendable({ ...outgoing, headers: { traceparent: 'x' } })
       ).not.toThrow()
     })
   })
@@ -192,9 +203,9 @@ describe('PostgresTransport', () => {
       }
     })
 
-    it('should throw EndpointNotFound naming the address', () => {
+    it('should throw EndpointNotFound without the address, which the sender chose', () => {
       expect(error).toBeInstanceOf(EndpointNotFound)
-      expect((error as EndpointNotFound).address).toEqual('missing')
+      expect((error as EndpointNotFound).message).not.toContain('missing')
     })
   })
 
@@ -251,6 +262,75 @@ describe('PostgresTransport', () => {
           ),
         Times.once()
       )
+    })
+  })
+
+  describe('when polling an empty queue', () => {
+    const POLL_INTERVAL_MS = 1_000
+    const polledAt: number[] = []
+
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      // The shortest wait, the longest, then one in the middle
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      random.mockReturnValueOnce(0).mockReturnValueOnce(1)
+      const startedAt = Date.now()
+      pool = Mock.ofType<Pool>()
+      pool
+        .setup(p => p.query(It.isAnyString(), It.isAny()))
+        .callback(() => polledAt.push(Date.now() - startedAt))
+        .returns(async () => ({ rowCount: 0, rows: [] }) as unknown as never)
+      sut = new PostgresTransport(
+        { ...configuration, listen: false, pollIntervalMs: POLL_INTERVAL_MS },
+        pool.object
+      )
+      prepare()
+      await sut.start()
+      const read = sut.readNextMessage()
+      await jest.advanceTimersByTimeAsync(3 * POLL_INTERVAL_MS)
+      await sut.stop()
+      await read
+    })
+
+    afterAll(() => {
+      jest.restoreAllMocks()
+      jest.useRealTimers()
+    })
+
+    it('should vary each wait by up to half, so instances do not keep the same order', () => {
+      // The first is the read itself, before it waits
+      expect(polledAt).toEqual([0, 500, 2_000, 3_000])
+    })
+
+    it('should stop polling once stopped', () => {
+      expect(jest.getTimerCount()).toEqual(0)
+    })
+  })
+
+  describe('when a pool it made emits an error', () => {
+    let madePool: Pool
+
+    beforeAll(async () => {
+      sut = new PostgresTransport(configuration)
+      madePool = (sut as any).postgres
+      await sut.dispose()
+    })
+
+    it('should not throw, even once disposed', () => {
+      expect(() => madePool.emit('error', new Error('lost'))).not.toThrow()
+    })
+  })
+
+  describe('when it is given a pool', () => {
+    let givenPool: Pool
+
+    beforeAll(() => {
+      givenPool = new Pool()
+      sut = new PostgresTransport(configuration, givenPool)
+    })
+
+    it('should not listen for its errors', () => {
+      expect(givenPool.listenerCount('error')).toEqual(0)
     })
   })
 })

@@ -2,8 +2,8 @@ import { Bus } from '@node-ts/bus-core'
 import { SqsTransport } from '@node-ts/bus-sqs'
 import { BusSqsLambdaReceiver } from '@node-ts/bus-sqs-lambda'
 import type { SQSBatchResponse, SQSHandler } from 'aws-lambda'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { messageTypes } from './message-types.generated.js'
 
 const bus = Bus.configure()
   .withMessageTypes(messageTypes)

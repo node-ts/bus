@@ -1,0 +1,142 @@
+# bus-core
+
+The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.md` first. This is where things are, the rules that must hold, and why. For detail, read the JSDoc of the file named.
+
+## Map
+
+`Bus.configure()` returns a `BusConfiguration`, whose `build()` creates a `BusInstance`. That is only the public API and the lifecycle: its constructor wires up internal classes, one set per bus, which take what they use, never the `BusInstance`, and aren't exported from a barrel. Put new behaviour in the class that owns it. Paths are under `src/`.
+
+- `service-bus/`: `bus-configuration.ts` has the options, the checks at `build()` and `prepare()`. `bus-instance.ts` has the startup order, polling loops, stop and dispose, `work-in-progress.ts` what that waits for, and `close-period.ts` for how long, and `interrupt-signals.ts` which signals it acts on. `message-processor.ts` takes one received message from its contexts to being settled.
+- `receiver/batch-receiver.ts`: batches a `Receiver`'s host passes to `bus.receive()`.
+- `handler/handler-dispatcher.ts`: the inbox check, handler contexts and calling handlers.
+- `recoverability/abandoned-message-guard.ts`: what to do with a message whose earlier deliveries never finished.
+- `recoverability/message-settler.ts`: `failMessage()`, `returnMessage()`, and deleting, retrying or dead-lettering.
+- `middleware/middleware-pipeline.ts`: running the `incoming`, `handler` and `outgoing` stages.
+- `outgoing-message/`: `message-sender.ts` takes `send`, `publish` and `reply` as far as the outbox, the store or the transport, and `transport-sender.ts` calls the transport. `delayed-delivery.ts` works out due times, stores messages, and runs the dispatchers and inbox cleanup. `scheduled-message-dispatcher.ts` and `reply-dispatcher.ts` decide what to claim and what a failure does, `dispatch-loop.ts` when to check the store and pause, and `stored-message-sender.ts` sends one claimed message.
+- `outbox/`: `outbox.ts` is what one message or `transaction()` buffers. `outbox-runner.ts` commits, flushes or rolls it back, and `committed-message-sender.ts` sends after a commit.
+- `provisioning/bus-provisioner.ts`: registering workflows, connecting, and creating, checking and pruning resources.
+- `workflow/registry/workflow-registry.ts`: turning workflows into handlers, lookups and saving state.
+- `transport/transport.ts` and `workflow/persistence/persistence.ts`: the adapter contracts, whose JSDoc is the specification. The in-memory defaults are next to them.
+- `testing/`: the fakes exported for consumers' tests.
+
+### Where to start
+
+- **An option:** `bus-configuration.ts`, then the class that uses it.
+- **A handler's abilities:** `handler/handler-context.ts` and `HandlerDispatcher.createHandlerContext`. Extend `HandlerContext` rather than adding another way to reach the bus, and update the fakes in `testing/` in the same PR.
+- **A hook into the message lifecycle:** the contexts in `middleware/`. There are no lifecycle emitters.
+- **Why a message was retried, deleted or dead-lettered:** `MessageSettler.settleMessage`.
+- **Where a delayed message goes:** `DelayedDelivery.storeAndSettle` stores it, or `OutboxRunner.commitOutbox` for one sent in a handler or `transaction()` with `withOutbox()`. Once due, the `ScheduledMessageDispatcher` of any started bus that dispatches from that store claims it, and sends it with `StoredMessageSender` and `TransportSender.sendStoredMessage`.
+- **An adapter contract:** `transport.ts` or `persistence.ts`, then every adapter, the suites in bus-test, and the `add-transport`/`add-persistence` skills.
+
+## Buses share nothing
+
+- Contexts, message types and the default logger factory are per bus. Don't add module-level or `globalThis` state that holds per-bus or per-message data, caches included: put it on one of the bus' internal classes. The two that exist (`TRANSPORTS_IN_USE`, `PERSISTENCE_USERS`) only track instances, weakly.
+- A transport is one queue and one connection, so a second bus using it throws `TransportAlreadyInUse`. Serializers and persistence may be shared: a serializer gets the bus' message types on each call, a persistence stores plain JSON, and only the last bus using a persistence disposes it.
+- Code reads the current message through the bus' own `AsyncLocalStorage`, so `failMessage()`, `returnMessage()` or a send on _another_ bus inside a handler is outside its context: the first two throw, and the send inherits nothing.
+
+## Startup and shutdown
+
+- `initialize()` keeps this order, so mistakes fail before anything is touched: register workflows, check message types, the container and that a scheduler can dispatch, auto-provision, initialize the persistence, connect and initialize the transport.
+- Once `withMessageTypes()` is called, message types must cover every handled `$name` and workflow state (`MessageTypesMissing`). Send-only buses and custom-handler messages are exempt.
+- `provision()` and `prune()` never resolve anything from the container, since they run at deploy time.
+- Workflows are registered and the transport connected once, by whichever of `provision()`, `prune()` and `initialize()` runs first. A failed registration is rethrown, never skipped, and a failed `connect()` tried again.
+- Send-only buses use their persistence too, to store delayed messages.
+- Lifecycle steps run one at a time (`inTurn`), so an adapter never gets two at once. `start()` and `stop()` change the state when called, and a later call cancels a start that's still waiting (`startStopCalls`).
+- `dispose()` stops receiving, waits for the user's code that had begun by then, however long it takes, and then gives the broker and database 25 s (`ClosePeriod`). Nothing closes before that code ends, and what begins later isn't waited for. `stop()` waits the same way, but closes nothing. On a bus that's already stopping, it waits for that stop: a signal may have got there first. `send()` and `receive()` are refused once closing begins (`isClosed`), not at `dispose()`, since handlers may still send.
+- `WorkInProgress` knows what had begun: whatever a worker, `receive()` or `transaction()` starts belongs to it. Call the user's code through `runUserCode()`, and what the bus does for it, such as `next()`, through `runBusWork()`, during which the caller only waits. The 25 s run while there's only bus work, so a store that hangs under a message can't hold up `dispose()` for good. If the store does answer and the message's handler begins, they start once that ends. When they're up, the bus logs the messages it was settling and aborts the `signal` adapters get in `dispose()`, which must destroy their connections.
+
+- **Signals** (`InterruptSignals`): a bus disposes itself, unless something other than a bus listens for that signal, when it only stops. Listeners of buses are told apart by a symbol on the function, so there's no shared state. It must look before any listener runs (`prependListener`), since one added with `once()` is gone afterwards, and act after they all have, since the application may stop the bus itself. It listens on for a second, even once it's disposed, because one Ctrl+C can arrive several times, and then stops, so that the next signal ends the process. Never call `process.exit()`.
+- When no bus has anything to finish (send-only or initializing), the signal goes back to Node.js. A process that only sends would otherwise survive Ctrl+C if it also runs, say, an HTTP server. Linux drops that signal for process 1 of a container, so if the process is still there, buses that aren't send-only dispose themselves (`onOutlived`), and `initialize()` then resolves.
+- A bus that only stopped warns if nobody disposes it within 5 s. A library's listener looks like the application's, so the text must be right for both.
+- After a signal, nothing may reject that the application is likely to be awaiting (`initialize()`, `start()`): an unhandled rejection would end the process while another bus finishes its messages.
+
+## Provisioning and pruning
+
+- Nothing is created at runtime unless `withAutoProvision()` is set. `initialize()` passes adapters `verifyResources`, and they throw `ResourcesNotProvisioned` from read-only checks. Only `autoProvision` lets a transport create something later, such as a topic on first publish.
+- `messageNames` covers handled messages, those listed with `withSentMessages()`, and every message type that isn't workflow state, so send-only buses provision topics for what they send. `provision()` warns when a transport with `hasMessageTopics` is given neither of the last two. A scheduler sends other services' messages, so `sendsAnyMessage` widens its permissions.
+- `prune()` must never remove something live. To a bus configured for another environment, every live subscription looks orphaned. So it refuses doubtful buses (`PruneRefused`), and transports list first and throw `PruneResourcesMissing` when something the bus needs is absent. Transports only touch what's attached to their own queue, never topics, exchanges, queues or persistence. SQS and RabbitMQ implement it.
+
+## Receiving and settling
+
+- Order: handling context, lifecycle context, `incoming` middleware, handler lookup, outbox, inbox, then every handler at once, each in `handler` middleware.
+- A message is settled exactly once, after the incoming chain and outside it. So incoming middleware that doesn't call `next()` gets its message deleted. With a `Receiver`, the host deletes handled messages, and a retried one is also reported to it as failed.
+- `failMessage()` and `returnMessage()` only set flags. A failed message is dead-lettered even if something then throws, without asking the policy. A throw or `returnMessage()` asks the `RecoverabilityPolicy`.
+- **Messages that never finish** (#372): transports only count `abandonedDeliveries` and `setAside` a message, and `AbandonedMessageGuard` alone holds the rule. It runs before incoming middleware, which may be what crashes. A crash abandons every message being handled, so one at a time gets its last attempt, after a wait that lets the others on theirs be set aside first. Setting aside must take longer than that wait.
+- When in doubt, dead-letter: a policy that throws or returns nonsense does, and so does a retry the transport refuses (`MessageNotSendable`). `fail()` must take any message.
+- A message with no handler fails with `HandlerNotRegistered` before the outbox and inbox, so it's retried and then dead-lettered: during a rolling deployment, a new instance can still take it (#371). Only `withUnhandledMessages()` deletes it, as the innermost incoming middleware, so user middleware sees it as handled. A workflow `when` that matches no instance does have a handler, so its message is deleted.
+- `InMemoryQueue` drops unhandled messages before queuing, since no other instance could read them.
+- A message with a `readError` is only reported as failed: no middleware, policy or settling.
+
+## Sending
+
+- `send()`, `publish()` and `reply()` run the `outgoing` middleware when they're called. Its last step snapshots the message, asks `Transport.assertSendable`, then buffers it in the outbox, stores it if delayed, or sends it. Flushing never runs middleware again.
+- `correlationId` and sticky attributes are inherited from the message being handled. `messageId`, `sentAt` and `replyTo` never are.
+- `assertSendable` and `resolveReturnAddress` are synchronous, so a send that a handler doesn't await still reaches the outbox before the handler resolves.
+- **A refused send in an open outbox doesn't reject.** The request's sender chose the inherited attributes and return address, so they can cause the refusal, and an un-awaited rejection would end the process. The outbox keeps the first refusal (`Outbox.refuse`), and it fails the message, or rejects the `transaction()`, once the work finishes. Middleware sees `next()` reject, but catching that doesn't save the message. `TransportHeaderReserved` and other developer mistakes always reject.
+- To know that a message was sent, use `OutgoingContext.dispatched` (`outgoing-context.ts`), not `next()`, which only buffers it in a handler.
+
+## The outbox
+
+- There's one per received message, shared by its handlers, and one per `transaction()`. It's flushed once every handler resolves, and dropped if any fails or the message was failed or returned.
+- Workflow state is held with it. The `WorkflowRegistry` reads and saves through `UnitOfWorkContext`: the transaction with `withOutbox()`, or a `BufferedWorkflowStateStore` without.
+- Without `withOutbox()`, saves are applied first, each checking `$version`, then messages are sent. If a save fails part way, the messages of the scopes already saved are still sent, because on the retry those handlers find their state saved and could skip sending. That's what `UnitOfWorkScope` tags are for.
+- Sends from incoming middleware, or after the handlers resolved, go straight to the transport. Sends after a failure are dropped with a warning.
+
+### With `withOutbox()`
+
+- Every message is stored in the transaction, which is committed before any is sent. After the commit nothing may fail the received message: its work is kept, so errors are only logged and a dispatcher sends what's left. `dispatched` settles at the commit.
+- Messages to send now are stored with a relative `leaseMs`, so the store's own clock applies and no dispatcher sends them at the same time. No send starts with less than `sendTimeoutMs` left on the lease. Replies are sent last, so one that hangs holds nothing back.
+- `commit` and `rollback` end the transaction even when they throw, and `commit` throws `TransactionRolledBack` if the database rolled back instead.
+- `bus.transaction()` in a handler joins its transaction. If the joined work throws, the whole message is rolled back, even if the handler caught the error.
+- `ctx.transaction` is `unknown`. Each adapter exports an accessor that checks it (`postgresTransaction(ctx)`, `mongoSession(ctx)`) and throws `TransactionNotActive`, and a fake for tests. Incoming middleware has no transaction.
+- **Inbox:** `recordIncomingMessage(endpointName, messageId)` comes first in the transaction. `false` means already handled: the handlers are skipped and the message is deleted. The record rolls back with a failed message, so retries and replays are handled. A record held by another open transaction must block until that ends. Messages without a `messageId` are always handled.
+- `failMessage()` or `returnMessage()` after the commit (incoming middleware after `next()`) warns, since the inbox will skip the retry.
+
+## Stored messages
+
+- Any started bus sends any row in its store through its own transport, so buses that share a store must share a broker. The outbox uses them too, so keep the contract generic.
+- A row is deleted once it's sent, even if that's after its timeout, and never otherwise. A failed one keeps its lease, which grows with each claim.
+- `TransportSendOptions.timeoutMs` is only set for stored messages, which the bus sends again. A transport must reject within it and not send afterwards. Without it, nothing resends the message, so wait as long as it takes.
+- **Scheduled sends** pause like a circuit breaker when the store can't be claimed from, or two different messages fail for the first time with no success between them. One bad message must not stop the rest, so a row that failed before, or fails with `MessageNotSendable`, never counts towards pausing. While paused, it probes with single messages.
+- **Replies** have their own dispatcher, because their addresses come from requesters and a failure says nothing about the broker (#402). A failed reply never pauses anything, and each only takes up one send.
+- A bus that never dispatches (send-only, with a `Receiver`, or `dispatch: false`) only stores. It throws `DelayedDeliveryNotSupported` if its persistence isn't durable or used by another bus, since nothing would ever send the message.
+- `asScheduler()` only dispatches: it has no queue or handlers, and needs no message types.
+
+## Replies
+
+- The bus stamps `replyTo` (`returnAddress`, or else `endpointName`) on every message unless it's send-only, a scheduler, or the caller passes `replyTo`, even as `undefined`.
+- `ctx.reply()` only works while its request is being handled in the current async context, compared by identity with the _received_ message (`getReceived()`), because workflow handlers run in a copy of the handling context.
+- A reply inherits attributes from the request as it arrived, not from the handling context, which a workflow handler gives its own `workflowId`. Otherwise replies between workflows would go to the wrong instance.
+- Replies can't be delayed. Only the transactional outbox stores them, with a `destination`.
+
+## Handlers and containers
+
+- Without message types, `withHandler`, `withCustomHandler` and `withWorkflow` reject fields JSON can't restore at compile time: `serialization/unrestored-fields.ts` is the rule, `service-bus/needs-message-types.ts` applies it to registrations. `withMessageTypes()` returns `BusConfigurationWithMessageTypes`, whose registrations aren't checked. `needs-message-types.spec.ts` pins the compiler's error text. Subtype reduction can drop a type from an array of handlers before the check sees it, which literal `$name`s (`static readonly NAME`, `readonly $name`) prevent. Don't add a type-only field to `Message` for it: that breaks declaration emit and `keyof`. The runtime warning (`unrestored-value-warning.ts`) never logs nested keys, which can be personal data. Measure `tsc --extendedDiagnostics` when changing these types, and try TypeScript 5.0 and 7 as well as the repo's.
+- `UnrestoredValueWarning` covers what the types can't see: it warns once for each `$name` sent to itself, or saved as state, with such a value.
+- `withHandler` rejects what the bus can't call (`HandlerNotRecognized`) without constructing it. A class whose `messageType` is a field, not a getter, is then constructed once just to read it.
+- Without a container, classes are constructed with `new`, so `build()` rejects constructors with arguments.
+- Scope per-message containers on `ContainerContext.transportMessage`, not `message`: every delivery gets a new one, while `InMemoryQueue` reuses the message object (#353). Transports must return a new `TransportMessage` for each read.
+
+## Workflows
+
+- Class workflows and `defineWorkflow(State)` become the same `WorkflowHandlers` in the registry. Give both styles any new feature.
+- `configureWorkflow` is called on `Object.create(prototype)`, so nothing is constructed or resolved at startup (#354). Fields are `undefined` there. The workflow is only resolved to handle a message.
+- `testWorkflow()` shares `applyWorkflowStateChange` with the registry, so tests merge state as the bus does. It keeps `$workflowId`, `$version` and `$name` whatever a handler returns.
+- Without a custom lookup, `when` matches the `workflowId` sticky attribute, which every message sent or published from a workflow handler carries, so replies find their instance.
+- Lookups match by value and type. One that returns nothing usable finds no instance and warns, rather than failing the message's other handlers.
+- `FunctionWorkflow`'s second type parameter collects the messages it handles. It's used in an invariant phantom property (`[handledMessages]`), or `[workflowA, workflowB]` in a variable would keep only one type, and lose the other's Date.
+- **Types:** returned fields are checked against the state at any depth (`CheckedWorkflowHandler`), except when the handler annotates its return type. Both type parameters of `WorkflowMapper` are `out`; without either, an unrelated workflow's mapper is accepted. So store handler names as `string`, and write argument checks in terms of `THandlerName`: anything else typed by the workflow's keys breaks the variance (TS2636).
+
+## Conventions here
+
+- **`BusConfiguration` methods**: JSDoc (with `@default` where relevant), return type `this`, open with `if (!!this.busInstance) throw new BusAlreadyInitialized()`, end with `return this`. Defaults are private field initializers.
+- `BusInstance`'s constructor is private, to keep internal types out of the public ones. `build()` calls `BusInstance['create']`.
+- A transport's `prepare()` gets `CoreDependencies`, a persistence's only a logger factory, and the workflow registry's the internal `BusDependencies`. Don't widen the first two.
+
+## Tests
+
+- Behaviour is tested by feature in `service-bus/bus-instance-<feature>.integration.ts`, on a real bus with an `InMemoryQueue`. `test/` has the fixtures, such as `RecordingInMemoryQueue`.
+- bus-core can't depend on bus-cli, so message types come from `testMessageTypes` and `messageTypesFor(...)` in `src/test`, not a generated file.
+- Inbox cleanup starts after a random delay: mock `Math.random` to 0 to run it at once. `LifecycleQueue` fails or holds up any lifecycle call.
+- Types are tested with `@ts-expect-error` in `*-types.spec.ts`.
+- `bus-instance-signals.integration.ts` sends real signals to `test/signalled-service.mts`, which runs the built package, so build first.

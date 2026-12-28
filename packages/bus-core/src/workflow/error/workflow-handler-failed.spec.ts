@@ -1,3 +1,4 @@
+import { unreadableErrors } from '../../test'
 import { WorkflowStateVersionConflict } from '../persistence'
 import { WorkflowHandlerFailed } from './workflow-handler-failed'
 
@@ -75,4 +76,21 @@ describe('WorkflowHandlerFailed', () => {
       expect(sut.message).toMatch(/: boom$/)
     })
   })
+
+  describe.each(unreadableErrors)(
+    'when the handler threw $name',
+    ({ create }) => {
+      it('should still describe it and keep it as the cause', () => {
+        const cause = create()
+        const sut = new WorkflowHandlerFailed(
+          workflowName,
+          workflowId,
+          messageName,
+          cause
+        )
+        expect(sut.message).toMatch(/ for workflow id [^:]+: ./)
+        expect(sut.cause === cause).toBe(true)
+      })
+    }
+  )
 })

@@ -81,8 +81,9 @@ describe('BusInstance', () => {
       })
 
       describe('when its not started', () => {
-        it('should throw an error', async () => {
-          await expect(bus.stop()).rejects.toThrow(InvalidBusState)
+        it('should have nothing to do', async () => {
+          await expect(bus.stop()).resolves.toBeUndefined()
+          expect(bus.state).toEqual(BusState.Stopped)
         })
       })
     })
@@ -403,11 +404,13 @@ describe('BusInstance', () => {
   })
 
   describe('when there are no handlers for the incoming message', () => {
-    it('should log an error', async () => {
-      const logger = Mock.ofType<Logger>()
-      const queue = Mock.ofType<InMemoryQueue>()
+    const logger = Mock.ofType<Logger>()
+    const queue = Mock.ofType<InMemoryQueue>()
+    let bus: BusInstance
+
+    beforeAll(async () => {
       const events = new EventEmitter()
-      const bus = Bus.configure()
+      bus = Bus.configure()
         .withMessageTypes(testMessageTypes)
         .withTransport(queue.object)
         .withLogger(() => logger.object)
@@ -432,16 +435,25 @@ describe('BusInstance', () => {
         .returns(async () => undefined)
 
       await new Promise<void>(resolve => events.on('event', resolve))
+    })
 
-      logger.verify(
-        l =>
-          l.error(
-            `No handlers registered for message. Message will be discarded`,
-            It.isAny()
-          ),
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    it('should return the message to the queue', () => {
+      queue.verify(
+        q => q.returnMessage(It.isAny(), It.isAnyNumber()),
         Times.once()
       )
-      await bus.dispose()
+    })
+
+    it('should not delete the message', () => {
+      queue.verify(q => q.deleteMessage(It.isAny()), Times.never())
+    })
+
+    it('should not log an error', () => {
+      logger.verify(l => l.error(It.isAny(), It.isAny()), Times.never())
     })
   })
 
@@ -486,27 +498,6 @@ describe('BusInstance', () => {
         expect(queue.deadLetterQueueDepth).toEqual(1)
         await bus.dispose()
       })
-    })
-  })
-
-  describe('when stopping a bus that has not been started', () => {
-    let error: InvalidBusState
-    let sut: BusInstance
-
-    beforeAll(async () => {
-      sut = Bus.configure()
-        .withMessageTypes(testMessageTypes)
-        .withLogger(() => Mock.ofType<Logger>().object)
-        .build()
-      await sut.initialize()
-      error = await sut.stop().catch(e => e)
-    })
-
-    afterAll(async () => sut.dispose())
-
-    it('should report the started states as the expected states', () => {
-      expect(error).toBeInstanceOf(InvalidBusState)
-      expect(error.expectedState).toEqual([BusState.Started, BusState.Starting])
     })
   })
 
@@ -574,9 +565,9 @@ describe('BusInstance', () => {
       await sut.initialize()
 
       const starting = sut.start()
-      await sut.stop()
+      const stopping = sut.stop()
       releaseStart()
-      await starting
+      await Promise.all([starting, stopping])
     })
 
     afterAll(async () => sut.dispose())

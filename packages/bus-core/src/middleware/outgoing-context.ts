@@ -51,8 +51,8 @@ export interface OutgoingSendContext {
    * It resolves once the transport has accepted the message, or the persistence has stored a delayed one. It
    * rejects with the transport's error if sending it failed, with the persistence's error if storing a delayed
    * message failed, or with `OutgoingMessageDropped` if it was never sent: a middleware didn't call `next()`, the
-   * `send()` or `publish()` was rejected before the transport (a middleware threw, or a header was reserved; the
-   * error is the drop's `cause`), a handler of the message failed or called `failMessage()` or `returnMessage()`,
+   * `send()` or `publish()` was rejected before the transport (a middleware threw, a header was
+   * reserved, or the transport refused it; the error is the drop's `cause`), a handler of the message failed or called `failMessage()` or `returnMessage()`,
    * another message in the outbox failed to send first, a message with the same `messageId` is already stored
    * (`duplicate`), the transaction it was stored in couldn't be committed (`transaction-failed`), or work given to
    * `bus.transaction()` threw (`transaction-work-failed`). It never rejects with any other error. A rejection nobody awaits is
@@ -117,8 +117,8 @@ export interface OutgoingPublishContext {
    * It resolves once the transport has accepted the message, or the persistence has stored a delayed one. It
    * rejects with the transport's error if sending it failed, with the persistence's error if storing a delayed
    * message failed, or with `OutgoingMessageDropped` if it was never sent: a middleware didn't call `next()`, the
-   * `send()` or `publish()` was rejected before the transport (a middleware threw, or a header was reserved; the
-   * error is the drop's `cause`), a handler of the message failed or called `failMessage()` or `returnMessage()`,
+   * `send()` or `publish()` was rejected before the transport (a middleware threw, a header was
+   * reserved, or the transport refused it; the error is the drop's `cause`), a handler of the message failed or called `failMessage()` or `returnMessage()`,
    * another message in the outbox failed to send first, a message with the same `messageId` is already stored
    * (`duplicate`), the transaction it was stored in couldn't be committed (`transaction-failed`), or work given to
    * `bus.transaction()` threw (`transaction-work-failed`). It never rejects with any other error. A rejection nobody awaits is
@@ -154,7 +154,8 @@ export interface OutgoingReplyContext {
 
   /**
    * The endpoint the reply is sent to, which is the return address (`replyTo` attribute) of the message being
-   * handled. The reply goes straight to that endpoint's queue.
+   * handled, as the transport resolved it (see `Transport.resolveReturnAddress()`). The reply goes straight to that
+   * endpoint's queue.
    * @example order-booking-service
    */
   readonly destination: string
@@ -183,8 +184,8 @@ export interface OutgoingReplyContext {
    * It resolves once the transport has accepted the message, or the persistence has stored a delayed one. It
    * rejects with the transport's error if sending it failed, with the persistence's error if storing a delayed
    * message failed, or with `OutgoingMessageDropped` if it was never sent: a middleware didn't call `next()`, the
-   * `send()` or `publish()` was rejected before the transport (a middleware threw, or a header was reserved; the
-   * error is the drop's `cause`), a handler of the message failed or called `failMessage()` or `returnMessage()`,
+   * `send()` or `publish()` was rejected before the transport (a middleware threw, a header was
+   * reserved, or the transport refused it; the error is the drop's `cause`), a handler of the message failed or called `failMessage()` or `returnMessage()`,
    * another message in the outbox failed to send first, a message with the same `messageId` is already stored
    * (`duplicate`), the transaction it was stored in couldn't be committed (`transaction-failed`), or work given to
    * `bus.transaction()` threw (`transaction-work-failed`). It never rejects with any other error. A rejection nobody awaits is
@@ -208,6 +209,9 @@ export interface OutgoingReplyContext {
  * The context an `outgoing` middleware gets each time `send()`, `publish()` or `reply()` is called, on the bus or on a handler
  * context. It runs when it's called, so inside a handler it runs before the message is buffered in the handler's
  * outbox, and `await next()` resolves once the message is buffered rather than sent.
+ *
+ * If the transport refuses the message, `next()` rejects with its error, even in a handler, where `send()` doesn't. The
+ * message being handled fails with that error whether or not the middleware catches it.
  * @example
  * const stampTenant: Middleware<OutgoingContext> = async (context, next) => {
  *   context.attributes.attributes.tenantId = currentTenantId()

@@ -76,16 +76,30 @@ A send-only bus and a [scheduler](/guide/delayed-delivery#running-a-dedicated-sc
 
 `ctx.reply()` throws:
 
-- `ReturnAddressMissing` when the message being handled has no return address, such as one sent by a send-only bus, a scheduler, or a service that isn't on @node-ts/bus.
 - `ReplyOutsideHandlingContext` when it's called outside the handling of the message it replies to: from a handler context that was kept and called while another message is handled, or from a timer that fires after its handler resolved.
 - `DelayedReplyNotSupported` when it's given `deliverAfter` or `deliverAt`. Replies are sent straight away; to answer later, send or publish a [delayed message](/guide/delayed-delivery) the requester handles. A delayed `send()` or `publish()` keeps the return address it was sent with.
 - `TransportReplyNotSupported` when the transport can't send a message straight to a queue. The in-memory queue, [RabbitMQ](/transports/rabbitmq#replies) and [Amazon SQS](/transports/amazon-sqs#replies) transports can, and a [custom transport](/transports/custom) implements `sendToAddress()`. The in-memory queue can only reply to its own bus.
 
-`DelayedReplyNotSupported`, `ReturnAddressMissing` and `TransportReplyNotSupported` can never succeed, so the default [recoverability policy](/guide/recoverability) moves the message to the dead letter queue on its first failure instead of retrying it.
+Whoever sends the request chooses its return address, so a bad one doesn't make `ctx.reply()` throw. The rest of the handler runs, and then the message being handled fails, and nothing is sent, with:
+
+- `ReturnAddressMissing` when it has no return address, such as one sent by a send-only bus, a scheduler, or a service that isn't on @node-ts/bus. A handler that answers those another way can check `replyTo` in its attributes first.
+- `ReturnAddressInvalid` when the return address isn't one the transport sends to, such as a URL on another host with [Amazon SQS](/transports/amazon-sqs#replies).
+
+A reply that the broker would refuse, such as for a [sticky attribute](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) of the request, fails the message the same way.
+
+`DelayedReplyNotSupported`, `ReturnAddressMissing`, `TransportReplyNotSupported` and `ReturnAddressInvalid` can never succeed, so the default [recoverability policy](/guide/recoverability) moves the message to the dead letter queue on its first failure instead of retrying it.
+
+Always `await` or return `ctx.reply()`, and every `send()` and `publish()`, including inside helpers and loops. The handler then stops at a mistake such as `DelayedReplyNotSupported`, which is an unhandled rejection if nothing awaits it, and that ends the process. It also can't finish before a send has. A message sent after the handler has finished isn't part of its outbox, so its errors reject to the code that sent it. TypeScript ESLint's [`no-floating-promises`](https://typescript-eslint.io/rules/no-floating-promises/) finds most sends that aren't awaited.
+
+### When the requester has no handler for the reply
+
+A reply is sent to the requester's queue whether or not the requester handles it. If it doesn't, the reply is retried, then moved to the requester's dead letter queue, like any [message with no handler](/guide/recoverability#messages-with-no-handler), since an instance that handles it may still be starting. If a service doesn't need a reply, [discard it by name](/guide/recoverability#discarding-them). Don't leave out the return address instead: `ctx.reply()` then fails the request with `ReturnAddressMissing`, which dead-letters it. The in-memory queue drops such a reply and logs a warning, since no other instance could take it.
 
 ### When the reply can't be delivered
 
-A reply is sent once the handler resolves, when its outbox is flushed. If the transport finds no queue at the return address, it throws `EndpointNotFound`, which the default recoverability policy also dead-letters straight away. Amazon SQS reports a missing queue this way, and so does the in-memory queue for any address but its own. RabbitMQ drops a message sent to a queue that doesn't exist without an error, so the handler succeeds and the reply is lost. Any other failure to send, such as a missing permission, fails the request, which is retried and handled again.
+A reply is sent once the handler resolves, when its outbox is flushed. If the transport finds no queue at the return address, it throws `EndpointNotFound`, which the default recoverability policy also dead-letters straight away. RabbitMQ and Amazon SQS report a missing queue this way, and so does the in-memory queue for any address but its own. Any other failure to send, such as a missing permission, fails the request, which is retried and handled again.
+
+With the [transactional outbox](/guide/outbox), the reply is stored and committed before it's sent, so the request has been handled by then and isn't retried or dead-lettered. The reply is kept and tried again, up to 5 minutes apart, without holding up other messages. See [Replies that can't be delivered](/guide/delayed-delivery#replies-that-can-t-be-delivered) for how to find and delete ones that never will be.
 
 ## When the replier can't use ctx.reply()
 

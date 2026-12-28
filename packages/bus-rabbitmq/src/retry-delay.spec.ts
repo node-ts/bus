@@ -19,13 +19,15 @@ describe('toRetryDelay', () => {
 
 describe('toRetryQueueDelay', () => {
   it.each([
-    [0, 1],
-    [1, 1],
-    [2, 2],
-    [3, 4],
+    [0, 64],
+    [1, 64],
+    [64, 64],
+    [65, 256],
     [1000, 1024],
     [1024, 1024],
-    [1025, 2048],
+    [1025, 4096],
+    [2 ** 30, 2 ** 30],
+    [2 ** 30 + 1, 2 ** 32],
     [MAX_RETRY_DELAY, 2 ** 32]
   ])(
     'should put a delay of %s in the %sms retry queue',
@@ -34,11 +36,11 @@ describe('toRetryQueueDelay', () => {
     }
   )
 
-  it('should never put a delay in a queue more than twice its size', () => {
-    for (let delay = 2; delay < 100_000; delay += 37) {
+  it('should never put a delay over 64 ms in a queue of four times that or more', () => {
+    for (let delay = 65; delay < 100_000; delay += 37) {
       const queueDelay = toRetryQueueDelay(delay)
       expect(queueDelay).toBeGreaterThanOrEqual(delay)
-      expect(queueDelay).toBeLessThan(delay * 2)
+      expect(queueDelay).toBeLessThan(delay * 4)
     }
   })
 })

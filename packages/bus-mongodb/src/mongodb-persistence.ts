@@ -1,32 +1,36 @@
 import {
-  ClassConstructor,
-  CoreDependencies,
-  hasLookupValue,
+  ClaimOutgoingMessagesOptions,
+  closeOrDestroy,
+  DisposeOptions,
   INBOX_RETENTION_MS,
   Logger,
-  MessageWorkflowMapping,
   OutgoingMessage,
   OutgoingMessageClaim,
   PersistedWorkflow,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceProvisionOptions,
   PersistenceTransaction,
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
-  WorkflowState
+  WorkflowState,
+  WorkflowStateQuery,
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
   AnyBulkWriteOperation,
   ClientSession,
   CreateIndexesOptions,
   Db,
   Document,
-  MongoClient
+  Filter,
+  MongoBulkWriteError,
+  MongoClient,
+  MongoError
 } from 'mongodb'
-import { ReplicaSetRequired, WorkflowStateNotFound } from './error'
+import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
 import {
@@ -100,7 +104,7 @@ interface OutgoingMessageDocument {
   dueAt: Date
   /**
    * When the message can next be claimed: its due time, or the end of its lease once it's been claimed. Claims
-   * only read this field, so leased messages don't slow them down as they pile up.
+   * only read the `kind` and this field, which are indexed, so leased messages don't slow them down as they pile up.
    */
   availableAt: Date
   attempts: number
@@ -124,9 +128,9 @@ export class MongodbPersistence implements Persistence {
     private client: MongoClient = new MongoClient(configuration.connection)
   ) {}
 
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory(
-      '@node-ts/bus-persistence:mongodb-persistence'
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory(
+      '@node-ts/bus-mongodb:mongodb-persistence'
     )
   }
 
@@ -160,7 +164,8 @@ export class MongodbPersistence implements Persistence {
   }
 
   /**
-   * Creates the outgoing messages collection with an index on when each message is next available, the inbox
+   * Creates the outgoing messages collection with an index on the kind of each message and when it's next available,
+   * the inbox
    * collection that records the messages each endpoint has handled with `withOutbox()`, with a unique index on the
    * endpoint and message id and a TTL index that removes records after the inbox's retention, and for each workflow
    * state a collection with an `{ id, version }` index and an index on each field its messages look it up by. What
@@ -225,30 +230,24 @@ export class MongodbPersistence implements Persistence {
     return plan
   }
 
-  async dispose(): Promise<void> {
+  /**
+   * Closes the client, which rejects the operations that are waiting for an answer
+   * @param options once its signal is aborted, it doesn't wait for the client to tell the server that its sessions ended
+   */
+  async dispose(options?: DisposeOptions): Promise<void> {
     this.logger.info('Disposing Mongodb persistence...')
-    await this.client.close()
+    await closeOrDestroy(
+      async () => this.client.close(),
+      () => undefined,
+      options?.signal
+    )
     this.logger.info('Mongodb persistence disposed')
   }
 
-  async getWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
-    return this.queryWorkflowState(
-      undefined,
-      workflowStateConstructor,
-      messageMap,
-      message,
-      attributes,
-      includeCompleted
-    )
+  async getWorkflowState<TWorkflowState extends WorkflowState>(
+    query: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
+    return this.queryWorkflowState(undefined, query)
   }
 
   async saveWorkflowState<WorkflowStateType extends WorkflowState>(
@@ -266,18 +265,23 @@ export class MongodbPersistence implements Persistence {
   /**
    * Claims due messages, comparing times with the database's clock unless `now` is given
    */
-  async claimDueOutgoingMessages(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
-    now?: Date
-  ): Promise<OutgoingMessage[]> {
+  async claimDueOutgoingMessages({
+    limit,
+    leaseMs,
+    maxLeaseMs,
+    replies,
+    now
+  }: ClaimOutgoingMessagesOptions): Promise<OutgoingMessage[]> {
     const claimAt = now ?? (await this.databaseTime())
     const claimed: OutgoingMessage[] = []
     // Each findOneAndUpdate claims one message atomically, so concurrent claims never return the same one
     while (claimed.length < limit) {
       const result = await this.outgoingMessages().findOneAndUpdate(
-        { availableAt: { $lte: claimAt } },
+        {
+          // Each kind is a range of the { kind, availableAt } index, so messages of the other kind are never read
+          kind: replies ? 'reply' : { $in: ['send', 'publish'] },
+          availableAt: { $lte: claimAt }
+        },
         // A pipeline update, so the lease can grow with the attempts it has just counted
         [
           { $set: { attempts: { $add: ['$attempts', 1] } } },
@@ -345,7 +349,7 @@ export class MongodbPersistence implements Persistence {
     await this.outgoingMessages().bulkWrite(
       claims.map(({ id, attempts }) => ({
         updateOne: {
-          filter: { _id: id, attempts },
+          filter: { _id: { $eq: id }, attempts },
           update: [
             {
               $set: {
@@ -410,21 +414,8 @@ export class MongodbPersistence implements Persistence {
             .find({}, { session, projection: { _id: 1 }, limit: 1 })
             .toArray()
         },
-        getWorkflowState: async (
-          workflowStateConstructor,
-          messageMap,
-          message,
-          attributes,
-          includeCompleted
-        ) =>
-          this.queryWorkflowState(
-            session,
-            workflowStateConstructor,
-            messageMap,
-            message,
-            attributes,
-            includeCompleted
-          ),
+        getWorkflowState: async query =>
+          this.queryWorkflowState(session, query),
         saveWorkflowState: async workflowState =>
           this.writeWorkflowState(session, workflowState),
         storeOutgoingMessages: async outgoingMessages =>
@@ -444,36 +435,31 @@ export class MongodbPersistence implements Persistence {
     return transaction
   }
 
-  private async queryWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
+  private async queryWorkflowState<TWorkflowState extends WorkflowState>(
     session: ClientSession | undefined,
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
+    {
+      workflowStateType,
+      field,
+      value,
+      includeCompleted
+    }: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
     this.logger.debug('Getting workflow state', {
-      workflowStateName: workflowStateConstructor.name
+      workflowStateName: workflowStateType.name
     })
-    const workflowStateName = new workflowStateConstructor().$name
+    const workflowStateName = new workflowStateType().$name
     const tableName = resolveQualifiedTableName(workflowStateName)
-    const matcherValue = messageMap.lookup(message, attributes)
-    // A query for no value would match every instance whose mapped field is missing, null or empty. Guarded here, so
-    // a lookup in a transaction is guarded too.
-    if (!hasLookupValue(matcherValue)) {
-      return []
-    }
     const collection = this.database.collection(tableName)
-    const findObject = {
-      [resolveWorkflowStateFieldPath(messageMap.mapsTo)]: matcherValue
+    const findObject: Filter<Document> = {
+      [resolveWorkflowStateFieldPath(field)]: { $eq: value }
     }
     if (!includeCompleted) {
       findObject[resolveWorkflowStateFieldPath('$status')] = 'running'
     }
-    this.logger.debug('Querying workflow state', { findObject })
+    this.logger.debug('Querying workflow state', {
+      collection: tableName,
+      field
+    })
     const documents = await collection.find(findObject, { session }).toArray()
 
     this.logger.debug('Got workflow state', {
@@ -482,9 +468,13 @@ export class MongodbPersistence implements Persistence {
 
     const rows = documents.map(x => x[WORKFLOW_DATA_FIELD_NAME])
     // The bus restores the classes of the state with its own serializer and message types
-    return rows
-      .filter(row => row !== undefined)
-      .map(row => decodeKeys(row) as WorkflowStateType)
+    return (
+      rows
+        .filter(row => row !== undefined)
+        .map(row => decodeKeys(row) as TWorkflowState)
+        // MongoDB also finds a field that holds an array with the value in it
+        .filter(workflowState => workflowState[field] === value)
+    )
   }
 
   private async writeWorkflowState<WorkflowStateType extends WorkflowState>(
@@ -508,9 +498,8 @@ export class MongodbPersistence implements Persistence {
     await this.upsertWorkflowState(
       session,
       collectionName,
-      workflowState.$workflowId,
+      workflowState,
       plainWorkflowState,
-      oldVersion,
       newVersion
     )
   }
@@ -546,7 +535,7 @@ export class MongodbPersistence implements Persistence {
           leaseMs
         }) => ({
           updateOne: {
-            filter: { _id: id },
+            filter: { _id: { $eq: id } },
             update: [
               {
                 $replaceWith: {
@@ -590,10 +579,12 @@ export class MongodbPersistence implements Persistence {
           }
         })
       )
-    const result = await this.outgoingMessages().bulkWrite(operations, {
-      ordered: false,
-      session
-    })
+    const result = await this.outgoingMessages()
+      .bulkWrite(operations, { ordered: false, session })
+      .catch((error: unknown) => {
+        removeOperations(error)
+        throw error
+      })
     // Only inserted messages are upserted, so the rest were already stored
     const upsertedIndexes = new Set(Object.keys(result.upsertedIds).map(Number))
     return outgoingMessages
@@ -614,7 +605,7 @@ export class MongodbPersistence implements Persistence {
     // keeps its processedAt, so the update changes nothing. One that another open transaction has inserted fails
     // with a write conflict, which the transaction waits out.
     const result = await this.inbox().updateOne(
-      { endpoint, messageId },
+      { endpoint: { $eq: endpoint }, messageId: { $eq: messageId } },
       [{ $set: { processedAt: { $ifNull: ['$processedAt', '$$NOW'] } } }],
       { upsert: true, session }
     )
@@ -738,9 +729,8 @@ export class MongodbPersistence implements Persistence {
   private async upsertWorkflowState(
     session: ClientSession | undefined,
     collectionName: string,
-    workflowId: string,
+    { $name, $workflowId: workflowId, $version: oldVersion }: WorkflowState,
     plainWorkflowState: object,
-    oldVersion: number,
     newVersion: number
   ): Promise<void> {
     const collection = this.database.collection(collectionName)
@@ -767,27 +757,60 @@ export class MongodbPersistence implements Persistence {
         oldVersion,
         newVersion
       })
-      const result = await collection.findOneAndUpdate(
-        {
-          id: workflowId,
-          version: oldVersion
-        },
-        {
-          $set: {
-            version: newVersion,
-            [WORKFLOW_DATA_FIELD_NAME]: plainWorkflowState
-          }
-        },
-        // mongodb 6+ returns the bare document by default while 5.x returns the
-        // metadata wrapper. Ask for the wrapper so the check below behaves the
-        // same whichever driver a user-supplied MongoClient comes from.
-        { includeResultMetadata: true, session }
-      )
+      const result = await collection
+        .findOneAndUpdate(
+          {
+            id: { $eq: workflowId },
+            version: oldVersion
+          },
+          {
+            $set: {
+              version: newVersion,
+              [WORKFLOW_DATA_FIELD_NAME]: plainWorkflowState
+            }
+          },
+          // mongodb 6+ returns the bare document by default while 5.x returns the
+          // metadata wrapper. Ask for the wrapper so the check below behaves the
+          // same whichever driver a user-supplied MongoClient comes from.
+          { includeResultMetadata: true, session }
+        )
+        .catch((error: unknown) => {
+          // In a transaction, MongoDB refuses to update what another changed since this one began, rather than find
+          // no document
+          throw isWriteConflict(error)
+            ? new WorkflowStateVersionConflict(
+                $name,
+                workflowId,
+                oldVersion,
+                undefined,
+                error
+              )
+            : error
+        })
       if (!result?.value) {
-        throw new WorkflowStateNotFound(workflowId, collectionName, oldVersion)
+        throw new WorkflowStateVersionConflict($name, workflowId, oldVersion)
       }
     }
   }
+}
+
+/**
+ * MongoDB's error code for a write in a transaction to a document that changed since the transaction began
+ */
+const WRITE_CONFLICT_CODE = 112
+
+const isWriteConflict = (error: unknown): boolean =>
+  error instanceof MongoError && error.code === WRITE_CONFLICT_CODE
+
+/**
+ * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
+ * logged
+ */
+const removeOperations = (error: unknown): void => {
+  const { writeErrors = [] } = error as Partial<MongoBulkWriteError>
+  ;[writeErrors].flat().forEach(({ err }) => {
+    delete (err as { op?: unknown } | undefined)?.op
+  })
 }
 
 /**
@@ -805,9 +828,10 @@ function resolveCollections(
       {
         name: resolveIndexName(
           OUTGOING_MESSAGES_COLLECTION_NAME,
+          'kind',
           'availableAt'
         ),
-        keys: { availableAt: 1 }
+        keys: { kind: 1, availableAt: 1 }
       }
     ]
   })
@@ -829,7 +853,7 @@ function resolveCollections(
       }
     ]
   })
-  for (const { workflowStateType, messageWorkflowMappings } of workflows) {
+  for (const { workflowStateType, lookupFields } of workflows) {
     const name = resolveQualifiedTableName(new workflowStateType().$name)
     const collection: MongodbCollection = collections.get(name) ?? {
       name,
@@ -842,12 +866,12 @@ function resolveCollections(
       ]
     }
     collections.set(name, collection)
-    for (const { mapsTo } of messageWorkflowMappings) {
-      const indexName = resolveIndexName(name, mapsTo)
+    for (const field of lookupFields) {
+      const indexName = resolveIndexName(name, field)
       if (!collection.indexes.some(index => index.name === indexName)) {
         collection.indexes.push({
           name: indexName,
-          keys: { [resolveWorkflowStateFieldPath(mapsTo)]: 1 }
+          keys: { [resolveWorkflowStateFieldPath(field)]: 1 }
         })
       }
     }

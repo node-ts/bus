@@ -1,32 +1,41 @@
 import {
-  ClassConstructor,
-  CoreDependencies,
-  hasLookupValue,
+  ClaimOutgoingMessagesOptions,
+  closeOrDestroy,
+  DisposeOptions,
   Logger,
-  MessageWorkflowMapping,
   OutgoingMessage,
   OutgoingMessageClaim,
   PersistedWorkflow,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceProvisionOptions,
   PersistenceTransaction,
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
-  WorkflowState
+  WorkflowState,
+  WorkflowStateQuery,
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
+import { Message } from '@node-ts/bus-messages'
 import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
-import { WorkflowStateNotFound } from './error'
+import { assertStorable, isStorable } from './assert-storable'
 import { PostgresConfiguration } from './postgres-configuration'
-import { PostgresPersistenceTransaction } from './postgres-persistence-transaction'
+import {
+  PostgresPersistenceTransaction,
+  TransactionOperations
+} from './postgres-persistence-transaction'
+import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
+  checkOutTransactionClient,
   createIfMissing,
   isUndefinedTableError,
+  logIdleConnectionErrors,
   Queryable,
+  queryStoredData,
   RUNTIME_ROLE
 } from './postgres-sql'
 
@@ -51,9 +60,30 @@ const INDEX_NAME_HASH_LENGTH = 12
 const OUTGOING_MESSAGES_TABLE_NAME = 'outgoing_messages'
 
 /**
- * The index on `available_at` of the outgoing messages table
+ * The rows of the outgoing messages table that are replies. It's written into claims as a literal, since Postgres only
+ * uses a partial index for a query whose predicate it can match.
  */
-const OUTGOING_MESSAGES_INDEX_NAME = `${OUTGOING_MESSAGES_TABLE_NAME}_available_at_idx`
+const REPLIES_PREDICATE = `kind = 'reply'`
+
+/**
+ * The rows of the outgoing messages table that are sends and publishes
+ */
+const SENDS_PREDICATE = `kind <> 'reply'`
+
+/**
+ * The partial indexes on `available_at` of the outgoing messages table. Replies have their own, so a claim of sends
+ * and publishes never reads through replies that can't be delivered, or the other way round.
+ */
+const OUTGOING_MESSAGES_INDEXES = [
+  {
+    name: `${OUTGOING_MESSAGES_TABLE_NAME}_available_at_idx`,
+    predicate: SENDS_PREDICATE
+  },
+  {
+    name: `${OUTGOING_MESSAGES_TABLE_NAME}_replies_available_at_idx`,
+    predicate: REPLIES_PREDICATE
+  }
+]
 
 /**
  * The table, in the configured schema, that records the messages each endpoint has handled with `withOutbox()`
@@ -93,6 +123,18 @@ const insertOutgoingMessages = async (
   if (outgoingMessages.length === 0) {
     return []
   }
+  outgoingMessages.forEach(({ message, attributes, headers, destination }) =>
+    assertStorable(
+      'PostgresPersistence',
+      (message as Message).$name,
+      attributes,
+      headers,
+      {
+        body: message,
+        'return address': destination
+      }
+    )
+  )
   // Passed as one JSON parameter, so any number of messages is one statement
   const rows = outgoingMessages.map(
     ({
@@ -115,7 +157,8 @@ const insertOutgoingMessages = async (
       lease_ms: leaseMs ?? null
     })
   )
-  const result = await postgres.query(
+  const result = await queryStoredData(
+    postgres,
     `
     insert into ${table} (id, kind, destination, message, attributes, headers, due_at, available_at, attempts)
     select id, kind, destination, message, attributes, headers, due_at,
@@ -146,26 +189,25 @@ const insertOutgoingMessages = async (
 }
 
 /**
- * Claims the messages that are claimable at `now`, or at the database's clock when it isn't given, in one
- * statement. Each claim adds one to a message's attempts and leases it for `leaseMs` times its attempts, up to
- * `maxLeaseMs`.
+ * Claims the replies, or the sends and publishes, that are claimable at `now`, or at the database's clock when it isn't
+ * given, in one statement. Each claim adds one to a message's attempts and leases it for `leaseMs` times its attempts,
+ * up to `maxLeaseMs`.
  */
 const claimOutgoingMessages = async (
   postgres: Queryable,
   table: string,
-  limit: number,
-  leaseMs: number,
-  maxLeaseMs: number,
-  now: Date | undefined
+  { limit, leaseMs, maxLeaseMs, replies, now }: ClaimOutgoingMessagesOptions
 ): Promise<OutgoingMessage[]> => {
   // skip locked lets several processes claim at once without waiting on, or returning, each other's rows. Leased
   // rows have a later available_at, so they don't slow the index scan down as they pile up.
-  const result = await postgres.query(
+  const result = await queryStoredData(
+    postgres,
     `
     with claimable as (
       select id
       from ${table}
       where available_at <= coalesce($1::timestamptz, now())
+        and ${replies ? REPLIES_PREDICATE : SENDS_PREDICATE}
       order by available_at
       limit $2
       for update skip locked
@@ -264,6 +306,9 @@ interface WorkflowTable {
  * It supports `withOutbox()`: each message is handled in a transaction on a client checked out of the pool, which
  * handlers can write their own data in with `postgresTransaction(ctx)`. The client is held until the transaction is
  * committed or rolled back, so give the pool more connections than the bus' concurrency.
+ *
+ * When an idle connection of the pool it makes is lost, it logs a warning. A pool passed in needs an `error` listener
+ * of its own, or losing one ends the process.
  */
 export class PostgresPersistence implements Persistence {
   /**
@@ -271,15 +316,28 @@ export class PostgresPersistence implements Persistence {
    */
   readonly durable = true
   private logger: Logger
+  private readonly postgres: Pool
+  private readonly sockets = new PostgresSockets()
 
+  /**
+   * @param configuration the schema and connection
+   * @param postgres a pool to use instead of one made from `connection`. Give it an `error` listener.
+   */
   constructor(
     private readonly configuration: PostgresConfiguration,
-    private readonly postgres: Pool = new Pool(configuration.connection)
-  ) {}
+    postgres?: Pool
+  ) {
+    this.postgres =
+      postgres ?? new Pool(this.sockets.track(configuration.connection))
+    if (!postgres) {
+      // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
+      logIdleConnectionErrors(this.postgres, () => this.logger)
+    }
+  }
 
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory(
-      '@node-ts/bus-persistence:postgres-persistence'
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory(
+      '@node-ts/bus-postgres:postgres-persistence'
     )
   }
 
@@ -308,7 +366,8 @@ export class PostgresPersistence implements Persistence {
   }
 
   /**
-   * Creates the schema, the outgoing messages table with an index on when each message is next available, the inbox
+   * Creates the schema, the outgoing messages table with an index on when each message is next available for replies and
+   * another for the rest, the inbox
    * table that records the messages each endpoint has handled with `withOutbox()`, with an index on when each was
    * recorded, and for
    * each workflow state a table with an `(id, version)` index and a partial index on each field its messages look it
@@ -329,7 +388,7 @@ export class PostgresPersistence implements Persistence {
         new workflow.workflowStateType().$name,
         schemaName
       ),
-      indexes: resolveWorkflowIndexes(workflow.messageWorkflowMappings)
+      indexes: resolveWorkflowIndexes(workflow.lookupFields)
     }))
     const plan: ProvisioningPlan = {
       adapter: 'PostgresPersistence',
@@ -340,14 +399,15 @@ export class PostgresPersistence implements Persistence {
           name: this.outgoingMessagesTable(),
           properties: { stores: 'outgoing messages' }
         },
-        {
+        ...OUTGOING_MESSAGES_INDEXES.map(({ name, predicate }) => ({
           type: 'postgres-index',
-          name: OUTGOING_MESSAGES_INDEX_NAME,
+          name,
           properties: {
             table: this.outgoingMessagesTable(),
-            keys: 'available_at'
+            keys: 'available_at',
+            predicate
           }
-        },
+        })),
         {
           type: 'postgres-table',
           name: this.inboxTable(),
@@ -409,30 +469,28 @@ export class PostgresPersistence implements Persistence {
     return plan
   }
 
-  async dispose(): Promise<void> {
+  /**
+   * Ends the pool, including one that was passed in
+   * @param options once its signal is aborted, it destroys the connections of a pool it made. It can't destroy those of one
+   * that was passed in, so it only stops waiting for them.
+   */
+  async dispose(options?: DisposeOptions): Promise<void> {
     this.logger.info('Disposing postgres persistence...')
-    await this.postgres.end()
+    await closeOrDestroy(
+      async () => {
+        await this.postgres.end()
+        await this.sockets.closed()
+      },
+      () => this.sockets.destroy(),
+      options?.signal
+    )
     this.logger.info('Postgres persistence disposed')
   }
 
-  async getWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
-    return this.queryWorkflowState(
-      this.postgres,
-      workflowStateConstructor,
-      messageMap,
-      message,
-      attributes,
-      includeCompleted
-    )
+  async getWorkflowState<TWorkflowState extends WorkflowState>(
+    query: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
+    return this.queryWorkflowState(this.postgres, query)
   }
 
   async saveWorkflowState<WorkflowStateType extends WorkflowState>(
@@ -458,18 +516,12 @@ export class PostgresPersistence implements Persistence {
    * Claims due messages, comparing times with the database's clock unless `now` is given
    */
   async claimDueOutgoingMessages(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
-    now?: Date
+    options: ClaimOutgoingMessagesOptions
   ): Promise<OutgoingMessage[]> {
     const claimed = await claimOutgoingMessages(
       this.postgres,
       this.outgoingMessagesTable(),
-      limit,
-      leaseMs,
-      maxLeaseMs,
-      now
+      options
     )
     if (claimed.length > 0) {
       this.logger.debug('Claimed due outgoing messages', {
@@ -552,33 +604,23 @@ export class PostgresPersistence implements Persistence {
    * @returns the transaction
    */
   async beginTransaction(): Promise<PersistenceTransaction> {
-    const client = await this.postgres.connect()
+    const { client, stopLoggingErrors } = await checkOutTransactionClient(
+      this.postgres,
+      this.logger
+    )
     try {
       // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
       // and then skips it, where a stricter level fails it with a serialization error
       await client.query('begin isolation level read committed')
     } catch (error) {
       // Destroys the client rather than returning a broken connection to the pool
+      stopLoggingErrors()
       client.release(error as Error)
       throw error
     }
     this.logger.debug('Began transaction')
-    return new PostgresPersistenceTransaction(client, this.logger, {
-      getWorkflowState: async (
-        workflowStateConstructor,
-        messageMap,
-        message,
-        attributes,
-        includeCompleted
-      ) =>
-        this.queryWorkflowState(
-          client,
-          workflowStateConstructor,
-          messageMap,
-          message,
-          attributes,
-          includeCompleted
-        ),
+    const operations: TransactionOperations = {
+      getWorkflowState: async query => this.queryWorkflowState(client, query),
       saveWorkflowState: async workflowState =>
         this.writeWorkflowState(client, workflowState),
       storeOutgoingMessages: async outgoingMessages =>
@@ -589,37 +631,39 @@ export class PostgresPersistence implements Persistence {
         ),
       recordIncomingMessage: async (endpoint, messageId) =>
         insertIncomingMessage(client, this.inboxTable(), endpoint, messageId)
-    })
+    }
+    return new PostgresPersistenceTransaction(
+      client,
+      this.logger,
+      operations,
+      stopLoggingErrors
+    )
   }
 
-  private async queryWorkflowState<
-    WorkflowStateType extends WorkflowState,
-    MessageType extends Message
-  >(
+  private async queryWorkflowState<TWorkflowState extends WorkflowState>(
     postgres: Queryable,
-    workflowStateConstructor: ClassConstructor<WorkflowStateType>,
-    messageMap: MessageWorkflowMapping<MessageType, WorkflowStateType>,
-    message: MessageType,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<WorkflowStateType[]> {
+    {
+      workflowStateType,
+      field,
+      value,
+      includeCompleted
+    }: WorkflowStateQuery<TWorkflowState>
+  ): Promise<TWorkflowState[]> {
     this.logger.debug('Getting workflow state', {
-      workflowStateName: workflowStateConstructor.name
+      workflowStateName: workflowStateType.name
     })
-    const workflowStateName = new workflowStateConstructor().$name
+    if (!isStorable(value)) {
+      // No stored field has it, and the query would fail each time the message is retried
+      return []
+    }
+    const workflowStateName = new workflowStateType().$name
     const { qualifiedName } = resolveWorkflowTable(
       workflowStateName,
       this.configuration.schemaName
     )
-    const matcherValue = messageMap.lookup(message, attributes)
-    // A query for an empty string would match every instance whose mapped field is empty. Guarded here, so a lookup
-    // in a transaction is guarded too.
-    if (!hasLookupValue(matcherValue)) {
-      return []
-    }
 
     // The field is inlined as a literal rather than bound so the expression matches the secondary index
-    const workflowStateField = resolveWorkflowStateField(messageMap.mapsTo)
+    const workflowStateField = resolveWorkflowStateField(field)
     const statusFilter = includeCompleted
       ? ''
       : `and ${WORKFLOW_DATA_FIELD_NAME}->>'$status' = 'running'`
@@ -631,14 +675,16 @@ export class PostgresPersistence implements Persistence {
         ${qualifiedName}
       where
         (${workflowStateField}) is not null
-        and (${workflowStateField}::text) = $1
+        and (${workflowStateField}::text) = ($1::jsonb #>> '{}')
+        and jsonb_typeof(${WORKFLOW_DATA_FIELD_NAME}->${escapeLiteral(field)}) = jsonb_typeof($1::jsonb)
         and ${WORKFLOW_DATA_FIELD_NAME}->>'$name' = $2
         ${statusFilter}
     `
     this.logger.debug('Querying workflow state', { query })
 
+    // As JSON, so a number is compared as Postgres writes it, and only with numbers
     const results = await postgres.query(query, [
-      matcherValue,
+      JSON.stringify(value),
       workflowStateName
     ])
 
@@ -647,7 +693,7 @@ export class PostgresPersistence implements Persistence {
     })
 
     const rows = results.rows as [
-      { [WORKFLOW_DATA_FIELD_NAME]: WorkflowStateType | undefined }
+      { [WORKFLOW_DATA_FIELD_NAME]: TWorkflowState | undefined }
     ]
 
     // The bus restores the classes of the state with its own serializer and message types
@@ -679,9 +725,8 @@ export class PostgresPersistence implements Persistence {
     await this.upsertWorkflowState(
       postgres,
       qualifiedName,
-      workflowState.$workflowId,
+      workflowState,
       plainWorkflowState,
-      oldVersion,
       newVersion
     )
   }
@@ -692,7 +737,6 @@ export class PostgresPersistence implements Persistence {
 
   private async ensureOutgoingMessagesTableExists(): Promise<void> {
     const table = this.outgoingMessagesTable()
-    const indexName = OUTGOING_MESSAGES_INDEX_NAME
     const tableSql = `
       create table if not exists ${table} (
         id text not null primary key,
@@ -710,20 +754,22 @@ export class PostgresPersistence implements Persistence {
       sql: tableSql
     })
     await this.createIfMissing(tableSql)
-    const indexSql = `
+    for (const { name, predicate } of OUTGOING_MESSAGES_INDEXES) {
+      const indexSql = `
       DO
       $$
       BEGIN
-        IF to_regclass(${escapeLiteral(`${escapeIdentifier(this.configuration.schemaName)}.${escapeIdentifier(indexName)}`)}) IS NULL THEN
-          CREATE INDEX ${escapeIdentifier(indexName)} ON ${table} (available_at);
+        IF to_regclass(${escapeLiteral(`${escapeIdentifier(this.configuration.schemaName)}.${escapeIdentifier(name)}`)}) IS NULL THEN
+          CREATE INDEX ${escapeIdentifier(name)} ON ${table} (available_at) WHERE ${predicate};
         END IF;
       END
       $$;
     `
-    this.logger.debug('Ensuring outgoing messages index exists', {
-      sql: indexSql
-    })
-    await this.createIfMissing(indexSql)
+      this.logger.debug('Ensuring outgoing messages index exists', {
+        sql: indexSql
+      })
+      await this.createIfMissing(indexSql)
+    }
   }
 
   private inboxTable(): string {
@@ -808,10 +854,10 @@ export class PostgresPersistence implements Persistence {
         description: `Postgres table ${this.outgoingMessagesTable()}`,
         name: this.outgoingMessagesTable()
       },
-      {
-        description: `Postgres index ${qualify(OUTGOING_MESSAGES_INDEX_NAME)}`,
-        name: qualify(OUTGOING_MESSAGES_INDEX_NAME)
-      },
+      ...OUTGOING_MESSAGES_INDEXES.map(({ name }) => ({
+        description: `Postgres index ${qualify(name)}`,
+        name: qualify(name)
+      })),
       {
         description: `Postgres table ${this.inboxTable()}`,
         name: this.inboxTable()
@@ -820,7 +866,7 @@ export class PostgresPersistence implements Persistence {
         description: `Postgres index ${qualify(INBOX_INDEX_NAME)}`,
         name: qualify(INBOX_INDEX_NAME)
       },
-      ...workflows.flatMap(({ workflowStateType, messageWorkflowMappings }) => {
+      ...workflows.flatMap(({ workflowStateType, lookupFields }) => {
         const table = resolveWorkflowTable(
           new workflowStateType().$name,
           schemaName
@@ -830,7 +876,7 @@ export class PostgresPersistence implements Persistence {
             description: `Postgres table ${table.qualifiedName}`,
             name: table.qualifiedName
           },
-          ...resolveWorkflowIndexes(messageWorkflowMappings).map(index => {
+          ...resolveWorkflowIndexes(lookupFields).map(index => {
             const indexName = qualify(
               resolveIndexName(table, ...index.nameFields)
             )
@@ -906,9 +952,8 @@ export class PostgresPersistence implements Persistence {
   private async upsertWorkflowState(
     postgres: Queryable,
     tableName: string,
-    workflowId: string,
+    { $name, $workflowId: workflowId, $version: oldVersion }: WorkflowState,
     plainWorkflowState: object,
-    oldVersion: number,
     newVersion: number
   ): Promise<void> {
     if (oldVersion === 0) {
@@ -920,7 +965,8 @@ export class PostgresPersistence implements Persistence {
       })
 
       // This is a new workflow, so just insert the data
-      await postgres.query(
+      await queryStoredData(
+        postgres,
         `
         insert into ${tableName} (
           id,
@@ -942,7 +988,8 @@ export class PostgresPersistence implements Persistence {
       })
 
       // This is an existing workflow, so update the data
-      const result = await postgres.query(
+      const result = await queryStoredData(
+        postgres,
         `
         update
           ${tableName}
@@ -956,39 +1003,32 @@ export class PostgresPersistence implements Persistence {
       )
 
       if (result.rowCount === 0) {
-        throw new WorkflowStateNotFound(workflowId, tableName, oldVersion)
+        throw new WorkflowStateVersionConflict($name, workflowId, oldVersion)
       }
     }
   }
 }
 
 /**
- * Resolves the indexes of a workflow table: its `(id, version)` index, and a partial index on each distinct field
- * its messages look it up by
+ * Resolves the indexes of a workflow table: its `(id, version)` index, and a partial index on each field its
+ * messages look it up by
  */
-const resolveWorkflowIndexes = (
-  messageWorkflowMappings: MessageWorkflowMapping<Message, WorkflowState>[]
-): WorkflowIndex[] => {
+const resolveWorkflowIndexes = (lookupFields: string[]): WorkflowIndex[] => {
   const primaryIndex: WorkflowIndex = {
     nameFields: ['id', 'version'],
     keys: 'id, version',
     deparsedKeys: ['id', 'version']
   }
 
-  const distinctWorkflowFields = new Set(
-    messageWorkflowMappings.map(mapping => mapping.mapsTo)
-  )
-  const secondaryIndexes = [...distinctWorkflowFields].map(
-    (workflowField): WorkflowIndex => {
-      const workflowStateField = resolveWorkflowStateField(workflowField)
-      return {
-        nameFields: [workflowField],
-        keys: `(${workflowStateField})`,
-        predicate: `(${workflowStateField}) is not null`,
-        deparsedKeys: [deparseWorkflowStateField(workflowField)]
-      }
+  const secondaryIndexes = lookupFields.map((workflowField): WorkflowIndex => {
+    const workflowStateField = resolveWorkflowStateField(workflowField)
+    return {
+      nameFields: [workflowField],
+      keys: `(${workflowStateField})`,
+      predicate: `(${workflowStateField}) is not null`,
+      deparsedKeys: [deparseWorkflowStateField(workflowField)]
     }
-  )
+  })
   return [primaryIndex, ...secondaryIndexes]
 }
 

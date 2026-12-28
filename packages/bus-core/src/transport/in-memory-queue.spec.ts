@@ -3,15 +3,14 @@ import EventEmitter from 'events'
 import { randomUUID } from 'node:crypto'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { TransportMessage } from '.'
-import { sleep } from '../../dist'
-import { DefaultHandlerRegistry, handlerFor, HandlerRegistry } from '../handler'
-import { Logger, LoggerFactory } from '../logger'
+import { DefaultHandlerRegistry, handlerFor } from '../handler'
+import { Logger } from '../logger'
 import {
   FAILURE_HEADER,
   fromFailureHeader,
   MessageFailure
 } from '../recoverability'
-import { JsonSerializer, MessageSerializer } from '../serialization'
+import { DefaultMessageSerializer, JsonSerializer } from '../serialization'
 import { Bus } from '../service-bus/bus'
 import {
   TestCommand,
@@ -20,6 +19,7 @@ import {
   TestEvent2,
   testMessageTypes
 } from '../test'
+import { CoreDependencies, sleep } from '../util'
 import {
   EndpointNotFound,
   InMemoryQueueDisposed,
@@ -39,40 +39,25 @@ describe('InMemoryQueue', () => {
     stickyAttributes: {}
   }
 
-  const handlerRegistry: HandlerRegistry = new DefaultHandlerRegistry()
-  let logger: IMock<Logger>
-  let loggerFactory: LoggerFactory
-
-  const serializer = new JsonSerializer()
-  const messageTypes = { messages: {}, types: {} }
-  const messageSerializer = new MessageSerializer(
-    serializer,
-    handlerRegistry,
-    messageTypes
+  const messageSerializer = new DefaultMessageSerializer(
+    new JsonSerializer(),
+    new DefaultHandlerRegistry(),
+    { messages: {}, types: {} }
   )
-
-  const buildCoreDependencies = (registry: HandlerRegistry) => ({
-    handlerRegistry: registry,
-    container: undefined,
-    loggerFactory,
-    messageSerializer,
-    messageTypes,
-    serializer,
-    interruptSignals: []
-  })
+  let logger: IMock<Logger>
+  let coreDependencies: CoreDependencies
 
   beforeEach(async () => {
     logger = Mock.ofType<Logger>()
-    loggerFactory = () => logger.object
+    coreDependencies = { loggerFactory: () => logger.object, messageSerializer }
 
     sut = new InMemoryQueue({ receiveTimeoutMs: 1000 })
-    sut.prepare(buildCoreDependencies(handlerRegistry))
+    sut.prepare(coreDependencies)
 
-    handlerRegistry.register(TestEvent, () => undefined)
-    handlerRegistry.register(TestCommand, () => undefined)
-    handlerRegistry.register(TestEvent2, () => undefined)
-
-    await sut.initialize()
+    await sut.initialize({
+      handledMessageNames: [TestEvent.NAME, TestCommand.NAME, TestEvent2.NAME],
+      isHandled: () => false
+    })
   })
 
   describe('when reading the endpoint name', () => {
@@ -147,7 +132,11 @@ describe('InMemoryQueue', () => {
   describe('when sending a message with a bus-failure header', () => {
     it('should throw TransportHeaderReserved', () => {
       expect(() =>
-        sut.assertSendOptions({ headers: { [FAILURE_HEADER]: '{}' } })
+        sut.assertSendable({
+          message: command,
+          attributes: messageOptions,
+          headers: { [FAILURE_HEADER]: '{}' }
+        })
       ).toThrow(TransportHeaderReserved)
     })
   })
@@ -182,19 +171,55 @@ describe('InMemoryQueue', () => {
     let message: TransportMessage<InMemoryMessage> | undefined
 
     beforeEach(async () => {
-      await sut.sendToAddress('in-memory', command2, replyOptions, {
+      await sut.sendToAddress('in-memory', command, replyOptions, {
         headers: { priority: 'high' }
       })
       message = await sut.readNextMessage()
     })
 
-    it('should queue it even though it has no handler', () => {
-      expect(message!.domainMessage).toEqual(command2)
+    it('should queue it', () => {
+      expect(message!.domainMessage).toEqual(command)
     })
 
     it('should keep its attributes and headers', () => {
       expect(message!.attributes).toEqual(replyOptions)
       expect(message!.raw.headers).toEqual({ priority: 'high' })
+    })
+  })
+
+  describe('when sending a message that has no handler to its own endpoint', () => {
+    beforeEach(async () => {
+      await sut.sendToAddress('in-memory', command2, messageOptions)
+      await sut.sendToAddress('in-memory', command2, messageOptions)
+    })
+
+    it('should not queue it', () => {
+      expect(sut.depth).toEqual(0)
+    })
+
+    it('should warn once that a broker would keep it', () => {
+      logger.verify(
+        l =>
+          l.warn(
+            It.is<string>(message => message.includes('was dropped')),
+            It.isObjectWith({ messageName: TestCommand2.NAME })
+          ),
+        Times.once()
+      )
+    })
+  })
+
+  describe('when sending a message that a custom handler resolves to its own endpoint', () => {
+    beforeEach(async () => {
+      await sut.initialize({
+        handledMessageNames: [],
+        isHandled: ({ $name }) => $name === TestCommand2.NAME
+      })
+      await sut.sendToAddress('in-memory', command2, messageOptions)
+    })
+
+    it('should queue it', () => {
+      expect(sut.depth).toEqual(1)
     })
   })
 
@@ -210,7 +235,6 @@ describe('InMemoryQueue', () => {
     it('should throw EndpointNotFound', () => {
       expect(sendError).toBeInstanceOf(EndpointNotFound)
       expect(sendError).toMatchObject({
-        address: 'another-endpoint',
         transportName: 'InMemoryQueue'
       })
     })
@@ -543,7 +567,7 @@ describe('InMemoryQueue', () => {
 
     beforeEach(async () => {
       sut = new InMemoryQueue()
-      sut.prepare(buildCoreDependencies(handlerRegistry))
+      sut.prepare(coreDependencies)
       try {
         await sut.send(command, messageOptions)
       } catch (error) {

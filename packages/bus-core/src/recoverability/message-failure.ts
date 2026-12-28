@@ -3,7 +3,8 @@
  */
 export interface MessageFailureError {
   /**
-   * The class of the error, such as `TypeError`, or `NonError` when something other than an `Error` was thrown
+   * The class of the error, such as `TypeError`, or `NonError` when something other than an `Error` was thrown, truncated to
+   * 200 characters
    */
   readonly name: string
 
@@ -26,12 +27,14 @@ export interface MessageFailureError {
 export interface MessageFailure {
   /**
    * The error that made the message fail. When a handler failed it with `failMessage()`, it's a
-   * `FailMessageRequested`, unless the handler then threw.
+   * `FailMessageRequested`, unless a handler threw or a message it sent was refused. When deliveries kept ending without
+   * the message being settled, it's a `MessageAbandoned`.
    */
   readonly error: MessageFailureError
 
   /**
-   * How many times handling the message failed, counting the last failure
+   * How many times handling the message failed, counting the last failure. For a `MessageAbandoned`, whose deliveries
+   * ended without a failure the bus could catch, it's how many times it failed before that, which can be `0`.
    */
   readonly failedAttempts: number
 
@@ -42,7 +45,7 @@ export interface MessageFailure {
   readonly endpoint: string
 
   /**
-   * The `messageId` of the message that failed, if it had one
+   * The `messageId` of the message that failed, if it had one that's a string
    */
   readonly messageId: string | undefined
 

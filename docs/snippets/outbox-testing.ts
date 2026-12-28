@@ -2,8 +2,8 @@ import { handlerContext } from '@node-ts/bus-core'
 import { messageAttributes } from '@node-ts/bus-messages'
 import { postgresTestTransaction } from '@node-ts/bus-postgres'
 import { deepStrictEqual } from 'node:assert'
-import { ItemShipped, ShipItem } from './messages'
-import { shipItemHandler } from './outbox'
+import { ItemShipped, ShipItem } from './messages/index.js'
+import { shipItemHandler } from './outbox.js'
 
 // In a test, with any test runner
 const queries: unknown[][] = []

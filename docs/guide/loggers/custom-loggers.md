@@ -17,6 +17,8 @@ Pass a factory to `withLogger()`. It's called with the name of each component th
 
 Transports and persistence adapters get their loggers from the same factory, so they log through your logger too.
 
+A logger that throws doesn't stop the bus handling messages. The bus logs the message again with a copy of the context that JSON can write, and your logger's error in `loggingError`. If that throws too, the log is lost, and the bus warns about it once on the console.
+
 ## See also
 
 - [Loggers](/guide/loggers)

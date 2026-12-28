@@ -1,29 +1,29 @@
 import {
   ClassConstructor,
-  CoreDependencies,
-  hasLookupValue,
+  closeOrDestroy,
+  DisposeOptions,
   Logger,
-  MessageWorkflowMapping,
   Persistence,
+  PersistenceDependencies,
   PersistenceInitializationOptions,
   PersistenceProvisionOptions,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
+  WorkflowStateQuery,
   WorkflowStateVersionConflict,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
-import { DocumentStore } from './document-store'
+import { DocumentStore } from './document-store.js'
 
 export class MyPersistence implements Persistence {
-  private logger: Logger
+  private logger!: Logger
 
   constructor(private readonly store: DocumentStore) {}
 
   // Called by each bus that uses the persistence
-  prepare(coreDependencies: CoreDependencies): void {
-    this.logger = coreDependencies.loggerFactory('my-org:my-persistence')
+  prepare(dependencies: PersistenceDependencies): void {
+    this.logger = dependencies.loggerFactory('my-org:my-persistence')
   }
 
   // Connect, and create nothing: only check that what provision() creates exists
@@ -47,8 +47,13 @@ export class MyPersistence implements Persistence {
     }
   }
 
-  async dispose(): Promise<void> {
-    await this.store.close()
+  // Destroys the connections once the bus' time to close is up
+  async dispose({ signal }: DisposeOptions): Promise<void> {
+    await closeOrDestroy(
+      async () => this.store.close(),
+      () => this.store.destroy(),
+      signal
+    )
   }
 
   // Create somewhere to store each workflow state, indexed by the fields its messages are looked up by. Run at
@@ -58,11 +63,9 @@ export class MyPersistence implements Persistence {
     dryRun
   }: PersistenceProvisionOptions): Promise<ProvisioningPlan> {
     const collections = workflows.map(
-      ({ workflowStateType, messageWorkflowMappings }) => ({
+      ({ workflowStateType, lookupFields }) => ({
         name: collectionName(workflowStateType),
-        indexedFields: [
-          ...new Set(messageWorkflowMappings.map(mapping => mapping.mapsTo))
-        ]
+        indexedFields: lookupFields
       })
     )
     if (!dryRun) {
@@ -81,28 +84,16 @@ export class MyPersistence implements Persistence {
     }
   }
 
-  async getWorkflowState<
-    TWorkflowState extends WorkflowState,
-    TMessage extends Message
-  >(
-    workflowStateConstructor: ClassConstructor<TWorkflowState>,
-    messageMap: MessageWorkflowMapping<TMessage, TWorkflowState>,
-    message: TMessage,
-    attributes: MessageAttributes,
-    includeCompleted = false
-  ): Promise<TWorkflowState[]> {
-    const lookupValue = messageMap.lookup(message, attributes)
-    // A message without a value belongs to no workflow, even one whose field is missing or empty
-    if (!hasLookupValue(lookupValue)) {
-      return []
-    }
-    const documents = await this.store.find(
-      collectionName(workflowStateConstructor),
-      {
-        [`data.${messageMap.mapsTo}`]: lookupValue,
-        ...(!includeCompleted && { 'data.$status': WorkflowStatus.Running })
-      }
-    )
+  async getWorkflowState<TWorkflowState extends WorkflowState>({
+    workflowStateType,
+    field,
+    value,
+    includeCompleted
+  }: WorkflowStateQuery<TWorkflowState>): Promise<TWorkflowState[]> {
+    const documents = await this.store.find(collectionName(workflowStateType), {
+      [`data.${field}`]: value,
+      ...(!includeCompleted && { 'data.$status': WorkflowStatus.Running })
+    })
     // Return the state as it was stored. The bus restores its classes.
     return documents.map(document => document.data as TWorkflowState)
   }

@@ -1,6 +1,6 @@
 # @node-ts/bus-mongodb
 
-A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://node-ts.github.io/bus), which stores the state of workflows between messages. It supports the transactional outbox on a replica set. It uses version 7 of the `mongodb` driver (MongoDB server 4.2 or later).
+A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://node-ts.github.io/bus), which stores the state of workflows between messages. It supports the transactional outbox on a replica set. It uses version 7 of the `mongodb` driver, 7.9.1 or later (MongoDB server 4.2 or later).
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-mongodb)](https://www.npmjs.com/package/@node-ts/bus-mongodb)
 
@@ -11,8 +11,10 @@ A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://nod
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-mongodb @node-ts/bus-core
+npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
+
+`mongodb` is only needed to pass your own `MongoClient`, or to use transactions. Install version 7: `npm i mongodb` installs 8, which isn't supported yet, and TypeScript refuses its `MongoClient`.
 
 ## Usage
 
@@ -23,8 +25,8 @@ Create a `MongodbPersistence` and pass it to the bus configuration:
 ```ts
 import { Bus } from '@node-ts/bus-core'
 import { MongodbConfiguration, MongodbPersistence } from '@node-ts/bus-mongodb'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { messageTypes } from './message-types.generated.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const configuration: MongodbConfiguration = {
   connection: 'mongodb://localhost:27017',
@@ -45,6 +47,8 @@ await bus.initialize()
 await bus.start()
 ```
 
+`messageTypes` is [generated from your messages](https://node-ts.github.io/bus/guide/serializers#generated-message-types). This workflow needs it because its messages and state have a `Date`, which JSON can't restore. One with only JSON fields doesn't.
+
 The example uses top-level `await`, so it runs as an ES module. In CommonJS, wrap it in an `async` function.
 
 > **Upgrading from 1.x?** Workflow state keys are encoded differently in 2.0, and state saved by 1.x isn't migrated or found. Read [Upgrading to 2.0](https://node-ts.github.io/bus/upgrading/v2#node-ts-bus-mongodb) before you upgrade.
@@ -56,7 +60,7 @@ The example uses top-level `await`, so it runs as an ES module. In CommonJS, wra
 | `connection`   |         | The connection string: a single server, a replica set, or a `mongodb+srv` connection. |
 | `databaseName` |         | The database of the workflow collections.                                             |
 
-To share a client with the rest of your application, pass your `MongoClient`, from `mongodb` 7, as the second constructor argument.
+To share a client with the rest of your application, pass your `MongoClient`, from `mongodb` 7 (7.9.1 or later), as the second constructor argument.
 
 ## Learn more
 

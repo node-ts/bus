@@ -4,52 +4,34 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { HandlerRegistry } from '../handler'
-import { ProvisioningPlan } from '../provisioning'
+import {
+  ProvisionedResource,
+  ProvisioningPlan,
+  PruningPlan
+} from '../provisioning'
 import { MessageFailure } from '../recoverability'
-import { CoreDependencies, Milliseconds } from '../util'
+import { CoreDependencies, DisposeOptions, Milliseconds } from '../util'
 import { TransportMessage } from './transport-message'
+import { TransportOutgoingMessage } from './transport-outgoing-message'
 import { TransportSendOptions } from './transport-send-options'
 
 export interface TransportInitializationOptions {
   /**
-   * The handler registry that contains all of the message handlers that the transport needs to
-   * subscribe to.
+   * The `$name` of every message the bus has handlers or workflows for
    */
-  handlerRegistry: HandlerRegistry
+  handledMessageNames: string[]
 
   /**
-   * If the transport is being initialized in send-only mode
+   * The topics custom handlers receive from, as they were passed to `withCustomHandler()`. They're managed outside the
+   * bus, so the transport subscribes its queue to them, but doesn't create them.
    */
-  sendOnly: boolean
+  topicIdentifiers: string[]
 
   /**
-   * The `$name` of every message the bus handles or has message types for (see `withMessageTypes()`), without
-   * workflow state. A transport that routes each message through its own topic or exchange provisions one for
-   * each of these, and checks they exist.
+   * Whether the bus handles a message, by its name or with the resolver of a custom handler. It's for a transport with
+   * no broker to keep a message for, such as `InMemoryQueue`, which drops what nothing would handle.
    */
-  messageNames: string[]
-
-  /**
-   * Whether to check that every resource the transport needs exists, such as its queue, topics and
-   * subscriptions, and throw `ResourcesNotProvisioned` if any don't. Use read-only calls, and create nothing.
-   * It's `false` when the bus was configured with `withResourceVerification(false)`, or has just provisioned.
-   */
-  verifyResources: boolean
-
-  /**
-   * Whether the bus was configured with `withAutoProvision()`, and so has just called `provision()`. Only then may
-   * the transport create resources it finds it needs later, such as the topic of a message sent that isn't in the
-   * bus' message types. Otherwise it must create nothing at runtime.
-   */
-  autoProvision: boolean
-}
-
-export interface TransportProvisionOptions {
-  /**
-   * The handler registry that contains all of the message handlers that the transport needs to subscribe to
-   */
-  handlerRegistry: HandlerRegistry
+  isHandled(message: Message): boolean
 
   /**
    * If the bus only sends, so it needs no queue or subscriptions
@@ -57,11 +39,43 @@ export interface TransportProvisionOptions {
   sendOnly: boolean
 
   /**
-   * The `$name` of every message the bus handles or has message types for, without workflow state. A transport
-   * that routes each message through its own topic or exchange provisions one for each of these, so senders and
-   * receivers can be deployed in any order.
+   * Whether to check that every resource the bus receives through exists, such as its queue and subscriptions, and
+   * throw `ResourcesNotProvisioned` if any don't. Use read-only calls, and create nothing.
+   * It's `false` when the bus was configured with `withResourceVerification(false)`, or has just provisioned.
+   */
+  verifyResources: boolean
+
+  /**
+   * Whether the bus was configured with `withAutoProvision()`, and so has just called `provision()`. Only then may
+   * the transport create resources it finds it needs later, such as the topic of a message sent that isn't in the
+   * bus' message types or `withSentMessages()`. Otherwise it must create nothing at runtime.
+   */
+  autoProvision: boolean
+}
+
+export interface TransportProvisionOptions {
+  /**
+   * The `$name` of every message the bus has handlers or workflows for
+   */
+  handledMessageNames: string[]
+
+  /**
+   * The topics custom handlers receive from, as they were passed to `withCustomHandler()`. They're managed outside the
+   * bus, so the transport subscribes its queue to them, but doesn't create them.
+   */
+  topicIdentifiers: string[]
+
+  /**
+   * The `$name` of every message the bus handles, has message types for (see `withMessageTypes()`) or lists with
+   * `withSentMessages()`, without workflow state. A transport that routes each message through its own topic or exchange provisions one for each of these, so
+   * senders and receivers can be deployed in any order.
    */
   messageNames: string[]
+
+  /**
+   * If the bus only sends, so it needs no queue or subscriptions
+   */
+  sendOnly: boolean
 
   /**
    * Whether the bus may send messages of any type, not only those in `messageNames`, such as a scheduler
@@ -74,6 +88,54 @@ export interface TransportProvisionOptions {
    * Only work out the plan, without connecting to the broker or changing anything
    */
   dryRun: boolean
+}
+
+/**
+ * What `Transport.prune()` is given: the messages the bus handles now, whose subscriptions or bindings are kept, and what
+ * may be removed. The bus always has a queue, since `bus.prune()` refuses one that only sends.
+ */
+export interface TransportPruneOptions {
+  /**
+   * The `$name` of every message the bus has handlers or workflows for
+   */
+  handledMessageNames: string[]
+
+  /**
+   * The topics custom handlers receive from, as they were passed to `withCustomHandler()`. They're managed outside the
+   * bus, but the queue's subscriptions to them are the transport's.
+   */
+  topicIdentifiers: string[]
+
+  /**
+   * The `$name` of every message the bus handles, has message types for or lists with `withSentMessages()`, without
+   * workflow state
+   */
+  messageNames: string[]
+
+  /**
+   * Removes what's found. Without it, the transport only reports what it would remove, with read-only calls.
+   */
+  apply: boolean
+
+  /**
+   * When set, only these resources may be removed: what an earlier `prune()` returned, once someone approved it.
+   * Report and remove only what's both in it and still found now, matched on what identifies it on the broker (such
+   * as a subscription's ARN), and report each one in it that isn't found now in `notFound`.
+   */
+  only?: ProvisionedResource[]
+
+  /**
+   * The topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, by the
+   * names or identifiers they have on the broker. One the queue isn't subscribed or bound to is refused with
+   * `PruneResourcesMissing`, even with `allowMissing`, since it's more often a mistyped name.
+   */
+  keep: string[]
+
+  /**
+   * Prunes even when a subscription or binding the bus needs is missing or can't be checked. Without it, the transport
+   * throws `PruneResourcesMissing` before removing anything, with or without `apply`.
+   */
+  allowMissing: boolean
 }
 
 export interface TransportConnectionOptions {
@@ -105,6 +167,13 @@ export interface Transport<TransportMessageType = {}> {
   readonly returnAddress?: string
 
   /**
+   * Whether each message goes through a topic or exchange of its own, which must exist before it's sent. `provision()`
+   * then warns when the bus doesn't know which messages it sends.
+   * @default false
+   */
+  readonly hasMessageTopics?: boolean
+
+  /**
    * Publishes an event to the underlying transport. This is generally done to a topic or some other
    * mechanism that consumers can subscribe themselves to
    * @param event A domain event to be published
@@ -112,6 +181,7 @@ export interface Transport<TransportMessageType = {}> {
    * additional information that travels with it.
    * @param sendOptions How to send this message, such as the native headers set by outgoing middleware
    * @throws TransportHeaderReserved if a header in `sendOptions` has a name the transport uses itself
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
    */
   publish<TEvent extends Event>(
     event: TEvent,
@@ -127,6 +197,7 @@ export interface Transport<TransportMessageType = {}> {
    * additional information that travels with it.
    * @param sendOptions How to send this message, such as the native headers set by outgoing middleware
    * @throws TransportHeaderReserved if a header in `sendOptions` has a name the transport uses itself
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
    */
   send<TCommand extends Command>(
     command: TCommand,
@@ -140,8 +211,9 @@ export interface Transport<TransportMessageType = {}> {
    * The bus calls it for `ctx.reply()`, with the return address (`replyTo` attribute) of the message being handled.
    *
    * Write the message and its attributes as `send()` does, including `replyTo`, so the receiving transport reads
-   * it like any other message. A transport that doesn't implement it can't be used with `ctx.reply()`, which throws
-   * `TransportReplyNotSupported`.
+   * it like any other message. It arrives even if the receiving bus has no handler for it, and that bus' recoverability
+   * policy then retries and dead-letters it. A transport that doesn't implement it can't be used with `ctx.reply()`,
+   * which throws `TransportReplyNotSupported`.
    * @param address the return address to send to, which is the `returnAddress` (or `endpointName`) of the
    * transport that reads the queue
    * @param message the command or event to send
@@ -149,7 +221,10 @@ export interface Transport<TransportMessageType = {}> {
    * information that travels with it
    * @param sendOptions How to send this message, such as the native headers set by outgoing middleware
    * @throws TransportHeaderReserved if a header in `sendOptions` has a name the transport uses itself
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
    * @throws EndpointNotFound if the transport finds there's no queue at `address`, which retrying can't fix
+   * @throws ReturnAddressInvalid if `address` isn't one the transport sends to, which retrying can't fix. Check it
+   * here as well as in `resolveReturnAddress()`, before making any request.
    * @example
    * await transport.sendToAddress('orders-service', new CreditChecked('order-1', true), attributes)
    */
@@ -161,15 +236,59 @@ export interface Transport<TransportMessageType = {}> {
   ): Promise<void>
 
   /**
-   * An optional check of the options a message will be sent with. The bus calls it as soon as `send()` or
-   * `publish()` is called, after the outgoing middleware has set the headers and before the message is buffered in
-   * a handler's outbox or sent. That way the caller's `send()` or `publish()` rejects, instead of the outbox failing
-   * when it's flushed after the handler's other messages have gone out. A transport that writes headers natively
-   * should implement it, and still check in `send()` and `publish()`, which may be called directly.
-   * @param sendOptions the options the message will be sent with
-   * @throws TransportHeaderReserved if a header has a name the transport uses itself
+   * Checks the return address of a message being replied to, and returns the address to send the reply to.
+   * `ctx.reply()` calls it before the outgoing middleware runs and the reply is buffered or stored. In a handler, its
+   * error fails the message being handled once the handlers finish, and `reply()` doesn't reject. The bus uses the returned address from then on: it's the `destination` middleware sees, what
+   * the outbox stores, and what `sendToAddress()` is called with, maybe by another bus that shares the persistence.
+   *
+   * Whoever sent the message chose the address, so implement it when an address could reach something other than a
+   * queue, and check again in `sendToAddress()`. Without it, the return address is used as it is. It's synchronous,
+   * so that a reply a handler doesn't await is still buffered before the handler resolves.
+   * @param address the return address (`replyTo` attribute) of the message being replied to
+   * @returns the address to send the reply to. `sendToAddress()` must accept it.
+   * @throws ReturnAddressInvalid if the transport doesn't send to addresses like it
+   * @example
+   * resolveReturnAddress(address: string): string {
+   *   if (!QUEUE_NAME.test(address)) {
+   *     throw new ReturnAddressInvalid('MyTransport', 'The return address must be the name of a queue.')
+   *   }
+   *   return address
+   * }
    */
-  assertSendOptions?(sendOptions: TransportSendOptions): void
+  resolveReturnAddress?(address: string): string
+
+  /**
+   * An optional check that the broker would take a message. The bus calls it for every `send()`, `publish()` and
+   * `reply()`, delayed or not, after the outgoing middleware and before the message is buffered in a handler's outbox,
+   * stored or sent. The caller's `send()` rejects with its error, or in a handler, the message being handled fails with
+   * it once the handlers finish. Without it, a message the broker always refuses can be stored, and is then retried for
+   * ever, while the message being handled counts as handled.
+   *
+   * Refuse only what the broker refuses however often it's sent, such as an attribute whose name or size it doesn't
+   * allow. A message inherits the correlation id and sticky attributes of the message being handled, whose sender chose
+   * them, so check whatever a queue can hold that a send can't. A transport that writes headers natively should check
+   * their names too. Check again in `send()`, `publish()` and `sendToAddress()`, which may be called directly, or by
+   * another bus that shares the persistence.
+   *
+   * It's synchronous, so that a send a handler doesn't await is still buffered before the handler resolves. Read any
+   * limit you need from the broker in `connect()` or `initialize()`, and keep it. It runs for every message, so keep it
+   * cheap, and don't change what it's given.
+   * @param outgoing the message, its attributes and headers, and for a reply, the address it's sent to
+   * @throws MessageNotSendable if the broker would refuse the message, however often it's sent
+   * @throws TransportHeaderReserved if a header has a name the transport uses itself
+   * @example
+   * assertSendable({ message, attributes, headers }: TransportOutgoingMessage): void {
+   *   const size = sizeOf(this.toNativeHeaders(attributes, headers))
+   *   if (size > MAX_HEADERS) {
+   *     throw new MessageNotSendable(
+   *       message.$name,
+   *       'MyTransport',
+   *       `its headers and attributes are ${size} bytes, and the most is ${MAX_HEADERS}`
+   *     )
+   *   }
+   * }
+   */
+  assertSendable?(outgoing: TransportOutgoingMessage): void
 
   /**
    * Moves a message to the dead letter queue and removes it from the service queue, so it isn't handled again. The
@@ -178,18 +297,34 @@ export interface Transport<TransportMessageType = {}> {
    *
    * Write `failure` on the dead-lettered copy as one header named `bus-failure` (`FAILURE_HEADER`), serialized with
    * `toFailureHeader()`, keeping the message's other headers and attributes. A transport should reserve that name, so
-   * `assertSendOptions` rejects it.
+   * `assertSendable` rejects it.
+   *
+   * It must take any message that was read, including one `returnMessage()` refused with `MessageNotSendable`, although
+   * the header makes the message larger. When the copy would be too large, shorten the failure first, such as by leaving
+   * out the error's stack, then leave out headers a replay doesn't need. Never refuse the message: the bus has nothing
+   * else to call for it, so it would be delivered again and fail in the same way.
    * @param transportMessage the message to dead-letter, as it was read from the queue
    * @param failure why and where it failed
    */
   fail(
-    transportMessage: TransportMessage<unknown>,
+    transportMessage: TransportMessage<TransportMessageType>,
     failure: MessageFailure
   ): Promise<void>
 
   /**
    * Fetch the next message from the underlying queue. If there are no messages, then `undefined`
    * should be returned.
+   *
+   * The bus calls it again as soon as it has handled a message, and from as many loops at once as its concurrency
+   * (`withConcurrency()`), so concurrent calls must each return a different message. It can wait for a message to
+   * arrive, but not forever, and `stop()` must end the wait.
+   *
+   * Never throw for a message that can't be parsed, or whose attributes can't, since it would be delivered again and
+   * fail in the same way. Move it to the dead letter queue with a failure from `createMessageFailure()`, as `fail()`
+   * does, and return `undefined`.
+   *
+   * Return a new `TransportMessage` object for each delivery, including each retry of a message that was returned to
+   * the queue. The bus freezes it while it's handled, and container adapters scope what they resolve to it.
    *
    * @returns The message construct from the underlying transport, that includes both the raw message envelope
    * plus the contents or body that contains the `@node-ts/bus-messages` message.
@@ -208,43 +343,71 @@ export interface Transport<TransportMessageType = {}> {
    * it when handling the message failed and its recoverability policy decided to retry it. The transport doesn't
    * decide when a message has run out of attempts; the bus does, and calls `fail()` instead.
    *
-   * The next time the message is read, its `failedAttempts` must be one more than it was. A delay the transport can't
-   * honour exactly, such as below SQS's one second resolution, is rounded to the nearest it supports.
+   * The next time the message is read, its `failedAttempts` must be one more than it was, and its `abandonedDeliveries` 0
+   * if the transport reports that. A delay the transport can't honour exactly, such as below SQS's one second
+   * resolution, is rounded to the nearest it supports.
+   *
+   * A transport that retries by sending a copy may find that the broker would refuse it however often it's sent, such
+   * as when the copy's headers would be too large. Leave the message as it is and throw `MessageNotSendable`: the bus
+   * then calls `fail()` with the error the message was to be retried for. Any other error leaves the message to be
+   * delivered again by the broker.
    * @param message The message to be returned to the queue for reprocessing
    * @param delay how long to wait before the message can be read again, in milliseconds
+   * @throws MessageNotSendable if the broker would refuse the retry however often it's tried. The message must still be
+   * there for `fail()`.
    */
   returnMessage(
-    message: TransportMessage<unknown>,
+    message: TransportMessage<TransportMessageType>,
     delay: Milliseconds
   ): Promise<void>
 
   /**
-   * An optional function that is called before startup that will provide core dependencies
-   * to the transport. This can be used to fetch loggers, registries etc that are used
-   * in initialization steps
-   * @param coreDependencies
+   * Puts a message back in the queue for `delay`, unhandled. Both `failedAttempts` and `abandonedDeliveries` must be the
+   * same when it's next read. The bus calls it for a message whose next abandoned delivery would be its last, while it
+   * gives another one its last attempt. If that one stops the process, this one isn't abandoned with it.
+   *
+   * Implement it if the transport reports `abandonedDeliveries`. Without it, a message's last attempt isn't isolated from
+   * others.
+   * @param message the message to put back
+   * @param delay how long to wait before the message can be read again, in milliseconds
+   */
+  setAside?(
+    message: TransportMessage<TransportMessageType>,
+    delay: Milliseconds
+  ): Promise<void>
+
+  /**
+   * Gives the transport the logger factory and message serializer of the bus it belongs to. The bus calls it once, from
+   * `build()`, before anything else.
+   * @param coreDependencies what the transport needs from its bus
    */
   prepare(coreDependencies: CoreDependencies): void
 
   /**
    * An optional function that will be called on startup. This gives a chance for the transport
    * to establish any connections to the underlying infrastructure.
+   *
+   * If it rejects, it must leave no connection open. The bus calls it again when the application calls `initialize()`,
+   * `provision()` or `prune()` again, so it may then succeed. It isn't called again once it has resolved.
+   *
+   * The bus calls `connect()`, `initialize()`, `provision()`, `prune()`, `start()` and `stop()` one at a time. Only
+   * `dispose()` can be called while one of them is in progress.
    */
   connect?(options: TransportConnectionOptions): Promise<void>
 
   /**
-   * An optional function that will be called on shutdown. This gives a chance for the transport
-   * to close any connections to the underlying infrastructure.
-   */
-  disconnect?(): Promise<void>
-
-  /**
-   * An optional method called on the transport when it should start consuming messages.
+   * An optional method called on the transport when it should start consuming messages. If it rejects, it must not leave
+   * anything started. The bus may call it again.
    */
   start?(): Promise<void>
 
   /**
-   * An optional method called on the transport when it should no longer consume messages.
+   * An optional method called on the transport when it should no longer consume messages, if `start()` resolved. End the calls to
+   * `readNextMessage()` that are waiting, which return `undefined`, and give back to the queue what was received but not
+   * read. If its queue may be gone, so that it can't be given back, dead-letter it, and log it if that fails too.
+   *
+   * Keep the connection open: the messages being handled finish after it's called, so `deleteMessage()`,
+   * `returnMessage()`, `fail()` and the sends still have to work until `dispose()`. The bus may also be started again.
    */
   stop?(): Promise<void>
 
@@ -252,7 +415,7 @@ export interface Transport<TransportMessageType = {}> {
    * An optional function that will be called when the service bus is starting, after `connect()`. It must not
    * create anything: when `verifyResources` is set, it checks the queues, topics and subscriptions the bus needs
    * exist, with read-only calls, and throws `ResourcesNotProvisioned` naming each one that's missing.
-   * @param options the messages the bus handles and sends, and whether to check its resources
+   * @param options the messages the bus handles, and whether to check its resources
    * @throws ResourcesNotProvisioned if `verifyResources` is set and a resource the bus needs doesn't exist
    */
   initialize?(options: TransportInitializationOptions): Promise<void>
@@ -268,13 +431,67 @@ export interface Transport<TransportMessageType = {}> {
    * @param options the messages the bus handles and sends, and whether it's a dry run
    * @returns what the transport provisions, and the permissions it needs at runtime
    * @example
-   * const plan = await transport.provision({ handlerRegistry, sendOnly: false, messageNames, dryRun: true })
+   * const plan = await transport.provision({
+   *   handledMessageNames: ['orders/place-order'],
+   *   topicIdentifiers: [],
+   *   messageNames: ['orders/place-order', 'orders/order-placed'],
+   *   sendOnly: false,
+   *   sendsAnyMessage: false,
+   *   dryRun: true
+   * })
    */
   provision?(options: TransportProvisionOptions): Promise<ProvisioningPlan>
 
   /**
-   * An optional function that will be called when the service bus is shutting down. This is an
-   * opportunity for the transport to close out any open requests to fetch messages etc.
+   * Finds the subscriptions or bindings of the service queue to topics or exchanges the bus no longer handles, such
+   * as after a handler was removed, and with `apply`, removes them. It's run with deploy credentials by
+   * `bus.prune()` (and `bus prune` from @node-ts/bus-cli), after `connect()`, once a new version of a service is
+   * rolled out, since the old version still needs them until then.
+   *
+   * Only consider what's attached to the bus' own queue, never another service's, and only what's shaped like what
+   * `provision()` creates. Never delete topics, exchanges or queues: other services may still send to them. List
+   * first, and unless `allowMissing` is set, throw `PruneResourcesMissing` when a subscription or binding the bus
+   * needs isn't there, since the bus may then be configured for another environment. With
+   * `apply`, try to remove every resource even when one fails, and return the failures in `failed` rather than
+   * throwing, so the caller learns exactly what was removed.
+   * @param options the messages the bus handles, whether to remove what's found, and what may be removed
+   * @returns what the transport found, removed and failed to remove
+   * @throws PruneResourcesMissing if a subscription or binding in `keep` is missing, or one the bus needs is and
+   * `allowMissing` isn't set
+   * @example
+   * const plan = await transport.prune({
+   *   handledMessageNames: ['orders/place-order'],
+   *   topicIdentifiers: [],
+   *   messageNames: ['orders/place-order', 'orders/order-placed'],
+   *   apply: false,
+   *   keep: [],
+   *   allowMissing: false
+   * })
    */
-  dispose?(): Promise<void>
+  prune?(options: TransportPruneOptions): Promise<PruningPlan>
+
+  /**
+   * An optional function that closes what the transport opened, such as its connections. The bus calls it from
+   * `bus.dispose()`, after `stop()` if the bus was started. It's also called on a bus that was never initialized, or only
+   * provisioned.
+   *
+   * It's normally the last call, once nothing else is in progress. But the bus only waits so long for a broker to answer.
+   * After that it aborts `options.signal`, and calls this even while another method is, such as `connect()` or
+   * `deleteMessage()`. Destroy the connections then, so that everything waiting on them rejects and the process can end.
+   * Keep waiting only if closing would lose messages that nothing else would send, and log why.
+   *
+   * If it rejects, it's called again when the bus is disposed again. Once it has resolved, calling it again must do
+   * nothing rather than throw. Code that still holds the bus can also send after it, which reaches the transport: reject
+   * the send if the connection it needs is closed, and don't open another.
+   * @param options the signal that ends the time to close cleanly
+   * @example
+   * async dispose({ signal }: DisposeOptions): Promise<void> {
+   *   await closeOrDestroy(
+   *     async () => this.client.close(),
+   *     () => this.client.destroy(),
+   *     signal
+   *   )
+   * }
+   */
+  dispose?(options: DisposeOptions): Promise<void>
 }

@@ -92,6 +92,8 @@ const run = async <TContext>(
   then: () => Promise<void> = async () => undefined
 ): Promise<void> => middleware!(context, then)
 
+const noAttributes: MessageAttributes = { attributes: {}, stickyAttributes: {} }
+
 describe('openTelemetry', () => {
   let disableContextManager: () => void
   beforeAll(() => {
@@ -596,6 +598,104 @@ describe('openTelemetry', () => {
 
     it('should not set transport headers', () => {
       expect(context.headers).toEqual({})
+    })
+  })
+
+  describe.each<[string, () => unknown]>([
+    ['an object without a prototype', () => Object.create(null) as unknown],
+    [
+      'an object whose toString() throws',
+      () => ({
+        toString: () => {
+          throw new Error('toString() failed')
+        }
+      })
+    ],
+    [
+      'an error whose message throws',
+      () =>
+        Object.defineProperty(new Error(), 'message', {
+          get: () => {
+            throw new Error('message failed')
+          }
+        })
+    ],
+    [
+      'an error without a constructor',
+      () => Object.assign(new Error('Odd'), { constructor: undefined })
+    ],
+    [
+      'an error whose code has a toString that is not a function',
+      () => Object.assign(new Error('Odd'), { code: { toString: 5 } })
+    ],
+    [
+      'a revoked proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {})
+        revoke()
+        return proxy
+      }
+    ],
+    ['a symbol', () => Symbol('odd')],
+    ['undefined', () => undefined]
+  ])('when %s is thrown', (_name, create) => {
+    const telemetry = new TestTelemetry()
+    const thrown = create()
+    const unhandled: unknown[] = []
+    const collect = (error: unknown) => unhandled.push(error)
+    const rethrown: unknown[] = []
+
+    beforeAll(async () => {
+      process.on('unhandledRejection', collect)
+      const sut = openTelemetry(telemetry.options())
+      const fail = async () => Promise.reject(thrown)
+      for (const stage of [
+        async () => run(sut.incoming, incomingContext(noAttributes), fail),
+        async () => run(sut.handler, handlerContext(noAttributes), fail)
+      ]) {
+        try {
+          await stage()
+        } catch (error) {
+          rethrown.push(error)
+        }
+      }
+      for (const error of [
+        thrown,
+        new OutgoingMessageDropped(
+          'message',
+          OutgoingMessageDropReason.Rejected,
+          thrown
+        )
+      ]) {
+        await run(
+          sut.outgoing,
+          outgoingContext(noAttributes, undefined, rejected(error))
+        )
+      }
+      await settle()
+    })
+
+    afterAll(async () => {
+      process.off('unhandledRejection', collect)
+      await telemetry.shutdown()
+    })
+
+    it('should pass it on as it is, so the recoverability policy gets it', () => {
+      expect(rethrown).toHaveLength(2)
+      rethrown.forEach(error => expect(Object.is(error, thrown)).toEqual(true))
+    })
+
+    it('should mark every span as failed', () => {
+      const spans = telemetry.spans()
+      expect(spans).toHaveLength(4)
+      spans.forEach(({ status, attributes }) => {
+        expect(status.code).toEqual(SpanStatusCode.ERROR)
+        expect(attributes['error.type']).toEqual(expect.any(String))
+      })
+    })
+
+    it('should leave no rejection unhandled, which would end the process', () => {
+      expect(unhandled).toEqual([])
     })
   })
 })

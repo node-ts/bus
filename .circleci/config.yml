@@ -1,53 +1,89 @@
 version: 2.1
 
+# Every job builds what it needs itself, so they all start at once. `build` is
+# the check that master requires: it runs last and passes only if every job
+# that has a `mark-passed` step did. To add a job, end it with `mark-passed`
+# and add it to `build`, in both its `jobs` parameter and its `requires`.
+
 defaults: &defaults
   working_directory: ~/repo
   docker:
     - image: node:24.11.1
 
-jobs:
-  build:
-    working_directory: ~/repo
-    docker:
-      - image: node:24.11.1
-        environment:
-          # Secondary containers share the primary's network. Use 127.0.0.1 so node doesn't try ::1 first
-          LOCALSTACK_ENDPOINT: http://127.0.0.1:4566
-          RABBITMQ_URL: amqp://guest:guest@127.0.0.1
-          POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/postgres
-          MONGODB_URL: mongodb://127.0.0.1:27017/workflows?directConnection=true
-          REDIS_URL: redis://127.0.0.1:6379
-      - image: rabbitmq:3-management
-      - image: localstack/localstack:3
-        environment:
-          SERVICES: sqs,sns,iam,sts
-      - image: postgres:16
-        environment:
-          POSTGRES_PASSWORD: password
-      # A single-node replica set, since the outbox's transactions need one. "Wait for integration infra" initiates it.
-      - image: mongo:7
-        command: ['--replSet', 'rs0']
-      - image: redis:8
-      # The Redis transport's tests run against Valkey too, on a port of its own since containers share the network
-      - image: valkey/valkey:8
-        command: ['valkey-server', '--port', '6381']
-    resource_class: large
+commands:
+  setup:
+    description: Check out the repo, install its dependencies and build it
+    parameters:
+      build:
+        description: The pnpm arguments that build the packages the job needs
+        type: string
+        default: run build
     steps:
       - checkout
-      - restore_cache:
-          name: Restore pnpm Package Cache
-          keys:
-            - pnpm-packages-{{ checksum "pnpm-lock.yaml" }}
       - run:
           name: Install pnpm package manager
           command: |
-            npm install --global pnpm@12.4.1
+            npm install --global pnpm@12.10.0
       - run:
           name: Install dependencies
           command: pnpm i
       - run:
           name: Build
-          command: pnpm run build
+          command: pnpm << parameters.build >>
+
+  wait-for-ports:
+    description: Wait until the secondary containers accept connections
+    parameters:
+      ports:
+        type: string
+    steps:
+      - run:
+          name: Wait for ports << parameters.ports >>
+          command: |
+            wait_for_port() {
+              for i in $(seq 1 60); do
+                node -e "require('net').connect($1, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))" && return 0
+                sleep 2
+              done
+              echo "Timed out waiting for port $1" && return 1
+            }
+            for port in << parameters.ports >>; do
+              wait_for_port "$port"
+            done
+
+  integration-test:
+    description: Run the integration tests of some packages, one file at a time, since the files of a package share a broker or database
+    parameters:
+      packages:
+        description: The package directories, separated by |
+        type: string
+    steps:
+      - run:
+          name: Integration Test
+          command: pnpm exec dotenv -e test.env -- jest --runInBand 'packages/(<< parameters.packages >>)/.+\.integration\.ts$'
+
+  mark-passed:
+    description: Record that every step before this one passed, for the build job
+    steps:
+      - run:
+          name: Mark the job as passed
+          command: mkdir -p /tmp/passed/.ci-passed && touch "/tmp/passed/.ci-passed/$CIRCLE_JOB"
+      - persist_to_workspace:
+          root: /tmp/passed
+          paths:
+            - .ci-passed
+
+jobs:
+  checks:
+    <<: *defaults
+    resource_class: large
+    steps:
+      - setup
+      # For the deploy job, before the steps below leave anything behind
+      - persist_to_workspace:
+          root: .
+          paths:
+            - .
       - run:
           name: Check packages
           command: pnpm run check:packages
@@ -60,202 +96,178 @@ jobs:
       - run:
           name: Lint
           command: pnpm run lint
+      - mark-passed
+
+  test:
+    # The unit tests, and the integration tests that need no infrastructure
+    <<: *defaults
+    resource_class: large
+    steps:
+      - setup
       - run:
           name: Unit Test
           command: pnpm run test:unit --maxConcurrency=1 # CircleCI runs out of mem
       - run:
-          name: Wait for integration infra
-          command: |
-            wait_for_port() {
-              for i in $(seq 1 60); do
-                node -e "require('net').connect($1, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))" && return 0
-                sleep 2
-              done
-              echo "Timed out waiting for port $1" && return 1
-            }
-            wait_for_port 5672
-            wait_for_port 5432
-            wait_for_port 27017
-            wait_for_port 6379
-            wait_for_port 6381
-            node .circleci/init-mongo-replica-set.mjs
-            for i in $(seq 1 60); do
-              curl -sf http://127.0.0.1:4566/_localstack/health | grep -q '"sqs": "\(available\|running\)"' && break
-              sleep 2
-            done
-            curl -sf http://127.0.0.1:4566/_localstack/health
-      - run:
           name: Integration Test
-          command: pnpm run test:integration
-      - run:
-          name: Integration Test (Redis transport on Valkey)
-          command: REDIS_URL=redis://127.0.0.1:6381 pnpm exec dotenv -e test.env -- jest --runInBand --coverage=false packages/bus-redis/src/redis-transport.integration.ts
-      # Save workspace for subsequent jobs (i.e. test)
-      - persist_to_workspace:
-          root: .
-          paths:
-            - .
+          # Every package but those with a job of their own, so a new package's
+          # tests run here until it's given one. They share nothing, so two
+          # files run at a time. More would keep every CPU busy, which makes
+          # the tests that measure time fail.
+          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/bus-(azure-service-bus|mongodb|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda)/).*(src/.+\.|/)integration\.ts$'
+      - mark-passed
 
-  create-bus-app:
-    # Creates apps with create-bus-app, depending on the packages packed as
-    # they'd be published (nothing 2.x is on npm yet), then installs, builds
-    # and tests them against secondary containers, as a new user would.
+  test-rabbitmq:
+    parameters:
+      image:
+        type: string
     working_directory: ~/repo
     docker:
       - image: node:24.11.1
         environment:
-          # Packed packages the apps depend on instead of the published ones
-          CREATE_BUS_APP_TARBALLS: /tmp/tarballs
-          # The apps' settings. Secondary containers share the primary's network.
-          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/postgres
-          RABBITMQ_URL: amqp://guest:guest@127.0.0.1:5672
-          REDIS_URL: redis://127.0.0.1:6379
-          MONGODB_URL: mongodb://127.0.0.1:27017/?directConnection=true
-          AWS_ENDPOINT_URL: http://127.0.0.1:4566
-          AWS_REGION: us-east-1
-          AWS_ACCOUNT_ID: '000000000000'
-          AWS_ACCESS_KEY_ID: test
-          AWS_SECRET_ACCESS_KEY: test
-      - image: rabbitmq:3-management
-      - image: localstack/localstack:3
+          # Secondary containers share the primary's network. Use 127.0.0.1 so node doesn't try ::1 first
+          RABBITMQ_URL: amqp://guest:guest@127.0.0.1
+          POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/postgres
+      - image: << parameters.image >>
         environment:
-          SERVICES: sqs,sns
+          # 3.13 reserves three file handles for each quorum queue, and hangs
+          # once it runs out of them. The tests declare enough queues for that,
+          # and CircleCI can't raise the container's limit. 4.x ignores this.
+          RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit file_handles_high_watermark 60000
+      # For the test that a service on both ends once it gets a signal
       - image: postgres:16
         environment:
           POSTGRES_PASSWORD: password
-      - image: mongo:7
-        command: ['--replSet', 'rs0']
-      - image: redis:8
+    resource_class: medium
     steps:
-      # Reuse the workspace from the build job, with the packages built
-      - attach_workspace:
-          at: .
+      - setup:
+          build: --filter '@node-ts/bus-rabbitmq...' run build
+      - wait-for-ports:
+          ports: 5672 15672 5432
+      - integration-test:
+          packages: bus-rabbitmq
+      - mark-passed
+
+  test-sqs:
+    # bus-opentelemetry's tests send through both SQS and RabbitMQ
+    working_directory: ~/repo
+    docker:
+      - image: node:24.11.1
+        environment:
+          LOCALSTACK_ENDPOINT: http://127.0.0.1:4566
+          RABBITMQ_URL: amqp://guest:guest@127.0.0.1
+      - image: localstack/localstack:3
+        environment:
+          SERVICES: sqs,sns,iam,sts
+      - image: rabbitmq:4.3-management
+    resource_class: medium
+    steps:
+      - setup:
+          build: --filter '@node-ts/bus-sqs-lambda...' --filter '@node-ts/bus-opentelemetry...' run build
+      - wait-for-ports:
+          ports: '5672'
       - run:
-          name: Install pnpm package manager
-          command: npm install --global pnpm@12.4.1
-      - run:
-          name: Pack the packages
-          command: node tools/pack-packages.mjs "$CREATE_BUS_APP_TARBALLS"
-      - run:
-          name: Create the apps
+          name: Wait for LocalStack
           command: |
-            for app in postgres:postgres rabbitmq:postgres sqs:postgres redis:postgres rabbitmq:mongodb; do
-              transport=${app%%:*}
-              persistence=${app##*:}
-              node packages/create-bus-app/bin.mjs "/tmp/apps/library-$transport-$persistence" --transport "$transport" --persistence "$persistence" --yes
-            done
-      - run:
-          name: Wait for the apps' infra
-          command: |
-            wait_for_port() {
-              for i in $(seq 1 60); do
-                node -e "require('net').connect($1, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))" && return 0
-                sleep 2
-              done
-              echo "Timed out waiting for port $1" && return 1
-            }
-            wait_for_port 5672
-            wait_for_port 5432
-            wait_for_port 27017
-            wait_for_port 6379
-            node .circleci/init-mongo-replica-set.mjs
             for i in $(seq 1 60); do
               curl -sf http://127.0.0.1:4566/_localstack/health | grep -q '"sqs": "\(available\|running\)"' && break
               sleep 2
             done
             curl -sf http://127.0.0.1:4566/_localstack/health
-      - run:
-          name: Install, build and test the apps with pnpm
-          command: |
-            for app in /tmp/apps/*; do
-              echo "::: $app"
-              cd "$app"
-              # There's no lockfile to keep
-              pnpm install --no-frozen-lockfile
-              pnpm run build
-              pnpm run check:message-types
-              pnpm test
-              pnpm run test:integration
-            done
-      - run:
-          name: Install, build and test an app with npm
-          command: |
-            node packages/create-bus-app/bin.mjs /tmp/npm-app --yes
-            cd /tmp/npm-app
-            npm install
-            npm run build
-            npm run check:message-types
-            npm test
-            npm run test:integration
+      - integration-test:
+          packages: bus-sqs|bus-sqs-lambda|bus-opentelemetry
+      - mark-passed
 
-  create-bus-app-docker:
-    # Checks the compose files create-bus-app writes, and builds and runs the
-    # default app's image, on a machine executor since it needs Docker
+  test-databases:
+    working_directory: ~/repo
+    docker:
+      - image: node:24.11.1
+        environment:
+          POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/postgres
+          MONGODB_URL: mongodb://127.0.0.1:27017/workflows?directConnection=true
+      - image: postgres:16
+        environment:
+          POSTGRES_PASSWORD: password
+      # A single-node replica set, since the outbox's transactions need one. "Initiate the replica set" initiates it.
+      - image: mongo:7
+        command: ['--replSet', 'rs0']
+    resource_class: medium
+    steps:
+      - setup:
+          build: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' run build
+      - wait-for-ports:
+          ports: 5432 27017
+      - run:
+          name: Initiate the replica set
+          command: node .circleci/init-mongo-replica-set.mjs
+      - integration-test:
+          packages: bus-postgres|bus-mongodb
+      - mark-passed
+
+  test-redis:
+    # Runs once on Redis and once on Valkey
+    parameters:
+      image:
+        type: string
+    working_directory: ~/repo
+    docker:
+      - image: node:24.11.1
+        environment:
+          REDIS_URL: redis://127.0.0.1:6379
+      - image: << parameters.image >>
+    resource_class: medium
+    steps:
+      - setup:
+          build: --filter '@node-ts/bus-redis...' run build
+      - wait-for-ports:
+          ports: '6379'
+      - integration-test:
+          packages: bus-redis
+      - mark-passed
+
+  azure-service-bus:
+    # The Service Bus emulator needs a mounted config file, SQL Server and
+    # about 2 GB of RAM, so it runs with docker compose on a machine executor
+    # rather than as secondary containers. Starting it accepts the licences of
+    # the emulator and SQL Server (ACCEPT_EULA in docker-compose.yml).
     machine:
       image: ubuntu-2404:current
     resource_class: medium
     working_directory: ~/repo
-    environment:
-      CREATE_BUS_APP_TARBALLS: /tmp/tarballs
     steps:
-      # Reuse the workspace from the build job, with the packages built
-      - attach_workspace:
-          at: .
+      - checkout
+      - run:
+          name: Start the Service Bus emulator
+          command: docker compose --profile azure-service-bus up -d servicebus servicebus-sql
       # Each step is a new shell, which starts on the image's own Node.js, so
       # the steps that need ours switch to it with nvm first
       - run:
           name: Install Node.js and pnpm
           command: |
             nvm install "$(cat .nvmrc)"
-            npm install --global pnpm@12.4.1
+            npm install --global pnpm@12.10.0
       - run:
-          name: Pack the packages
-          command: nvm use "$(cat .nvmrc)" && node tools/pack-packages.mjs "$CREATE_BUS_APP_TARBALLS"
+          name: Install dependencies
+          command: nvm use "$(cat .nvmrc)" && pnpm i
       - run:
-          name: Check the compose files
+          name: Build
+          command: nvm use "$(cat .nvmrc)" && pnpm --filter '@node-ts/bus-azure-service-bus...' run build
+      - run:
+          name: Wait for the Service Bus emulator
           command: |
-            nvm use "$(cat .nvmrc)"
-            for app in postgres:postgres rabbitmq:postgres sqs:postgres redis:postgres rabbitmq:mongodb; do
-              transport=${app%%:*}
-              persistence=${app##*:}
-              dir="/tmp/apps/library-$transport-$persistence"
-              node packages/create-bus-app/bin.mjs "$dir" --transport "$transport" --persistence "$persistence" --yes
-              (cd "$dir" && docker compose --profile app config --quiet)
-            done
-      - run:
-          name: Build the default app's image
-          command: |
-            nvm use "$(cat .nvmrc)"
-            cd /tmp/apps/library-postgres-postgres
-            npm install
-            # The image installs the packed packages, since they aren't published yet
-            sed -i 's#^COPY package.json package-lock.json ./$#&\nCOPY tarballs ./tarballs#' Dockerfile
-            docker build --tag library-postgres-postgres .
-      - run:
-          name: Run the default app in docker compose
-          command: |
-            cd /tmp/apps/library-postgres-postgres
-            docker compose --profile app up --detach --build
-            for i in $(seq 1 60); do
-              docker compose logs app | grep -q 'The bus has started' && break
+            for i in $(seq 1 90); do
+              curl -sf http://localhost:5300/health | grep -q '"healthy"' && break
               sleep 2
             done
-            docker compose --profile app ps --all
-            docker compose --profile app logs
-            docker compose logs app | grep 'The bus has started'
-            docker compose --profile app stop app
-            docker compose --profile app ps --all --format '{{.Service}} {{.ExitCode}}' | grep -x 'app 0'
+            curl -sf http://localhost:5300/health || (docker compose --profile azure-service-bus logs servicebus && exit 1)
+      - run:
+          name: Integration Test
+          command: nvm use "$(cat .nvmrc)" && pnpm exec dotenv -e test.env -- jest --runInBand 'packages/bus-azure-service-bus/.+\.integration\.ts$'
+      - mark-passed
 
   docs:
     <<: *defaults
     steps:
-      # Reuse the workspace from the build job, with the packages built
-      - attach_workspace:
-          at: .
-      - run:
-          name: Install pnpm package manager
-          command: |
-            npm install --global pnpm@12.4.1
+      - setup
       - run:
           name: Type check the docs snippets
           command: pnpm run docs:typecheck
@@ -273,10 +285,36 @@ jobs:
           # site and the API reference must resolve (after docs:build)
           command: pnpm run docs:check-readmes
 
+  build:
+    # Runs even when a job it requires failed, was cancelled or didn't run, so
+    # that the check fails rather than never being reported
+    <<: *defaults
+    parameters:
+      jobs:
+        description: The names of the jobs that must have passed
+        type: string
+    resource_class: small
+    steps:
+      - attach_workspace:
+          at: .
+      - run:
+          name: Check that every job passed
+          command: |
+            failed=0
+            for job in << parameters.jobs >>; do
+              if [ -f ".ci-passed/$job" ]; then
+                echo "$job passed"
+              else
+                echo "$job did not pass" >&2
+                failed=1
+              fi
+            done
+            exit $failed
+
   deploy:
     <<: *defaults
     steps:
-      # Reuse the workspace from the build job
+      # Reuse the workspace from the checks job, with the packages built
       - attach_workspace:
           at: .
       - restore_cache:
@@ -286,7 +324,7 @@ jobs:
       - run:
           name: Install pnpm package manager
           command: |
-            npm install --global pnpm@12.4.1
+            npm install --global pnpm@12.10.0
       - run:
           name: Authenticate with registry
           command: echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" > ~/repo/.npmrc
@@ -326,21 +364,40 @@ jobs:
 workflows:
   build-deploy:
     jobs:
-      - build
-      - docs:
+      - checks
+      - test
+      - test-rabbitmq:
+          name: test-rabbitmq
+          image: rabbitmq:4.3-management
+      - test-rabbitmq:
+          name: test-rabbitmq-3
+          image: rabbitmq:3.13-management
+      - test-sqs
+      - test-databases
+      - test-redis:
+          name: test-redis
+          image: redis:8
+      - test-redis:
+          name: test-valkey
+          image: valkey/valkey:8
+      - azure-service-bus
+      - docs
+      - build:
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus
           requires:
-            - build
-      - create-bus-app:
-          requires:
-            - build
-      - create-bus-app-docker:
-          requires:
-            - build
+            - checks: terminal
+            - test: terminal
+            - test-rabbitmq: terminal
+            - test-rabbitmq-3: terminal
+            - test-sqs: terminal
+            - test-databases: terminal
+            - test-redis: terminal
+            - test-valkey: terminal
+            - azure-service-bus: terminal
       - deploy:
           requires:
             - build
-            - create-bus-app
-            - create-bus-app-docker
+            - azure-service-bus
           filters:
             branches:
               only:

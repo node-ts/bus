@@ -1,14 +1,11 @@
-import { BusInstance, Workflow, WorkflowMapper } from '@node-ts/bus-core'
+import { HandlerContext, Workflow, WorkflowMapper } from '@node-ts/bus-core'
+import { MessageAttributes } from '@node-ts/bus-messages'
 import { RunTask } from './run-task'
 import { TaskRan } from './task-ran'
 import { TestCommand } from './test-command'
 import { TestWorkflowState } from './test-workflow-state'
 
 export class TestWorkflow extends Workflow<TestWorkflowState> {
-  constructor(private readonly bus: BusInstance) {
-    super()
-  }
-
   configureWorkflow(
     mapper: WorkflowMapper<TestWorkflowState, TestWorkflow>
   ): void {
@@ -21,10 +18,13 @@ export class TestWorkflow extends Workflow<TestWorkflowState> {
       })
   }
 
-  async sendRunTask({
-    property1
-  }: TestCommand): Promise<Partial<TestWorkflowState>> {
-    await this.bus.send(new RunTask(property1!))
+  async sendRunTask(
+    { property1 }: TestCommand,
+    _state: TestWorkflowState,
+    _attributes: MessageAttributes,
+    ctx: HandlerContext
+  ): Promise<Partial<TestWorkflowState>> {
+    await ctx.send(new RunTask(property1!))
     return {
       property1
     }

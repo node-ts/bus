@@ -4,11 +4,14 @@ import {
   SNSClient
 } from '@aws-sdk/client-sns'
 import {
+  CreateQueueCommand,
   DeleteMessageCommand,
   DeleteQueueCommand,
+  GetQueueAttributesCommand,
   GetQueueUrlCommand,
   PurgeQueueCommand,
   ReceiveMessageCommand,
+  SendMessageCommand,
   SetQueueAttributesCommandInput,
   SQSClient,
   Message as SQSMessage
@@ -16,6 +19,7 @@ import {
 import {
   Bus,
   BusInstance,
+  createMessageFailure,
   FAILURE_HEADER,
   fromFailureHeader,
   handlerFor,
@@ -41,7 +45,12 @@ import {
   SqsTransport
 } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
-import { AttributeRoundTripCommand, messageTypes } from './test'
+import {
+  AttributeRoundTripCommand,
+  isolateAwsEnvironment,
+  messageTypes,
+  onFirstSend
+} from './test'
 
 function getEnvVar(key: string): string {
   const value = process.env[key]
@@ -70,6 +79,16 @@ const LOCALSTACK_ENDPOINT =
 
 const manualTopicName = `${resourcePrefix}-test-system-message`
 const manualTopicIdentifier = `arn:aws:sns:${process.env.AWS_REGION}:${process.env.AWS_ACCOUNT_ID}:${manualTopicName}`
+
+/**
+ * What SNS accepts by default, attributes included
+ */
+const MAX_MESSAGE_SIZE = 262_144
+
+/**
+ * The longest name of a sticky attribute that SNS accepts, with the prefix the transport adds
+ */
+const LONGEST_NAME = 256 - 'stickyAttributes.'.length
 
 jest.setTimeout(15000)
 
@@ -155,7 +174,27 @@ describe('SqsTransport', () => {
     sqsTransport,
     publishSystemMessage,
     manualTopicIdentifier,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    {
+      accepted: [
+        { 'a-b_c.D9': 'żółć', count: 1.5, flag: false },
+        { ['n'.repeat(LONGEST_NAME)]: 'x' },
+        // Leaves room for the envelope SNS adds, since LocalStack's queues only take 256 KiB with it
+        { large: 'x'.repeat(MAX_MESSAGE_SIZE - 5_000) }
+      ],
+      refused: [
+        { 'a b': 'x' },
+        { ['n'.repeat(LONGEST_NAME + 1)]: 'x' },
+        { large: 'x'.repeat(MAX_MESSAGE_SIZE) },
+        { emoji: '😀' },
+        { number: NaN }
+      ],
+      // Not published to SNS, so its rules don't apply
+      replies: {
+        accepted: [{ 'a b': '😀', control: '\u0001' }],
+        refused: [{ text: '\uffff' }, { large: 'x'.repeat(1_048_576) }]
+      }
+    }
   )
 
   describe('when provisioning a queue that is already configured', () => {
@@ -208,6 +247,30 @@ describe('SqsTransport', () => {
 
     it('should only set the queue policy', () => {
       expect(setQueueAttributeNames).toEqual([['Policy']])
+    })
+
+    describe('and its configuration changes', () => {
+      const visibilityTimeout = 45
+      let attributes: Record<string, string> | undefined
+
+      beforeAll(async () => {
+        // SQS refuses to create a queue that exists with other attributes
+        await provisionBus(
+          new SqsTransport({ ...configuration, visibilityTimeout }, sqs, sns)
+        )
+        ;({ Attributes: attributes } = await sqs.send(
+          new GetQueueAttributesCommand({
+            QueueUrl: sut.queueUrl,
+            AttributeNames: ['VisibilityTimeout']
+          })
+        ))
+      })
+
+      it('should update the queue', () => {
+        expect(attributes).toEqual({
+          VisibilityTimeout: `${visibilityTimeout}`
+        })
+      })
     })
   })
 
@@ -268,8 +331,93 @@ describe('SqsTransport', () => {
     })
   })
 
+  describe('when only AWS_ENDPOINT_URL points the default clients at LocalStack', () => {
+    const localStackHostname = new URL(LOCALSTACK_ENDPOINT).hostname
+    const requestedHostnames = new Set<string>()
+    const command = new AttributeRoundTripCommand()
+    let restoreEnvironment: () => void
+    let stopGuards: (() => void)[]
+    let sut: SqsTransport
+    let bus: BusInstance
+    let received: unknown
+
+    /**
+     * Records the hostname of each request, and throws instead of sending any that isn't for LocalStack
+     */
+    const guardRequests = (client: SQSClient | SNSClient) =>
+      (client as SQSClient).middlewareStack.add(
+        next => async args => {
+          const { hostname } = args.request as { hostname: string }
+          requestedHostnames.add(hostname)
+          if (hostname !== localStackHostname) {
+            throw new Error(`Blocked a request to ${hostname}`)
+          }
+          return next(args)
+        },
+        { step: 'finalizeRequest' }
+      )
+
+    beforeAll(async () => {
+      restoreEnvironment = isolateAwsEnvironment(LOCALSTACK_ENDPOINT)
+      stopGuards = [
+        onFirstSend(SQSClient, guardRequests),
+        onFirstSend(SNSClient, guardRequests)
+      ]
+      sut = new SqsTransport({
+        awsRegion: AWS_REGION,
+        awsAccountId: AWS_ACCOUNT_ID,
+        queueName: `${resourcePrefix}-endpoint-url`,
+        deadLetterQueueName: `${resourcePrefix}-endpoint-url-dead-letter`,
+        waitTimeSeconds: 1
+      })
+
+      const handled = new EventEmitter()
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withHandler(
+          handlerFor(AttributeRoundTripCommand, message => {
+            handled.emit('received', message)
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+
+      const receipt = once(handled, 'received')
+      await bus.send(command)
+      ;[received] = await receipt
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      stopGuards.forEach(stop => stop())
+      restoreEnvironment()
+      await sqs.send(new DeleteQueueCommand({ QueueUrl: sut.queueUrl }))
+      await sqs.send(
+        new DeleteQueueCommand({ QueueUrl: sut.deadLetterQueueUrl })
+      )
+    })
+
+    it('should provision, send and receive', () => {
+      expect(received).toEqual(command)
+    })
+
+    it('should send every request to LocalStack', () => {
+      expect([...requestedHostnames]).toEqual([localStackHostname])
+    })
+  })
+
   describe('when a service replies to a request and another service handles the reply type', () => {
     const request = new TestReplyRequest(randomUUID())
+    // Sent with the URL LocalStack gives the requester's queue as its return address
+    const localStackUrlRequest = new TestReplyRequest(randomUUID())
+    let localStackUrl: string
+    // Sent with a return address that isn't a queue
+    const otherHostRequest = new TestReplyRequest(randomUUID())
+    let deadLetters: SQSMessage[]
     // Published, so it reaches every service subscribed to TestReply
     const publishedReply = new TestReply(randomUUID())
     const requesterReplies: TestReply[] = []
@@ -338,6 +486,28 @@ describe('SqsTransport', () => {
       await requester.send(request)
       await replied
 
+      const { QueueUrl } = await sqs.send(
+        new GetQueueUrlCommand({
+          QueueName: `${resourcePrefix}-reply-requester`
+        })
+      )
+      localStackUrl = QueueUrl!
+      const repliedToUrl = once(requesterReceived, localStackUrlRequest.id)
+      await requester.send(localStackUrlRequest, { replyTo: localStackUrl })
+      await repliedToUrl
+
+      await requester.send(otherHostRequest, {
+        replyTo: 'http://internal.example/123456789012/orders'
+      })
+      const { Messages } = await sqs.send(
+        new ReceiveMessageCommand({
+          QueueUrl: endpoints[1].transport.deadLetterQueueUrl,
+          WaitTimeSeconds: 5,
+          MessageAttributeNames: ['All']
+        })
+      )
+      deadLetters = Messages ?? []
+
       // A positive control: the bystander gets a published TestReply, so its subscription works. The reply was
       // sent first, so had it been routed to the bystander it would have arrived by now.
       const publishedReceived = once(bystanderReceived, publishedReply.id)
@@ -363,6 +533,23 @@ describe('SqsTransport', () => {
       expect(requesterReplies.filter(r => r.id === request.id)).toHaveLength(1)
     })
 
+    it('should deliver a reply to the url LocalStack returns for the queue', () => {
+      expect(localStackUrl).not.toContain('amazonaws.com')
+      expect(
+        requesterReplies.filter(r => r.id === localStackUrlRequest.id)
+      ).toHaveLength(1)
+    })
+
+    it('should dead-letter a request with a return address on another host on its first failure', () => {
+      expect(deadLetters).toHaveLength(1)
+      expect(deadLetters[0].Body).toContain(otherHostRequest.id)
+      expect(
+        fromFailureHeader(
+          deadLetters[0].MessageAttributes![FAILURE_HEADER].StringValue
+        )
+      ).toMatchObject({ failedAttempts: 1 })
+    })
+
     it('should deliver a published reply type to the other service', () => {
       expect(bystanderReplies.map(r => r.id)).toContain(publishedReply.id)
     })
@@ -371,6 +558,240 @@ describe('SqsTransport', () => {
       expect(bystanderReplies.filter(r => r.id === request.id)).toHaveLength(0)
     })
   })
+
+  describe('when a message without an SNS envelope is sent straight to the queue', () => {
+    const sut = new SqsTransport(
+      {
+        awsRegion: AWS_REGION,
+        awsAccountId: AWS_ACCOUNT_ID,
+        queueName: `${resourcePrefix}-unreadable`,
+        deadLetterQueueName: `${resourcePrefix}-unreadable-dead-letter`
+      },
+      sqs,
+      sns
+    )
+    const body = JSON.stringify({
+      Records: [{ eventSource: 'aws:s3', eventName: 'ObjectCreated:Put' }]
+    })
+    let bus: BusInstance
+    let deadLetters: SQSMessage[]
+    let messagesLeft: string | undefined
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withHandler(handlerFor(AttributeRoundTripCommand, () => undefined))
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await sqs.send(
+        new SendMessageCommand({
+          QueueUrl: sut.queueUrl,
+          MessageBody: body,
+          MessageAttributes: {
+            source: { DataType: 'String', StringValue: 'photos' }
+          }
+        })
+      )
+
+      const received = await sqs.send(
+        new ReceiveMessageCommand({
+          QueueUrl: sut.deadLetterQueueUrl,
+          WaitTimeSeconds: 10,
+          MaxNumberOfMessages: 10,
+          MessageAttributeNames: ['All']
+        })
+      )
+      deadLetters = received.Messages ?? []
+      // Waits for the read in progress, so the message has been deleted too
+      await bus.stop()
+      const { Attributes } = await sqs.send(
+        new GetQueueAttributesCommand({
+          QueueUrl: sut.queueUrl,
+          AttributeNames: ['ApproximateNumberOfMessagesNotVisible']
+        })
+      )
+      messagesLeft = Attributes?.ApproximateNumberOfMessagesNotVisible
+    }, 30_000)
+
+    afterAll(async () => {
+      await bus.dispose()
+      await sqs.send(new DeleteQueueCommand({ QueueUrl: sut.queueUrl }))
+      await sqs.send(
+        new DeleteQueueCommand({ QueueUrl: sut.deadLetterQueueUrl })
+      )
+    })
+
+    it('should move it to the dead letter queue with its body and attributes unchanged', () => {
+      expect(deadLetters).toHaveLength(1)
+      expect(deadLetters[0].Body).toEqual(body)
+      expect(deadLetters[0].MessageAttributes?.source).toMatchObject({
+        DataType: 'String',
+        StringValue: 'photos'
+      })
+    })
+
+    it('should say why in its failure metadata', () => {
+      expect(
+        fromFailureHeader(
+          deadLetters[0].MessageAttributes?.[FAILURE_HEADER]?.StringValue
+        )
+      ).toMatchObject({
+        error: { name: 'SnsEnvelopeMissing' },
+        failedAttempts: 1,
+        endpoint: sut.endpointName
+      })
+    })
+
+    it('should delete it from the service queue', () => {
+      expect(messagesLeft).toEqual('0')
+    })
+  })
+
+  describe.each([
+    {
+      queues: 'a FIFO queue with a FIFO dead letter queue',
+      suffix: '.fifo',
+      attributes: { FifoQueue: 'true' },
+      group: { MessageGroupId: 'order-1', MessageDeduplicationId: '1' },
+      keepsMetadata: true
+    },
+    {
+      queues: 'a queue whose dead letter queue has no room for metadata',
+      suffix: '-large',
+      attributes: { MaximumMessageSize: '1024' },
+      group: {},
+      keepsMetadata: false
+    }
+  ])(
+    'when messages are dead-lettered from $queues',
+    ({ suffix, attributes, group, keepsMetadata }) => {
+      const sut = new SqsTransport(
+        {
+          awsRegion: AWS_REGION,
+          awsAccountId: AWS_ACCOUNT_ID,
+          queueName: `${resourcePrefix}-dead-lettered${suffix}`,
+          // Only an ARN can name a FIFO dead letter queue
+          deadLetterQueueArn: `arn:aws:sqs:${AWS_REGION}:${AWS_ACCOUNT_ID}:${resourcePrefix}-dead-lettered-dlq${suffix}`,
+          waitTimeSeconds: 1
+        },
+        sqs,
+        sns
+      )
+      const unreadable = 'x'.repeat(1000)
+      const readable = JSON.stringify({
+        Message: JSON.stringify({
+          $name: 'dead-lettered',
+          padding: 'x'.repeat(900)
+        })
+      })
+      let bus: BusInstance
+      let deadLetters: SQSMessage[]
+      let messagesLeft: string | undefined
+
+      beforeAll(async () => {
+        for (const QueueName of [
+          `${resourcePrefix}-dead-lettered${suffix}`,
+          `${resourcePrefix}-dead-lettered-dlq${suffix}`
+        ]) {
+          await sqs.send(
+            new CreateQueueCommand({ QueueName, Attributes: attributes })
+          )
+        }
+        bus = Bus.configure()
+          .withMessageTypes(messageTypes)
+          .withTransport(sut)
+          .withLogger(() => Mock.ofType<Logger>().object)
+          .withResourceVerification(false)
+          .withHandler(handlerFor(AttributeRoundTripCommand, () => undefined))
+          .build()
+        await bus.initialize()
+
+        // The second is only delivered from a FIFO queue once the first is gone from its group
+        await sqs.send(
+          new SendMessageCommand({
+            QueueUrl: sut.queueUrl,
+            MessageBody: unreadable,
+            ...group
+          })
+        )
+        await sqs.send(
+          new SendMessageCommand({
+            QueueUrl: sut.queueUrl,
+            MessageBody: readable,
+            ...(suffix === '.fifo'
+              ? { ...group, MessageDeduplicationId: '2' }
+              : {})
+          })
+        )
+
+        // A standard queue may deliver them in either order
+        for (let reads = 0; reads < 2; reads++) {
+          const message = await sut.readNextMessage()
+          if (message) {
+            await sut.fail(
+              message,
+              createMessageFailure(new Error('Handler failed'), {
+                failedAttempts: 1,
+                endpoint: sut.endpointName,
+                messageId: undefined
+              })
+            )
+          }
+        }
+
+        const { Messages } = await sqs.send(
+          new ReceiveMessageCommand({
+            QueueUrl: sut.deadLetterQueueUrl,
+            WaitTimeSeconds: 5,
+            MaxNumberOfMessages: 10,
+            MessageAttributeNames: ['All'],
+            MessageSystemAttributeNames: ['All']
+          })
+        )
+        deadLetters = Messages ?? []
+        const { Attributes } = await sqs.send(
+          new GetQueueAttributesCommand({
+            QueueUrl: sut.queueUrl,
+            AttributeNames: ['ApproximateNumberOfMessagesNotVisible']
+          })
+        )
+        messagesLeft = Attributes?.ApproximateNumberOfMessagesNotVisible
+      }, 30_000)
+
+      afterAll(async () => {
+        await bus.dispose()
+        await sqs.send(new DeleteQueueCommand({ QueueUrl: sut.queueUrl }))
+        await sqs.send(
+          new DeleteQueueCommand({ QueueUrl: sut.deadLetterQueueUrl })
+        )
+      })
+
+      it('should move the unreadable and the failed message the first time they are received', () => {
+        expect(deadLetters.map(({ Body }) => Body).sort()).toEqual(
+          [unreadable, readable].sort()
+        )
+        expect(messagesLeft).toEqual('0')
+      })
+
+      it('should keep their message group', () => {
+        deadLetters.forEach(({ Attributes }) =>
+          expect(Attributes?.MessageGroupId).toEqual(
+            group.MessageGroupId as string | undefined
+          )
+        )
+      })
+
+      it(`should ${keepsMetadata ? 'have' : 'leave out'} the failure metadata`, () => {
+        deadLetters.forEach(({ MessageAttributes }) =>
+          expect(!!MessageAttributes?.[FAILURE_HEADER]).toEqual(keepsMetadata)
+        )
+      })
+    }
+  )
 
   describe('when outgoing middleware sets headers', () => {
     const configuration: SqsTransportConfiguration = {

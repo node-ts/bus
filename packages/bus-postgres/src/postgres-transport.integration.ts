@@ -3,16 +3,18 @@ import {
   BusInstance,
   deadLetter,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   FAILURE_HEADER,
   fromFailureHeader,
   handlerFor,
   JsonSerializer,
   Logger,
   MessageFailure,
-  MessageSerializer,
   ProvisioningPlan,
+  RecoverabilityPolicy,
   ResourcesNotProvisioned,
-  retry
+  retry,
+  serializeError
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
@@ -26,7 +28,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { Pool } from 'pg'
-import { Mock } from 'typemoq'
+import { It, Mock } from 'typemoq'
 import { PostgresPersistence } from './postgres-persistence'
 import { PostgresTransport } from './postgres-transport'
 import { PostgresTransportConfiguration } from './postgres-transport-configuration'
@@ -41,18 +43,22 @@ const connection = {
 
 const TRANSPORT_SCHEMA = 'transport_tests'
 const UNPROVISIONED_SCHEMA = 'transport_unprovisioned'
+const EARLIER_SCHEMA = 'transport_earlier_version'
 const DRY_RUN_SCHEMA = 'transport_dry_run'
 const RECEIVING_SCHEMA = 'transport_receiving'
 const OUTBOX_SCHEMA = 'transport_outbox'
 const OVERLAP_SCHEMA = 'transport_outbox_overlap'
+const REFUSING_SCHEMA = 'transport_refusing'
 
 const TEST_SCHEMAS = [
   TRANSPORT_SCHEMA,
   UNPROVISIONED_SCHEMA,
+  EARLIER_SCHEMA,
   DRY_RUN_SCHEMA,
   RECEIVING_SCHEMA,
   OUTBOX_SCHEMA,
-  OVERLAP_SCHEMA
+  OVERLAP_SCHEMA,
+  REFUSING_SCHEMA
 ]
 
 /**
@@ -67,6 +73,9 @@ const configuration: PostgresTransportConfiguration = {
 }
 
 const silentLogger = () => Mock.ofType<Logger>().object
+
+// JSON.parse reads this, but JSON.stringify runs out of stack writing what it reads
+const NESTED_JSON = `${'['.repeat(5_000)}${']'.repeat(5_000)}`
 
 /**
  * Resolves with what a promise resolves with, or `'timed out'` once `ms` has passed
@@ -126,7 +135,7 @@ const redriveSql = (schemaName: string) => `
 describe('PostgresTransport', () => {
   const postgres = new Pool(connection)
   const transport = new PostgresTransport(configuration)
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     new JsonSerializer(),
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }
@@ -192,7 +201,11 @@ describe('PostgresTransport', () => {
     transport,
     publishSystemMessage,
     TestSystemMessage.NAME,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    {
+      accepted: [{ path: String.raw`C:\u0000 \\ud83d 😀` }],
+      refused: [{ text: 'a\0b' }, { text: 'a\ud83d' }, { 'a\0b': 1 }]
+    }
   )
 
   describe('when reading the endpoint name', () => {
@@ -280,6 +293,66 @@ describe('PostgresTransport', () => {
     })
   })
 
+  describe('when its messages table was made before it counted abandoned deliveries', () => {
+    const events = new EventEmitter()
+    const handled: string[] = []
+    let error: unknown
+    let bus: BusInstance
+
+    const createBus = () =>
+      Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new PostgresTransport({
+            ...configuration,
+            schemaName: EARLIER_SCHEMA
+          })
+        )
+        .withHandler(
+          handlerFor(TestCommand, ({ value }) => {
+            handled.push(value)
+            events.emit('handled')
+          })
+        )
+        .build()
+
+    beforeAll(async () => {
+      const earlierBus = createBus()
+      await earlierBus.provision()
+      await earlierBus.dispose()
+      await postgres.query(
+        `alter table "${EARLIER_SCHEMA}".transport_messages drop column failed_attempts, drop column abandoned_deliveries;`
+      )
+
+      const unprovisionedBus = createBus()
+      error = await unprovisionedBus.initialize().catch((e: unknown) => e)
+      await unprovisionedBus.dispose()
+
+      bus = createBus()
+      await bus.provision()
+      await bus.initialize()
+      await bus.start()
+      const received = once(events, 'handled')
+      await bus.send(new TestCommand('sent after', new Date()))
+      await received
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should not initialize, naming the missing columns', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect((error as ResourcesNotProvisioned).missingResources).toEqual([
+        `Postgres column failed_attempts of table "${EARLIER_SCHEMA}"."transport_messages"`,
+        `Postgres column abandoned_deliveries of table "${EARLIER_SCHEMA}"."transport_messages"`
+      ])
+    })
+
+    it('should handle messages once it is provisioned again', () => {
+      expect(handled).toEqual(['sent after'])
+    })
+  })
+
   describe('when provisioning as a dry run', () => {
     let plan: ProvisioningPlan[]
     let schemaExists: boolean
@@ -358,7 +431,16 @@ describe('PostgresTransport', () => {
     const startBus = async (
       transportConfiguration: Partial<PostgresTransportConfiguration>,
       handle: (command: TestCommand) => Promise<void>,
-      options: { concurrency?: number; pool?: Pool; receipts?: number[] } = {}
+      options: {
+        concurrency?: number
+        pool?: Pool
+        /**
+         * The failed attempts and abandoned deliveries of each receipt
+         */
+        receipts?: [number, number | undefined][]
+        abandonedMessageLimit?: number
+        recoverability?: RecoverabilityPolicy
+      } = {}
     ): Promise<BusInstance> => {
       const transportOptions = {
         ...configuration,
@@ -366,7 +448,14 @@ describe('PostgresTransport', () => {
         schemaName: RECEIVING_SCHEMA,
         ...transportConfiguration
       }
-      const bus = Bus.configure()
+      const configure = Bus.configure()
+      if (options.recoverability) {
+        configure.withRecoverability(options.recoverability)
+      }
+      if (options.abandonedMessageLimit) {
+        configure.withAbandonedMessageLimit(options.abandonedMessageLimit)
+      }
+      const bus = configure
         .withLogger(silentLogger)
         .withMessageTypes(messageTypes)
         .withTransport(
@@ -378,7 +467,9 @@ describe('PostgresTransport', () => {
         .withAutoProvision()
         .withMiddleware({
           incoming: async (context, next) => {
-            options.receipts?.push(context.transportMessage.failedAttempts)
+            const { failedAttempts, abandonedDeliveries } =
+              context.transportMessage
+            options.receipts?.push([failedAttempts, abandonedDeliveries])
             await next()
           }
         })
@@ -549,7 +640,7 @@ describe('PostgresTransport', () => {
     })
 
     describe('and a message is not settled before its visibility timeout ends', () => {
-      const receipts: number[] = []
+      const receipts: [number, number | undefined][] = []
       let bus: BusInstance
 
       beforeAll(async () => {
@@ -574,8 +665,54 @@ describe('PostgresTransport', () => {
 
       afterAll(async () => bus.dispose())
 
-      it('should receive it again, counting the expired receipt as a failed attempt', () => {
-        expect(receipts).toEqual([0, 1])
+      it('should receive it again, counting the expired receipt as abandoned rather than failed', () => {
+        expect(receipts).toEqual([
+          [0, 0],
+          [0, 1]
+        ])
+      })
+    })
+
+    describe('and handling a message always outlasts its visibility timeout', () => {
+      const receipts: [number, number | undefined][] = []
+      const messageId = randomUUID()
+      let bus: BusInstance
+      let failure: MessageFailure | undefined
+
+      beforeAll(async () => {
+        const released = Promise.withResolvers<void>()
+        bus = await startBus(
+          { visibilityTimeoutMs: 200, pollIntervalMs: 50 },
+          async () => released.promise,
+          { concurrency: 4, receipts, abandonedMessageLimit: 3 }
+        )
+        await bus.send(new TestCommand('outlasting', new Date()), { messageId })
+        while (!failure) {
+          const { rows } = await postgres.query(
+            `select headers from "${RECEIVING_SCHEMA}".transport_dead_letters where queue = $1 and attributes->>'messageId' = $2;`,
+            [queueName, messageId]
+          )
+          failure = fromFailureHeader(
+            (rows as { headers: Record<string, unknown> }[])[0]?.headers[
+              FAILURE_HEADER
+            ]
+          )
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+        released.resolve()
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should dead-letter it once it has been abandoned as often as the limit', () => {
+        expect(failure).toMatchObject({
+          error: { name: 'MessageAbandoned' },
+          failedAttempts: 0
+        })
+      })
+
+      it('should not handle it more often than that', () => {
+        expect(receipts.length).toBeLessThanOrEqual(3)
       })
     })
 
@@ -622,6 +759,110 @@ describe('PostgresTransport', () => {
       it('should move it to the dead letter table with the parse error', () => {
         expect(failure!.failedAttempts).toEqual(1)
         expect(failure!.endpoint).toEqual(queueName)
+      })
+    })
+
+    describe.each([
+      {
+        name: 'a message with a deeply nested messageId fails',
+        queue: 'transport-nested-message-id',
+        attributes: `{"messageId":${NESTED_JSON}}`,
+        createError: () => new Error('Fails every time'),
+        error: { name: 'Error', message: 'Fails every time' }
+      },
+      {
+        name: 'a handler throws an error with deeply nested data',
+        queue: 'transport-nested-error-data',
+        attributes: '{}',
+        createError: () =>
+          Object.assign(new TypeError('Fails every time'), {
+            data: JSON.parse(NESTED_JSON) as unknown
+          }),
+        error: { name: 'TypeError', message: 'Fails every time' }
+      },
+      {
+        name: 'a handler throws an error with a deeply nested name and stack',
+        queue: 'transport-nested-error-name',
+        attributes: '{}',
+        createError: () =>
+          Object.assign(new TypeError('Fails every time'), {
+            name: JSON.parse(NESTED_JSON) as unknown,
+            stack: JSON.parse(NESTED_JSON) as unknown
+          }),
+        error: { name: 'TypeError', message: 'Fails every time' }
+      },
+      {
+        name: 'a handler throws an object without a prototype',
+        queue: 'transport-no-prototype',
+        attributes: '{}',
+        createError: () => Object.create(null) as unknown,
+        error: { name: 'NonError' }
+      }
+    ])('and $name', ({ queue, attributes, createError, error }) => {
+      const receipts: [number, number | undefined][] = []
+      let bus: BusInstance
+      let deadLetters: { headers: Record<string, unknown> }[] = []
+      let remaining: number | null
+
+      beforeAll(async () => {
+        bus = await startBus(
+          { queueName: queue },
+          async () => {
+            throw createError()
+          },
+          {
+            receipts,
+            recoverability: ({ failedAttempts }) =>
+              failedAttempts < 2 ? retry(0) : deadLetter()
+          }
+        )
+        await postgres.query(
+          `
+          insert into "${RECEIVING_SCHEMA}".transport_messages (queue, body, attributes, headers, visible_at)
+          values ($1, $2, $3, '{}', now());`,
+          [
+            queue,
+            JSON.stringify(new TestCommand(randomUUID(), new Date())),
+            attributes
+          ]
+        )
+        while (!deadLetters.length) {
+          await new Promise(resolve => setTimeout(resolve, 50))
+          const { rows } = await postgres.query(
+            `select headers from "${RECEIVING_SCHEMA}".transport_dead_letters where queue = $1;`,
+            [queue]
+          )
+          deadLetters = rows as typeof deadLetters
+        }
+        remaining = (
+          await postgres.query(
+            `select 1 from "${RECEIVING_SCHEMA}".transport_messages where queue = $1;`,
+            [queue]
+          )
+        ).rowCount
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should retry it, counting the failed attempt', () => {
+        expect(receipts).toEqual([
+          [0, 0],
+          [1, 0]
+        ])
+      })
+
+      it('should dead-letter it once, with its failure', () => {
+        expect(remaining).toEqual(0)
+        expect(deadLetters).toHaveLength(1)
+        const failure = fromFailureHeader(
+          deadLetters[0].headers[FAILURE_HEADER]
+        )
+        expect(failure).toMatchObject({
+          error,
+          failedAttempts: 2,
+          endpoint: queue
+        })
+        expect(failure!.messageId).toBeUndefined()
       })
     })
   })
@@ -879,6 +1120,202 @@ describe('PostgresTransport', () => {
       it('should run the handler once', () => {
         expect(handlerCalls).toEqual(1)
       })
+    })
+  })
+
+  describe('when an instance that has no handler for a new message reads it before one that does', () => {
+    const queueName = 'transport-rolling-deployment'
+    const handledRunIds: string[] = []
+    const runId = randomUUID()
+    let oldInstance: BusInstance
+    let newInstance: BusInstance
+
+    const configureInstance = (events: EventEmitter) =>
+      Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new PostgresTransport({
+            connection,
+            schemaName: RECEIVING_SCHEMA,
+            queueName,
+            pollIntervalMs: 50
+          })
+        )
+        .withAutoProvision()
+        .withRecoverability(({ failedAttempts }) => {
+          events.emit('failed')
+          return failedAttempts < 10 ? retry(20) : deadLetter()
+        })
+        .withHandler(handlerFor(TestOutboxCommand, async () => undefined))
+
+    beforeAll(async () => {
+      const oldEvents = new EventEmitter()
+      const newEvents = new EventEmitter()
+      oldInstance = configureInstance(oldEvents).build()
+      newInstance = configureInstance(newEvents)
+        .withHandler(
+          handlerFor(TestOutboxEvent, async event => {
+            handledRunIds.push(event.runId)
+            newEvents.emit('handled')
+          })
+        )
+        .build()
+      await oldInstance.initialize()
+      // Provisions the subscription to the new message before the new instance starts, as a deployment does
+      await newInstance.initialize()
+      await oldInstance.start()
+
+      const failedOnOldInstance = once(oldEvents, 'failed')
+      await newInstance.publish(new TestOutboxEvent(runId, 'publish'))
+      await failedOnOldInstance
+      // Replaced, as in a deployment, so the test doesn't depend on which instance reads each retry. Stopping waits for
+      // the message to be returned.
+      await oldInstance.stop()
+
+      const handled = once(newEvents, 'handled')
+      await newInstance.start()
+      await handled
+    })
+
+    afterAll(async () => {
+      await oldInstance.dispose()
+      await newInstance.dispose()
+    })
+
+    it('should handle the message once on the new instance', () => {
+      expect(handledRunIds).toEqual([runId])
+    })
+
+    it('should not dead-letter it', async () => {
+      const { rowCount } = await postgres.query(
+        `select 1 from "${RECEIVING_SCHEMA}".transport_dead_letters where queue = $1;`,
+        [queueName]
+      )
+      expect(rowCount).toEqual(0)
+    })
+  })
+
+  describe('when a constraint refuses a message', () => {
+    const value = randomUUID()
+    const errors: unknown[] = []
+
+    beforeAll(async () => {
+      const queueName = 'refusing'
+      const sut = new PostgresTransport({
+        queueName,
+        schemaName: REFUSING_SCHEMA,
+        connection
+      })
+      const bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withHandler(handlerFor(TestCommand, () => undefined))
+        .withAutoProvision()
+        .build()
+      await bus.initialize()
+      await postgres.query(
+        `alter table "${REFUSING_SCHEMA}".transport_messages
+         add constraint refused check (body not like '%${value}%')`
+      )
+      const command = new TestCommand(value, new Date())
+      for (const send of [
+        async () => bus.send(command),
+        async () => sut.sendToAddress(queueName, command)
+      ]) {
+        await send().catch((error: unknown) => errors.push(error))
+      }
+      await bus.dispose()
+    })
+
+    it('should name the constraint and table, without quoting the message', () => {
+      expect(errors).toHaveLength(2)
+      errors.forEach(error => {
+        const serialized = JSON.stringify(serializeError(error))
+        expect(serialized).toContain('"constraint":"refused"')
+        expect(serialized).toContain('"table":"transport_messages"')
+        expect(serialized).not.toContain(value)
+      })
+    })
+  })
+
+  describe('when the idle connections of its pool are terminated', () => {
+    const applicationName = 'bus-postgres-transport-lost-connections'
+    const events = new EventEmitter()
+    const handled: (string | undefined)[] = []
+    let bus: BusInstance
+    const logged: string[] = []
+    let terminated: number | null
+
+    beforeAll(async () => {
+      events.on('warn', (message: string) => logged.push(message))
+      const logger = Mock.ofType<Logger>()
+      logger
+        .setup(l => l.warn(It.isAny(), It.isAny()))
+        .callback((message: string) => events.emit('warn', message))
+      const sut = new PostgresTransport({
+        queueName: 'lost-connections',
+        schemaName: RECEIVING_SCHEMA,
+        connection: { ...connection, application_name: applicationName },
+        // Long, so the pool's connections stay idle unless a message is sent
+        pollIntervalMs: 60_000
+      })
+      bus = Bus.configure()
+        .withLogger(() => logger.object)
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withHandler(
+          handlerFor(TestCommand, ({ value }) => {
+            handled.push(value)
+            events.emit('handled')
+          })
+        )
+        .withAutoProvision()
+        .build()
+      await bus.initialize()
+      await bus.start()
+
+      const send = async (value: string) => {
+        const received = once(events, 'handled')
+        await bus.send(new TestCommand(value, new Date()))
+        await received
+      }
+      await send('before')
+      // The worker only waits again once it has deleted the message and claimed again, so then none of its queries
+      // are in flight
+      const { waiters } = sut as unknown as { waiters: unknown[] }
+      while (!waiters.length) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      // Only this transport's idle pool connections, not the one it listens on
+      ;({ rowCount: terminated } = await postgres.query(
+        `select pg_terminate_backend(pid) from pg_stat_activity
+         where application_name = $1 and state = 'idle' and query not like 'LISTEN%';`,
+        [applicationName]
+      ))
+      // The pool may have several, and each is only dropped once its error is read
+      while (logged.length < terminated!) {
+        await once(events, 'warn')
+      }
+
+      await send('after')
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should have terminated a connection', () => {
+      expect(terminated).toBeGreaterThan(0)
+    })
+
+    it('should log a warning', () => {
+      expect(logged[0]).toEqual(
+        'Lost an idle connection to Postgres. The pool connects again when one is needed.'
+      )
+    })
+
+    it('should keep handling messages', () => {
+      expect(handled).toEqual(['before', 'after'])
     })
   })
 })

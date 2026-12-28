@@ -5,7 +5,7 @@ description: Store workflow state, delayed messages and the transactional outbox
 
 # MongoDB
 
-`@node-ts/bus-mongodb` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MongoDB](https://www.mongodb.com/), using version 7 of the `mongodb` driver (MongoDB server 4.2 or later). It supports the [transactional outbox](/guide/outbox) on a replica set. This page covers installing, configuring and provisioning it, and its transactions.
+`@node-ts/bus-mongodb` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MongoDB](https://www.mongodb.com/), using version 7 of the `mongodb` driver, 7.9.1 or later (MongoDB server 4.2 or later). It supports the [transactional outbox](/guide/outbox) on a replica set. This page covers installing, configuring and provisioning it, and its transactions.
 
 <PackageBadge pkg="bus-mongodb" />
 
@@ -14,22 +14,26 @@ description: Store workflow state, delayed messages and the transactional outbox
 ::: code-group
 
 ```sh [npm]
-npm i @node-ts/bus-mongodb @node-ts/bus-core
+npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
 
 ```sh [pnpm]
-pnpm add @node-ts/bus-mongodb @node-ts/bus-core
+pnpm add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
 
 ```sh [yarn]
-yarn add @node-ts/bus-mongodb @node-ts/bus-core
+yarn add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
 
 :::
 
+`mongodb` is only needed to pass your own `MongoClient`, or to use [transactions](#transactions). Install version 7: `npm i mongodb` installs 8, which isn't supported yet. The persistence then still uses its own copy of 7, and TypeScript refuses a `MongoClient` or `ClientSession` of the other version.
+
 Create a `MongodbPersistence` and pass it to the bus configuration:
 
 <<< @/snippets/mongodb.ts
+
+`messageTypes` is [generated from your messages](/guide/serializers#generated-message-types). This workflow needs it because its messages and state have a `Date`, which JSON can't restore. One with only JSON fields doesn't.
 
 ## Configuration
 
@@ -44,7 +48,7 @@ To share a client with the rest of your application, pass your `MongoClient` as 
 
 Each workflow state has a collection, named after its `$name` with invalid characters removed, with an `{ id, version }` index and an index on each field that messages look it up by.
 
-An `outgoingmessages` collection, indexed on when each message is next available, holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent.
+An `outgoingmessages` collection, indexed on the kind of each message and when it's next available, since [replies are claimed separately](/guide/delayed-delivery#replies-that-can-t-be-delivered), holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent.
 
 An `inbox` collection records the messages each endpoint has handled with `withOutbox()`, so the [inbox](/guide/outbox#the-inbox) skips a copy of one. It has a unique index on the endpoint and message id, and a [TTL index](https://www.mongodb.com/docs/manual/core/index-ttl/) on when each was recorded, so MongoDB removes records itself once they're 7 days old. It's provisioned whether or not the bus uses `withOutbox()`, so turning the outbox on later needs no new resources.
 
@@ -85,7 +89,7 @@ MongoDB aborts a transaction, and nothing the message's handlers saved or sent i
 - it runs longer than `transactionLifetimeLimitSeconds`, 60 seconds by default, so keep handlers short, or
 - the replica set fails over to another primary.
 
-The commit then throws `TransactionRolledBack` with the reason `aborted-by-database`, and the message is retried by the [recoverability policy](/guide/recoverability). An error from an operation itself, such as a write conflict, fails the handler and the message is retried the same way.
+The commit then throws `TransactionRolledBack` with the reason `aborted-by-database`, and the message is retried by the [recoverability policy](/guide/recoverability). An error from an operation itself, such as a write conflict, fails the handler and the message is retried the same way. A conflict over workflow state is a `WorkflowStateVersionConflict`, as it is without a transaction.
 
 The [inbox](/guide/outbox#the-inbox) waits for the other transaction instead of failing: a copy of a message that's being handled starts its transaction again, every few milliseconds, until the first copy's transaction ends, holding one of the bus' concurrency slots while it waits.
 

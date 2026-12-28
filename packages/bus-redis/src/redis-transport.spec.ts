@@ -1,13 +1,12 @@
 import {
-  CoreDependencies,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   FAILURE_HEADER,
-  HandlerRegistry,
   JsonSerializer,
   Logger,
-  MessageSerializer,
   ProvisioningPlan,
-  TransportHeaderReserved
+  TransportHeaderReserved,
+  TransportOutgoingMessage
 } from '@node-ts/bus-core'
 import { Command } from '@node-ts/bus-messages'
 import { Mock } from 'typemoq'
@@ -29,16 +28,13 @@ const configuration = {
   connection: {}
 }
 
-const handlerRegistryFor = (
-  messageNames: string[],
-  externalTopics: string[] = []
-): HandlerRegistry => {
-  const registry = Mock.ofType<HandlerRegistry>()
-  registry.setup(r => r.getMessageNames()).returns(() => messageNames)
-  registry
-    .setup(r => r.getExternallyManagedTopicIdentifiers())
-    .returns(() => externalTopics)
-  return registry.object
+/**
+ * A message to check, before a test sets its headers
+ */
+const outgoing: TransportOutgoingMessage = {
+  message: new TestTransportCommand(),
+  attributes: { attributes: {}, stickyAttributes: {} },
+  headers: {}
 }
 
 describe('RedisTransport', () => {
@@ -47,12 +43,12 @@ describe('RedisTransport', () => {
   const prepare = () => {
     sut.prepare({
       loggerFactory: () => Mock.ofType<Logger>().object,
-      messageSerializer: new MessageSerializer(
+      messageSerializer: new DefaultMessageSerializer(
         new JsonSerializer(),
         new DefaultHandlerRegistry(),
         { messages: {}, types: {} }
       )
-    } as unknown as CoreDependencies)
+    })
   }
 
   describe('when a receiving bus provisions as a dry run', () => {
@@ -63,10 +59,8 @@ describe('RedisTransport', () => {
       prepare()
       // Not connected, so it would throw RedisTransportNotConnected if it called Redis
       plan = await sut.provision({
-        handlerRegistry: handlerRegistryFor(
-          [TestTransportCommand.NAME],
-          ['external-topic']
-        ),
+        handledMessageNames: [TestTransportCommand.NAME],
+        topicIdentifiers: ['external-topic'],
         sendOnly: false,
         messageNames: [TestTransportCommand.NAME],
         sendsAnyMessage: false,
@@ -129,7 +123,8 @@ describe('RedisTransport', () => {
       prepare()
       // Not a dry run, but a send-only bus has nothing to create, so it doesn't call Redis
       plan = await sut.provision({
-        handlerRegistry: handlerRegistryFor([]),
+        handledMessageNames: [],
+        topicIdentifiers: [],
         sendOnly: true,
         messageNames: [TestTransportCommand.NAME],
         sendsAnyMessage: true,
@@ -245,12 +240,12 @@ describe('RedisTransport', () => {
     beforeAll(() => {
       sut = new RedisTransport(configuration)
       try {
-        sut.assertSendOptions({ headers: { [FAILURE_HEADER]: 'x' } })
+        sut.assertSendable({ ...outgoing, headers: { [FAILURE_HEADER]: 'x' } })
       } catch (error) {
         reservedError = error
       }
       try {
-        sut.assertSendOptions({ headers: { 'x-tenant': 'a' } })
+        sut.assertSendable({ ...outgoing, headers: { 'x-tenant': 'a' } })
       } catch (error) {
         otherError = error
       }

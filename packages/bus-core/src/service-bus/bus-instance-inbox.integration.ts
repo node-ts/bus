@@ -4,6 +4,10 @@ import { handlerFor } from '../handler'
 import { Logger } from '../logger'
 import { RequestedSettlement } from '../middleware'
 import { OutboxNotSupported } from '../outbox'
+import {
+  INBOX_CLEANUP_INTERVAL_MS,
+  INBOX_CLEANUP_JITTER_MS
+} from '../outbox/inbox-cleanup'
 import { INBOX_RETENTION_MS } from '../outbox/inbox-retention'
 import { deadLetter, retry } from '../recoverability'
 import { testMessageTypes } from '../test'
@@ -478,12 +482,14 @@ describe('BusInstance inbox', () => {
       startedAt = Date.now()
       await startWithoutCleanupJitter(bus)
       await removed
+      // A cleanup by the bus' other dispatcher would be due by now too
+      await sleep(10)
       await bus.stop()
     })
 
     afterAll(async () => bus.dispose())
 
-    it('should remove inbox records older than the retention period', () => {
+    it('should remove inbox records older than the retention period, once', () => {
       expect(persistence.removedBefore).toHaveLength(1)
       const removedBefore = persistence.removedBefore[0].getTime()
       expect(removedBefore).toBeGreaterThanOrEqual(
@@ -507,6 +513,8 @@ describe('BusInstance inbox', () => {
       const removed = once(persistence.removals, 'removed')
       await startWithoutCleanupJitter(bus)
       await removed
+      // A cleanup by the bus' other dispatcher would be due by now too
+      await sleep(10)
       await bus.stop()
     })
 
@@ -514,6 +522,137 @@ describe('BusInstance inbox', () => {
 
     it('should remove the old inbox records of the buses that share its persistence', () => {
       expect(persistence.removedBefore).toHaveLength(1)
+    })
+  })
+
+  describe('when a bus with withOutbox() is stopped', () => {
+    const persistence = new InboxPersistence()
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withPersistence(persistence)
+        .withOutbox()
+        .build()
+      await bus.initialize()
+      jest.useFakeTimers()
+    })
+
+    afterAll(async () => {
+      jest.useRealTimers()
+      await bus.dispose()
+    })
+
+    describe('and it is removing old inbox records', () => {
+      let stoppedWhileRemoving: boolean
+      let timersOnceStopped: number
+
+      beforeAll(async () => {
+        let finishRemoval: () => void = () => undefined
+        const removal = new Promise<void>(resolve => {
+          finishRemoval = resolve
+        })
+        const remove =
+          persistence.removeIncomingMessagesBefore.bind(persistence)
+        persistence.removeIncomingMessagesBefore = async (before, limit) => {
+          const removed = await remove(before, limit)
+          await removal
+          return removed
+        }
+        await startWithoutCleanupJitter(bus)
+        await jest.advanceTimersByTimeAsync(1)
+        let hasStopped = false
+        const stopping = bus.stop().then(() => {
+          hasStopped = true
+        })
+        // Under the 25 s that stop() gives a database
+        await jest.advanceTimersByTimeAsync(20_000)
+        stoppedWhileRemoving = hasStopped
+        finishRemoval()
+        await jest.advanceTimersByTimeAsync(0)
+        await stopping
+        timersOnceStopped = jest.getTimerCount()
+        persistence.removeIncomingMessagesBefore = remove
+      })
+
+      it('should wait for the removal, so the persistence is not closed under it', () => {
+        expect(persistence.removedBefore).toHaveLength(1)
+        expect(stoppedWhileRemoving).toEqual(false)
+      })
+
+      it('should not leave another removal waiting', () => {
+        expect(timersOnceStopped).toEqual(0)
+      })
+    })
+
+    describe('and the first removal is not due yet', () => {
+      let timersOnceStopped: number
+      let removals: number
+
+      beforeAll(async () => {
+        const removalsBefore = persistence.removedBefore.length
+        await bus.start()
+        const stopping = bus.stop()
+        await jest.advanceTimersByTimeAsync(1_000)
+        await stopping
+        timersOnceStopped = jest.getTimerCount()
+        await jest.advanceTimersByTimeAsync(
+          INBOX_CLEANUP_INTERVAL_MS + INBOX_CLEANUP_JITTER_MS
+        )
+        removals = persistence.removedBefore.length - removalsBefore
+      })
+
+      it('should not leave it waiting', () => {
+        expect(timersOnceStopped).toEqual(0)
+        expect(removals).toEqual(0)
+      })
+    })
+  })
+
+  describe('when a scheduled message is due while old inbox records are being removed', () => {
+    const persistence = new InboxPersistence()
+    const queue = new InMemoryQueue()
+    const events = new EventEmitter()
+    let finishRemoval: () => void
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const removal = new Promise<void>(resolve => {
+        finishRemoval = resolve
+      })
+      const removalStarted = once(events, 'removing')
+      persistence.removeIncomingMessagesBefore = async () => {
+        events.emit('removing')
+        await removal
+        return 0
+      }
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .withOutbox()
+        .withHandler(
+          handlerFor(TestCommand, () => {
+            events.emit('received')
+          })
+        )
+        .build()
+      await bus.initialize()
+      await startWithoutCleanupJitter(bus)
+      await removalStarted
+    })
+
+    afterAll(async () => {
+      finishRemoval()
+      await bus.dispose()
+    })
+
+    it('should send it without waiting for the removal', async () => {
+      const received = once(events, 'received')
+      await bus.send(new TestCommand(), { deliverAfter: 10 })
+      await received
     })
   })
 
@@ -560,6 +699,45 @@ describe('BusInstance inbox', () => {
 
     it('should leave it to a bus that dispatches when its dispatching is turned off', () => {
       expect(persistences.dispatchOff.removedBefore).toEqual([])
+    })
+  })
+
+  describe('when a copy of a handled message is skipped', () => {
+    let bus: BusInstance
+    const logger = Mock.ofType<Logger>()
+
+    beforeAll(async () => {
+      const queue = new InMemoryQueue({
+        endpointName: 'inbox-endpoint',
+        receiveTimeoutMs: 100
+      })
+      bus = await startOutboxBus(
+        new InMemoryPersistence(),
+        queue,
+        () => undefined,
+        logger.object
+      )
+      await bus.send(new TestCommand(), { messageId: 'copied' })
+      await queue.idle()
+      await bus.send(new TestCommand(), { messageId: 'copied' })
+      await queue.idle()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should log that the endpoint already handled it, once', () => {
+      logger.verify(
+        l =>
+          l.info(
+            'Message was already handled by this endpoint, so its handlers are skipped and it is deleted',
+            It.isObjectWith({
+              messageName: TestCommand.NAME,
+              messageId: 'copied',
+              endpoint: 'inbox-endpoint'
+            })
+          ),
+        Times.once()
+      )
     })
   })
 })

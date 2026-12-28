@@ -9,17 +9,26 @@ interface ManagementConnection {
   client_properties?: { connection_name?: string }
 }
 
-const request = async <T>(path: string, method = 'GET'): Promise<T> => {
+const request = async <T>(
+  path: string,
+  method = 'GET',
+  body?: object
+): Promise<T> => {
   const response = await fetch(`${MANAGEMENT_URL}/api${path}`, {
     method,
-    headers: { authorization: AUTHORIZATION }
+    headers: {
+      authorization: AUTHORIZATION,
+      'content-type': 'application/json'
+    },
+    body: body && JSON.stringify(body)
   })
   if (!response.ok) {
     throw new Error(
       `RabbitMQ management ${method} ${path} failed with ${response.status}`
     )
   }
-  return (response.status === 204 ? undefined : await response.json()) as T
+  const text = await response.text()
+  return (text ? JSON.parse(text) : undefined) as T
 }
 
 /**
@@ -51,16 +60,104 @@ export const closeConnections = async (connectionName: string) => {
  */
 export interface ManagementQueue {
   name: string
+  type: string
   durable: boolean
+  arguments: Record<string, unknown>
+  /**
+   * Undefined until the management API has counted, which it does every few seconds
+   */
+  messages_unacknowledged?: number
+}
+
+/**
+ * Lists the queues whose names start with the given prefix
+ * @param virtualHost the virtual host they're on, URL encoded
+ */
+export const getQueues = async (
+  namePrefix: string,
+  virtualHost = '%2F'
+): Promise<ManagementQueue[]> => {
+  const queues = await request<ManagementQueue[]>(`/queues/${virtualHost}`)
+  return queues.filter(q => q.name.startsWith(namePrefix))
+}
+
+/**
+ * Creates a virtual host that the guest user has every permission on
+ * @param defaultQueueType the type of the queues that are declared without one
+ */
+export const createVirtualHost = async (
+  name: string,
+  defaultQueueType: 'classic' | 'quorum'
+): Promise<void> => {
+  await request(`/vhosts/${name}`, 'PUT', {
+    default_queue_type: defaultQueueType
+  })
+  await request(`/permissions/${name}/guest`, 'PUT', {
+    configure: '.*',
+    write: '.*',
+    read: '.*'
+  })
+}
+
+/**
+ * Deletes a virtual host with everything on it
+ */
+export const deleteVirtualHost = async (name: string): Promise<void> =>
+  request(`/vhosts/${name}`, 'DELETE')
+
+/**
+ * Has a virtual host's quorum queues drop or dead-letter a message after fewer deliveries than their arguments say
+ */
+export const setDeliveryLimit = async (
+  virtualHost: string,
+  limit: number
+): Promise<void> =>
+  request(`/policies/${virtualHost}/delivery-limit`, 'PUT', {
+    pattern: '.*',
+    'apply-to': 'quorum_queues',
+    definition: { 'delivery-limit': limit }
+  })
+
+/**
+ * Creates a user with every permission on the default vhost, and its name as its password
+ */
+export const createUser = async (username: string): Promise<void> => {
+  await request(`/users/${username}`, 'PUT', { password: username, tags: '' })
+  await setPermissions(username)
+}
+
+/**
+ * Gives a user every permission on the default vhost, other than those given
+ */
+export const setPermissions = async (
+  username: string,
+  permissions: { configure?: string; write?: string; read?: string } = {}
+): Promise<void> =>
+  request(`/permissions/%2F/${username}`, 'PUT', {
+    configure: '.*',
+    write: '.*',
+    read: '.*',
+    ...permissions
+  })
+
+export const deleteUser = async (username: string): Promise<void> =>
+  request(`/users/${username}`, 'DELETE')
+
+/**
+ * A binding as listed by the management API
+ */
+export interface ManagementBinding {
+  source: string
+  routing_key: string
   arguments: Record<string, unknown>
 }
 
 /**
- * Lists the queues on the default vhost whose names start with the given prefix
+ * Lists the bindings of a queue on the default vhost
  */
-export const getQueues = async (
-  namePrefix: string
-): Promise<ManagementQueue[]> => {
-  const queues = await request<ManagementQueue[]>('/queues/%2F')
-  return queues.filter(q => q.name.startsWith(namePrefix))
-}
+export const getQueueBindings = async (
+  queueName: string
+): Promise<ManagementBinding[]> =>
+  request<ManagementBinding[]>(
+    `/queues/%2F/${encodeURIComponent(queueName)}/bindings`
+  )

@@ -2,8 +2,8 @@
 // #region suite
 import { FAILURE_HEADER, fromFailureHeader } from '@node-ts/bus-core'
 import { TestSystemMessage, transportTests } from '@node-ts/bus-test'
-import { brokerClient } from './broker-client'
-import { MyTransport } from './my-transport'
+import { brokerClient } from './broker-client.js'
+import { MyTransport } from './my-transport.js'
 
 jest.setTimeout(30_000)
 
@@ -47,7 +47,12 @@ describe('MyTransport', () => {
     transport,
     publishSystemMessage,
     systemMessageTopic,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    // Just within, and just over, the 32 KiB the broker accepts, with `{"large":""}`
+    {
+      accepted: [{ large: 'x'.repeat(32_756) }],
+      refused: [{ large: 'x'.repeat(32_757) }]
+    }
   )
 })
 // #endregion suite

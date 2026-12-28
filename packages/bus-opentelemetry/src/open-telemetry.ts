@@ -5,7 +5,8 @@ import {
   OutgoingMessageDropped,
   OutgoingMessageDropReason,
   RequestedSettlement,
-  ReturnMessageRequested
+  ReturnMessageRequested,
+  serializeError
 } from '@node-ts/bus-core'
 import {
   Attributes,
@@ -109,28 +110,63 @@ const definedAttributes = (
   )
 
 /**
+ * Whether a message wasn't sent. Unlike `instanceof`, it doesn't throw on a revoked proxy.
+ */
+const isDropped = (error: unknown): error is OutgoingMessageDropped => {
+  try {
+    return error instanceof OutgoingMessageDropped
+  } catch {
+    return false
+  }
+}
+
+/**
  * The `error.type` of an error: the class name of what was thrown. When one handler failed, it's that handler's
  * error rather than the `HandlerDispatchRejected` the bus wraps it in.
  */
 const errorType = (error: unknown): string => {
-  const cause =
-    error instanceof HandlerDispatchRejected && error.rejections.length === 1
-      ? error.rejections[0]
-      : error
-  return cause instanceof Error
-    ? cause.constructor.name
-    : ERROR_TYPE_VALUE_OTHER
+  try {
+    const cause =
+      error instanceof HandlerDispatchRejected && error.rejections.length === 1
+        ? error.rejections[0]
+        : error
+    return cause instanceof Error
+      ? cause.constructor.name
+      : ERROR_TYPE_VALUE_OTHER
+  } catch {
+    // Anything can be thrown, such as an error without a constructor, and telemetry must not replace it
+    return ERROR_TYPE_VALUE_OTHER
+  }
+}
+
+/**
+ * Reads the text of anything that was thrown. It never throws, even if reading the error does.
+ */
+const toException = (error: unknown): { message: string } => {
+  const serialized = serializeError(error)
+  if (typeof serialized !== 'object' || serialized === null) {
+    return { message: String(serialized) }
+  }
+  const { name, code, message, stack } = serialized as Record<string, unknown>
+  const exception = {
+    name,
+    // The SDK calls its toString(), which anything else may not have
+    code:
+      typeof code === 'string' || typeof code === 'number' ? code : undefined,
+    message:
+      typeof message === 'string' ? message : 'A value without a message',
+    stack
+  }
+  return exception
 }
 
 /**
  * Records an error on a span, and marks the span as failed
  */
 const recordError = (span: Span, error: unknown): void => {
-  span.recordException(error instanceof Error ? error : String(error))
-  span.setStatus({
-    code: SpanStatusCode.ERROR,
-    message: error instanceof Error ? error.message : String(error)
-  })
+  const exception = toException(error)
+  span.recordException(exception)
+  span.setStatus({ code: SpanStatusCode.ERROR, message: exception.message })
   span.setAttribute(ATTR_ERROR_TYPE, errorType(error))
 }
 
@@ -293,7 +329,7 @@ export const openTelemetry = (
           span.end()
         },
         (error: unknown) => {
-          if (error instanceof OutgoingMessageDropped) {
+          if (isDropped(error)) {
             span.setAttribute(ATTR_DROPPED_REASON, error.reason)
             if (error.reason === OutgoingMessageDropReason.Rejected) {
               // The caller's send() failed with this error, so the trace shows why. It never reached the

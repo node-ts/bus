@@ -1,6 +1,6 @@
 import { handlerFor } from '@node-ts/bus-core'
-import { EncodeVideo, VideoEncodingStarted } from './messages'
-import { taskScheduler } from './services'
+import { EncodeVideo, VideoEncodingStarted } from './messages/index.js'
+import { taskScheduler } from './services/index.js'
 
 declare const videoService: { encode(videoId: string): Promise<void> }
 

@@ -5,8 +5,8 @@ export class ChargeCreditCard extends Command {
    * A unique name that identifies the message, in a namespace style such as
    * organisation/domain/command-name. The bus routes messages by this name.
    */
-  static NAME = 'my-app/accounts/charge-credit-card'
-  $name = ChargeCreditCard.NAME
+  static readonly NAME = 'my-app/accounts/charge-credit-card'
+  readonly $name = ChargeCreditCard.NAME
 
   /**
    * The contract version of this message. Increment it when the message's

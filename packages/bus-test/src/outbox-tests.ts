@@ -6,10 +6,12 @@ import {
   handlerFor,
   InMemoryQueue,
   Logger,
-  MessageWorkflowMapping,
+  OutgoingMessage,
   Persistence,
   retry,
-  TransportSendOptions
+  TransportSendOptions,
+  WorkflowStateVersionConflict,
+  WorkflowStatus
 } from '@node-ts/bus-core'
 import { Event, Message, MessageAttributes } from '@node-ts/bus-messages'
 import { randomUUID } from 'node:crypto'
@@ -27,15 +29,13 @@ import {
  */
 const MAX_ATTEMPTS = 3
 
-const ATTRIBUTES: MessageAttributes = { attributes: {}, stickyAttributes: {} }
+/**
+ * How long a message stored in a transaction with a lease is held for. Long enough that the suite's running bus never
+ * claims it.
+ */
+const STORED_LEASE_MS = 60_000
 
-const runIdMapping: MessageWorkflowMapping<
-  TestOutboxCommand,
-  TestOutboxWorkflowState
-> = {
-  lookup: message => message.runId,
-  mapsTo: 'runId'
-}
+const ATTRIBUTES: MessageAttributes = { attributes: {}, stickyAttributes: {} }
 
 /**
  * An in-memory queue that can fail the next publish or reply of a run's events, like a broker that's briefly
@@ -83,8 +83,9 @@ class OutboxTestQueue extends InMemoryQueue {
 /**
  * A suite that checks a persistence keeps the guarantees of `withOutbox()`: the workflow state and outgoing messages
  * of a message are kept together or not at all, a handler that fails leaves nothing behind for its retry to repeat,
- * a message or reply the transport fails to send after the transaction is committed is still sent, and
- * `bus.transaction()` sends its messages only once it's committed.
+ * a message or reply the transport fails to send after the transaction is committed is still sent,
+ * `bus.transaction()` sends its messages only once it's committed, a transaction that saves stale workflow state throws
+ * `WorkflowStateVersionConflict`, and a message stored with a lease isn't claimed until the lease ends.
  *
  * It runs a bus with an in-memory queue, a workflow and handlers that fail on purpose. The bus provisions with
  * `bus.provision()`, then initializes without provisioning, so `initialize()` only checks that what `provision()`
@@ -132,13 +133,12 @@ export const outboxTests = (persistence: Persistence): void => {
   const workflowStateOf = async (
     runId: string
   ): Promise<TestOutboxWorkflowState[]> =>
-    persistence.getWorkflowState(
-      TestOutboxWorkflowState,
-      runIdMapping,
-      new TestOutboxCommand(runId, 'lookup'),
-      ATTRIBUTES,
-      true
-    )
+    persistence.getWorkflowState({
+      workflowStateType: TestOutboxWorkflowState,
+      field: 'runId',
+      value: runId,
+      includeCompleted: true
+    })
 
   describe('when messages are handled with withOutbox()', () => {
     beforeAll(async () => {
@@ -336,6 +336,94 @@ export const outboxTests = (persistence: Persistence): void => {
 
       it('should not send what the work sent', () => {
         expect(receivedFrom(runId, 'transaction')).toHaveLength(0)
+      })
+    })
+
+    describe('and a transaction saves workflow state that another saved since it began', () => {
+      let error: unknown
+      let savedVersions: number[]
+
+      beforeAll(async () => {
+        const runId = randomUUID()
+        const state = Object.assign(new TestOutboxWorkflowState(), {
+          $workflowId: randomUUID(),
+          $status: WorkflowStatus.Running,
+          $version: 0,
+          runId
+        })
+        await persistence.saveWorkflowState(state)
+        const stale = await persistence.beginTransaction!()
+        const [read] = await stale.getWorkflowState({
+          workflowStateType: TestOutboxWorkflowState,
+          field: 'runId',
+          value: runId,
+          includeCompleted: false
+        })
+        const other = await persistence.beginTransaction!()
+        await other.saveWorkflowState(read)
+        await other.commit()
+        error = await stale.saveWorkflowState(read).catch((e: unknown) => e)
+        await stale.rollback()
+        savedVersions = (await workflowStateOf(runId)).map(
+          ({ $version }) => $version
+        )
+      })
+
+      it('should throw WorkflowStateVersionConflict', () => {
+        expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
+      })
+
+      it('should keep what the other saved', () => {
+        expect(savedVersions).toEqual([2])
+      })
+    })
+
+    describe('and a message is stored in a transaction with a lease', () => {
+      const id = randomUUID()
+      const outgoingMessage: OutgoingMessage = {
+        id,
+        kind: 'publish',
+        message: { ...new TestOutboxEvent(randomUUID(), 'leased') },
+        attributes: { ...ATTRIBUTES, messageId: id },
+        headers: {},
+        dueAt: new Date(Date.now() - 1_000)
+      }
+      let claimedWhileLeased: OutgoingMessage | undefined
+      let claimedAfterLease: OutgoingMessage | undefined
+
+      const claimAt = async (
+        now: Date
+      ): Promise<OutgoingMessage | undefined> => {
+        const claimed = await persistence.claimDueOutgoingMessages!({
+          replies: false,
+          limit: 100,
+          leaseMs: STORED_LEASE_MS,
+          maxLeaseMs: STORED_LEASE_MS,
+          now
+        })
+        return claimed.find(message => message.id === id)
+      }
+
+      beforeAll(async () => {
+        const transaction = await persistence.beginTransaction!()
+        await transaction.storeOutgoingMessages([
+          { ...outgoingMessage, leaseMs: STORED_LEASE_MS }
+        ])
+        await transaction.commit()
+        claimedWhileLeased = await claimAt(new Date(Date.now() + 1_000))
+        claimedAfterLease = await claimAt(
+          new Date(Date.now() + 2 * STORED_LEASE_MS)
+        )
+      })
+
+      afterAll(async () => persistence.deleteOutgoingMessages!([id]))
+
+      it('should not claim it once it is committed until the lease ends', () => {
+        expect(claimedWhileLeased).toBeUndefined()
+      })
+
+      it('should claim it once the lease ends, without the lease', () => {
+        expect(claimedAfterLease).toEqual({ ...outgoingMessage, attempts: 1 })
       })
     })
   })

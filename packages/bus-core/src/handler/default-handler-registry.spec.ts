@@ -1,4 +1,4 @@
-import { Command } from '@node-ts/bus-messages'
+import { Command, defineCommand } from '@node-ts/bus-messages'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { Logger, LoggerFactory } from '../logger'
 import {
@@ -217,10 +217,10 @@ describe('HandlerRegistry', () => {
       expect(handlers).toHaveLength(0)
     })
 
-    it('should log an error', () => {
+    it('should log a warning', () => {
       logger.verify(
         l =>
-          l.error(
+          l.warn(
             `No handlers were registered for message`,
             It.isObjectWith({ messageName: unregisteredMessage.$name })
           ),
@@ -229,13 +229,13 @@ describe('HandlerRegistry', () => {
     })
 
     describe('when the same message is handled again', () => {
-      it('should not keep logging the error', () => {
+      it('should not keep logging the warning', () => {
         handlerRegistry.get(loggerFactory, unregisteredMessage)
         handlerRegistry.get(loggerFactory, unregisteredMessage)
         handlerRegistry.get(loggerFactory, unregisteredMessage)
         logger.verify(
           l =>
-            l.error(
+            l.warn(
               `No handlers were registered for message`,
               It.isObjectWith({ messageName: unregisteredMessage.$name })
             ),
@@ -244,6 +244,44 @@ describe('HandlerRegistry', () => {
       })
     })
   })
+
+  describe('when getting a handler for messages that have no name', () => {
+    beforeEach(() => {
+      handlerRegistry.get(loggerFactory, {})
+      handlerRegistry.get(loggerFactory, {})
+    })
+
+    it('should log one warning', () => {
+      logger.verify(
+        l =>
+          l.warn(
+            `No handlers were registered for message`,
+            It.is<{ messageName?: string }>(
+              ({ messageName }) => messageName === undefined
+            )
+          ),
+        Times.once()
+      )
+    })
+  })
+
+  describe.each(['constructor', '__proto__', 'toString'])(
+    'when a message is named %p, like an inherited property',
+    $name => {
+      it('should have no handlers or constructor unless it is registered', () => {
+        expect(handlerRegistry.get(loggerFactory, { $name })).toEqual([])
+        expect(handlerRegistry.getMessageConstructor($name)).toBeUndefined()
+      })
+
+      it('should return its handler once it is registered', () => {
+        handlerRegistry.register(defineCommand($name)(), genericHandler)
+        expect(handlerRegistry.get(loggerFactory, { $name })).toEqual([
+          genericHandler
+        ])
+        expect(handlerRegistry.getMessageNames()).toEqual([$name])
+      })
+    }
+  )
 
   describe('when getting the list of messages registered with the handler', () => {
     it('should return the full set as an array', () => {
@@ -327,6 +365,35 @@ describe('HandlerRegistry', () => {
         expect(resolvedHandlers).toHaveLength(1)
         expect(resolvedHandlers[0]).toEqual(CustomHandler)
       })
+    })
+  })
+
+  describe('when more than 1,000 unhandled message names are received', () => {
+    beforeAll(() => {
+      logger.reset()
+      const sut = new DefaultHandlerRegistry()
+      for (let i = 0; i < 1_002; i++) {
+        sut.get(loggerFactory, { $name: `message-${i}` })
+      }
+    })
+
+    it('should warn about the first 1,000 only', () => {
+      logger.verify(l => l.warn(It.isAny(), It.isAny()), Times.exactly(1_000))
+    })
+  })
+
+  describe('when an unhandled message name is not a string', () => {
+    beforeAll(() => {
+      logger.reset()
+      const sut = new DefaultHandlerRegistry()
+      const receive = () =>
+        sut.get(loggerFactory, { $name: {} } as unknown as MessageBase)
+      receive()
+      receive()
+    })
+
+    it('should warn once', () => {
+      logger.verify(l => l.warn(It.isAny(), It.isAny()), Times.once())
     })
   })
 })

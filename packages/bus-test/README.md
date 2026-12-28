@@ -32,8 +32,8 @@ Call `transportTests()` inside a `describe()` block in your transport's integrat
 ```ts
 import { FAILURE_HEADER, fromFailureHeader } from '@node-ts/bus-core'
 import { TestSystemMessage, transportTests } from '@node-ts/bus-test'
-import { brokerClient } from './broker-client'
-import { MyTransport } from './my-transport'
+import { brokerClient } from './broker-client.js'
+import { MyTransport } from './my-transport.js'
 
 jest.setTimeout(30_000)
 
@@ -77,14 +77,25 @@ describe('MyTransport', () => {
     transport,
     publishSystemMessage,
     systemMessageTopic,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    // Just within, and just over, the 32 KiB the broker accepts, with `{"large":""}`
+    {
+      accepted: [{ large: 'x'.repeat(32_756) }],
+      refused: [{ large: 'x'.repeat(32_757) }]
+    }
   )
 })
 ```
 
+The limits are optional. For each `accepted` one the suite checks that the message arrives, and for each `refused` one that the transport's `assertSendable()` throws `MessageNotSendable`, and nothing is sent. Replies are checked with the same ones. If the transport sends replies another way, with other limits, give them their own with `replies: { accepted, refused }`.
+
+After the limits, you can say what the transport can't be tested for: `{ checksSubscriptions: false }` if its broker has no way to ask which topics a queue is subscribed to, as with AMQP, and `{ parsesMessages: false }` if it keeps message objects as they are. The suite otherwise checks that `initialize()` finds a missing subscription, and that a message that can't be parsed is dead-lettered the first time it's read.
+
 The suite builds its own bus around the transport, provisions it with `bus.provision()`, then initializes it without provisioning, so your transport's `initialize()` checks what its `provision()` created. It disposes the bus when it's done. Create anything else the suite needs, such as the system message topic, before it runs, and remove what it creates afterwards. The other suites provision their buses the same way.
 
-Your transport has to retry a returned message at least 10 times before it dead-letters it, because the suite waits for 10 delivery attempts.
+The suite checks that no log, at any level, holds the body, attributes, sticky attributes or return address of a message that failed.
+
+The suite's bus decides when a message has failed too often, so your transport must keep returning messages for as long as the bus asks it to, and only dead-letter those passed to `fail()`.
 
 Your transport has to implement `sendToAddress()`, which sends a message straight to the queue at a return address for [`ctx.reply()`](https://node-ts.github.io/bus/guide/workflows/request-reply), and carry the `replyTo` attribute with every message. The suite sends a message to the transport's own `returnAddress` (or `endpointName`) and checks it arrives without a subscription, and that a reply reaches the requester with the request's correlation id and sticky attributes.
 
@@ -93,9 +104,10 @@ The suite sends messages with Dates, class instances several levels deep, arrays
 ### Other suites
 
 - **`messageRoundTripTests(transport)`** runs only the round trip cases above, for a transport that can't run the full suite.
-- **`workflowStateRoundTripTests(persistence)`** starts a workflow whose state has Dates and nested class instances, and checks the next handler reads the state back with its types restored. Run it from a persistence adapter's integration test with a persistence instance of its own, since the suite disposes it.
+- **`transportCrashTests(createTransport, script, env, readAllFromDeadLetterQueue)`** checks a transport that reports `abandonedDeliveries` and implements `setAside()`. It runs a script that's killed inside its handler until the message is out of attempts, and checks that the message is dead-lettered while those that were being handled beside it aren't. The script calls `runCrashingService()` with your transport.
+- **`workflowStateRoundTripTests(persistence)`** starts a workflow whose state has Dates and nested class instances, and checks the next handler reads the state back with its types restored, and that messages only find the state whose field has the same value and type. Saving state that was saved elsewhere since it was read must throw `WorkflowStateVersionConflict`, and no log may hold what's in the state. Run it from a persistence adapter's integration test with a persistence instance of its own, since the suite disposes it.
 - **`scheduledMessageRoundTripTests(persistence)`** checks a persistence that stores messages sent with `deliverAfter` or `deliverAt`: how it stores, claims, leases and deletes them, and that several buses sharing it deliver each scheduled message once, when it's due, with its attributes, headers and types. Give it a persistence instance of its own, ideally on its own database or schema, since a running bus that shares the store could send the suite's messages.
-- **`outboxTests(persistence)`** checks a persistence that supports `withOutbox()`: that a handler that fails leaves no workflow state or sent messages behind, that a retry doesn't repeat what other handlers sent, that a message the transport fails to send after the commit is still sent, and that `bus.transaction()` only sends once it commits. Give it a persistence instance of its own, on its own database or schema.
+- **`outboxTests(persistence)`** checks a persistence that supports `withOutbox()`: that a handler that fails leaves no workflow state or sent messages behind, that a retry doesn't repeat what other handlers sent, that a message the transport fails to send after the commit is still sent, that `bus.transaction()` only sends once it commits, and that a message stored with a lease isn't claimed until the lease ends. Give it a persistence instance of its own, on its own database or schema.
 - **`inboxTests(persistence)`** checks the inbox of a persistence that supports `withOutbox()`: that a message delivered twice to an endpoint is handled once, that an event delivered to two endpoints is handled by both, that two copies handled at once are never both handled, that a message that failed leaves no record so its retry or a replay from the dead letter queue is handled, and that old records are removed. Give it a persistence instance of its own, on its own database or schema, since it removes every inbox record in it.
 
 <!-- <<< @/snippets/persistence/my-persistence.integration.ts#suite -->
@@ -107,8 +119,8 @@ import {
   scheduledMessageRoundTripTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
-import { documentStore } from './document-store'
-import { MyPersistence } from './my-persistence'
+import { documentStore } from './document-store.js'
+import { MyPersistence } from './my-persistence.js'
 
 jest.setTimeout(30_000)
 

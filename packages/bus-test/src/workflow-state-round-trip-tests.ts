@@ -1,37 +1,45 @@
 import {
   Bus,
   BusInstance,
+  deadLetter,
   defineWorkflow,
-  Logger,
-  MessageWorkflowMapping,
+  InMemoryQueue,
   Persistence,
   Workflow,
   WorkflowMapper,
-  WorkflowStatus
+  WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
-import { messageAttributes } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { Mock } from 'typemoq'
 import {
   messageTypes,
   TestAddress,
   TestContinueRoundTripWorkflow,
   TestCustomer,
+  TestFindLookupWorkflow,
+  TestFindWorkflowById,
   TestFunctionRoundTripWorkflowState,
   TestGeoPoint,
+  TestLookupWorkflowState,
   TestRoundTripWorkflowState,
+  TestStartLookupWorkflow,
   TestStartRoundTripWorkflow
 } from './helpers'
 import { createTestRoundTripCommand } from './message-round-trip-cases'
+import { RecordingLogger } from './recording-logger'
 
 /**
  * A suite that starts a class workflow and a workflow declared with `defineWorkflow`, each with state that has
  * nested types (Dates, class instances several levels deep and arrays of Dates), then checks the state the next
- * handler of each reads back from the persistence has its types restored. It also checks that a lookup that returns
- * no value (`undefined`, `null` or `''`) finds no workflow state, even state whose mapped field is missing or empty.
- * The bus provisions with `bus.provision()`, then initializes without provisioning, so `initialize()` only checks
- * that what `provision()` created exists.
+ * handler of each reads back from the persistence has its types restored. The bus provisions with `bus.provision()`,
+ * then initializes without provisioning, so `initialize()` only checks that what `provision()` created exists.
+ *
+ * It also checks which workflow instances a message finds by a field of their state: those whose field has the same
+ * value and type, so that `5` doesn't find `'5'`, and none for a value that isn't a string, number, bigint, boolean or
+ * Date.
+ *
+ * Saving state that was saved elsewhere since it was read must throw bus-core's `WorkflowStateVersionConflict`, and
+ * nothing logged may hold what's in the state.
  * @param persistence A fully configured persistence that's the subject under test. It's disposed when
  * the suite's bus is disposed, unless another bus that uses it is still running.
  */
@@ -93,6 +101,30 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
       }
     )
 
+  /**
+   * The value in the state of each workflow instance that handled a lookup, by the `lookupId` of the message
+   */
+  const found = new Map<string, unknown[]>()
+  const addFound = (lookupId: string, { value }: TestLookupWorkflowState) => {
+    found.set(lookupId, [...(found.get(lookupId) ?? []), value])
+  }
+  const testLookupWorkflow = defineWorkflow(TestLookupWorkflowState)
+    .startedBy(TestStartLookupWorkflow, ({ value }) => ({ value }))
+    .when(
+      TestFindLookupWorkflow,
+      {
+        // The message can hold any value, as one from another service could
+        lookup: message => message.value as string,
+        mapsTo: 'value'
+      },
+      ({ lookupId }, state) => addFound(lookupId, state)
+    )
+    .when(TestFindWorkflowById, ({ lookupId }, state) =>
+      addFound(lookupId, state)
+    )
+  const queue = new InMemoryQueue()
+  const logger = new RecordingLogger()
+
   const once = (event: string) =>
     new Promise(resolve => events.once(event, resolve))
 
@@ -106,11 +138,14 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
 
     beforeAll(async () => {
       bus = Bus.configure()
-        .withLogger(() => Mock.ofType<Logger>().object)
+        .withLogger(logger.factory)
         .withMessageTypes(messageTypes)
+        .withTransport(queue)
         .withPersistence(persistence)
         .withWorkflow(TestRoundTripWorkflow)
         .withWorkflow(testFunctionRoundTripWorkflow)
+        .withWorkflow(testLookupWorkflow)
+        .withRecoverability(() => deadLetter())
         .build()
       // Provisioned as a deploy would, so initialize() only checks the tables or collections exist
       await bus.provision()
@@ -137,71 +172,6 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
     })
 
     afterAll(async () => bus.dispose())
-
-    describe('and a message lookup returns no value', () => {
-      const noValues: [string, string | undefined][] = [
-        ['undefined', undefined],
-        ['null', null as unknown as undefined],
-        ['an empty string', '']
-      ]
-      const results = new Map<string, unknown[]>()
-
-      const workflowState = (
-        $status: WorkflowStatus,
-        orderId: Partial<TestRoundTripWorkflowState>
-      ): TestRoundTripWorkflowState =>
-        ({
-          $name: TestRoundTripWorkflowState.NAME,
-          $workflowId: randomUUID(),
-          $status,
-          $version: 0,
-          ...orderId
-        }) as TestRoundTripWorkflowState
-
-      beforeAll(async () => {
-        // Instances without the mapped field, or with it empty, mustn't be matched by a message without one, whether
-        // they're running or, when completed state is included, complete
-        for (const status of [
-          WorkflowStatus.Running,
-          WorkflowStatus.Complete
-        ]) {
-          await persistence.saveWorkflowState(workflowState(status, {}))
-          await persistence.saveWorkflowState(
-            workflowState(status, { orderId: '' })
-          )
-        }
-
-        const message = new TestContinueRoundTripWorkflow()
-        for (const [name, value] of noValues) {
-          const mapping: MessageWorkflowMapping<
-            TestContinueRoundTripWorkflow,
-            TestRoundTripWorkflowState
-          > = { lookup: () => value, mapsTo: 'orderId' }
-          for (const includeCompleted of [false, true]) {
-            results.set(
-              `${name}:${includeCompleted}`,
-              await persistence.getWorkflowState(
-                TestRoundTripWorkflowState,
-                mapping,
-                message,
-                messageAttributes(),
-                includeCompleted
-              )
-            )
-          }
-        }
-      })
-
-      describe.each(noValues)('with %s', name => {
-        it('should find no running workflow state', () => {
-          expect(results.get(`${name}:false`)).toEqual([])
-        })
-
-        it('should find no running or completed workflow state when completed state is included', () => {
-          expect(results.get(`${name}:true`)).toEqual([])
-        })
-      })
-    })
 
     const stateTests = (
       readState: () =>
@@ -252,6 +222,152 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
         () => readFunctionState!,
         TestFunctionRoundTripWorkflowState.NAME
       )
+    })
+
+    describe('and messages look workflow state up by a field', () => {
+      const text = randomUUID()
+      // Unique to a run, as the persistence may keep the state of earlier ones
+      const number = randomInt(2 ** 40)
+      const bigint = BigInt(number) * 2n ** 60n
+      const date = new Date(number)
+      const list = [text]
+      const object = { text }
+      const lookups: {
+        lookupId: string
+        value: unknown
+        expected: unknown[]
+      }[] = [
+        { lookupId: 'a string', value: text, expected: [text] },
+        { lookupId: 'a number', value: number, expected: [number] },
+        {
+          lookupId: 'the digits of the number',
+          value: String(number),
+          expected: [String(number)]
+        },
+        {
+          lookupId: 'a number written with an exponent',
+          value: number * 1e21,
+          expected: [number * 1e21]
+        },
+        {
+          lookupId: 'a fraction',
+          value: number / 1e21,
+          expected: [number / 1e21]
+        },
+        // Stored as strings, which they're read as from a field typed unknown
+        {
+          lookupId: 'a bigint',
+          value: bigint,
+          expected: [bigint.toString()]
+        },
+        { lookupId: 'a Date', value: date, expected: [date.toISOString()] },
+        { lookupId: 'an array', value: list, expected: [] },
+        { lookupId: 'an object', value: object, expected: [] },
+        { lookupId: 'a Map', value: new Map([['text', text]]), expected: [] },
+        { lookupId: 'NaN', value: NaN, expected: [] },
+        { lookupId: 'a NUL character', value: `${text}\0`, expected: [] }
+      ]
+      const isBoolean = (value: unknown) => typeof value === 'boolean'
+
+      beforeAll(async () => {
+        const values = [
+          text,
+          number,
+          String(number),
+          number * 1e21,
+          number / 1e21,
+          bigint,
+          date,
+          list,
+          object,
+          true,
+          'true',
+          null
+        ]
+        for (const value of values) {
+          await bus.send(
+            Object.assign(new TestStartLookupWorkflow(), { value })
+          )
+        }
+        for (const { lookupId, value } of [
+          ...lookups,
+          { lookupId: 'true', value: true }
+        ]) {
+          await bus.send(
+            Object.assign(new TestFindLookupWorkflow(), { lookupId, value })
+          )
+        }
+        for (const workflowId of [list, object, number]) {
+          await bus.send(
+            Object.assign(new TestFindWorkflowById(), {
+              lookupId: 'a workflowId that is not a string'
+            }),
+            {
+              stickyAttributes: { workflowId: workflowId as unknown as string }
+            }
+          )
+        }
+        await queue.idle()
+      })
+
+      it.each(lookups)(
+        'should only find state with the same value and type for $lookupId',
+        ({ lookupId, expected }) => {
+          expect(found.get(lookupId) ?? []).toEqual(expected)
+        }
+      )
+
+      it('should only find state with a boolean for a boolean', () => {
+        const values = found.get('true')!
+        expect(values.length).toBeGreaterThan(0)
+        expect(values.every(isBoolean)).toEqual(true)
+      })
+
+      it('should find no state for a workflowId that is not a string', () => {
+        expect(found.has('a workflowId that is not a string')).toEqual(false)
+      })
+
+      it('should not fail any of the messages', () => {
+        expect(queue.deadLetterQueue).toEqual([])
+      })
+
+      it('should not log the value', () => {
+        expect(logger.logs).not.toEqual([])
+        expect(logger.holding(text)).toEqual([])
+      })
+    })
+
+    describe('and state is saved that was saved elsewhere since it was read', () => {
+      const errors: unknown[] = []
+
+      beforeAll(async () => {
+        const [state] = await persistence.getWorkflowState({
+          workflowStateType: TestRoundTripWorkflowState,
+          field: 'orderId',
+          value: start.orderId,
+          includeCompleted: true
+        })
+        await persistence.saveWorkflowState(state)
+        const neverSaved = { ...state, $workflowId: randomUUID() }
+        for (const stale of [state, neverSaved]) {
+          try {
+            await persistence.saveWorkflowState(stale)
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+      })
+
+      it('should throw WorkflowStateVersionConflict, as it should for state that is not stored', () => {
+        expect(errors).toHaveLength(2)
+        errors.forEach(error =>
+          expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
+        )
+      })
+
+      it('should not log what is in the state', () => {
+        expect(logger.holding(start.orderId)).toEqual([])
+      })
     })
   })
 }

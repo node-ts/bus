@@ -4,6 +4,7 @@ import { It, Mock, Times } from 'typemoq'
 import { HandlerContext, handlerFor } from '../handler'
 import { Logger } from '../logger'
 import {
+  ClaimOutgoingMessagesOptions,
   DelayedDeliveryNotSupported,
   DelayedDeliveryUnsupportedReason,
   InvalidDeliveryOptions,
@@ -59,15 +60,12 @@ class ClaimCountingPersistence extends InMemoryPersistence {
   claims = 0
 
   async claimDueOutgoingMessages(
-    limit: number,
-    leaseMs: number,
-    maxLeaseMs: number,
-    now?: Date
+    options: ClaimOutgoingMessagesOptions
   ): Promise<OutgoingMessage[]> {
-    if (!now) {
+    if (!options.now) {
       this.claims++
     }
-    return super.claimDueOutgoingMessages(limit, leaseMs, maxLeaseMs, now)
+    return super.claimDueOutgoingMessages(options)
   }
 }
 
@@ -78,8 +76,8 @@ class ReadCountingQueue extends RecordingInMemoryQueue {
   reads = 0
   initializedSendOnly: boolean | undefined
 
-  async initialize(options?: TransportInitializationOptions): Promise<void> {
-    this.initializedSendOnly = options?.sendOnly
+  async initialize(options: TransportInitializationOptions): Promise<void> {
+    this.initializedSendOnly = options.sendOnly
     await super.initialize(options)
   }
 
@@ -279,7 +277,13 @@ describe('BusInstance delayed delivery', () => {
       const deadLettered = once(queue.settled, 'failed')
       await bus.send(new TestCommand())
       await deadLettered
-      stored = await persistence.claimDueOutgoingMessages(10, 1, 1, END_OF_TIME)
+      stored = await persistence.claimDueOutgoingMessages({
+        replies: false,
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
     })
 
     afterAll(async () => bus.dispose())
@@ -580,7 +584,13 @@ describe('BusInstance delayed delivery', () => {
         deliverAfter: 60_000,
         messageId: 'same-id'
       })
-      stored = await persistence.claimDueOutgoingMessages(10, 1, 1, END_OF_TIME)
+      stored = await persistence.claimDueOutgoingMessages({
+        replies: false,
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
     })
 
     afterAll(async () => bus.dispose())
@@ -672,7 +682,13 @@ describe('BusInstance delayed delivery', () => {
       await bus.start()
       await bus.send(new TestCommand(), { deliverAfter: 50 })
       await sleep(1_200)
-      stored = await persistence.claimDueOutgoingMessages(10, 1, 1, END_OF_TIME)
+      stored = await persistence.claimDueOutgoingMessages({
+        replies: false,
+        limit: 10,
+        leaseMs: 1,
+        maxLeaseMs: 1,
+        now: END_OF_TIME
+      })
       await scheduler.dispose()
     })
 
@@ -810,6 +826,64 @@ describe('BusInstance delayed delivery', () => {
 
     it('should throw DelayedDeliveryNotSupported when initialized', () => {
       expect(error).toBeInstanceOf(DelayedDeliveryNotSupported)
+    })
+  })
+
+  describe('when a bus is stopped while it sends a stored message', () => {
+    let bus: BusInstance
+    const steps: string[] = []
+
+    beforeAll(async () => {
+      const isSending = Promise.withResolvers<void>()
+      const canFinish = Promise.withResolvers<void>()
+
+      /**
+       * An in-memory queue that sends slowly, and records when it's stopped
+       */
+      class SlowSendQueue extends InMemoryQueue {
+        async send(): Promise<void> {
+          isSending.resolve()
+          await canFinish.promise
+          steps.push('sent')
+        }
+
+        async stop(): Promise<void> {
+          steps.push('transport stopped')
+        }
+      }
+
+      const persistence = new InMemoryPersistence()
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(new SlowSendQueue({ receiveTimeoutMs: 100 }))
+        .withPersistence(persistence)
+        .build()
+      await bus.initialize()
+      // Already due, so the bus sends it as soon as it starts
+      await persistence.storeOutgoingMessages([
+        {
+          id: 'stored',
+          kind: 'send',
+          message: new TestCommand(),
+          attributes: { attributes: {}, stickyAttributes: {} },
+          headers: {},
+          dueAt: new Date()
+        }
+      ])
+      await bus.start()
+      await isSending.promise
+      const stopped = bus.stop()
+      // Long enough for a transport that's stopped without waiting for the send to be recorded first
+      await new Promise(resolve => setImmediate(resolve))
+      canFinish.resolve()
+      await stopped
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should finish sending it before the transport is stopped', () => {
+      expect(steps).toEqual(['sent', 'transport stopped'])
     })
   })
 })

@@ -1,9 +1,11 @@
 import { DynamicModule, Logger, Provider } from '@nestjs/common'
 import { DiscoveryModule, DiscoveryService, ModuleRef } from '@nestjs/core'
-import { Bus } from '@node-ts/bus-core'
+import { Bus, WorkflowRegistration } from '@node-ts/bus-core'
+import { CheckedBusFeature } from './bus-feature'
 import {
   BusFeatureAsyncOptions,
-  BusFeatureOptions
+  BusFeatureOptions,
+  BusFeatureRegistrationOptions
 } from './bus-feature-options'
 import {
   BUS_FEATURE_TOKEN_PREFIX,
@@ -132,6 +134,9 @@ export class BusModule {
   /**
    * Registers handlers and workflows with a bus. It only registers them: class handlers and workflows must also be
    * providers, in the `providers` of the module that imports this or another module of the application.
+   *
+   * A message or workflow state with a field that JSON can't restore, such as a `Date`, doesn't compile unless
+   * `generatedTypes: true` says the bus is given generated message types.
    * @param options the handlers and workflows, and the bus to register them with
    * @returns a module to import in the feature module
    * @example
@@ -143,15 +148,26 @@ export class BusModule {
    * export class PaymentsModule {}
    * ```
    */
+  static forFeature<
+    TMessages extends readonly unknown[],
+    const TWorkflows extends readonly WorkflowRegistration[]
+  >(
+    options: BusFeatureRegistrationOptions & {
+      generatedTypes?: false
+    } & CheckedBusFeature<TMessages, TWorkflows>
+  ): DynamicModule
+  static forFeature(
+    options: BusFeatureOptions & { generatedTypes: true }
+  ): DynamicModule
   static forFeature(options: BusFeatureOptions): DynamicModule {
-    const { bus, ...feature } = options
+    const { bus, generatedTypes, ...feature } = options
     const busName = bus ?? DEFAULT_BUS_NAME
     return {
       module: BusModule,
       providers: [
         {
           provide: Symbol(`${BUS_FEATURE_TOKEN_PREFIX}${busName}`),
-          useValue: new BusFeatureRegistration(busName, feature)
+          useValue: new BusFeatureRegistration(busName, feature, generatedTypes)
         }
       ]
     }
@@ -171,6 +187,19 @@ export class BusModule {
    *   useFactory: (gateway: PaymentGateway) => ({ handlers: [chargeCreditCardHandler(gateway)] })
    * })
    */
+  static forFeatureAsync<
+    TDependencies extends unknown[],
+    TMessages extends readonly unknown[],
+    const TWorkflows extends readonly WorkflowRegistration[]
+  >(
+    options: BusFeatureAsyncOptions<
+      TDependencies,
+      CheckedBusFeature<TMessages, TWorkflows>
+    > & { generatedTypes?: false }
+  ): DynamicModule
+  static forFeatureAsync<TDependencies extends unknown[]>(
+    options: BusFeatureAsyncOptions<TDependencies> & { generatedTypes: true }
+  ): DynamicModule
   static forFeatureAsync<TDependencies extends unknown[]>(
     options: BusFeatureAsyncOptions<TDependencies>
   ): DynamicModule {
@@ -185,7 +214,8 @@ export class BusModule {
           useFactory: async (...dependencies: unknown[]) =>
             new BusFeatureRegistration(
               busName,
-              await options.useFactory(...(dependencies as TDependencies))
+              await options.useFactory(...(dependencies as TDependencies)),
+              options.generatedTypes
             )
         }
       ]

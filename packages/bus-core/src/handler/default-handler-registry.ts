@@ -1,11 +1,9 @@
 import { Message, MessageDeclaration } from '@node-ts/bus-messages'
 import { LoggerFactory } from '../logger'
 import { ClassConstructor } from '../util'
-import {
-  HandlerAlreadyRegistered,
-  MessageNameInherited,
-  MessageNameMissing
-} from './error'
+import { createFirstSeenTracker } from '../util/create-first-seen-tracker'
+import { HandlerAlreadyRegistered, HandlerNotRegistered } from './error'
+import { getMessageName } from './get-message-name'
 import {
   Handler,
   HandlerDefinition,
@@ -16,13 +14,20 @@ import {
   CustomResolver,
   HandlerRegistrations,
   HandlerRegistry,
-  HandlerResolver,
-  MessageName
+  HandlerResolver
 } from './handler-registry'
 
+// Has no prototype, so a message named "constructor" or "toString" isn't mistaken for one with handlers
+const createRegistrations = (): HandlerRegistrations =>
+  Object.create(null) as HandlerRegistrations
+
+/**
+ * The `HandlerRegistry` of a bus
+ * @internal
+ */
 export class DefaultHandlerRegistry implements HandlerRegistry {
-  private registry: HandlerRegistrations = {}
-  private unhandledMessages: MessageName[] = []
+  private registry = createRegistrations()
+  private readonly isFirstUnhandled = createFirstSeenTracker()
   private handlerResolvers: HandlerResolver[] = []
 
   registerCustom<TMessage>(
@@ -41,20 +46,7 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
     messageType: MessageDeclaration<TMessage>,
     handler: HandlerDefinition<TMessage>
   ): void {
-    // undefined at runtime when a circular import hasn't finished loading the message's module
-    if ((messageType as unknown) === undefined || messageType === null) {
-      throw new MessageNameMissing(messageType)
-    }
-    // Read from the class or definition, so a constructor with required arguments or side effects isn't run
-    const messageName: unknown = messageType.NAME
-    if (typeof messageName !== 'string' || !messageName) {
-      throw new MessageNameMissing(messageType)
-    }
-    // A subclass without its own NAME would be routed by its parent's name, so its own messages would never arrive
-    const isClass = messageType.prototype !== undefined
-    if (isClass && !Object.hasOwn(messageType, 'NAME')) {
-      throw new MessageNameInherited(messageType, messageName)
-    }
+    const messageName = getMessageName(messageType)
 
     if (!this.registry[messageName]) {
       // Register that the message will have subscriptions
@@ -80,28 +72,18 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
     message: MessageBase
   ): HandlerDefinition<MessageType>[] {
     const logger = loggerFactory('@node-ts/bus-core:handler-registry')
-    logger.debug('Getting handlers for message', { msg: message })
-    const customHandlers = this.resolveCustomHandlers(message)
-
     const messageName = '$name' in message ? message.$name : undefined
+    logger.debug('Getting handlers for message', { messageName })
+    const customHandlers = this.resolveCustomHandlers(message)
 
     const noHandlersForMessage =
       !customHandlers.length &&
       (!messageName || !(messageName in this.registry))
     if (noHandlersForMessage) {
-      const warnNoHandlersForMessageType =
-        messageName && !this.unhandledMessages.some(m => m === messageName)
-      if (warnNoHandlersForMessageType) {
-        this.unhandledMessages.push(messageName!)
-        logger.error(`No handlers were registered for message`, {
-          messageName,
-          help:
-            `This could mean that either the handlers haven't been registered with bootstrap.registerHandler(),` +
-            ` or that the underlying transport is subscribed to messages that aren't handled and should be removed.`
-        })
-      }
-
-      logger.debug('No handlers found for message', { msg: message })
+      logger[this.isFirstUnhandled(messageName) ? 'warn' : 'debug'](
+        `No handlers were registered for message`,
+        { messageName, help: new HandlerNotRegistered(messageName).help }
+      )
       return []
     }
 
@@ -111,7 +93,7 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
         : []
 
     logger.debug('Found handlers for message', {
-      msg: message,
+      messageName,
       numMessageHandlers: messageHandlers.length,
       numCustomHandlers: customHandlers.length
     })
@@ -147,7 +129,7 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
   }
 
   reset(): void {
-    this.registry = {}
+    this.registry = createRegistrations()
     this.handlerResolvers = []
   }
 

@@ -1,0 +1,383 @@
+import {
+  FailMessageOutsideHandlingContext,
+  ReturnMessageOutsideHandlingContext
+} from '../error'
+import { HandlerNotRegistered } from '../handler'
+import { Logger } from '../logger'
+import { MessageHandlingContext } from '../message-handling-context'
+import { MessageLifecycleContext } from '../message-lifecycle-context'
+import { RequestedSettlement } from '../middleware'
+import { ReceivedMessageReturnedToQueue } from '../receiver'
+import { MessageNotSendable, Transport, TransportMessage } from '../transport'
+import { describeMessage } from '../transport/describe-message'
+import { Milliseconds, serializeError } from '../util'
+import { isInstanceOf } from '../util/error-text'
+import { createMessageFailure } from './create-message-failure'
+import {
+  FailMessageRequested,
+  MessageAbandoned,
+  ReturnMessageRequested
+} from './error'
+import {
+  deadLetter,
+  isRecoverabilityAction,
+  RecoverabilityAction
+} from './recoverability-action'
+import { RecoverabilityPolicy } from './recoverability-policy'
+
+/**
+ * How a received message was settled on the transport once handling finished
+ */
+export type Settlement =
+  | { outcome: 'handled' | 'deadLettered' | 'setAside' }
+  | {
+      outcome: 'retried'
+      /**
+       * Reported to a receiver host, so it doesn't delete the message
+       */
+      error: unknown
+    }
+
+/**
+ * How many failed attempts at a message with no handler there are between warnings, so a policy that never
+ * dead-letters it is noticed. The default policy stops well before the first.
+ */
+const UNHANDLED_WARNING_INTERVAL_ATTEMPTS = 100
+
+/**
+ * Creates `requestedSettlement()` for one message, reading its own lifecycle context however late it's called
+ * @param readLifecycle reads the lifecycle context of that message
+ */
+const requestedSettlementOf =
+  (
+    readLifecycle: () =>
+      { messageFailed: boolean; messageReturnedToQueue: boolean } | undefined
+  ) =>
+  (): RequestedSettlement | undefined => {
+    const lifecycle = readLifecycle()
+    if (lifecycle?.messageFailed) {
+      return RequestedSettlement.Failed
+    }
+    return lifecycle?.messageReturnedToQueue
+      ? RequestedSettlement.Returned
+      : undefined
+  }
+
+/**
+ * Decides what happens to a message once it's been handled, and does it: it's deleted, returned or dead-lettered, as
+ * its handlers requested with `failMessage()` or `returnMessage()`, or as the recoverability policy decides
+ */
+export class MessageSettler<TTransportMessage> {
+  /**
+   * @param hasReceiver whether a receiver's host passes messages to the bus, and deletes those that are handled
+   */
+  constructor(
+    private readonly transport: Pick<
+      Transport<TTransportMessage>,
+      'deleteMessage' | 'returnMessage' | 'setAside' | 'fail' | 'endpointName'
+    >,
+    private readonly recoverability: RecoverabilityPolicy,
+    private readonly messageHandlingContext: Pick<
+      MessageHandlingContext,
+      'get'
+    >,
+    private readonly messageLifecycleContext: MessageLifecycleContext,
+    private readonly hasReceiver: boolean,
+    private readonly logger: Logger
+  ) {}
+
+  /**
+   * Has the message being handled moved to the dead letter queue once handling finishes
+   * @throws FailMessageOutsideHandlingContext if called outside a message handling context of the bus
+   */
+  async failMessage(): Promise<void> {
+    const context = this.messageLifecycleContext.get()
+    const message = this.messageHandlingContext.get()
+    if (!context || !message) {
+      throw new FailMessageOutsideHandlingContext()
+    }
+    this.warnIfInboxRecordCommitted(
+      'failMessage()',
+      context.inboxRecordCommitted,
+      message
+    )
+    this.messageLifecycleContext.set({ ...context, messageFailed: true })
+    this.logger.debug(
+      'Message will be moved to the dead letter queue once handled',
+      describeMessage(message)
+    )
+  }
+
+  /**
+   * Has the message being handled returned to the queue for retry once handling finishes
+   * @throws ReturnMessageOutsideHandlingContext if called outside a message handling context of the bus
+   */
+  async returnMessage(): Promise<void> {
+    const context = this.messageLifecycleContext.get()
+    const message = this.messageHandlingContext.get()
+    if (!context || !message) {
+      throw new ReturnMessageOutsideHandlingContext()
+    }
+    this.warnIfInboxRecordCommitted(
+      'returnMessage()',
+      context.inboxRecordCommitted,
+      message
+    )
+    this.messageLifecycleContext.set({
+      ...context,
+      messageReturnedToQueue: true
+    })
+    this.logger.debug(
+      'Message will be returned to the queue once handled',
+      describeMessage(message)
+    )
+  }
+
+  /**
+   * Creates `requestedSettlement()` for the message being handled now, which can be called later from elsewhere
+   */
+  bindRequestedSettlement(): () => RequestedSettlement | undefined {
+    return requestedSettlementOf(this.messageLifecycleContext.bindToCurrent())
+  }
+
+  /**
+   * Notes that the message's transaction ended with its inbox record in it, so `failMessage()` and `returnMessage()`
+   * warn from then on. The record was only committed if neither was called before.
+   */
+  noteInboxRecordCommitted(): void {
+    if (this.messageLifecycleContext.isFailedOrReturned()) {
+      return
+    }
+    this.messageLifecycleContext.set({
+      ...this.messageLifecycleContext.get(),
+      inboxRecordCommitted: true
+    })
+  }
+
+  /**
+   * Deletes, returns or dead-letters a message once its handling has finished
+   * @param message the message that was handled
+   * @param handlingFailure what the incoming middleware or handlers threw, if anything
+   * @returns how the message was settled
+   */
+  async settleMessage(
+    message: TransportMessage<TTransportMessage>,
+    handlingFailure: { error: unknown } | undefined
+  ): Promise<Settlement> {
+    const { messageReturnedToQueue, messageFailed } =
+      this.messageLifecycleContext.get()
+    const description = describeMessage(message)
+    const messageName = description.messageName!
+
+    // The handler registry warns once about each unhandled message, as rolling deployments cause many of them
+    const isUnhandled = isInstanceOf(
+      handlingFailure?.error,
+      HandlerNotRegistered
+    )
+    if (handlingFailure && !isUnhandled) {
+      this.logger.error('Message was unsuccessfully handled', {
+        ...description,
+        failedAttempts: this.failedAttemptsOf(message),
+        error: serializeError(handlingFailure.error)
+      })
+    }
+
+    if (messageFailed) {
+      await this.deadLetterMessage(
+        message,
+        handlingFailure
+          ? handlingFailure.error
+          : new FailMessageRequested(messageName)
+      )
+      return { outcome: 'deadLettered' }
+    }
+
+    if (!handlingFailure && !messageReturnedToQueue) {
+      if (!this.hasReceiver) {
+        // Receivers assume that the host is responsible for deleting successful messages
+        await this.transport.deleteMessage(message)
+      }
+      return { outcome: 'handled' }
+    }
+
+    const error = handlingFailure
+      ? handlingFailure.error
+      : new ReturnMessageRequested(messageName)
+    const action = this.decideRecoverability(message, error)
+    if (action.action === 'deadLetter') {
+      await this.deadLetterMessage(message, error)
+      return { outcome: 'deadLettered' }
+    }
+
+    const failedAttempts = this.failedAttemptsOf(message)
+    if (
+      isUnhandled &&
+      failedAttempts % UNHANDLED_WARNING_INTERVAL_ATTEMPTS === 0
+    ) {
+      this.logger.warn('Message still has no handler and is being retried', {
+        ...description,
+        failedAttempts,
+        help: "It's retried until the recoverability policy returns deadLetter(), so check that the policy stops at some point."
+      })
+    }
+
+    this.logger.debug('Returning message to the queue for retry', {
+      ...description,
+      failedAttempts,
+      delay: action.delay
+    })
+    try {
+      await this.transport.returnMessage(message, action.delay)
+    } catch (returnError) {
+      if (isInstanceOf(returnError, MessageNotSendable)) {
+        // A retry would fail the same way each time, so it's dead-lettered with the error it was to be retried for
+        this.logger.warn(
+          "The broker would refuse the retry of a message however often it's tried, so the message will be moved to the dead letter queue",
+          {
+            ...description,
+            failedAttempts,
+            error: serializeError(returnError)
+          }
+        )
+        await this.deadLetterMessage(message, error)
+        return { outcome: 'deadLettered' }
+      }
+      if (!this.hasReceiver) {
+        throw returnError
+      }
+      // The host still retries the message once it's reported as failed, just without the policy's delay
+      this.logger.error('Failed to return received message to the queue', {
+        ...description,
+        error: serializeError(returnError)
+      })
+    }
+    return {
+      outcome: 'retried',
+      error: handlingFailure
+        ? handlingFailure.error
+        : new ReceivedMessageReturnedToQueue(message)
+    }
+  }
+
+  /**
+   * Puts a message back in the queue unhandled, without counting an attempt
+   * @param delay how long until it can be read again
+   */
+  async setAside(
+    message: TransportMessage<TTransportMessage>,
+    delay: Milliseconds
+  ): Promise<Settlement> {
+    await this.transport.setAside!(message, delay)
+    return { outcome: 'setAside' }
+  }
+
+  /**
+   * Moves a message to the dead letter queue because too many deliveries in a row ended without it being settled. The
+   * recoverability policy isn't asked, since a retry would start the count again.
+   */
+  async deadLetterAbandoned(
+    message: TransportMessage<TTransportMessage>
+  ): Promise<Settlement> {
+    await this.deadLetterMessage(
+      message,
+      new MessageAbandoned(
+        describeMessage(message).messageName!,
+        message.abandonedDeliveries!
+      ),
+      message.failedAttempts ?? 0
+    )
+    return { outcome: 'deadLettered' }
+  }
+
+  /**
+   * How many times handling a message has failed, counting the failure being settled
+   */
+  private failedAttemptsOf(message: TransportMessage<unknown>): number {
+    // A transport or receiver written before failedAttempts existed may not set it
+    return (message.failedAttempts ?? 0) + 1
+  }
+
+  /**
+   * Asks the recoverability policy whether to retry or dead-letter a failed message. A policy that throws, or returns
+   * anything but `deadLetter()` or `retry()` with a finite delay of 0 or more (such as `undefined` or a promise),
+   * dead-letters it, so the message is kept but isn't retried in a tight loop.
+   */
+  private decideRecoverability(
+    message: TransportMessage<TTransportMessage>,
+    error: unknown
+  ): RecoverabilityAction {
+    try {
+      const action: unknown = this.recoverability({
+        error,
+        message: message.domainMessage,
+        attributes: message.attributes,
+        failedAttempts: this.failedAttemptsOf(message)
+      })
+      if (isRecoverabilityAction(action)) {
+        return action
+      }
+      if (action instanceof Promise) {
+        // Policies are synchronous. Don't leave a rejection of the promise unhandled.
+        action.catch(() => undefined)
+      }
+      this.logger.error(
+        'Recoverability policy returned neither retry(delay) nor deadLetter(), so the message will be moved to the dead letter queue',
+        {
+          ...describeMessage(message),
+          // Not the value, which could be anything the policy was given
+          actionType: action instanceof Promise ? 'Promise' : typeof action
+        }
+      )
+      return deadLetter()
+    } catch (policyError) {
+      this.logger.error(
+        'Recoverability policy threw, so the message will be moved to the dead letter queue',
+        {
+          ...describeMessage(message),
+          error: serializeError(policyError)
+        }
+      )
+      return deadLetter()
+    }
+  }
+
+  /**
+   * Moves a message to the dead letter queue with its failure metadata
+   * @param failedAttempts how many times handling it has failed
+   */
+  private async deadLetterMessage(
+    message: TransportMessage<TTransportMessage>,
+    error: unknown,
+    failedAttempts = this.failedAttemptsOf(message)
+  ): Promise<void> {
+    const failure = createMessageFailure(error, {
+      failedAttempts,
+      endpoint: this.transport.endpointName,
+      messageId: message.attributes.messageId
+    })
+    this.logger.warn('Moving message to the dead letter queue', {
+      ...describeMessage(message),
+      failure
+    })
+    await this.transport.fail(message, failure)
+  }
+
+  /**
+   * Warns when `failMessage()` or `returnMessage()` is called after the message's transaction was committed with its
+   * inbox record, such as from incoming middleware after `next()`: its work is kept, and a retry, or a replay from the
+   * dead letter queue, is skipped as already handled
+   */
+  private warnIfInboxRecordCommitted(
+    requested: 'failMessage()' | 'returnMessage()',
+    inboxRecordCommitted: boolean | undefined,
+    message: TransportMessage<unknown>
+  ): void {
+    if (!inboxRecordCommitted) {
+      return
+    }
+    this.logger.warn(
+      `${requested} was called after the message's transaction was committed, such as from incoming middleware after next(). Its handlers' work and its inbox record are kept, so ${requested === 'failMessage()' ? 'replaying it from the dead letter queue' : 'its retry'} with the same messageId is skipped as already handled. Call ${requested} from a handler, handler middleware, or incoming middleware before next().`,
+      describeMessage(message)
+    )
+  }
+}

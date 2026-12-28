@@ -1,3 +1,4 @@
+export * from './claim-outgoing-messages-options'
 export * from './delayed-delivery-options'
 export * from './error'
 export * from './outgoing-message'

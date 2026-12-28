@@ -3,6 +3,7 @@ import {
   BusInstance,
   deadLetter,
   DefaultHandlerRegistry,
+  DefaultMessageSerializer,
   EndpointNotFound,
   FAILURE_HEADER,
   fromFailureHeader,
@@ -10,11 +11,11 @@ import {
   JsonSerializer,
   Logger,
   MessageFailure,
-  MessageSerializer,
   ProvisioningPlan,
   RecoverabilityPolicy,
   ResourcesNotProvisioned,
-  retry
+  retry,
+  Serializer
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
@@ -46,7 +47,19 @@ const configuration: RedisTransportConfiguration = {
   connection
 }
 
+// JSON.parse reads this, but JSON.stringify runs out of stack writing what it reads
+const NESTED_JSON = `${'['.repeat(5_000)}${']'.repeat(5_000)}`
+
 const silentLogger = () => Mock.ofType<Logger>().object
+
+const noopLogger: Logger = {
+  debug: () => undefined,
+  trace: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  fatal: () => undefined
+}
 
 /**
  * Moves a queue's dead letters back to it, as the docs show
@@ -81,7 +94,7 @@ const toFields = (values: string[]): Record<string, string> => {
 describe('RedisTransport', () => {
   const redis = createClient({ ...connection, RESP: 2 })
   const transport = new RedisTransport(configuration)
-  const messageSerializer = new MessageSerializer(
+  const messageSerializer = new DefaultMessageSerializer(
     new JsonSerializer(),
     new DefaultHandlerRegistry(),
     { messages: {}, types: {} }
@@ -270,9 +283,15 @@ describe('RedisTransport', () => {
   })
 
   describe('when receiving', () => {
+    interface Receipt {
+      failedAttempts: number
+      abandonedDeliveries: number | undefined
+      at: number
+    }
+
     /**
-     * Builds, initializes and starts a bus with its own queue, which records the failed attempts and time of each
-     * receipt
+     * Builds, initializes and starts a bus with its own queue, which records the failed attempts, abandoned deliveries
+     * and time of each receipt
      */
     const startBus = async (
       queueName: string,
@@ -280,12 +299,15 @@ describe('RedisTransport', () => {
       handle: (command: TestCommand) => Promise<void>,
       options: {
         concurrency?: number
-        receipts?: { failedAttempts: number; at: number }[]
+        logger?: Logger
+        receipts?: Receipt[]
+        abandonedMessageLimit?: number
         recoverability?: RecoverabilityPolicy
+        serializer?: Serializer
       } = {}
     ): Promise<BusInstance> => {
       const configure = Bus.configure()
-        .withLogger(silentLogger)
+        .withLogger(() => options.logger ?? silentLogger())
         .withMessageTypes(messageTypes)
         .withTransport(
           new RedisTransport({
@@ -300,6 +322,7 @@ describe('RedisTransport', () => {
           incoming: async (context, next) => {
             options.receipts?.push({
               failedAttempts: context.transportMessage.failedAttempts,
+              abandonedDeliveries: context.transportMessage.abandonedDeliveries,
               at: Date.now()
             })
             await next()
@@ -309,6 +332,12 @@ describe('RedisTransport', () => {
       if (options.recoverability) {
         configure.withRecoverability(options.recoverability)
       }
+      if (options.abandonedMessageLimit) {
+        configure.withAbandonedMessageLimit(options.abandonedMessageLimit)
+      }
+      if (options.serializer) {
+        configure.withSerializer(options.serializer)
+      }
       const bus = configure.build()
       await bus.initialize()
       await bus.start()
@@ -316,7 +345,7 @@ describe('RedisTransport', () => {
     }
 
     describe('and a message is not settled before its visibility timeout ends', () => {
-      const receipts: { failedAttempts: number; at: number }[] = []
+      const receipts: Receipt[] = []
       let bus: BusInstance
       let pending: number
 
@@ -356,9 +385,15 @@ describe('RedisTransport', () => {
 
       afterAll(async () => bus.dispose())
 
-      it('should receive it again, counting the expired receipt as a failed attempt', () => {
-        expect(receipts.map(({ failedAttempts }) => failedAttempts)).toEqual([
-          0, 1
+      it('should receive it again, counting the expired receipt as abandoned rather than failed', () => {
+        expect(
+          receipts.map(({ failedAttempts, abandonedDeliveries }) => [
+            failedAttempts,
+            abandonedDeliveries
+          ])
+        ).toEqual([
+          [0, 0],
+          [0, 1]
         ])
       })
 
@@ -367,9 +402,43 @@ describe('RedisTransport', () => {
       })
     })
 
+    describe('and handling a message always outlasts its visibility timeout', () => {
+      const queueName = 'always-outlasting'
+      const receipts: Receipt[] = []
+      let bus: BusInstance
+      let failure: MessageFailure | undefined
+
+      beforeAll(async () => {
+        const released = Promise.withResolvers<void>()
+        bus = await startBus(
+          queueName,
+          { visibilityTimeoutMs: 200 },
+          async () => released.promise,
+          { concurrency: 4, receipts, abandonedMessageLimit: 3 }
+        )
+        await bus.send(new TestCommand('outlasting', new Date()))
+        const [deadLetter] = await takeDeadLetters(queueName)
+        failure = fromFailureHeader(deadLetter[FAILURE_HEADER])
+        released.resolve()
+      }, 15_000)
+
+      afterAll(async () => bus.dispose())
+
+      it('should dead-letter it once it has been abandoned as often as the limit', () => {
+        expect(failure).toMatchObject({
+          error: { name: 'MessageAbandoned' },
+          failedAttempts: 0
+        })
+      })
+
+      it('should not handle it more often than that', () => {
+        expect(receipts.length).toBeLessThanOrEqual(3)
+      })
+    })
+
     describe('and a message is returned with a delay', () => {
       const RETRY_DELAY = 1_500
-      const receipts: { failedAttempts: number; at: number }[] = []
+      const receipts: Receipt[] = []
       let bus: BusInstance
 
       beforeAll(async () => {
@@ -429,7 +498,7 @@ describe('RedisTransport', () => {
 
     describe('and a dead-lettered message is moved back to the queue', () => {
       const queueName = 'redrive'
-      const receipts: { failedAttempts: number; at: number }[] = []
+      const receipts: Receipt[] = []
       let bus: BusInstance
       let redriven: number
 
@@ -679,6 +748,148 @@ describe('RedisTransport', () => {
       it('should move it to the dead letter stream with the parse error', () => {
         expect(failure!.failedAttempts).toEqual(1)
         expect(failure!.endpoint).toEqual(queueName)
+      })
+    })
+
+    describe("and the user's serializer throws an error that can't be serialized", () => {
+      const queueName = 'unreadable-parse-error'
+      let bus: BusInstance
+      let failure: MessageFailure | undefined
+
+      beforeAll(async () => {
+        const serializer = new JsonSerializer()
+        serializer.deserialize = () => {
+          throw Object.assign(new TypeError('Body is invalid'), {
+            toJSON: () => {
+              throw new Error('toJSON failed')
+            }
+          })
+        }
+        bus = await startBus(queueName, {}, async () => undefined, {
+          serializer
+        })
+        await redis.sendCommand([
+          'XADD',
+          queueKey(queueName),
+          '*',
+          'body',
+          JSON.stringify(new TestCommand(randomUUID(), new Date())),
+          'attributes',
+          '{}',
+          'headers',
+          '{}'
+        ])
+        const [deadLetter] = await takeDeadLetters(queueName)
+        failure = fromFailureHeader(deadLetter[FAILURE_HEADER])
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should move the message to the dead letter stream with the error', () => {
+        expect(failure).toMatchObject({
+          error: { name: 'TypeError', message: 'Body is invalid' },
+          failedAttempts: 1
+        })
+      })
+    })
+
+    describe.each([
+      {
+        name: 'an attribute nested too deeply to serialize again',
+        queueName: 'nested-attribute',
+        entry: { attributes: `{"attributes":{"nested":${NESTED_JSON}}}` }
+      },
+      {
+        name: 'a messageId nested too deeply to serialize again',
+        queueName: 'nested-message-id',
+        entry: { attributes: `{"messageId":${NESTED_JSON}}` }
+      },
+      {
+        name: 'a header nested too deeply to serialize again',
+        queueName: 'nested-header',
+        entry: { headers: `{"nested":${NESTED_JSON}}` }
+      },
+      {
+        name: 'a message field nested too deeply to serialize again',
+        queueName: 'nested-body',
+        entry: {
+          body: `{"$name":"${TestCommand.NAME}","nested":${NESTED_JSON}}`
+        }
+      },
+      {
+        name: 'no attributes or headers fields',
+        queueName: 'missing-fields',
+        entry: {}
+      }
+    ])('and a message with $name keeps failing', ({ queueName, entry }) => {
+      const sent = {
+        body: JSON.stringify(new TestCommand(randomUUID(), new Date())),
+        ...entry
+      }
+      const receipts: Receipt[] = []
+      let bus: BusInstance
+      let deadLetters: Record<string, string>[]
+      let remaining: number
+
+      beforeAll(async () => {
+        bus = await startBus(
+          queueName,
+          {},
+          async () => {
+            throw new Error('Fails every time')
+          },
+          {
+            receipts,
+            // A mock would run out of stack too, copying the message it's given to log
+            logger: noopLogger,
+            // Returned through the delayed set, then straight to the stream, then dead-lettered
+            recoverability: ({ failedAttempts }) =>
+              failedAttempts < 3
+                ? retry(failedAttempts === 1 ? 50 : 0)
+                : deadLetter()
+          }
+        )
+        await redis.sendCommand([
+          'XADD',
+          queueKey(queueName),
+          '*',
+          ...Object.entries(sent).flat()
+        ])
+        deadLetters = await takeDeadLetters(queueName)
+        remaining = await redis.sendCommand<number>([
+          'XLEN',
+          queueKey(queueName)
+        ])
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should retry it, counting each failed attempt', () => {
+        expect(receipts.map(({ failedAttempts }) => failedAttempts)).toEqual([
+          0, 1, 2
+        ])
+      })
+
+      it('should dead-letter it once, with the text it was sent with', () => {
+        expect(deadLetters).toEqual([
+          {
+            attributes: '{}',
+            headers: '{}',
+            ...sent,
+            [FAILURE_HEADER]: expect.any(String)
+          }
+        ])
+        expect(remaining).toEqual(0)
+      })
+
+      it('should dead-letter it with its failure', () => {
+        expect(fromFailureHeader(deadLetters[0][FAILURE_HEADER])).toMatchObject(
+          {
+            error: { message: 'Fails every time' },
+            failedAttempts: 3,
+            endpoint: queueName
+          }
+        )
       })
     })
   })

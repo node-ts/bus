@@ -1,6 +1,6 @@
 import { Bus } from '@node-ts/bus-core'
-import { messageTypes } from './message-types.generated'
-import { DocumentUploaded } from './messages'
+import { messageTypes } from './message-types.generated.js'
+import { DocumentUploaded } from './messages/index.js'
 
 // #region s3-event
 /**
@@ -41,3 +41,12 @@ const bus = Bus.configure()
 await bus.initialize()
 await bus.start()
 // #endregion custom-handler
+
+// #region discard
+Bus.configure()
+  .withMessageTypes(messageTypes)
+  .withUnhandledMessages({
+    // S3 sends this once, when notifications are set up
+    discard: message => 'Event' in message && message.Event === 's3:TestEvent'
+  })
+// #endregion discard

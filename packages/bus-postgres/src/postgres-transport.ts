@@ -1,6 +1,8 @@
 import {
+  closeOrDestroy,
   CoreDependencies,
   createMessageFailure,
+  DisposeOptions,
   EndpointNotFound,
   FAILURE_HEADER,
   Logger,
@@ -9,12 +11,14 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
   toFailureHeader,
   Transport,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
+  TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
@@ -26,12 +30,15 @@ import {
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
-import { serializeError } from 'serialize-error'
+import { assertStorable } from './assert-storable'
 import { InvalidTransportDuration } from './error'
+import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
   createIfMissing,
+  logIdleConnectionErrors,
   qualifyName,
+  queryStoredData,
   RUNTIME_ROLE
 } from './postgres-sql'
 import { PostgresTransportConfiguration } from './postgres-transport-configuration'
@@ -46,6 +53,18 @@ export const DEFAULT_VISIBILITY_TIMEOUT_MS: Milliseconds = 30_000
  * How often the queue is checked for messages without a notification, unless `pollIntervalMs` is set
  */
 export const DEFAULT_POLL_INTERVAL_MS: Milliseconds = 1_000
+
+/**
+ * How much the time until each poll is randomly varied by, as a fraction of `pollIntervalMs`. With a fixed interval,
+ * instances keep the same order for as long as they run, so one can take every retry of a message just before another
+ * would have.
+ */
+const POLL_JITTER = 0.5
+
+/**
+ * The longest timer Node.js supports. It runs a longer one straight away.
+ */
+const MAX_TIMER_MS: Milliseconds = 2 ** 31 - 1
 
 /**
  * The table that holds the messages of every queue until they're handled
@@ -129,6 +148,8 @@ interface MessageRow {
   attributes: Partial<MessageAttributes> | null
   headers: TransportHeaders | null
   deliveries: number
+  failed_attempts: number
+  abandoned_deliveries: number
   lease_token: string
 }
 
@@ -139,6 +160,9 @@ interface MessageRow {
  * their name, in one statement.
  *
  * It needs Postgres 13 or later. Its tables are created by `provision()`, at deploy time or with `withAutoProvision()`.
+ *
+ * When an idle connection of the pool it makes is lost, it logs a warning. A pool passed in needs an `error` listener
+ * of its own, or losing one ends the process.
  * @example
  * const transport = new PostgresTransport({
  *   queueName: 'order-booking-service',
@@ -153,12 +177,14 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   readonly endpointName: string
 
   private coreDependencies: CoreDependencies
+  private poolEnded: Promise<void> | undefined
   private logger: Logger
   private readonly postgres: Pool
   /**
    * Whether the pool was made by the transport, so it's the transport's to end
    */
   private readonly ownsPool: boolean
+  private readonly sockets = new PostgresSockets()
   private readonly visibilityTimeoutMs: Milliseconds
   private readonly pollIntervalMs: Milliseconds
   private readonly channel: string
@@ -193,7 +219,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   /**
    * @param configuration the queue, schema and connection, and how messages are received
    * @param postgres a pool to use instead of one made from `connection`. The transport doesn't end a pool it's
-   * given, and listens on a connection made with the pool's settings.
+   * given, and listens on a connection made with the pool's settings. Give it an `error` listener.
    * @throws InvalidTransportDuration if `pollIntervalMs` or `visibilityTimeoutMs` isn't a positive number
    */
   constructor(
@@ -202,7 +228,12 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   ) {
     this.endpointName = configuration.queueName
     this.ownsPool = !postgres
-    this.postgres = postgres ?? new Pool(configuration.connection)
+    this.postgres =
+      postgres ?? new Pool(this.sockets.track(configuration.connection))
+    if (this.ownsPool) {
+      // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
+      logIdleConnectionErrors(this.postgres, () => this.logger)
+    }
     this.visibilityTimeoutMs =
       configuration.visibilityTimeoutMs ?? DEFAULT_VISIBILITY_TIMEOUT_MS
     this.pollIntervalMs =
@@ -348,12 +379,19 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Checks the headers set by outgoing middleware before the bus buffers or sends the message
-   * @param sendOptions the options the message will be sent with
+   * Checks the attributes and headers of a message before the bus buffers or sends it
+   * @param outgoing the message that will be sent, with its attributes and headers
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if an attribute or header has a NUL character or half of a surrogate pair, which Postgres
+   * can't store
    */
-  assertSendOptions(sendOptions: TransportSendOptions): void {
-    assertHeadersNotReserved(sendOptions.headers ?? {})
+  assertSendable({
+    message,
+    attributes,
+    headers
+  }: TransportOutgoingMessage): void {
+    assertHeadersNotReserved(headers)
+    assertStorable('PostgresTransport', message.$name, attributes, headers)
   }
 
   /**
@@ -363,6 +401,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param messageAttributes the attributes to publish it with
    * @param sendOptions native headers from outgoing middleware
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if Postgres can't store an attribute or header (see `assertSendable`)
    */
   async publish<TEvent extends Event>(
     event: TEvent,
@@ -379,6 +418,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param messageAttributes the attributes to send it with
    * @param sendOptions native headers from outgoing middleware
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if Postgres can't store an attribute or header (see `assertSendable`)
    */
   async send<TCommand extends Command>(
     command: TCommand,
@@ -405,7 +445,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     const row = this.toRow(message, messageAttributes, sendOptions)
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with inserted as (
         insert into ${this.messagesTable()} (queue, body, attributes, headers, visible_at)
@@ -418,12 +459,12 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       [address, row.body, row.attributes, row.headers]
     )
     if (result.rowCount === 0) {
-      throw new EndpointNotFound(address, 'PostgresTransport')
+      throw new EndpointNotFound('PostgresTransport')
     }
   }
 
   /**
-   * Starts receiving: polls the queue every `pollIntervalMs`, and unless `listen` is off, listens for notifications
+   * Starts receiving: polls the queue about every `pollIntervalMs`, and unless `listen` is off, listens for notifications
    * that a message was sent to it on a connection of its own. If that connection can't be made, it's logged and tried
    * again with a backoff, and messages are received by polling until it's made.
    */
@@ -433,7 +474,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     }
     this.isStarted = true
     this.listenGeneration++
-    this.pollTimer = setInterval(() => this.wakeOne(), this.pollIntervalMs)
+    this.schedulePoll()
     if (this.configuration.listen ?? true) {
       await this.startListening()
     }
@@ -446,7 +487,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   async stop(): Promise<void> {
     this.isStarted = false
     this.listenGeneration++
-    clearInterval(this.pollTimer)
+    clearTimeout(this.pollTimer)
     clearTimeout(this.listenReconnectTimer)
     this.pollTimer = undefined
     this.listenReconnectTimer = undefined
@@ -507,8 +548,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Makes a message visible again after `delay`. It's received with one more failed attempt, since each receipt
-   * counts one. Its stale `bus-failure` header, if it was replayed from the dead letter table, is removed.
+   * Makes a message visible again after `delay`, with one more failed attempt and no abandoned deliveries. Its stale
+   * `bus-failure` header, if it was replayed from the dead letter table, is removed.
    * @param message the message to return
    * @param delay how long until it can be received again, in milliseconds
    */
@@ -517,17 +558,43 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     delay: Milliseconds
   ): Promise<void> {
     const raw = message.raw as PostgresTransportMessage
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       update ${this.messagesTable()}
       set
         visible_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000),
         lease_token = null,
+        failed_attempts = failed_attempts + 1,
+        abandoned_deliveries = 0,
         headers = headers - ${escapeLiteral(FAILURE_HEADER)}
       where id = $1 and lease_token = $2;`,
       [raw.id, raw.leaseToken, Math.max(0, delay)]
     )
     this.warnIfLeaseLost(result.rowCount, raw, 'returned')
+  }
+
+  /**
+   * Makes a message visible again after `delay`, unhandled, with the same failed attempts and abandoned deliveries
+   * @param message the message to put back
+   * @param delay how long until it can be received again, in milliseconds
+   */
+  async setAside(
+    message: TransportMessage<unknown>,
+    delay: Milliseconds
+  ): Promise<void> {
+    const raw = message.raw as PostgresTransportMessage
+    const result = await queryStoredData(
+      this.postgres,
+      `
+      update ${this.messagesTable()}
+      set
+        visible_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000),
+        lease_token = null
+      where id = $1 and lease_token = $2;`,
+      [raw.id, raw.leaseToken, Math.max(0, delay)]
+    )
+    this.warnIfLeaseLost(result.rowCount, raw, 'set aside')
   }
 
   /**
@@ -547,12 +614,23 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
 
   /**
    * Ends the pool if the transport made it
+   * @param options once its signal is aborted, it destroys the transport's connections. One of a pool that was passed in
+   * is left to its owner.
    */
-  async dispose(): Promise<void> {
-    await this.stop()
-    if (this.ownsPool) {
-      await this.postgres.end()
-    }
+  async dispose(options?: DisposeOptions): Promise<void> {
+    await closeOrDestroy(
+      async () => {
+        await this.stop()
+        if (this.ownsPool) {
+          // A pool throws if it's ended twice, as it would be when the bus is disposed twice
+          this.poolEnded ??= this.postgres.end()
+          await this.poolEnded
+        }
+        await this.sockets.closed()
+      },
+      () => this.sockets.destroy(),
+      options?.signal
+    )
   }
 
   private async sendToSubscribers(
@@ -561,7 +639,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions: TransportSendOptions | undefined
   ): Promise<void> {
     const row = this.toRow(message, messageAttributes, sendOptions)
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with inserted as (
         insert into ${this.messagesTable()} (queue, body, attributes, headers, visible_at)
@@ -594,6 +673,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   /**
    * Serializes a message and its attributes to store them
    * @throws TransportHeaderReserved if a header is named `bus-failure`
+   * @throws MessageNotSendable if Postgres can't store an attribute or header
    */
   private toRow(
     message: Message,
@@ -601,7 +681,6 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions: TransportSendOptions | undefined
   ): { body: string; attributes: string; headers: string } {
     const headers = sendOptions?.headers ?? {}
-    assertHeadersNotReserved(headers)
     const attributes: MessageAttributes = {
       ...messageAttributes,
       // The bus always sets a messageId. This only covers the transport being called directly
@@ -609,6 +688,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       attributes: messageAttributes?.attributes ?? {},
       stickyAttributes: messageAttributes?.stickyAttributes ?? {}
     }
+    this.assertSendable({ message, attributes, headers })
     return {
       body: this.coreDependencies.messageSerializer.serialize(message),
       attributes: JSON.stringify(attributes),
@@ -618,11 +698,13 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
 
   /**
    * Claims the queue's next visible message in one statement: it's hidden from other receivers for
-   * `visibilityTimeoutMs`, counts one more delivery, and gets a new lease token that settling it must match
+   * `visibilityTimeoutMs`, counts one more delivery, and gets a new lease token that settling it must match. One that
+   * still has a token was abandoned: settling it would have removed that.
    */
   private async claimNextMessage(): Promise<MessageRow | undefined> {
     // skip locked lets several receivers claim at once without waiting on, or returning, each other's rows
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with next as (
         select id
@@ -636,11 +718,12 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       set
         visible_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000),
         deliveries = message.deliveries + 1,
+        abandoned_deliveries = message.abandoned_deliveries + (message.lease_token is not null)::int,
         lease_token = $3
       from next
       where message.id = next.id
       returning message.id, message.queue, message.body, message.attributes, message.headers, message.deliveries,
-        message.lease_token;`,
+        message.failed_attempts, message.abandoned_deliveries, message.lease_token;`,
       [this.configuration.queueName, this.visibilityTimeoutMs, randomUUID()]
     )
     return (result.rows as MessageRow[])[0]
@@ -664,6 +747,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       attributes,
       headers: row.headers ?? {},
       deliveries: row.deliveries,
+      failedAttempts: row.failed_attempts,
+      abandonedDeliveries: row.abandoned_deliveries,
       leaseToken: row.lease_token
     }
     try {
@@ -674,7 +759,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         ),
         raw,
         attributes,
-        failedAttempts: row.deliveries - 1
+        failedAttempts: raw.failedAttempts,
+        abandonedDeliveries: raw.abandonedDeliveries
       }
     } catch (error) {
       // Parsing fails the same way every time, so retrying can't help
@@ -685,7 +771,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       await this.deadLetter(
         raw,
         createMessageFailure(error, {
-          failedAttempts: row.deliveries,
+          failedAttempts: raw.failedAttempts + 1,
           endpoint: this.endpointName,
           messageId: attributes.messageId
         })
@@ -698,7 +784,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     raw: PostgresTransportMessage,
     failure: MessageFailure
   ): Promise<void> {
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with failed as (
         delete from ${this.messagesTable()}
@@ -724,6 +811,20 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         { id: raw.id, messageId: raw.attributes.messageId }
       )
     }
+  }
+
+  /**
+   * Polls after `pollIntervalMs`, varied by `POLL_JITTER`, and then schedules the next poll
+   */
+  private schedulePoll(): void {
+    const variation = (Math.random() * 2 - 1) * POLL_JITTER
+    this.pollTimer = setTimeout(
+      () => {
+        this.schedulePoll()
+        this.wakeOne()
+      },
+      Math.min(this.pollIntervalMs * (1 + variation), MAX_TIMER_MS)
+    )
   }
 
   /**
@@ -783,7 +884,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       ? this.configuration.connection
       : this.postgres.options
     const client = new Client({
-      ...settings,
+      ...this.sockets.track(settings),
       // pg-pool keeps the password non-enumerable, so spreading its options leaves it out
       password: settings.password,
       // stop() waits for a connection being made, so it mustn't wait forever on a database that doesn't answer
@@ -879,19 +980,18 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * The message names the bus' queue is subscribed to: those it handles and the topics of its custom handlers
    */
   private subscribedMessageNames({
-    handlerRegistry
-  }: Pick<TransportProvisionOptions, 'handlerRegistry'>): string[] {
-    return [
-      ...new Set([
-        ...handlerRegistry.getMessageNames(),
-        ...handlerRegistry.getExternallyManagedTopicIdentifiers()
-      ])
-    ]
+    handledMessageNames,
+    topicIdentifiers
+  }: Pick<
+    TransportProvisionOptions,
+    'handledMessageNames' | 'topicIdentifiers'
+  >): string[] {
+    return [...new Set([...handledMessageNames, ...topicIdentifiers])]
   }
 
   /**
-   * Finds what the bus needs that doesn't exist: the schema, the tables and index, and unless it only sends, its
-   * queue and subscriptions
+   * Finds what the bus needs that doesn't exist: the schema, the tables and index, and unless it only sends, the columns
+   * that count deliveries, and its queue and subscriptions
    * @returns a description of each one that's missing
    */
   private async findMissingResources(
@@ -929,6 +1029,23 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     if (missing.length || sendOnly) {
       return missing
     }
+
+    // The table may have been made before these were counted
+    const columns = ['failed_attempts', 'abandoned_deliveries']
+    const found = await this.postgres.query(
+      'select attname from pg_attribute where attrelid = to_regclass($1) and attname = any($2::text[]) and not attisdropped;',
+      [this.messagesTable(), columns]
+    )
+    const existingColumns = new Set(
+      (found.rows as { attname: string }[]).map(({ attname }) => attname)
+    )
+    columns
+      .filter(column => !existingColumns.has(column))
+      .forEach(column =>
+        missing.push(
+          `Postgres column ${column} of table ${this.messagesTable()}`
+        )
+      )
 
     const queue = await this.postgres.query(
       `select 1 from ${this.queuesTable()} where name = $1;`,
@@ -969,9 +1086,16 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         headers jsonb not null,
         visible_at timestamptz not null,
         deliveries integer not null default 0,
+        failed_attempts integer not null default 0,
+        abandoned_deliveries integer not null default 0,
         lease_token uuid,
         sent_at timestamptz not null default now()
       );`,
+      // A table made before these were counted
+      `
+      alter table ${this.messagesTable()}
+        add column if not exists failed_attempts integer not null default 0,
+        add column if not exists abandoned_deliveries integer not null default 0;`,
       `create index if not exists ${escapeIdentifier(MESSAGES_INDEX_NAME)} on ${this.messagesTable()} (queue, visible_at);`,
       `
       create table if not exists ${this.queuesTable()} (

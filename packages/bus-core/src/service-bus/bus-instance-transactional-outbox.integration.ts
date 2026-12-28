@@ -9,6 +9,7 @@ import {
   OutgoingMessageDropReason
 } from '../middleware'
 import { OutboxNotEnabled, OutboxNotSupported } from '../outbox'
+import { OutgoingMessage } from '../outgoing-message'
 import { deadLetter, MessageFailure, retry } from '../recoverability'
 import { JsonSerializer } from '../serialization'
 import {
@@ -18,7 +19,12 @@ import {
 } from '../test'
 import { TestCommand } from '../test/test-command'
 import { TestEvent } from '../test/test-event'
-import { TransportSendOptions } from '../transport'
+import {
+  InMemoryQueue,
+  ReturnAddressInvalid,
+  TransportSendOptions
+} from '../transport'
+import { sleep } from '../util'
 import {
   defineWorkflow,
   InMemoryPersistence,
@@ -91,20 +97,30 @@ class CountingPersistence extends InMemoryPersistence {
   }
 
   /**
-   * The messages left in the store, whenever they're due
+   * How many messages are left in the store, whenever they're due
    */
   async storedMessageCount(): Promise<number> {
+    return (await this.storedMessages()).length
+  }
+
+  /**
+   * The messages left in the store, whenever they're due
+   */
+  async storedMessages(): Promise<OutgoingMessage[]> {
     const farFuture = new Date(Date.now() + 24 * 60 * 60_000)
-    const claimed = await this.claimDueOutgoingMessages(
-      100,
-      60_000,
-      60_000,
-      farFuture
-    )
+    const claim = async (replies: boolean) =>
+      this.claimDueOutgoingMessages({
+        replies,
+        limit: 100,
+        leaseMs: 60_000,
+        maxLeaseMs: 60_000,
+        now: farFuture
+      })
+    const claimed = [...(await claim(false)), ...(await claim(true))]
     await this.releaseOutgoingMessages(
       claimed.map(({ id, attempts }) => ({ id, attempts: attempts! }))
     )
-    return claimed.length
+    return claimed
   }
 }
 
@@ -128,18 +144,122 @@ class FailingPublishQueue extends RecordingInMemoryQueue {
 }
 
 /**
- * A recording queue whose publish of a `TestEvent` of `hangs` never finishes, like a broker that stopped answering
+ * A recording queue whose publish of a `TestEvent` of `hangs` only finishes once `finishPublish()` is called, like a
+ * broker that stopped answering
  */
 class HangingPublishQueue extends RecordingInMemoryQueue {
+  finishPublish: () => void
+  private readonly publishFinished = new Promise<void>(resolve => {
+    this.finishPublish = resolve
+  })
+
   async publish<TEvent extends Event>(
     event: TEvent,
     messageOptions?: MessageAttributes,
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     if ((event as unknown as TestEvent).property1 === 'hangs') {
-      return new Promise<void>(() => undefined)
+      await this.publishFinished
     }
     await super.publish(event, messageOptions, sendOptions)
+  }
+}
+
+/**
+ * A recording queue that resolves an alias of a queue to its address, and doesn't send to any other. The broker is
+ * always unavailable, so the replies it accepts stay stored.
+ */
+class ResolvingQueue extends RecordingInMemoryQueue {
+  constructor(
+    private readonly alias: string,
+    private readonly address: string
+  ) {
+    super(() => undefined, { receiveTimeoutMs: 50 })
+  }
+
+  resolveReturnAddress(address: string): string {
+    if (address !== this.alias && address !== this.address) {
+      throw new ReturnAddressInvalid('ResolvingQueue', 'Use its alias.')
+    }
+    return this.address
+  }
+
+  async sendToAddress(address: string): Promise<void> {
+    this.resolveReturnAddress(address)
+    throw new Error('Broker unavailable')
+  }
+}
+
+/**
+ * A recording queue whose replies hang until `failReplies()` is called, like a service with no route to the address
+ */
+class HangingReplyQueue extends RecordingInMemoryQueue {
+  failReplies: () => void
+  private readonly repliesFail = new Promise<void>(resolve => {
+    this.failReplies = resolve
+  })
+
+  constructor(
+    onSend: (message: Message) => void,
+    private readonly onReply: () => void
+  ) {
+    super(onSend)
+  }
+
+  async sendToAddress(): Promise<void> {
+    this.onReply()
+    await this.repliesFail
+    throw new Error('No route to the address')
+  }
+}
+
+/**
+ * A queue whose first send of any kind fails, and that records what it sends after that
+ */
+class FailingFirstSendQueue extends InMemoryQueue {
+  readonly sent: string[] = []
+  private hasFailed = false
+
+  async publish(): Promise<void> {
+    this.sendUnlessFirst('publish')
+  }
+
+  async sendToAddress(): Promise<void> {
+    this.sendUnlessFirst('reply')
+  }
+
+  private sendUnlessFirst(kind: string): void {
+    if (!this.hasFailed) {
+      this.hasFailed = true
+      throw new Error('Broker unavailable')
+    }
+    this.sent.push(kind)
+  }
+}
+
+/**
+ * A queue that takes a while to send, and emits the kind of message when it starts sending one
+ */
+class SlowQueue extends InMemoryQueue {
+  constructor(
+    private readonly started: EventEmitter,
+    private readonly finished: string[]
+  ) {
+    super()
+  }
+
+  async publish(): Promise<void> {
+    await this.sendSlowly('publish')
+  }
+
+  async sendToAddress(): Promise<void> {
+    await this.sendSlowly('reply')
+  }
+
+  private async sendSlowly(kind: string): Promise<void> {
+    this.started.emit(kind)
+    await sleep(300)
+    this.finished.push(kind)
   }
 }
 
@@ -154,6 +274,47 @@ class UnserializableEventSerializer extends JsonSerializer {
     return super.toPlain(obj)
   }
 }
+
+/**
+ * How often the handler of `replyThenPublishBus` replies: more than the bus sends at once after a commit
+ */
+const REPLY_COUNT = 12
+
+/**
+ * What the handler of `replyThenPublishBus` publishes: more than the bus sends at once after a commit
+ */
+const PUBLISHED_AFTER_REPLY = Array.from(
+  { length: 25 },
+  (_, i) => `published-${i}`
+)
+
+/**
+ * A bus whose handler replies `REPLY_COUNT` times, then publishes `PUBLISHED_AFTER_REPLY`. It has no dispatcher, so only what's sent
+ * straight after the commit reaches the queue.
+ */
+const replyThenPublishBus = (
+  queue: RecordingInMemoryQueue,
+  persistence: Persistence
+): BusInstance =>
+  Bus.configure()
+    .withMessageTypes(testMessageTypes)
+    .withLogger(silentLogger)
+    .withTransport(queue)
+    .withPersistence(persistence)
+    .withOutbox()
+    .withDelayedDelivery({ dispatch: false })
+    .withConcurrency(1)
+    .withHandler(
+      handlerFor(TestCommand, async (_m, _a, ctx) => {
+        for (let i = 0; i < REPLY_COUNT; i++) {
+          await ctx.reply(new TestEvent('reply'))
+        }
+        for (const value of PUBLISHED_AFTER_REPLY) {
+          await ctx.publish(new TestEvent(value))
+        }
+      })
+    )
+    .build()
 
 describe('BusInstance transactional outbox', () => {
   describe('when withOutbox() is configured with a persistence that has no transactions', () => {
@@ -783,6 +944,403 @@ describe('BusInstance transactional outbox', () => {
     })
   })
 
+  describe('when the transport does not send to the return address of a request', () => {
+    let bus: BusInstance
+    const persistence = new CountingPersistence()
+
+    beforeAll(async () => {
+      const queue = new ResolvingQueue('orders', 'orders-address')
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .withDelayedDelivery({ dispatch: false })
+        .withOutbox()
+        .withHandler(
+          handlerFor(TestCommand, async (_m, _a, ctx) => {
+            await ctx.publish(new TestEvent('before-the-reply'))
+            await ctx.reply(new TestEvent('reply'))
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const settled = Promise.race([
+        once(queue.settled, 'failed'),
+        once(queue.settled, 'deleted')
+      ])
+      await bus.send(new TestCommand(), { replyTo: 'http://internal.example' })
+      await settled
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should roll the transaction back', () => {
+      expect(persistence.commits).toEqual(0)
+      expect(persistence.rollbacks).toEqual(1)
+    })
+
+    it('should store nothing', async () => {
+      expect(await persistence.storedMessageCount()).toEqual(0)
+    })
+  })
+
+  describe('when a reply is stored and the bus that sends it does not send to its address', () => {
+    let bus: BusInstance
+    let scheduler: BusInstance
+    const persistence = new CountingPersistence()
+    let storedByReplier: OutgoingMessage[]
+    let storedAfterRejection: OutgoingMessage[]
+    let rejection: { messageId?: string; messageName?: string } | undefined
+
+    beforeAll(async () => {
+      const queue = new ResolvingQueue('orders', 'orders-address')
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .withDelayedDelivery({ dispatch: false })
+        .withOutbox()
+        .withHandler(
+          handlerFor(TestCommand, async (_m, _a, ctx) =>
+            ctx.reply(new TestEvent('reply'))
+          )
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const handled = once(queue.settled, 'deleted')
+      await bus.send(new TestCommand(), { replyTo: 'orders' })
+      await handled
+      storedByReplier = await persistence.storedMessages()
+
+      const logger = Mock.ofType<Logger>()
+      const rejected = new Promise<void>(resolve => {
+        logger
+          .setup(l => l.error(It.isAnyString(), It.isAny()))
+          .callback((_message: string, context: object) => {
+            rejection = context
+            resolve()
+          })
+      })
+      scheduler = Bus.configure()
+        .withLogger(() => logger.object)
+        .withTransport(new ResolvingQueue('other', 'other-address'))
+        .withPersistence(persistence)
+        .asScheduler()
+        .build()
+      await scheduler.initialize()
+      await scheduler.start()
+      await rejected
+      await scheduler.dispose()
+      storedAfterRejection = await persistence.storedMessages()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should store the address its transport resolved', () => {
+      expect(storedByReplier.map(m => m.destination)).toEqual([
+        'orders-address'
+      ])
+    })
+
+    it('should log the rejected reply as an error', () => {
+      expect(rejection).toMatchObject({
+        messageId: storedByReplier[0].id,
+        messageName: TestEvent.NAME
+      })
+    })
+
+    it('should keep the reply with its destination', () => {
+      expect(
+        storedAfterRejection.map(({ id, destination }) => ({ id, destination }))
+      ).toEqual([{ id: storedByReplier[0].id, destination: 'orders-address' }])
+    })
+  })
+
+  describe('when a handler replies to a queue that does not exist, then sends', () => {
+    let bus: BusInstance
+    const persistence = new CountingPersistence()
+    const published: string[] = []
+    let storedOnceHandled: OutgoingMessage[]
+
+    beforeAll(async () => {
+      const queue = new RecordingInMemoryQueue(message => {
+        if (message instanceof TestEvent) {
+          published.push(message.property1!)
+        }
+      })
+      bus = replyThenPublishBus(queue, persistence)
+      await bus.initialize()
+      await bus.start()
+      const handled = once(queue.settled, 'deleted')
+      await bus.send(new TestCommand(), { replyTo: 'missing-queue' })
+      await handled
+      storedOnceHandled = await persistence.storedMessages()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should send every other message straight after the commit', () => {
+      expect(published.filter(value => value !== 'reply')).toEqual(
+        PUBLISHED_AFTER_REPLY
+      )
+    })
+
+    it('should try the replies last', () => {
+      expect(published[published.length - 1]).toEqual('reply')
+    })
+
+    it('should keep the replies in the store', () => {
+      expect(
+        storedOnceHandled.map(({ kind, destination }) => ({
+          kind,
+          destination
+        }))
+      ).toEqual(
+        Array.from({ length: REPLY_COUNT }, () => ({
+          kind: 'reply',
+          destination: 'missing-queue'
+        }))
+      )
+    })
+  })
+
+  describe('when a handler sends replies that hang, then sends', () => {
+    let bus: BusInstance
+    const persistence = new CountingPersistence()
+    const publishedWhileRepliesHang: string[] = []
+    // What the bus did after the commit, in order
+    const steps: string[] = []
+    let storedOnceHandled: OutgoingMessage[]
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      const queue = new HangingReplyQueue(
+        message => {
+          if (message instanceof TestEvent) {
+            publishedWhileRepliesHang.push(message.property1!)
+            if (
+              publishedWhileRepliesHang.length === PUBLISHED_AFTER_REPLY.length
+            ) {
+              events.emit('all-published')
+            }
+          }
+        },
+        () => steps.push('reply')
+      )
+      const deleteMessages =
+        persistence.deleteOutgoingMessages.bind(persistence)
+      persistence.deleteOutgoingMessages = async ids => {
+        await deleteMessages(ids)
+        steps.push(`deleted ${ids.length}`)
+      }
+      bus = replyThenPublishBus(queue, persistence)
+      await bus.initialize()
+      await bus.start()
+      const allPublished = once(events, 'all-published')
+      const handled = once(queue.settled, 'deleted')
+      await bus.send(new TestCommand(), { replyTo: 'unreachable-queue' })
+      // The replies only stop hanging once everything else is published
+      await allPublished
+      queue.failReplies()
+      await handled
+      storedOnceHandled = await persistence.storedMessages()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should send every other message while the replies hang', () => {
+      expect(publishedWhileRepliesHang).toEqual(PUBLISHED_AFTER_REPLY)
+    })
+
+    it('should delete the messages it sent before it sends a reply, so they are not sent again if the process stops', () => {
+      expect(steps.slice(0, 2)).toEqual([
+        `deleted ${PUBLISHED_AFTER_REPLY.length}`,
+        'reply'
+      ])
+    })
+
+    it('should keep the replies in the store', () => {
+      expect(storedOnceHandled.map(({ kind }) => kind)).toEqual(
+        Array.from({ length: REPLY_COUNT }, () => 'reply')
+      )
+    })
+  })
+
+  describe('when a handler replies and sends, and a message that is not a reply fails to send', () => {
+    let bus: BusInstance
+    const persistence = new CountingPersistence()
+    let storedOnceHandled: OutgoingMessage[]
+
+    beforeAll(async () => {
+      const queue = new FailingPublishQueue(() => undefined)
+      bus = replyThenPublishBus(queue, persistence)
+      await bus.initialize()
+      await bus.start()
+      const handled = once(queue.settled, 'deleted')
+      await bus.send(new TestCommand())
+      await handled
+      storedOnceHandled = await persistence.storedMessages()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should leave it, and what had not been sent yet, in the store', () => {
+      const published = storedOnceHandled
+        .filter(({ kind }) => kind === 'publish')
+        .map(({ message }) => (message as TestEvent).property1)
+      expect(published).toContain(PUBLISHED_AFTER_REPLY[0])
+      expect(published).toContain(
+        PUBLISHED_AFTER_REPLY[PUBLISHED_AFTER_REPLY.length - 1]
+      )
+    })
+
+    it('should leave the replies in the store', () => {
+      expect(
+        storedOnceHandled.filter(({ kind }) => kind === 'reply')
+      ).toHaveLength(REPLY_COUNT)
+    })
+  })
+
+  describe('when a message fails to send after the commit, and a reply is left with it', () => {
+    let queue: FailingFirstSendQueue
+    let sentBeforeNextPoll: string[]
+
+    // On the fake clock, which never reaches the dispatchers' next check of the store a second after they start
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      queue = new FailingFirstSendQueue()
+      const bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(new InMemoryPersistence())
+        .withOutbox()
+        .withHandler(
+          handlerFor(TestCommand, async (_m, _a, ctx) => {
+            await ctx.publish(new TestEvent('published'))
+            await ctx.reply(new TestEvent('reply'))
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new TestCommand())
+      await jest.advanceTimersByTimeAsync(900)
+      sentBeforeNextPoll = [...queue.sent]
+      const disposed = bus.dispose()
+      await jest.advanceTimersByTimeAsync(30_000)
+      await disposed
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    it('should send the message without waiting for the next check of the store', () => {
+      expect(sentBeforeNextPoll).toContain('publish')
+    })
+
+    it('should send the reply without waiting for the next check of the store', () => {
+      expect(sentBeforeNextPoll).toContain('reply')
+    })
+  })
+
+  describe('when a delayed message committed in a transaction is due before the next check of the store', () => {
+    let sentBeforeDue: number
+    let sentBeforeNextPoll: number
+
+    // On the fake clock, which never reaches the dispatchers' next check of the store a second after they start
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      const sent: Message[] = []
+      const bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(
+          new RecordingInMemoryQueue(message => sent.push(message))
+        )
+        .withPersistence(new InMemoryPersistence())
+        .withOutbox()
+        .withHandler(handlerFor(TestCommand, () => undefined))
+        .build()
+      await bus.initialize()
+      await bus.start()
+      // The first check of the store finds nothing
+      await jest.advanceTimersByTimeAsync(100)
+      await bus.transaction(async ctx =>
+        ctx.publish(new TestEvent(), { deliverAfter: 500 })
+      )
+      await jest.advanceTimersByTimeAsync(400)
+      sentBeforeDue = sent.length
+      await jest.advanceTimersByTimeAsync(400)
+      sentBeforeNextPoll = sent.length
+      const disposed = bus.dispose()
+      await jest.advanceTimersByTimeAsync(30_000)
+      await disposed
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    it('should not send it before it is due', () => {
+      expect(sentBeforeDue).toEqual(0)
+    })
+
+    it('should send it once it is due, without waiting for the next check', () => {
+      expect(sentBeforeNextPoll).toEqual(1)
+    })
+  })
+
+  describe('when a bus is disposed while a stored reply and another stored message are being sent', () => {
+    const persistence = new CountingPersistence()
+    const finished: string[] = []
+    let finishedOnceDisposed: string[]
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      const queue = new SlowQueue(events, finished)
+      await persistence.storeOutgoingMessages(
+        (['reply', 'publish'] as const).map(kind => ({
+          id: randomUUID(),
+          kind,
+          ...(kind === 'reply' ? { destination: 'requester-queue' } : {}),
+          message: { ...new TestEvent(kind) },
+          attributes: { attributes: {}, stickyAttributes: {} },
+          headers: {},
+          dueAt: new Date(0)
+        }))
+      )
+      const bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withTransport(queue)
+        .withPersistence(persistence)
+        .asScheduler()
+        .build()
+      await bus.initialize()
+      const bothStarted = Promise.all([
+        once(events, 'reply'),
+        once(events, 'publish')
+      ])
+      await bus.start()
+      await bothStarted
+      await bus.dispose()
+      finishedOnceDisposed = [...finished]
+    })
+
+    it('should wait for both to be sent', () => {
+      expect(finishedOnceDisposed.sort()).toEqual(['publish', 'reply'])
+    })
+
+    it('should delete both', async () => {
+      expect(await persistence.storedMessageCount()).toEqual(0)
+    })
+  })
+
   describe('when a stored reply has no destination', () => {
     let bus: BusInstance
     const replyId = randomUUID()
@@ -962,6 +1520,7 @@ describe('BusInstance transactional outbox', () => {
     const persistence = new CountingPersistence()
     const handled = Mock.ofType<() => void>()
     let storedMessagesOnceHandled: number
+    let storedMessagesOnceSent: number
 
     beforeAll(async () => {
       const queue = new HangingPublishQueue(() => undefined)
@@ -987,6 +1546,9 @@ describe('BusInstance transactional outbox', () => {
       await bus.send(new TestCommand())
       await deleted
       storedMessagesOnceHandled = await persistence.storedMessageCount()
+      queue.finishPublish()
+      await new Promise(resolve => setImmediate(resolve))
+      storedMessagesOnceSent = await persistence.storedMessageCount()
     }, 30_000)
 
     afterAll(async () => bus.dispose())
@@ -997,6 +1559,10 @@ describe('BusInstance transactional outbox', () => {
 
     it('should leave it in the store, to be sent again if it is never sent', () => {
       expect(storedMessagesOnceHandled).toEqual(1)
+    })
+
+    it('should delete it from the store if it is sent after all', () => {
+      expect(storedMessagesOnceSent).toEqual(0)
     })
   })
 

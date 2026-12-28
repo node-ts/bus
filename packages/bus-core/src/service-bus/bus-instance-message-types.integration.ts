@@ -167,13 +167,18 @@ describe('BusInstance', () => {
     })
   })
 
-  describe('when initializing without message types', () => {
-    describe('with handlers and workflows', () => {
+  describe('when initializing with withMessageTypes() called without any types', () => {
+    describe.each([
+      ['no arguments', []],
+      ['an empty map', [{ messages: {}, types: {} }]]
+    ])('with %s', (_, messageTypes: MessageTypes[]) => {
       let bus: BusInstance
       let initializeError: unknown
 
       beforeAll(async () => {
-        ;({ bus, error: initializeError } = await initialize(configure()))
+        ;({ bus, error: initializeError } = await initialize(
+          configure().withMessageTypes(...messageTypes)
+        ))
       })
 
       afterAll(async () => bus.dispose())
@@ -194,7 +199,7 @@ describe('BusInstance', () => {
 
       beforeAll(async () => {
         ;({ bus, error: initializeError } = await initialize(
-          configure().asSendOnly()
+          configure().asSendOnly().withMessageTypes()
         ))
       })
 
@@ -211,7 +216,9 @@ describe('BusInstance', () => {
 
       beforeAll(async () => {
         ;({ bus, error: initializeError } = await initialize(
-          Bus.configure().withLogger(() => Mock.ofType<Logger>().object)
+          Bus.configure()
+            .withLogger(() => Mock.ofType<Logger>().object)
+            .withMessageTypes()
         ))
       })
 

@@ -1,4 +1,4 @@
-import { Bus, CoreDependencies, Logger } from '@node-ts/bus-core'
+import { Bus, Logger } from '@node-ts/bus-core'
 import { Db, MongoClient } from 'mongodb'
 import { Mock } from 'typemoq'
 import { ReplicaSetRequired } from './error'
@@ -28,7 +28,7 @@ const initialize = async (hello: object, outbox: boolean): Promise<unknown> => {
   const sut = new MongodbPersistence(configuration, fakeClient(hello))
   sut.prepare({
     loggerFactory: () => Mock.ofType<Logger>().object
-  } as unknown as CoreDependencies)
+  })
   return sut
     .initialize({ workflows: [], verifyResources: false, outbox })
     .catch((e: unknown) => e)

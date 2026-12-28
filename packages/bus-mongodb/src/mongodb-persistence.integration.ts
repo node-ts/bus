@@ -1,23 +1,30 @@
 import {
   Bus,
   BusInstance,
-  CoreDependencies,
   INBOX_RETENTION_MS,
   Logger,
-  MessageWorkflowMapping,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  serializeError,
+  WorkflowStateVersionConflict,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { MessageAttributes } from '@node-ts/bus-messages'
 import {
   inboxTests,
   outboxTests,
   scheduledMessageRoundTripTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
-import { Collection, Db, Document, MongoClient } from 'mongodb'
+import {
+  Collection,
+  Db,
+  Document,
+  MongoClient,
+  MongoErrorLabel,
+  MongoServerError
+} from 'mongodb'
 import { randomUUID } from 'node:crypto'
+import { inspect } from 'node:util'
 import { Mock } from 'typemoq'
 import {
   messageTypes,
@@ -25,7 +32,6 @@ import {
   TestWorkflow,
   TestWorkflowState
 } from '../test'
-import { WorkflowStateNotFound } from './error'
 import { MongodbConfiguration } from './mongodb-configuration'
 import { MongodbPersistence } from './mongodb-persistence'
 
@@ -74,6 +80,7 @@ const collectIndexNames = (explain: Document): string[] => {
 const scheduledRoundTripDatabaseName = 'outgoing_round_trip'
 const outboxDatabaseName = 'outbox_round_trip'
 const inboxDatabaseName = 'inbox_round_trip'
+const refusedMessagesDatabaseName = 'refused_messages'
 
 describe('MongodbPersistence', () => {
   let sut: MongodbPersistence
@@ -190,6 +197,133 @@ describe('MongodbPersistence', () => {
     })
   })
 
+  describe('when claiming from many outgoing messages of both kinds', () => {
+    const databaseName = 'workflows_claim_indexes'
+    let explained: { sends: Document; replies: Document }
+
+    beforeAll(async () => {
+      await client.db(databaseName).dropDatabase()
+      const claimClient = new MongoClient(configuration.connection, {
+        monitorCommands: true
+      })
+      const commands: Document[] = []
+      claimClient.on('commandStarted', ({ commandName, command }) => {
+        if (commandName === 'findAndModify') {
+          commands.push(command)
+        }
+      })
+      const persistence = new MongodbPersistence(
+        { ...configuration, databaseName },
+        claimClient
+      )
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      await persistence.provision({ workflows: [], dryRun: false })
+      await client
+        .db(databaseName)
+        .collection<{ _id: string }>('outgoingmessages')
+        .insertMany(
+          ['send', 'publish', 'reply'].flatMap(kind =>
+            Array.from({ length: 500 }, (_, i) => ({
+              _id: `${kind}-${i}`,
+              kind,
+              message: {},
+              attributes: {},
+              headers: {},
+              dueAt: new Date(i),
+              availableAt: new Date(i),
+              attempts: 0
+            }))
+          )
+        )
+
+      /**
+       * Claims a message, and returns the plan MongoDB makes for the command it claimed it with
+       */
+      const explainClaim = async (replies: boolean): Promise<Document> => {
+        commands.length = 0
+        await persistence.claimDueOutgoingMessages({
+          replies,
+          limit: 1,
+          leaseMs: 1_000,
+          maxLeaseMs: 1_000
+        })
+        const { findAndModify, query, sort, update } = commands[0]
+        return client.db(databaseName).command({
+          explain: { findAndModify, query, sort, update },
+          verbosity: 'queryPlanner'
+        })
+      }
+      explained = {
+        sends: await explainClaim(false),
+        replies: await explainClaim(true)
+      }
+      await persistence.dispose()
+    })
+
+    afterAll(async () => client.db(databaseName).dropDatabase())
+
+    it('should claim each kind through the index on kind', () => {
+      const indexName = '"outgoingmessages_kind_availableAt_idx"'
+      expect(new Set(collectIndexNames(explained.sends))).toEqual(
+        new Set([indexName])
+      )
+      expect(collectIndexNames(explained.replies)).toEqual([indexName])
+    })
+
+    it('should not sort them in memory', () => {
+      const stages = JSON.stringify([
+        explained.sends.queryPlanner.winningPlan,
+        explained.replies.queryPlanner.winningPlan
+      ])
+      expect(stages).not.toContain('"stage":"SORT"')
+    })
+  })
+
+  describe('when the outgoing messages index is missing at startup', () => {
+    const databaseName = 'workflows_without_kind_index'
+    let error: unknown
+
+    beforeAll(async () => {
+      await client.db(databaseName).dropDatabase()
+      const persistence = new MongodbPersistence({
+        ...configuration,
+        databaseName
+      })
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      await persistence.provision({ workflows: [], dryRun: false })
+      // As it was provisioned before replies were claimed separately
+      const outgoingMessages = client
+        .db(databaseName)
+        .collection('outgoingmessages')
+      await outgoingMessages.dropIndexes()
+      await outgoingMessages.createIndex(
+        { availableAt: 1 },
+        { name: '"outgoingmessages_availableAt_idx"' }
+      )
+      error = await persistence
+        .initialize({ workflows: [], verifyResources: true })
+        .catch((e: unknown) => e)
+      await persistence.provision({ workflows: [], dryRun: false })
+      await persistence.initialize({ workflows: [], verifyResources: true })
+      await persistence.dispose()
+    })
+
+    afterAll(async () => client.db(databaseName).dropDatabase())
+
+    it('should fail naming it, until it is provisioned again', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect(error).toMatchObject({
+        missingResources: [
+          `MongoDB index "outgoingmessages_kind_availableAt_idx" on ${databaseName}.outgoingmessages`
+        ]
+      })
+    })
+  })
+
   describe('when provisioning a workflow again', () => {
     const userIndexName = 'user_event_value_idx'
     let indexes: Document[]
@@ -200,17 +334,11 @@ describe('MongodbPersistence', () => {
         { name: userIndexName }
       )
 
-      const mappings: MessageWorkflowMapping<TestCommand, TestWorkflowState>[] =
-        [
-          { lookup: message => message.property1, mapsTo: 'property1' },
-          { lookup: () => undefined, mapsTo: '$workflowId' }
-        ]
       await sut.provision({
         workflows: [
           {
             workflowStateType: TestWorkflowState,
-            messageWorkflowMappings:
-              mappings as unknown as MessageWorkflowMapping[]
+            lookupFields: ['property1', '$workflowId']
           }
         ],
         dryRun: false
@@ -252,13 +380,9 @@ describe('MongodbPersistence', () => {
         })
         persistence.prepare({
           loggerFactory: () => Mock.ofType<Logger>().object
-        } as unknown as CoreDependencies)
+        })
         return persistence
       })
-      const mappings = [
-        { lookup: () => undefined, mapsTo: 'property1' },
-        { lookup: () => undefined, mapsTo: longField }
-      ] as unknown as MessageWorkflowMapping[]
       try {
         await Promise.all(
           persistences.map(async p =>
@@ -266,7 +390,7 @@ describe('MongodbPersistence', () => {
               workflows: [
                 {
                   workflowStateType: TestWorkflowState,
-                  messageWorkflowMappings: mappings
+                  lookupFields: ['property1', longField]
                 }
               ],
               dryRun: false
@@ -311,14 +435,14 @@ describe('MongodbPersistence', () => {
       })
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       try {
         error = await persistence
           .initialize({
             workflows: [
               {
                 workflowStateType: TestWorkflowState,
-                messageWorkflowMappings: []
+                lookupFields: []
               }
             ],
             verifyResources: true
@@ -353,7 +477,7 @@ describe('MongodbPersistence', () => {
       })
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       try {
         await persistence.provision({ workflows: [], dryRun: false })
         // Made by hand without the TTL, so records would never be removed
@@ -394,14 +518,12 @@ describe('MongodbPersistence', () => {
       })
       persistence.prepare({
         loggerFactory: () => Mock.ofType<Logger>().object
-      } as unknown as CoreDependencies)
+      })
       plan = await persistence.provision({
         workflows: [
           {
             workflowStateType: TestWorkflowState,
-            messageWorkflowMappings: [
-              { lookup: () => undefined, mapsTo: 'property1' }
-            ] as unknown as MessageWorkflowMapping[]
+            lookupFields: ['property1']
           }
         ],
         dryRun: true
@@ -416,7 +538,7 @@ describe('MongodbPersistence', () => {
       expect(plan.resources.map(({ type, name }) => `${type} ${name}`)).toEqual(
         [
           `mongodb-collection ${databaseName}.outgoingmessages`,
-          'mongodb-index "outgoingmessages_availableAt_idx"',
+          'mongodb-index "outgoingmessages_kind_availableAt_idx"',
           `mongodb-collection ${databaseName}.inbox`,
           'mongodb-index "inbox_endpoint_messageId_idx"',
           'mongodb-index "inbox_processedAt_idx"',
@@ -487,24 +609,15 @@ describe('MongodbPersistence', () => {
 
     describe('when getting the workflow state by property', () => {
       const testCommand = new TestCommand(workflowState.property1)
-      const messageOptions: MessageAttributes = {
-        attributes: {},
-        stickyAttributes: {}
-      }
       let dataV1: TestWorkflowState
-      let mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState>
 
       it('should retrieve the item', async () => {
-        mapping = {
-          lookup: message => message.property1,
-          mapsTo: 'property1'
-        }
-        const results = await sut.getWorkflowState(
-          TestWorkflowState,
-          mapping,
-          testCommand,
-          messageOptions
-        )
+        const results = await sut.getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: testCommand.property1!,
+          includeCompleted: false
+        })
         expect(results).toHaveLength(1)
         dataV1 = results[0]
         expect(dataV1).toMatchObject({ ...workflowState, $version: 1 })
@@ -521,12 +634,12 @@ describe('MongodbPersistence', () => {
           }
           await sut.saveWorkflowState(updates)
 
-          const results = await sut.getWorkflowState(
-            TestWorkflowState,
-            mapping,
-            testCommand,
-            messageOptions
-          )
+          const results = await sut.getWorkflowState({
+            workflowStateType: TestWorkflowState,
+            field: 'property1',
+            value: testCommand.property1!,
+            includeCompleted: false
+          })
           dataV2 = results[0]
         })
 
@@ -553,10 +666,40 @@ describe('MongodbPersistence', () => {
           }
         })
 
-        it('should throw WorkflowStateNotFound', async () => {
-          expect(error).toBeInstanceOf(WorkflowStateNotFound)
+        it('should throw WorkflowStateVersionConflict', async () => {
+          expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
         })
       })
+    })
+  })
+
+  describe('when two open transactions save the same workflow state', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      const workflowState = Object.assign(new TestWorkflowState(), {
+        $workflowId: randomUUID(),
+        $status: WorkflowStatus.Running,
+        $version: 0,
+        property1: randomUUID()
+      })
+      await sut.saveWorkflowState(workflowState)
+      const read = { ...workflowState, $version: 1 }
+      const first = await sut.beginTransaction()
+      const second = await sut.beginTransaction()
+      await first.saveWorkflowState(read)
+      error = await second.saveWorkflowState(read).catch((e: unknown) => e)
+      await second.rollback()
+      await first.commit()
+    })
+
+    it("should throw WorkflowStateVersionConflict, whose cause is the driver's error with its labels", () => {
+      expect(error).toBeInstanceOf(WorkflowStateVersionConflict)
+      const { cause } = error as { cause: MongoServerError }
+      expect(cause).toBeInstanceOf(MongoServerError)
+      expect(
+        cause.hasErrorLabel(MongoErrorLabel.TransientTransactionError)
+      ).toEqual(true)
     })
   })
 
@@ -567,34 +710,24 @@ describe('MongodbPersistence', () => {
       $version: 0,
       property1: randomUUID()
     })
-    const mapping: MessageWorkflowMapping<TestCommand, TestWorkflowState> = {
-      lookup: message => message.property1,
-      mapsTo: 'property1'
-    }
     const testCommand = new TestCommand(workflowState.property1)
-    const messageOptions: MessageAttributes = {
-      attributes: {},
-      stickyAttributes: {}
-    }
     let runningOnly: TestWorkflowState[]
     let includingCompleted: TestWorkflowState[]
 
     beforeAll(async () => {
       await sut.saveWorkflowState(workflowState)
-      runningOnly = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        false
-      )
-      includingCompleted = await sut.getWorkflowState(
-        TestWorkflowState,
-        mapping,
-        testCommand,
-        messageOptions,
-        true
-      )
+      runningOnly = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: false
+      })
+      includingCompleted = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: testCommand.property1!,
+        includeCompleted: true
+      })
     })
 
     it('should not find it without includeCompleted', () => {
@@ -607,6 +740,58 @@ describe('MongodbPersistence', () => {
         $workflowId: workflowState.$workflowId,
         $status: WorkflowStatus.Complete
       })
+    })
+  })
+
+  describe('when MongoDB refuses to store an outgoing message', () => {
+    const value = `recognisable-${randomUUID()}`
+    const persistence = new MongodbPersistence({
+      ...configuration,
+      databaseName: refusedMessagesDatabaseName
+    })
+    let error: unknown
+
+    beforeAll(async () => {
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      await persistence.provision({ workflows: [], dryRun: false })
+      // As a collection that has a validator of its own would
+      await client.db(refusedMessagesDatabaseName).command({
+        collMod: 'outgoingmessages',
+        validator: { neverSet: { $exists: true } }
+      })
+      try {
+        await persistence.storeOutgoingMessages([
+          {
+            id: randomUUID(),
+            kind: 'send',
+            message: new TestCommand(value),
+            attributes: {
+              attributes: { value },
+              stickyAttributes: { value }
+            },
+            headers: {},
+            dueAt: new Date()
+          }
+        ])
+      } catch (caught) {
+        error = caught
+      }
+    })
+
+    afterAll(async () => {
+      await client.db(refusedMessagesDatabaseName).dropDatabase()
+      await persistence.dispose()
+    })
+
+    it('should throw the error of MongoDB', () => {
+      expect(error).toMatchObject({ message: 'Document failed validation' })
+    })
+
+    it('should not have the message in the error, which is logged', () => {
+      expect(JSON.stringify(serializeError(error))).not.toContain(value)
+      expect(inspect(error, { depth: null })).not.toContain(value)
     })
   })
 
@@ -623,12 +808,12 @@ describe('MongodbPersistence', () => {
 
     beforeAll(async () => {
       await sut.saveWorkflowState(workflowState)
-      const results = await sut.getWorkflowState(
-        TestWorkflowState,
-        { lookup: () => workflowState.property1, mapsTo: 'property1' },
-        new TestCommand(workflowState.property1),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      const results = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: 'property1',
+        value: workflowState.property1,
+        includeCompleted: false
+      })
       result = { ...results[0] }
     })
 
@@ -668,15 +853,12 @@ describe('MongodbPersistence', () => {
         id: workflowState.$workflowId
       })
       storedKeys = collectKeys(document!.data)
-      results = await sut.getWorkflowState(
-        TestWorkflowState,
-        {
-          lookup: () => workflowState.$workflowId,
-          mapsTo: '$workflowId'
-        },
-        new TestCommand(workflowState.property1),
-        { attributes: {}, stickyAttributes: {} }
-      )
+      results = await sut.getWorkflowState({
+        workflowStateType: TestWorkflowState,
+        field: '$workflowId',
+        value: workflowState.$workflowId,
+        includeCompleted: false
+      })
     })
 
     it('should store every key without $ or .', () => {

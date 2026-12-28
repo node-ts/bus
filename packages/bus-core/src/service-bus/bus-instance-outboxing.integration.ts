@@ -3,6 +3,10 @@ import { EventEmitter, once } from 'events'
 import { It, Mock, Times } from 'typemoq'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
+import {
+  OutgoingMessageDropped,
+  OutgoingMessageDropReason
+} from '../middleware'
 import { Receiver } from '../receiver'
 import { deadLetter, retry } from '../recoverability'
 import {
@@ -920,6 +924,199 @@ describe('BusInstance Outboxing', () => {
     it('should publish what each instance published once in all', () => {
       expect(publishedFor).toHaveLength(2)
       expect(new Set(publishedFor).size).toEqual(2)
+    })
+  })
+
+  describe("when saving a workflow's state fails after another's was saved, and the messages of the saved one fail to send", () => {
+    let bus: BusInstance
+    const logger = Mock.ofType<Logger>()
+    const published = Mock.ofType<() => void>()
+    const errors: unknown[] = []
+    const saveError = new Error('Second save failed')
+
+    /**
+     * An in-memory persistence whose second save fails
+     */
+    class SecondSaveFailsPersistence extends InMemoryPersistence {
+      private saves = 0
+
+      async saveWorkflowState<TWorkflowState extends WorkflowState>(
+        workflowState: TWorkflowState
+      ): Promise<void> {
+        if (++this.saves === 2) {
+          throw saveError
+        }
+        await super.saveWorkflowState(workflowState)
+      }
+    }
+
+    /**
+     * An in-memory queue that can't publish
+     */
+    class UnavailablePublishQueue extends RecordingInMemoryQueue {
+      async publish(): Promise<void> {
+        published.object()
+        throw new Error('Broker unavailable')
+      }
+    }
+
+    beforeAll(async () => {
+      const queue = new UnavailablePublishQueue(() => undefined, {
+        receiveTimeoutMs: 100
+      })
+      bus = Bus.configure()
+        .withMessageTypes(
+          testMessageTypes,
+          messageTypesFor(RequestedWorkflowState, ProcessedWorkflowState)
+        )
+        .withLogger(() => logger.object)
+        .withTransport(queue)
+        .withPersistence(new SecondSaveFailsPersistence())
+        .withRecoverability(({ error }) => {
+          errors.push(error)
+          return deadLetter()
+        })
+        .withWorkflow(
+          defineWorkflow(RequestedWorkflowState).startedBy(
+            TestCommand,
+            async (_message, _state, ctx) => {
+              await ctx.publish(new TestEvent())
+              return { requested: true }
+            }
+          ),
+          defineWorkflow(ProcessedWorkflowState).startedBy(
+            TestCommand,
+            async (_message, _state, ctx) => {
+              await ctx.publish(new TestEvent())
+              return { processed: true }
+            }
+          )
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const failed = once(queue.settled, 'failed')
+      await bus.send(new TestCommand())
+      await failed
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should only try to send what the workflow whose state was saved sent', () => {
+      published.verify(p => p(), Times.once())
+    })
+
+    it('should warn that those messages may be sent again', () => {
+      logger.verify(
+        l =>
+          l.warn(
+            "Saving a workflow's state failed after other workflows' state was saved, so the messages those workflows sent are sent before the message is retried. They may be sent again by the retry. Use withOutbox() to save state and send messages together.",
+            It.isObjectWith({ numMessages: 1 })
+          ),
+        Times.once()
+      )
+    })
+
+    it('should log that they failed to send', () => {
+      logger.verify(
+        l =>
+          l.error(
+            'Failed to send the messages of workflows whose state was saved',
+            It.is<{ error: Error }>(
+              ({ error }) => error.message === 'Broker unavailable'
+            )
+          ),
+        Times.once()
+      )
+    })
+
+    it('should fail the message with the error of the save', () => {
+      expect(errors).toEqual([saveError])
+      expect(errors[0]).toBe(saveError)
+    })
+  })
+
+  describe('when a delayed message fails to be stored once the handlers resolve', () => {
+    let bus: BusInstance
+    const published = Mock.ofType<(message: Message) => void>()
+    const errors: unknown[] = []
+    const storeError = new Error('Store unavailable')
+    let outcomes: PromiseSettledResult<void>[]
+
+    /**
+     * An in-memory persistence that can't store messages to send later
+     */
+    class UnavailableStorePersistence extends InMemoryPersistence {
+      async storeOutgoingMessages(): Promise<string[]> {
+        throw storeError
+      }
+    }
+
+    beforeAll(async () => {
+      const dispatched: Promise<void>[] = []
+      const queue = new RecordingInMemoryQueue(
+        message => published.object(message),
+        { receiveTimeoutMs: 100 }
+      )
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(queue)
+        .withPersistence(new UnavailableStorePersistence())
+        .withRecoverability(({ error }) => {
+          errors.push(error)
+          return deadLetter()
+        })
+        .withMiddleware({
+          outgoing: async (context, next) => {
+            if (context.kind === 'publish') {
+              dispatched.push(context.dispatched)
+            }
+            await next()
+          }
+        })
+        .withHandler(
+          handlerFor(TestCommand, async (_message, _attributes, ctx) => {
+            await ctx.publish(new TestEvent('immediate'))
+            await ctx.publish(new TestEvent('delayed'), {
+              deliverAfter: 60_000
+            })
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const failed = once(queue.settled, 'failed')
+      await bus.send(new TestCommand())
+      await failed
+      outcomes = await Promise.allSettled(dispatched)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should fail the message with the error of the store', () => {
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toBe(storeError)
+    })
+
+    it('should not send the others', () => {
+      published.verify(
+        p => p(It.isObjectWith<Message>({ $name: TestEvent.NAME })),
+        Times.never()
+      )
+    })
+
+    it('should drop the others as outbox-flush-failed, and reject the delayed one with the error', () => {
+      expect(outcomes).toEqual([
+        {
+          status: 'rejected',
+          reason: new OutgoingMessageDropped(
+            TestEvent.NAME,
+            OutgoingMessageDropReason.OutboxFlushFailed
+          )
+        },
+        { status: 'rejected', reason: storeError }
+      ])
     })
   })
 })

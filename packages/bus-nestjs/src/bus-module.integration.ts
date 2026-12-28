@@ -3,6 +3,7 @@ import 'reflect-metadata'
 import {
   BeforeApplicationShutdown,
   Injectable,
+  OnApplicationBootstrap,
   OnApplicationShutdown,
   OnModuleDestroy,
   Scope
@@ -11,18 +12,18 @@ import { Test, TestingModule } from '@nestjs/testing'
 import {
   Bus,
   BusInstance,
-  BusMiddleware,
   BusState,
-  ClassHandlerNotResolved,
+  ContainerRegistrationsMissing,
   Handler,
-  HandlerDispatchRejected,
+  HandlerNotRecognized,
   InMemoryQueue,
   Logger,
-  deadLetter,
-  handlerFor
+  MessageTypesMissing,
+  handlerFor,
+  retry
 } from '@node-ts/bus-core'
-import { EventEmitter } from 'node:events'
 import { Mock } from 'typemoq'
+import { BusHandler } from './bus-handler'
 import { BusModule } from './bus-module'
 import {
   BusAlreadyRegistered,
@@ -35,8 +36,12 @@ import { getBusToken } from './get-bus-token'
 import { InjectBus } from './inject-bus'
 import {
   BillingHandler,
+  ChargeAttempt,
+  ChargeAttemptHandler,
+  ChargeAttemptWorkflow,
   ChargeCreditCard,
   ChargeCreditCardHandler,
+  DECLINED_ONCE,
   FirstScopedHandler,
   FulfilmentWorkflow,
   MessageScope,
@@ -68,6 +73,16 @@ class UnprovidedHandler implements Handler<ChargeCreditCard> {
 }
 
 /**
+ * Class handlers whose `handle` only exists on their instances, so the bus can't find it
+ */
+class ArrowPropertyHandler implements Handler<ChargeCreditCard> {
+  messageType = ChargeCreditCard
+  handle = async (): Promise<void> => undefined
+}
+class DecoratedArrowPropertyHandler extends ArrowPropertyHandler {}
+BusHandler()(DecoratedArrowPropertyHandler)
+
+/**
  * Compiles a testing module with the tests' logger and runs its bootstrap hooks
  */
 const startApp = async (
@@ -79,20 +94,6 @@ const startApp = async (
   await app.init()
   return app
 }
-
-/**
- * Captures the errors that fail the handling of a message
- */
-const captureErrors = (errors: EventEmitter): BusMiddleware => ({
-  incoming: async (_, next) => {
-    try {
-      await next()
-    } catch (error) {
-      errors.emit('error-captured', error)
-      throw error
-    }
-  }
-})
 
 describe('BusModule', () => {
   describe('when handlers and workflows are registered in every way', () => {
@@ -197,6 +198,87 @@ describe('BusModule', () => {
     })
   })
 
+  describe('when request-scoped providers handle a message that is retried and sent again', () => {
+    const queue = new ProvisionedQueue()
+    const declinedOnce = new ChargeCreditCard(DECLINED_ONCE, 10)
+    const sentTwice = new ChargeCreditCard('sent-twice', 10)
+    let app: TestingModule
+    let recorder: Recorder
+
+    /**
+     * What the handler and workflow recorded for one order, in the order they handled its deliveries
+     */
+    const attemptsFor = (command: ChargeCreditCard) => {
+      const of = (name: string) =>
+        recorder
+          .by(name)
+          .filter(({ message }) => message === command)
+          .map(({ detail }) => detail as ChargeAttempt)
+      return {
+        handler: of(ChargeAttemptHandler.name),
+        workflow: of(ChargeAttemptWorkflow.name)
+      }
+    }
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(queue)
+                .withMessageTypes(messageTypes)
+                .withLogger(() => Mock.ofType<Logger>().object)
+                .withRecoverability(() => retry(0))
+          }),
+          BusModule.forFeature({
+            handlers: [ChargeAttemptHandler],
+            workflows: [ChargeAttemptWorkflow]
+          })
+        ],
+        providers: [ChargeAttempt, ChargeAttemptHandler, ChargeAttemptWorkflow]
+      })
+      recorder = app.get(Recorder)
+      const bus = app.get(BusInstance)
+
+      await bus.send(declinedOnce)
+      await queue.idle()
+      await bus.send(sentTwice)
+      await bus.send(sentTwice)
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should give the retry a request scope of its own, without the state of the attempt that failed', () => {
+      const { handler } = attemptsFor(declinedOnce)
+      expect(handler).toHaveLength(2)
+      const [failed, retried] = handler
+      expect(retried).not.toBe(failed)
+      expect(retried.charges).toEqual([DECLINED_ONCE])
+    })
+
+    it('should give each send of the same message a request scope of its own', () => {
+      const { handler } = attemptsFor(sentTwice)
+      expect(handler).toHaveLength(2)
+      const [first, second] = handler
+      expect(second).not.toBe(first)
+      expect(second.charges).toEqual(['sent-twice'])
+    })
+
+    it('should give the handler and workflow of each delivery the same request scope, with the message as the request', () => {
+      for (const command of [declinedOnce, sentTwice]) {
+        const { handler, workflow } = attemptsFor(command)
+        expect(workflow).toHaveLength(2)
+        workflow.forEach((attempt, delivery) => {
+          expect(attempt).toBe(handler[delivery])
+          expect(attempt.request.message).toBe(command)
+        })
+      }
+    })
+  })
+
   describe('when the application shuts down while a message is being handled', () => {
     const events: string[] = []
     let bus: BusInstance
@@ -286,6 +368,146 @@ describe('BusModule', () => {
 
     it('should leave the bus stopped', () => {
       expect(bus.state).toEqual(BusState.Stopped)
+    })
+  })
+
+  describe('when a provider of another module sends a message as the application bootstraps', () => {
+    const queue = new ProvisionedQueue()
+    let app: TestingModule
+
+    class Greeting implements OnApplicationBootstrap {
+      async onApplicationBootstrap(): Promise<void> {
+        await app.get(BusInstance).send(new ChargeCreditCard('greeting', 10))
+      }
+    }
+    class GreetingModule {}
+
+    beforeAll(async () => {
+      app = await Test.createTestingModule({
+        imports: [
+          { module: GreetingModule, providers: [Greeting] },
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration.withTransport(queue).withMessageTypes(messageTypes)
+          })
+        ],
+        providers: [ChargeCreditCardHandler]
+      })
+        .setLogger(testLogger() || console)
+        .compile()
+      await app.init()
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should be handled, since the bus is initialized first', () => {
+      expect(app.get(Recorder).by(ChargeCreditCardHandler.name)).toHaveLength(1)
+    })
+  })
+
+  describe('when the application shuts down while a handler takes longer than the broker is given', () => {
+    const events: string[] = []
+    let app: TestingModule
+
+    /**
+     * A provider of a feature module that says goodbye before the application ends
+     */
+    class Farewell implements BeforeApplicationShutdown {
+      async beforeApplicationShutdown(): Promise<void> {
+        await app.get(BusInstance).send(new ChargeCreditCard('farewell', 10))
+        events.push('sent')
+      }
+    }
+    class FarewellModule {}
+
+    let finish: () => void = () => undefined
+
+    beforeAll(async () => {
+      let handling: () => void = () => undefined
+      const handlerStarted = new Promise<void>(resolve => (handling = resolve))
+      const finished = new Promise<void>(resolve => (finish = resolve))
+      app = await startApp({
+        imports: [
+          { module: FarewellModule, providers: [Farewell] },
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(new ProvisionedQueue(events))
+                .withMessageTypes(messageTypes)
+                .withHandler(
+                  handlerFor(ChargeCreditCard, async () => {
+                    handling()
+                    await finished
+                    events.push('handled')
+                  })
+                )
+          })
+        ]
+      })
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      await handlerStarted
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+    })
+
+    afterAll(() => jest.useRealTimers())
+
+    it('should wait for it, and only dispose the bus after the other modules have shut down', async () => {
+      const closing = app.close()
+      await jest.advanceTimersByTimeAsync(100_000)
+      expect(events).toEqual(['start', 'stop'])
+      finish()
+      await jest.advanceTimersByTimeAsync(1_000)
+      await closing
+      expect(events).toEqual(['start', 'stop', 'handled', 'sent', 'dispose'])
+    })
+  })
+
+  describe('when the application shuts down while the broker does not answer', () => {
+    const limitMs = 25_000
+
+    /**
+     * A queue whose broker never answers that a message was deleted
+     */
+    class FrozenQueue extends ProvisionedQueue {
+      async deleteMessage(): Promise<void> {
+        this.calls.push('delete')
+        return new Promise(() => undefined)
+      }
+    }
+    const queue = new FrozenQueue()
+    let app: TestingModule
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(queue)
+                .withMessageTypes(messageTypes)
+                .withHandler(handlerFor(ChargeCreditCard, () => undefined))
+          })
+        ]
+      })
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+    })
+
+    afterAll(() => jest.useRealTimers())
+
+    it('should stop waiting for the bus to stop, and dispose it', async () => {
+      await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
+      while (!queue.calls.includes('delete')) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      let isClosed = false
+      const closing = app.close().then(() => (isClosed = true))
+      await jest.advanceTimersByTimeAsync(2 * limitMs - 1)
+      expect(isClosed).toEqual(false)
+      await jest.advanceTimersByTimeAsync(1)
+      await closing
+      expect(queue.calls).toEqual(['start', 'delete', 'stop', 'dispose'])
     })
   })
 
@@ -547,41 +769,32 @@ describe('BusModule', () => {
     })
   })
 
-  describe('when a class handler added in configure() is not a provider', () => {
+  describe('when the messages only have JSON fields, and the bus has no message types', () => {
     const queue = new InMemoryQueue()
-    const errors = new EventEmitter()
     let app: TestingModule
-    let error: Error
+    let recorder: Recorder
 
     beforeAll(async () => {
       app = await startApp({
         imports: [
+          recorderModule(),
           BusModule.forRoot({
-            configure: configuration =>
-              configuration
-                .withTransport(queue)
-                .withMessageTypes(messageTypes)
-                .withMiddleware(captureErrors(errors))
-                .withRecoverability(() => deadLetter())
-                .withHandler(UnprovidedHandler)
+            configure: configuration => configuration.withTransport(queue)
           })
-        ]
+        ],
+        providers: [ChargeCreditCardHandler]
       })
-      const captured = new Promise<Error>(resolve =>
-        errors.once('error-captured', resolve)
-      )
+      recorder = app.get(Recorder)
       await app.get(BusInstance).send(new ChargeCreditCard('order-1', 10))
-      error = await captured
+      await queue.idle()
     })
 
     afterAll(async () => app.close())
 
-    it('should fail the message, saying to make it a provider', () => {
-      const [rejection] = (error as HandlerDispatchRejected).rejections
-      expect(rejection).toBeInstanceOf(ClassHandlerNotResolved)
-      const cause = (rejection as ClassHandlerNotResolved).cause
-      expect(cause).toBeInstanceOf(BusClassNotProvided)
-      expect((cause as BusClassNotProvided).help).toContain('providers')
+    it('should handle them', () => {
+      expect(
+        recorder.by(ChargeCreditCardHandler.name).map(({ message }) => message)
+      ).toEqual([new ChargeCreditCard('order-1', 10)])
     })
   })
 
@@ -702,6 +915,125 @@ describe('BusModule', () => {
         expect(notProvided.className).toEqual(OrderPlacedHandler.name)
         expect(notProvided.help).toContain('providers')
       })
+
+      it("should keep Nest's error as its cause", () => {
+        const { cause } = error as BusClassNotProvided
+        expect(cause).toBeInstanceOf(Error)
+        expect((cause as Error).message).toContain(OrderPlacedHandler.name)
+      })
+    })
+
+    describe.each([
+      [
+        'registered with forFeature()',
+        [BusModule.forFeature({ handlers: [ArrowPropertyHandler] })],
+        ArrowPropertyHandler
+      ],
+      [
+        'declared with handlerFor()',
+        [
+          BusModule.forFeature({
+            handlers: [handlerFor(ChargeCreditCard, ArrowPropertyHandler)]
+          })
+        ],
+        ArrowPropertyHandler
+      ],
+      ['decorated with @BusHandler()', [], DecoratedArrowPropertyHandler]
+    ])(
+      'and the handle of a class handler %s is an arrow function property',
+      (_, features, handler) => {
+        let error: unknown
+
+        beforeAll(async () => {
+          error = await startFails({
+            imports: [forRoot(), ...features],
+            providers: [handler]
+          })
+        })
+
+        it('should throw HandlerNotRecognized, naming the class', () => {
+          expect(error).toBeInstanceOf(HandlerNotRecognized)
+          expect((error as HandlerNotRecognized).message).toContain(
+            handler.name
+          )
+        })
+      }
+    )
+
+    describe.each([
+      [
+        'forFeature()',
+        BusModule.forFeature({
+          generatedTypes: true,
+          handlers: [handlerFor(ChargeCreditCard, async () => undefined)]
+        })
+      ],
+      [
+        'forFeatureAsync()',
+        BusModule.forFeatureAsync({
+          generatedTypes: true,
+          useFactory: () => ({
+            handlers: [handlerFor(ChargeCreditCard, async () => undefined)]
+          })
+        })
+      ]
+    ])(
+      'and %s sets generatedTypes, but the bus has no message types',
+      (_, feature) => {
+        let error: unknown
+
+        beforeAll(async () => {
+          error = await startFails({
+            imports: [
+              BusModule.forRoot({
+                configure: configuration =>
+                  configuration.withTransport(new InMemoryQueue())
+              }),
+              feature
+            ]
+          })
+        })
+
+        it('should throw MessageTypesMissing, naming the message', () => {
+          expect(error).toBeInstanceOf(MessageTypesMissing)
+          expect((error as MessageTypesMissing).message).toContain(
+            ChargeCreditCard.NAME
+          )
+        })
+      }
+    )
+
+    describe('and a decorated handler sets generatedTypes, but the bus has no message types', () => {
+      let error: unknown
+
+      beforeAll(async () => {
+        class GeneratedTypesHandler implements Handler<ChargeCreditCard> {
+          get messageType() {
+            return ChargeCreditCard
+          }
+
+          async handle(): Promise<void> {
+            // Never reached, the bus doesn't start
+          }
+        }
+        BusHandler({ generatedTypes: true })(GeneratedTypesHandler)
+        error = await startFails({
+          imports: [
+            BusModule.forRoot({
+              configure: configuration =>
+                configuration.withTransport(new InMemoryQueue())
+            })
+          ],
+          providers: [GeneratedTypesHandler]
+        })
+      })
+
+      it('should throw MessageTypesMissing, naming the message', () => {
+        expect(error).toBeInstanceOf(MessageTypesMissing)
+        expect((error as MessageTypesMissing).message).toContain(
+          ChargeCreditCard.NAME
+        )
+      })
     })
 
     describe('and the transport fails to initialize', () => {
@@ -752,6 +1084,40 @@ describe('BusModule', () => {
         expect((error as BusClassNotProvided).className).toEqual(
           UnprovidedHandler.name
         )
+      })
+    })
+
+    describe('and classes added in configure() are not providers', () => {
+      const queue = new ProvisionedQueue([])
+      let error: unknown
+
+      beforeAll(async () => {
+        error = await startFails({
+          imports: [
+            BusModule.forRoot({
+              configure: configuration =>
+                configuration
+                  .withTransport(queue)
+                  .withMessageTypes(messageTypes)
+                  .withHandler(UnprovidedHandler)
+                  .withWorkflow(FulfilmentWorkflow)
+            })
+          ]
+        })
+      })
+
+      it('should throw ContainerRegistrationsMissing, naming them and saying to make them providers', () => {
+        expect(error).toBeInstanceOf(ContainerRegistrationsMissing)
+        const { classNames, help } = error as ContainerRegistrationsMissing
+        expect(classNames).toEqual([
+          UnprovidedHandler.name,
+          FulfilmentWorkflow.name
+        ])
+        expect(help).toContain('providers')
+      })
+
+      it('should dispose the bus without starting it', () => {
+        expect(queue.calls).toEqual(['dispose'])
       })
     })
   })

@@ -1,9 +1,9 @@
 import { Bus } from '@node-ts/bus-core'
 import { PostgresPersistence } from '@node-ts/bus-postgres'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
-import { reserveRoomHandler } from './handlers/reserve-room-handler'
-import { messageTypes } from './message-types.generated'
-import { fulfilmentWorkflow } from './workflows/fulfilment-workflow'
+import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
+import { messageTypes } from './message-types.generated.js'
+import { fulfilmentWorkflow } from './workflows/fulfilment-workflow.js'
 
 const connectionString = 'amqp://guest:guest@localhost'
 
