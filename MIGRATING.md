@@ -2,6 +2,38 @@
 
 Every `@node-ts/bus` package is released as 2.0.0. The adapters peer on `@node-ts/bus-core` `^2.0.0`, so upgrade all the `@node-ts/bus-*` packages you use together. Each package's `CHANGELOG.md` has the full list of changes.
 
+## Upgrading a running service
+
+1.x and 2.0 can run side by side, so you can upgrade a service with a rolling deployment, and roll it back the same way. This is what can and can't share a queue and a store during one:
+
+| The service uses                   | 1.x and 2.0 side by side                                                                                      |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| RabbitMQ                           | Yes, with [`queueType: 'classic'`](#node-ts-bus-rabbitmq)                                                     |
+| Amazon SQS                         | Yes                                                                                                           |
+| Workflows on Postgres              | Yes. A workflow can start on one version and finish on the other                                              |
+| **Workflows on MongoDB**           | **No. [Stop every 1.x instance first](#node-ts-bus-mongodb)**, or the workflows that are running never finish |
+| `MongodbPersistence`, no workflows | Yes                                                                                                           |
+| `@node-ts/bus-redis`               | No. [Drain the old queues first](#node-ts-bus-redis)                                                          |
+
+Services on 1.x and 2.0 can also send each other messages, so upgrade them in any order. First update to the last 1.x release, `@node-ts/bus-core` 1.3.3, which this was tested with. Then, for each service:
+
+1. **Find leftover subscriptions**, to messages the service no longer handles, and [remove them](#node-ts-bus-core). 1.x deletes those messages, and 2.0 dead-letters them.
+2. **Change only what the upgrade needs.** Follow the sections below, and keep the names of queues, dead letter queues, schemas and databases. Leave these for a later deployment, once no instance runs 1.x and you won't roll back:
+   - **New messages.** An instance on 1.x deletes a message it has no handler for.
+   - **`withOutbox()`, `deliverAfter`, `deliverAt` and `ctx.reply()`.** 1.x never sends the messages that 2.0 has stored, doesn't record in the inbox what it handles, and gives its requests no return address.
+   - **New fields that hold a `bigint`**, or a Map or Set if the service didn't use `ClassSerializer`, which 1.x can't restore. Lookups by a `Date` too, which 1.x never finds on Postgres.
+   - **Boolean attributes on Amazon SQS**, which 1.x reads as the strings `'true'` and `'false'`.
+3. **Run `bus provision`** with the new version, while 1.x runs. It adds what 2.0 needs, and 1.x carries on. Don't take the service's create permissions away yet: 1.x needs them each time it starts.
+4. **Start instances on 2.0, then stop those on 1.x.** Instances on 1.x can restart or scale meanwhile.
+5. **On Amazon SQS, run `bus provision` again** once no instance runs 1.x. Each time one starts, it sets the queue's `maxReceiveCount` and other attributes back to its own.
+
+While both versions run:
+
+- A message that keeps failing can be handled more often than your limit before it's dead-lettered. On RabbitMQ each version counts its own attempts, so one with a limit of 10 was handled up to 22 times, and up to 30 with a rollback. Amazon SQS counts them for both.
+- Only messages that 2.0 dead-letters have failure metadata.
+
+**To roll back**, start instances on 1.x, then stop those on 2.0. There's nothing to undo in the broker or in Postgres, and RabbitMQ returns the messages that wait in 2.0's retry queues to the service queue by itself. If the service already uses what step 2 leaves for later, first wait until the `outgoing_messages` table is empty. MongoDB with workflows is [different](#rolling-back-from-2-0).
+
 ## All packages
 
 - **Node.js 24 or later is required.** Every package declares `engines.node >=24` and is compiled for ES2024.
@@ -44,9 +76,9 @@ Every `@node-ts/bus` package is released as 2.0.0. The adapters peer on `@node-t
 
 4. Remove `.withSerializer(new ClassSerializer())`. The default serializer uses the message types the bus was given. If the service uses several message libraries, generate the types in each and pass them all to `withMessageTypes()`.
 
-The wire format doesn't change: Dates are ISO strings, Maps are objects and Sets are arrays, as with class-transformer, so messages already in your queues and workflow state already persisted are read the same way. Fields that class-transformer silently left as strings because they had no `@Type` are now restored too.
+The wire format doesn't change: Dates are ISO strings, Maps are objects and Sets are arrays, as with class-transformer, so messages already in your queues, and workflow state already persisted in Postgres, are read the same way. Fields that class-transformer silently left as strings because they had no `@Type` are now restored too.
 
-With `@node-ts/bus-mongodb`, Dates in workflow state are now saved as ISO strings rather than BSON dates, as they already were without `ClassSerializer`. State saved with BSON dates is still read back as `Date`s.
+With `@node-ts/bus-mongodb`, Dates in workflow state are now saved as ISO strings rather than BSON dates, as they already were without `ClassSerializer`. Workflow state on MongoDB has to be [converted](#node-ts-bus-mongodb) before 2.0 can read it.
 
 Two things behave differently:
 
@@ -167,9 +199,99 @@ Two things behave differently:
 
 ## @node-ts/bus-mongodb
 
+**A service with workflows can't run 1.x and 2.0 side by side.** They store the keys of workflow state differently (1.x has `__status` where 2.0 has `%24status`), so neither finds the other's workflows. An instance that gets a message for one logs that there's no such workflow and deletes the message, **so the workflow never finishes**. Upgrade it in this order. Services without workflows aren't affected, and [upgrade like any other](#upgrading-a-running-service).
+
+1. **Stop every 1.x instance**, and make sure none can start again. Messages wait in the queue meanwhile.
+2. **Back up the workflow collections**, which you need to roll back. There's one per workflow state, named after its `$name` in lower case: `mongodump --uri "<connection string>/<database>" --collection "<collection>" --out backup`.
+3. **Convert the workflow state and drop the old indexes** with the script below. **Never run it, or drop the indexes yourself, while a 1.x instance runs.** `bus provision` refuses to run while those indexes exist, and that's the only thing that stops the two versions from running together.
+4. **Run `bus provision`** with the new version.
+5. **Start 2.0.**
+
+If every workflow can finish on 1.x before you stop it, there's nothing left to convert, but run the script all the same, since it drops the indexes. Save it as `convert-workflows.js`, and run it with `mongosh "<connection string>/<database>" convert-workflows.js`:
+
+```js
+const RENAMED = {
+  __workflowId: '%24workflowId',
+  __name: '%24name',
+  __status: '%24status',
+  __version: '%24version'
+}
+const ESCAPES = { '%': '%25', $: '%24', '.': '%2E' }
+const encodeKey = key => key.replace(/[%$.]/g, char => ESCAPES[char])
+const encode = value => {
+  if (Array.isArray(value)) return value.map(encode)
+  if (value instanceof Date) return value.toISOString()
+  if (!value || typeof value !== 'object' || value._bsontype) return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [encodeKey(key), encode(item)])
+  )
+}
+
+// Only documents that 1.x saved have this key, so a second run skips the rest
+const savedBy1x = { 'data.__name': { $exists: true } }
+const collections = db
+  .getCollectionInfos({ type: 'collection' })
+  .map(({ name }) => db.getCollection(name))
+  .filter(collection => collection.findOne(savedBy1x))
+
+// 1.x saved `a$b` and `a__b` under the same key, so nothing can tell them apart
+const unclear = new Set()
+for (const collection of collections) {
+  collection.find(savedBy1x).forEach(({ data }) => {
+    for (const key of Object.keys(data)) {
+      if (key.includes('__') && !RENAMED[key]) {
+        unclear.add(`${collection.getName()}: ${key}`)
+      }
+    }
+  })
+}
+if (unclear.size) {
+  print('Nothing was changed. Add these fields to RENAMED:', [...unclear])
+  quit(1)
+}
+
+for (const collection of collections) {
+  let converted = 0
+  collection.find(savedBy1x).forEach(({ _id, data }) => {
+    const encoded = Object.entries(data).map(([key, value]) => [
+      RENAMED[key] || encodeKey(key),
+      encode(value)
+    ])
+    converted += collection.updateOne(
+      { _id, ...savedBy1x },
+      { $set: { data: Object.fromEntries(encoded) } }
+    ).modifiedCount
+  })
+  // The indexes 1.x made have the names that 2.0 uses, on other fields
+  for (const { name, key } of collection.getIndexes()) {
+    const fields = Object.keys(key)
+    if (
+      fields.join() === '_id,version' ||
+      fields.some(field => field.startsWith("data.'"))
+    ) {
+      collection.dropIndex(name)
+    }
+  }
+  print(`${collection.getName()}: converted ${converted}`)
+}
+```
+
+It can be run again, such as after it was interrupted: it skips what it has converted. It stores dates as 2.0 does, as ISO strings, so they need [generated message types](#node-ts-bus-class-serializer) to be read as `Date`s.
+
+**It can't convert a field of the state whose name has `__` in it**, or a `$` other than in `$workflowId`, `$name`, `$status` and `$version`. 1.x saved `total$` and `total__` under the same key, so the script changes nothing and lists such fields. For each, add what it's called in your workflow state to `RENAMED`, with `$` as `%24`: `total__: 'total%24'` or `total__: 'total__'`. Fields of nested objects aren't affected.
+
+### Rolling back from 2.0
+
+1.x can't read what 2.0 saves, and there's no script to convert it back. Either:
+
+- **Let the workflows finish on 2.0 first.** Stop what starts new ones, wait until none is running, then stop every 2.0 instance and start 1.x. Nothing is lost.
+- **Restore the backup.** Stop every 2.0 instance, then run `mongorestore --uri "<connection string>/<database>" --drop --collection "<collection>" "backup/<database>/<collection>.bson"` and start 1.x. **What the workflows did on 2.0 is lost**: those that started on it are gone, and the others go back to where they were. The messages 2.0 handled for them aren't delivered again, so a workflow that was waiting for one never finishes.
+
+### What else changes
+
 - **State that was saved elsewhere since it was read throws `WorkflowStateVersionConflict`**, which `@node-ts/bus-core` exports, instead of `WorkflowStateNotFound`. The message is retried as before.
 - **The `mongodb` driver is now version 7** (MongoDB server 4.2 or later). `MongodbPersistence` takes a `MongoClient` from `mongodb` 7 (7.9.1 or later), so upgrade your own copy of the driver, with `npm i mongodb@7`. Version 8 isn't supported yet.
-- **Workflow state keys use a new encoding, and existing data isn't migrated.** Keys are now percent-encoded (`%` → `%25`, `$` → `%24`, `.` → `%2E`) instead of using the old `__` scheme. Workflow state saved by 1.x isn't found by 2.0. Before you upgrade, let running workflows finish, or migrate their documents yourself. Drop any existing index on the old key paths, or provisioning fails with an index conflict.
+- **Workflow state keys use a new encoding** at every depth: `%` is stored as `%25`, `$` as `%24` and `.` as `%2E`, instead of the old `__` scheme.
 - **Collections and indexes are created by `bus provision`, not `initialize()`.** The service now needs only `find`, `insert`, `update` and `listIndexes` on its collections (and `remove` on `outgoingmessages` and `inbox`), and `listCollections` on the database.
 - **An `inbox` collection is provisioned**, which records the messages each endpoint has handled with `withOutbox()`, so a copy of one is skipped. It has a unique index on `{ endpoint, messageId }` and a TTL index that removes records after 7 days. `initialize()` checks it exists, like the other collections, so run `bus provision` before starting a service on this version.
 - **`withOutbox()` is supported, on a replica set or a sharded cluster.** On a standalone server, a bus configured with it throws `ReplicaSetRequired` from `initialize()`.
