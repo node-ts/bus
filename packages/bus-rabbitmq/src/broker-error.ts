@@ -11,11 +11,16 @@ const NOT_FOUND = 404
 const ACCESS_REFUSED = 403
 
 /**
+ * The AMQP reply code of a channel the broker closed because what it declared exists with other settings
+ */
+const PRECONDITION_FAILED = 406
+
+/**
  * The AMQP reply codes of a refused declare or bind that passes only once somebody fixes the cause: no permission, a
  * queue that's exclusive to another connection, and one that exists with other arguments. Any other can pass on its own,
  * such as a 404 while the node that has the queue is down.
  */
-const LASTING_REFUSALS = [ACCESS_REFUSED, 405, 406]
+const LASTING_REFUSALS = [ACCESS_REFUSED, 405, PRECONDITION_FAILED]
 
 /**
  * Whether the broker closed a channel because the exchange or queue it was checked for doesn't exist
@@ -43,6 +48,12 @@ export const isAccessRefused = (error: unknown): boolean =>
  */
 export const isRefused = (error: unknown): error is Error & { code: number } =>
   typeof (error as { code?: unknown } | undefined)?.code === 'number'
+
+/**
+ * Whether the broker refused to declare a queue or exchange because it exists with other settings
+ */
+export const isDeclaredOtherwise = (error: unknown): boolean =>
+  (error as { code?: unknown } | undefined)?.code === PRECONDITION_FAILED
 
 /**
  * Whether a refused declare or bind can pass without anybody fixing it

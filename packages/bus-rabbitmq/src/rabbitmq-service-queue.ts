@@ -6,6 +6,7 @@ import {
 import { Channel, ConsumeMessage } from 'amqplib'
 import {
   isChannelLost,
+  isNotFound,
   isQueueUnavailable,
   isRefused,
   isTemporaryRefusal
@@ -269,6 +270,10 @@ export class RabbitMqServiceQueue {
   consumeFailed(error: unknown): void {
     if (!isChannelLost(error)) {
       this.isUnavailable = isQueueUnavailable(error, this.definition.queueName)
+    }
+    if (isNotFound(error)) {
+      // A quorum queue can still be found for a moment while it's being deleted, so the check before this passed
+      this.missing()
     }
   }
 

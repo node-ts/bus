@@ -39,6 +39,12 @@ const MAX_RETRIES = 2
  */
 const HANDLING_COUNT = 10
 
+/**
+ * For tests that replace the queue before the bus notices. RabbitMQ takes a moment to delete a quorum queue, in which the
+ * bus would declare its own or consume from it again first.
+ */
+const REPLACEABLE = { queueType: 'classic' } as const
+
 describe('RabbitMqTransport', () => {
   jest.setTimeout(20_000)
 
@@ -411,7 +417,7 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when the connection of a bus that provisions at startup is lost after its queue was recreated with other arguments', () => {
-    const sut = createSut('other-arguments', true)
+    const sut = createSut('other-arguments', true, REPLACEABLE)
     let waiting: Promise<unknown>
 
     beforeAll(async () => {
@@ -481,7 +487,7 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when a bus that provisions at startup keeps its connection while its queue is recreated with other arguments', () => {
-    const sut = createSut('connection-kept', true)
+    const sut = createSut('connection-kept', true, REPLACEABLE)
 
     beforeAll(async () => {
       await sut.start()
@@ -504,7 +510,7 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when a message is retried after its queue was recreated with other arguments', () => {
-    const sut = createSut('retried', true)
+    const sut = createSut('retried', true, REPLACEABLE)
     let receivedAgain: boolean
 
     beforeAll(async () => {
@@ -576,7 +582,7 @@ describe('RabbitMqTransport', () => {
       const sut = createSut(
         `disposed-${name.replaceAll(' ', '-')}`,
         true,
-        {},
+        REPLACEABLE,
         HANDLING_COUNT
       )
       let deadLetters: { value: string; failure?: MessageFailure }[]
@@ -607,7 +613,7 @@ describe('RabbitMqTransport', () => {
     })
 
     describe('and the dead letter queue is full', () => {
-      const sut = createSut('disposed-full', true, {}, HANDLING_COUNT)
+      const sut = createSut('disposed-full', true, REPLACEABLE, HANDLING_COUNT)
 
       beforeAll(async () => {
         await disposeWhileRetrying(sut, async () => {
@@ -706,8 +712,11 @@ describe('RabbitMqTransport', () => {
 
       const replaceQueue = async (sut: ReturnType<typeof createSut>) => {
         const restored = sut.restored()
+        const noticed = sut.failed(1)
         await channel.deleteQueue(sut.queueName)
         if (!autoProvision) {
+          // RabbitMQ 3.13 doesn't tell a consumer if a quorum queue is there again within a few milliseconds
+          await noticed
           await sut.provision()
         }
         await restored
@@ -747,7 +756,7 @@ describe('RabbitMqTransport', () => {
         const sut = createSut(
           `unread-missing-${autoProvision}`,
           autoProvision,
-          {},
+          autoProvision ? REPLACEABLE : {},
           HANDLING_COUNT
         )
 
@@ -776,7 +785,7 @@ describe('RabbitMqTransport', () => {
   )
 
   describe('when RabbitMQ refuses the consumer while a message from the deleted queue is being handled', () => {
-    const sut = createSut('refused-while-handling', false)
+    const sut = createSut('refused-while-handling', false, REPLACEABLE)
 
     beforeAll(async () => {
       await sut.start()
@@ -807,7 +816,7 @@ describe('RabbitMqTransport', () => {
 
   describe('when RabbitMQ refuses the consumer of a queue that is there again, while a message from the deleted one is being handled', () => {
     const consumerTag = 'exclusive-while-retrying'
-    const sut = createSut('refused-while-retrying', false)
+    const sut = createSut('refused-while-retrying', false, REPLACEABLE)
     const delivered = new EventEmitter()
 
     beforeAll(async () => {
@@ -843,7 +852,7 @@ describe('RabbitMqTransport', () => {
 
   describe('when the queue of a bus that does not provision at startup is deleted again, before RabbitMQ accepted a consumer', () => {
     const consumerTag = 'exclusive-before-deleted-again'
-    const sut = createSut('deleted-again', false)
+    const sut = createSut('deleted-again', false, REPLACEABLE)
     let receivedAgain = false
 
     beforeAll(async () => {
@@ -907,7 +916,7 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when RabbitMQ refuses the consumer after the connection is lost', () => {
-    const sut = createSut('refused', false)
+    const sut = createSut('refused', false, REPLACEABLE)
 
     beforeAll(async () => {
       await sut.start()

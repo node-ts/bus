@@ -1,7 +1,12 @@
 import { Logger, ResourcesNotProvisioned } from '@node-ts/bus-core'
 import { Channel } from 'amqplib'
-import { isAccessRefused, isChannelLost, isNotFound } from './broker-error'
-import { RabbitMqResourceCheckRefused } from './error'
+import {
+  isAccessRefused,
+  isChannelLost,
+  isDeclaredOtherwise,
+  isNotFound
+} from './broker-error'
+import { RabbitMqQueueMismatch, RabbitMqResourceCheckRefused } from './error'
 import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
 import {
   RabbitMqQueue,
@@ -72,11 +77,20 @@ export class RabbitMqTopologyKeeper {
 
   /**
    * Declares the topology, and from then on declares it again whenever the broker may have lost it
-   * @param channel the channel to declare it on
    * @param topology what to declare
+   * @throws RabbitMqQueueMismatch if the service queue exists with another type or other settings, before anything else
+   * is declared
    */
-  async provision(channel: Channel, topology: RabbitMqTopology): Promise<void> {
-    await this.declareTopology(channel, topology)
+  async provision(topology: RabbitMqTopology): Promise<void> {
+    const channel = await this.connection.openCheckChannel()
+    try {
+      if (!topology.sendOnly) {
+        await this.declareServiceQueue(channel)
+      }
+      await this.declareTopology(channel, topology)
+    } finally {
+      abandonChannel(channel)
+    }
     this.provisioned = topology
   }
 
@@ -186,12 +200,9 @@ export class RabbitMqTopologyKeeper {
    * Declares the dead letter queue without the rest of the topology
    */
   async declareDeadLetterQueue(): Promise<void> {
-    const definition = this.definition
-      .queueDefinitions()
-      .find(({ name }) => name === this.definition.deadLetterQueueName)!
     await this.declareOrCheck(
-      { kind: 'queue', name: definition.name },
-      async channel => this.assertQueue(channel, definition)
+      { kind: 'queue', name: this.definition.deadLetterQueueName },
+      async channel => this.createDeadLetterQueue(channel)
     )
   }
 
@@ -279,6 +290,56 @@ export class RabbitMqTopologyKeeper {
   }
 
   /**
+   * Declares the service queue. RabbitMQ only says which setting of an existing one differs first, so when it refuses, the
+   * queue is declared as the other type to find out whether it's one of those.
+   * @throws RabbitMqQueueMismatch if it exists with another type or other settings
+   */
+  private async declareServiceQueue(channel: Channel): Promise<void> {
+    const { queueName, deadLetterQueueName, queueType } = this.definition
+    try {
+      await this.assertQueue(channel, this.definition.serviceQueueDefinition())
+    } catch (error) {
+      if (!isDeclaredOtherwise(error)) {
+        throw error
+      }
+      const otherType = queueType === 'quorum' ? 'classic' : 'quorum'
+      const other = new RabbitMqTopologyDefinition(
+        queueName,
+        deadLetterQueueName,
+        otherType
+      )
+      const otherChannel = await this.connection.openCheckChannel()
+      const isOtherType = await this.assertQueue(
+        otherChannel,
+        other.serviceQueueDefinition()
+      ).then(
+        () => true,
+        () => false
+      )
+      abandonChannel(otherChannel)
+      throw new RabbitMqQueueMismatch(
+        queueName,
+        queueType,
+        isOtherType ? otherType : undefined
+      )
+    }
+  }
+
+  /**
+   * Declares the dead letter queue if there's none. Services can share it, so it may exist with another type, and RabbitMQ
+   * would refuse to declare that.
+   */
+  private async createDeadLetterQueue(channel: Channel): Promise<void> {
+    const queue = this.definition.deadLetterQueueDefinition()
+    const [missing] = await this.findMissingResources([
+      { kind: 'queue', name: queue.name }
+    ])
+    if (missing) {
+      await this.assertQueue(channel, queue)
+    }
+  }
+
+  /**
    * Declares the exchanges, queues and bindings of the topology
    */
   private async declareTopology(
@@ -311,45 +372,28 @@ export class RabbitMqTopologyKeeper {
   }
 
   private async createExchanges(channel: Channel): Promise<void> {
-    await channel.assertExchange(this.definition.retryQueueExchange, 'direct', {
-      durable: true
-    })
-
-    await channel.assertExchange(
-      this.definition.serviceQueueExchange,
-      'direct',
-      {
-        durable: true
-      }
-    )
+    for (const exchange of this.definition.serviceExchanges()) {
+      await channel.assertExchange(exchange, 'direct', { durable: true })
+    }
   }
 
   private async bindQueues(channel: Channel): Promise<void> {
-    await channel.bindQueue(
-      this.definition.retryQueue,
-      this.definition.retryQueueExchange,
-      'retry'
-    )
-
-    await channel.bindQueue(
-      this.definition.deadLetterQueueName,
-      this.definition.retryQueueExchange,
-      'error'
-    )
-
-    await channel.bindQueue(
-      this.definition.queueName,
-      this.definition.serviceQueueExchange,
-      ''
-    )
+    for (const {
+      queue,
+      exchange,
+      routingKey
+    } of this.definition.serviceBindings()) {
+      await channel.bindQueue(queue, exchange, routingKey)
+    }
   }
 
   private async createQueues(channel: Channel): Promise<void> {
-    for (const queue of this.definition.queueDefinitions()) {
-      if (!this.definition.retryQueues().includes(queue.name)) {
-        await this.assertQueue(channel, queue)
-      }
+    await this.assertQueue(channel, this.definition.serviceQueueDefinition())
+    const legacyRetryQueue = this.definition.legacyRetryQueueDefinition()
+    if (legacyRetryQueue) {
+      await this.assertQueue(channel, legacyRetryQueue)
     }
+    await this.createDeadLetterQueue(channel)
   }
 
   private async assertExchange(

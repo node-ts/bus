@@ -101,7 +101,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.endpointName = configuration.queueName
     this.definition = new RabbitMqTopologyDefinition(
       configuration.queueName,
-      configuration.deadLetterQueueName || DEFAULT_DEAD_LETTER_QUEUE_NAME
+      configuration.deadLetterQueueName || DEFAULT_DEAD_LETTER_QUEUE_NAME,
+      configuration.queueType ?? 'quorum'
     )
     this.persistentMessages = configuration.persistentMessages ?? true
     this.limits = limitsOf(configuration)
@@ -207,10 +208,13 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * delayed by (64 ms to about 50 days), and binds the exchange of each message the bus handles to the service
    * queue. Declaring is idempotent, so what exists is left as it is.
    *
-   * It needs `configure` permission on every exchange and queue, `write` on the queues it binds and `read` on the
-   * exchanges it binds them to.
+   * It needs `configure` permission on every exchange and queue, `write` on the queues it binds and on the exchanges its
+   * queues dead-letter to, which with quorum queues include `amq.default`, and `read` on its queues and the exchanges it
+   * binds them to.
    * @param options the messages the bus handles and sends, and whether it's a dry run
    * @returns the exchanges, queues and bindings, and the permissions the transport needs at runtime
+   * @throws RabbitMqQueueMismatch if the service queue exists with another type or other settings, such as one that 1.x
+   * declared. Nothing else is declared then.
    */
   async provision(
     options: TransportProvisionOptions
@@ -231,7 +235,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.logger.info('Provisioning RabbitMQ exchanges and queues', {
       resources: plan.resources.length
     })
-    await this.topology.provision(await this.consumer.getChannel(), topology)
+    await this.topology.provision(topology)
     return plan
   }
 

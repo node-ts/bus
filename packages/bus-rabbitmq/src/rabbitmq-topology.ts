@@ -2,7 +2,24 @@ import {
   ProvisionedResource,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
+import { RabbitMqQueueType } from './rabbitmq-transport-configuration'
 import { RETRY_QUEUE_DELAYS } from './retry-delay'
+
+/**
+ * How often RabbitMQ delivers a message of a quorum queue before it dead-letters it. The bus has a lower limit of its own,
+ * which says why in the dead letter, so this is only for messages that never reach the bus. It has to be a number:
+ * unset, RabbitMQ 4 stops after 20, and without a limit (`-1`), 3.13 drops a message the first time it's delivered again.
+ */
+const DELIVERY_LIMIT = 1_000
+
+/**
+ * Has a quorum queue keep a message that it dead-letters until the queue that gets it has confirmed it. RabbitMQ requires
+ * the overflow setting for that. Otherwise the message is lost if the broker crashes in between.
+ */
+const AT_LEAST_ONCE = {
+  'x-dead-letter-strategy': 'at-least-once',
+  'x-overflow': 'reject-publish'
+}
 
 /**
  * Escapes a name for a RabbitMQ permission regular expression
@@ -32,6 +49,15 @@ export interface RabbitMqQueue {
   name: string
   durable: boolean
   arguments: { [argument: string]: string | number }
+}
+
+/**
+ * A binding of a queue the transport declares to an exchange
+ */
+export interface RabbitMqBinding {
+  queue: string
+  exchange: string
+  routingKey: string
 }
 
 /**
@@ -68,10 +94,12 @@ export class RabbitMqTopologyDefinition {
   /**
    * @param queueName the service queue
    * @param deadLetterQueueName the dead letter queue, which other services may share
+   * @param queueType the type of every queue. It's always declared, since the default type of a virtual host can be either.
    */
   constructor(
     readonly queueName: string,
-    readonly deadLetterQueueName: string
+    readonly deadLetterQueueName: string,
+    readonly queueType: RabbitMqQueueType
   ) {
     this.retryQueue = `${queueName}-retry`
     this.retryQueueExchange = `${queueName}-retry`
@@ -132,41 +160,118 @@ export class RabbitMqTopologyDefinition {
       name,
       durable: true,
       arguments: {
+        'x-queue-type': this.queueType,
         'x-dead-letter-exchange': this.serviceQueueExchange,
-        'x-dead-letter-routing-key': ''
+        'x-dead-letter-routing-key': '',
+        ...(this.isQuorum && AT_LEAST_ONCE)
       }
     }
+  }
+
+  /**
+   * The queue the service receives from. RabbitMQ only dead-letters from it if it gives up on delivering a message.
+   */
+  serviceQueueDefinition(): RabbitMqQueue {
+    return {
+      name: this.queueName,
+      durable: true,
+      arguments: {
+        'x-queue-type': this.queueType,
+        ...(this.isQuorum
+          ? {
+              'x-delivery-limit': DELIVERY_LIMIT,
+              'x-dead-letter-exchange': '',
+              'x-dead-letter-routing-key': this.deadLetterQueueName,
+              ...AT_LEAST_ONCE
+            }
+          : {
+              'x-dead-letter-exchange': this.retryQueueExchange,
+              'x-dead-letter-routing-key': 'retry'
+            })
+      }
+    }
+  }
+
+  /**
+   * The dead letter queue. Other services may have declared it with another type, which works as well.
+   */
+  deadLetterQueueDefinition(): RabbitMqQueue {
+    return {
+      name: this.deadLetterQueueName,
+      durable: true,
+      arguments: { 'x-queue-type': this.queueType }
+    }
+  }
+
+  /**
+   * The queue that earlier versions nacked messages into. With classic queues it's kept so messages already in it drain
+   * back to the service queue, and because the service queue's dead-letter arguments point at it: changing them would make
+   * declaring an existing service queue fail.
+   */
+  legacyRetryQueueDefinition(): RabbitMqQueue | undefined {
+    return this.isQuorum
+      ? undefined
+      : {
+          name: this.retryQueue,
+          durable: true,
+          arguments: {
+            'x-queue-type': this.queueType,
+            'x-message-ttl': 1,
+            'x-dead-letter-exchange': this.serviceQueueExchange,
+            'x-dead-letter-routing-key': ''
+          }
+        }
+  }
+
+  private get isQuorum(): boolean {
+    return this.queueType === 'quorum'
+  }
+
+  /**
+   * The direct exchanges that route messages back to the service queue
+   */
+  serviceExchanges(): string[] {
+    return this.isQuorum
+      ? [this.serviceQueueExchange]
+      : [this.retryQueueExchange, this.serviceQueueExchange]
+  }
+
+  /**
+   * The bindings to the exchanges of `serviceExchanges`
+   */
+  serviceBindings(): RabbitMqBinding[] {
+    return [
+      ...(this.isQuorum
+        ? []
+        : [
+            {
+              queue: this.retryQueue,
+              exchange: this.retryQueueExchange,
+              routingKey: 'retry'
+            },
+            {
+              queue: this.deadLetterQueueName,
+              exchange: this.retryQueueExchange,
+              routingKey: 'error'
+            }
+          ]),
+      {
+        queue: this.queueName,
+        exchange: this.serviceQueueExchange,
+        routingKey: ''
+      }
+    ]
   }
 
   /**
    * Every queue the transport declares for a bus that receives, with the arguments it's declared with
    */
   queueDefinitions(): RabbitMqQueue[] {
+    const legacyRetryQueue = this.legacyRetryQueueDefinition()
     return [
-      {
-        name: this.queueName,
-        durable: true,
-        arguments: {
-          'x-dead-letter-exchange': this.retryQueueExchange,
-          'x-dead-letter-routing-key': 'retry'
-        }
-      },
-      /*
-       Returned messages are delayed in a retry queue for each delay (see `retryQueueDefinition`). This one,
-       with its 1 ms TTL, is what earlier versions nacked messages into. It's kept so messages already
-       in it drain back to the service queue, and because the service queue's dead-letter arguments
-       point at it: changing them would make declaring an existing service queue fail.
-      */
-      {
-        name: this.retryQueue,
-        durable: true,
-        arguments: {
-          'x-message-ttl': 1,
-          'x-dead-letter-exchange': this.serviceQueueExchange,
-          'x-dead-letter-routing-key': ''
-        }
-      },
-      { name: this.deadLetterQueueName, durable: true, arguments: {} },
+      this.serviceQueueDefinition(),
+      ...(legacyRetryQueue ? [legacyRetryQueue] : []),
+      this.deadLetterQueueDefinition(),
       ...this.retryQueues().map(name => this.retryQueueDefinition(name))
     ]
   }
@@ -179,11 +284,7 @@ export class RabbitMqTopologyDefinition {
     if (topology.sendOnly) {
       return []
     }
-    const exchanges = [
-      this.retryQueueExchange,
-      this.serviceQueueExchange,
-      ...topology.handledExchanges
-    ]
+    const exchanges = [...this.serviceExchanges(), ...topology.handledExchanges]
     return [
       ...exchanges.map(name => ({ kind: 'exchange' as const, name })),
       ...this.queueDefinitions().map(({ name }) => ({
@@ -209,17 +310,16 @@ export class RabbitMqTopologyDefinition {
       return exchanges
     }
     const queueName = this.queueName
-    const binding = (
-      queue: string,
-      exchange: string,
-      routingKey: string
-    ): ProvisionedResource => ({
-      type: 'rabbitmq-binding',
-      name: `${exchange} -> ${queue}`,
-      properties: { exchange, queue, routingKey }
-    })
+    const bindings = [
+      ...this.serviceBindings(),
+      ...topology.handledExchanges.map(exchange => ({
+        queue: queueName,
+        exchange,
+        routingKey: ''
+      }))
+    ]
     return [
-      ...[this.retryQueueExchange, this.serviceQueueExchange].map(name => ({
+      ...this.serviceExchanges().map(name => ({
         type: 'rabbitmq-exchange',
         name,
         properties: { type: 'direct', durable: true }
@@ -236,12 +336,11 @@ export class RabbitMqTopologyDefinition {
           properties: { durable, arguments: { ...queueArguments } }
         })
       ),
-      binding(this.retryQueue, this.retryQueueExchange, 'retry'),
-      binding(this.deadLetterQueueName, this.retryQueueExchange, 'error'),
-      binding(queueName, this.serviceQueueExchange, ''),
-      ...topology.handledExchanges.map(exchange =>
-        binding(queueName, exchange, '')
-      )
+      ...bindings.map(({ exchange, queue, routingKey }) => ({
+        type: 'rabbitmq-binding',
+        name: `${exchange} -> ${queue}`,
+        properties: { exchange, queue, routingKey }
+      }))
     ]
   }
 
@@ -250,8 +349,7 @@ export class RabbitMqTopologyDefinition {
    * needs no `configure` permission. It publishes to the exchange of each message, or any exchange when it may send
    * any message, and to the default exchange (for retries, dead letters and replies), and consumes the service
    * queue. From RabbitMQ 4.3.1, the passive declares that check exchanges and queues exist need some permission on
-   * each, so `read` also covers the dead letter and retry queues, and the service and legacy retry exchanges, which
-   * share the queues' names.
+   * each, so `read` also covers the dead letter and retry queues, and the service exchanges, which share the queues' names.
    */
   runtimePermissions(topology: RabbitMqTopology): {
     configure: string
@@ -265,7 +363,7 @@ export class RabbitMqTopologyDefinition {
         : matchExactly(['amq.default', ...topology.messageExchanges]),
       read: topology.sendOnly
         ? '^$'
-        : `^(${[this.queueName, this.retryQueue, this.deadLetterQueueName]
+        : `^(${[...this.serviceExchanges(), this.deadLetterQueueName]
             .map(escapeRegExp)
             .join('|')}|${escapeRegExp(this.retryQueue)}-\\d+ms)$`
     }

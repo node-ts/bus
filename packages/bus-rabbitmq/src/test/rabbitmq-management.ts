@@ -60,6 +60,7 @@ export const closeConnections = async (connectionName: string) => {
  */
 export interface ManagementQueue {
   name: string
+  type: string
   durable: boolean
   arguments: Record<string, unknown>
   /**
@@ -69,14 +70,53 @@ export interface ManagementQueue {
 }
 
 /**
- * Lists the queues on the default vhost whose names start with the given prefix
+ * Lists the queues whose names start with the given prefix
+ * @param virtualHost the virtual host they're on, URL encoded
  */
 export const getQueues = async (
-  namePrefix: string
+  namePrefix: string,
+  virtualHost = '%2F'
 ): Promise<ManagementQueue[]> => {
-  const queues = await request<ManagementQueue[]>('/queues/%2F')
+  const queues = await request<ManagementQueue[]>(`/queues/${virtualHost}`)
   return queues.filter(q => q.name.startsWith(namePrefix))
 }
+
+/**
+ * Creates a virtual host that the guest user has every permission on
+ * @param defaultQueueType the type of the queues that are declared without one
+ */
+export const createVirtualHost = async (
+  name: string,
+  defaultQueueType: 'classic' | 'quorum'
+): Promise<void> => {
+  await request(`/vhosts/${name}`, 'PUT', {
+    default_queue_type: defaultQueueType
+  })
+  await request(`/permissions/${name}/guest`, 'PUT', {
+    configure: '.*',
+    write: '.*',
+    read: '.*'
+  })
+}
+
+/**
+ * Deletes a virtual host with everything on it
+ */
+export const deleteVirtualHost = async (name: string): Promise<void> =>
+  request(`/vhosts/${name}`, 'DELETE')
+
+/**
+ * Has a virtual host's quorum queues drop or dead-letter a message after fewer deliveries than their arguments say
+ */
+export const setDeliveryLimit = async (
+  virtualHost: string,
+  limit: number
+): Promise<void> =>
+  request(`/policies/${virtualHost}/delivery-limit`, 'PUT', {
+    pattern: '.*',
+    'apply-to': 'quorum_queues',
+    definition: { 'delivery-limit': limit }
+  })
 
 /**
  * Creates a user with every permission on the default vhost, and its name as its password

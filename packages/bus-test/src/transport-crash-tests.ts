@@ -102,6 +102,8 @@ export const transportCrashTests = (
             })
           )
         }
+        // Without this, waiting for the dead letter would hide why the script failed
+        expect(exits).toEqual(Array(ABANDONED_MESSAGE_LIMIT).fill('SIGKILL'))
         await bus.start()
         deadLetters = await readAllFromDeadLetterQueue(queueName)
         const isWorking = once(events, 'after')

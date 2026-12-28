@@ -23,6 +23,7 @@ import { EventEmitter, once } from 'node:events'
 import { join } from 'node:path'
 import { Mock } from 'typemoq'
 import { RabbitMqTransport } from './rabbitmq-transport'
+import { RabbitMqQueueType } from './rabbitmq-transport-configuration'
 
 const connectionString =
   process.env.RABBITMQ_URL || 'amqp://guest:guest@0.0.0.0'
@@ -55,18 +56,23 @@ describe('RabbitMqTransport abandoned messages', () => {
 
   afterAll(async () => {
     for (const queueName of queueNames) {
-      await channel.deleteQueue(queueName)
-      await channel.deleteQueue(deadLetterQueueOf(queueName))
+      await deleteQueues(queueName)
     }
     await connection.close()
   })
 
+  const deleteQueues = async (queueName: string) => {
+    await channel.deleteQueue(queueName)
+    await channel.deleteQueue(deadLetterQueueOf(queueName))
+  }
+
   const deadLetterQueueOf = (queueName: string) => `${queueName}-dead-letter`
 
-  const createTransport = (queueName: string) => {
+  const createTransport = (queueName: string, queueType: RabbitMqQueueType) => {
     queueNames.add(queueName)
     return new RabbitMqTransport({
       queueName,
+      queueType,
       deadLetterQueueName: deadLetterQueueOf(queueName),
       connectionString
     })
@@ -91,8 +97,11 @@ describe('RabbitMqTransport abandoned messages', () => {
         failedAttempts < 2 ? retry(0) : deadLetter()
       )
 
-  const provision = async (queueName: string) => {
-    const bus = createBus(createTransport(queueName), () => undefined).build()
+  const provision = async (queueName: string, queueType: RabbitMqQueueType) => {
+    const bus = createBus(
+      createTransport(queueName, queueType),
+      () => undefined
+    ).build()
     await bus.provision()
     await bus.dispose()
     await channel.purgeQueue(queueName)
@@ -127,125 +136,146 @@ describe('RabbitMqTransport abandoned messages', () => {
     }
   }
 
-  transportCrashTests(
-    createTransport,
-    join(__dirname, 'test/crashing-service.mts'),
-    { CONNECTION_STRING: connectionString },
-    async queueName =>
-      (await takeAll(deadLetterQueueOf(queueName))).map(
-        ({ content, properties }): DeadLetteredMessageWithHeaders => ({
-          message: JSON.parse(content.toString()) as Message,
-          attributes: {
-            messageId: properties.messageId,
-            correlationId: properties.correlationId,
-            attributes: JSON.parse(properties.headers!.attributes),
-            stickyAttributes: JSON.parse(properties.headers!.stickyAttributes)
-          } as MessageAttributes,
-          headers: properties.headers!,
-          failure: fromFailureHeader(properties.headers![FAILURE_HEADER])
-        })
-      )
-  )
-
-  describe('when it starts and stops more often than the limit without reading the messages it receives', () => {
-    const queueName = '@node-ts/bus-rabbitmq-restarts-test'
-    const values = Array.from({ length: MESSAGE_COUNT }, (_, i) => `${i}`)
-    const handled: string[] = []
-    let bus: BusInstance
-
-    beforeAll(async () => {
-      await provision(queueName)
-      values.forEach(value => sendRaw(queueName, value))
-      for (let restart = 0; restart < RESTARTS; restart++) {
-        const transport = createTransport(queueName)
-        const restarted = createBus(
-          transport,
-          () => undefined,
-          CONCURRENCY
-        ).build()
-        await restarted.initialize()
-        await transport.start()
-        while (
-          (await channel.checkQueue(queueName)).messageCount >
-          MESSAGE_COUNT - CONCURRENCY
-        ) {
-          await sleep(10)
+  describe.each<[RabbitMqQueueType]>([['quorum'], ['classic']])(
+    'with a %s queue',
+    queueType => {
+      beforeAll(async () => {
+        // A run that was interrupted leaves its messages
+        for (const concurrency of [1, 5]) {
+          await deleteQueues(
+            `@node-ts/bus-test-crash-${concurrency}-${queueType}`
+          )
         }
-        await transport.stop()
-        await restarted.dispose()
-      }
-      const events = new EventEmitter()
-      bus = createBus(
-        createTransport(queueName),
-        value => {
-          handled.push(value)
-          if (handled.length === MESSAGE_COUNT) {
-            events.emit('handled')
-          }
-        },
-        CONCURRENCY
-      ).build()
-      await bus.initialize()
-      const allHandled = once(events, 'handled')
-      await bus.start()
-      await Promise.race([allHandled, sleep(10_000)])
-    })
-
-    afterAll(async () => bus.dispose())
-
-    it('should handle every message once', () => {
-      expect(handled.sort((a, b) => Number(a) - Number(b))).toEqual(values)
-    })
-
-    it('should dead-letter none', async () => {
-      const { messageCount } = await channel.checkQueue(
-        deadLetterQueueOf(queueName)
-      )
-      expect(messageCount).toEqual(0)
-    })
-  })
-
-  describe('when a client sends a message with the headers that the broker counts deliveries in', () => {
-    const queueName = '@node-ts/bus-rabbitmq-counted-by-client-test'
-    const counts = { 'x-delivery-count': 50, 'x-acquired-count': 50 }
-    const received: Record<string, unknown>[] = []
-    let deadLettered: Record<string, unknown>
-    let bus: BusInstance
-
-    beforeAll(async () => {
-      await provision(queueName)
-      bus = createBus(createTransport(queueName), () => {
-        const { raw } = bus.getHandlingContext()!
-        received.push((raw as GetMessage).properties.headers!)
-        throw new Error('Handler failed')
-      }).build()
-      await bus.initialize()
-      await bus.start()
-      sendRaw(queueName, 'counted', { ...counts, tenant: 'a' })
-      const [message] = await takeAll(deadLetterQueueOf(queueName))
-      deadLettered = message.properties.headers!
-    })
-
-    afterAll(async () => bus.dispose())
-
-    it('should handle it, and leave them out of its retry', () => {
-      expect(received).toHaveLength(2)
-      expect(received[1]).toMatchObject({ tenant: 'a', failedAttempts: 1 })
-      expect(Object.keys(received[1])).toEqual(
-        expect.not.arrayContaining(Object.keys(counts))
-      )
-    })
-
-    it('should leave them out of its dead letter', () => {
-      expect(fromFailureHeader(deadLettered[FAILURE_HEADER])).toMatchObject({
-        failedAttempts: 2,
-        error: { message: 'Handler failed' }
       })
-      expect(Object.keys(deadLettered)).toEqual(
-        expect.not.arrayContaining([...Object.keys(counts), 'droppedHeaders'])
+
+      transportCrashTests(
+        queueName => createTransport(`${queueName}-${queueType}`, queueType),
+        join(__dirname, 'test/crashing-service.mts'),
+        { CONNECTION_STRING: connectionString, QUEUE_TYPE: queueType },
+        async queueName =>
+          (await takeAll(deadLetterQueueOf(`${queueName}-${queueType}`))).map(
+            ({ content, properties }): DeadLetteredMessageWithHeaders => ({
+              message: JSON.parse(content.toString()) as Message,
+              attributes: {
+                messageId: properties.messageId,
+                correlationId: properties.correlationId,
+                attributes: JSON.parse(properties.headers!.attributes),
+                stickyAttributes: JSON.parse(
+                  properties.headers!.stickyAttributes
+                )
+              } as MessageAttributes,
+              headers: properties.headers!,
+              failure: fromFailureHeader(properties.headers![FAILURE_HEADER])
+            })
+          )
       )
-    })
-  })
+
+      describe('when it starts and stops more often than the limit without reading the messages it receives', () => {
+        const queueName = `@node-ts/bus-rabbitmq-restarts-${queueType}-test`
+        const values = Array.from({ length: MESSAGE_COUNT }, (_, i) => `${i}`)
+        const handled: string[] = []
+        let bus: BusInstance
+
+        beforeAll(async () => {
+          await provision(queueName, queueType)
+          values.forEach(value => sendRaw(queueName, value))
+          for (let restart = 0; restart < RESTARTS; restart++) {
+            const transport = createTransport(queueName, queueType)
+            const restarted = createBus(
+              transport,
+              () => undefined,
+              CONCURRENCY
+            ).build()
+            await restarted.initialize()
+            await transport.start()
+            while (
+              (await channel.checkQueue(queueName)).messageCount >
+              MESSAGE_COUNT - CONCURRENCY
+            ) {
+              await sleep(10)
+            }
+            await transport.stop()
+            await restarted.dispose()
+          }
+          const events = new EventEmitter()
+          bus = createBus(
+            createTransport(queueName, queueType),
+            value => {
+              handled.push(value)
+              if (handled.length === MESSAGE_COUNT) {
+                events.emit('handled')
+              }
+            },
+            CONCURRENCY
+          ).build()
+          await bus.initialize()
+          const allHandled = once(events, 'handled')
+          await bus.start()
+          await Promise.race([allHandled, sleep(10_000)])
+        })
+
+        afterAll(async () => bus.dispose())
+
+        it('should handle every message once', () => {
+          expect(handled.sort((a, b) => Number(a) - Number(b))).toEqual(values)
+        })
+
+        it('should dead-letter none', async () => {
+          const { messageCount } = await channel.checkQueue(
+            deadLetterQueueOf(queueName)
+          )
+          expect(messageCount).toEqual(0)
+        })
+      })
+
+      describe('when a client sends a message with the headers that the broker counts deliveries in', () => {
+        const queueName = `@node-ts/bus-rabbitmq-counted-by-client-${queueType}-test`
+        const counts = { 'x-delivery-count': 50, 'x-acquired-count': 50 }
+        const received: Record<string, unknown>[] = []
+        let deadLettered: Record<string, unknown>
+        let bus: BusInstance
+
+        beforeAll(async () => {
+          await provision(queueName, queueType)
+          bus = createBus(createTransport(queueName, queueType), () => {
+            const { raw } = bus.getHandlingContext()!
+            received.push((raw as GetMessage).properties.headers!)
+            throw new Error('Handler failed')
+          }).build()
+          await bus.initialize()
+          await bus.start()
+          sendRaw(queueName, 'counted', { ...counts, tenant: 'a' })
+          const [message] = await takeAll(deadLetterQueueOf(queueName))
+          deadLettered = message.properties.headers!
+        })
+
+        afterAll(async () => bus.dispose())
+
+        it('should handle it, and leave them out of its retry', () => {
+          expect(received).toHaveLength(2)
+          expect(received[1]).toMatchObject({ tenant: 'a', failedAttempts: 1 })
+          expect(Object.keys(received[1])).toEqual(
+            expect.not.arrayContaining(Object.keys(counts))
+          )
+        })
+
+        it('should leave them out of its dead letter', () => {
+          expect(fromFailureHeader(deadLettered[FAILURE_HEADER])).toMatchObject(
+            {
+              failedAttempts: 2,
+              error: { message: 'Handler failed' }
+            }
+          )
+          expect(Object.keys(deadLettered)).toEqual(
+            expect.not.arrayContaining([
+              ...Object.keys(counts),
+              'droppedHeaders'
+            ])
+          )
+        })
+      })
+    }
+  )
 
   describe('when messages are delivered again by a classic queue that has no room for the copies that count them', () => {
     const queueName = '@node-ts/bus-rabbitmq-full-while-counting-test'
@@ -253,7 +283,7 @@ describe('RabbitMqTransport abandoned messages', () => {
     let bus: BusInstance
 
     beforeAll(async () => {
-      await provision(queueName)
+      await provision(queueName, 'classic')
       await channel.deleteQueue(queueName)
       await channel.assertQueue(queueName, {
         arguments: { 'x-max-length': 1, 'x-overflow': 'reject-publish' }
@@ -267,7 +297,7 @@ describe('RabbitMqTransport abandoned messages', () => {
       channel.nack(returned as GetMessage)
       channel.nack(alsoReturned as GetMessage)
       const events = new EventEmitter()
-      bus = createBus(createTransport(queueName), value => {
+      bus = createBus(createTransport(queueName, 'classic'), value => {
         abandoned[value] = bus.getHandlingContext()!.abandonedDeliveries
         if (Object.keys(abandoned).length === 3) {
           events.emit('handled')

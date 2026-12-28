@@ -54,7 +54,8 @@ const methodOf = (frame: Buffer): Buffer =>
 export const REPLIES = {
   connectionOpened: Buffer.from([0, 10, 0, 41]),
   prefetchSet: Buffer.from([0, 60, 0, 11]),
-  queueBound: Buffer.from([0, 50, 0, 21])
+  queueBound: Buffer.from([0, 50, 0, 21]),
+  consumerCancelled: Buffer.from([0, 60, 0, 30])
 }
 
 interface ProxiedConnection {
@@ -165,6 +166,15 @@ export class TcpProxy {
    */
   async nextRequest(): Promise<void> {
     await once(this.events, 'request')
+  }
+
+  /**
+   * Whether it holds back a reply with a method, given as the bytes of its AMQP class and method
+   */
+  isReplyHeld(method: Buffer): boolean {
+    return [...this.connections].some(({ heldReplies }) =>
+      heldReplies.some(frames => frames.includes(method))
+    )
   }
 
   /**
