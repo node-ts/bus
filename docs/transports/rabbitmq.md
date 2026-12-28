@@ -91,6 +91,8 @@ RabbitMQ can't change the type of a queue. If the service queue already exists a
 
 On a virtual host whose default queue type is quorum, 1.x made quorum queues with settings that neither type matches, so the service has to move to a new queue.
 
+Quorum queues need the `stream_queue` feature flag, which can be off on a cluster that was upgraded from an old version. If you add nodes to a cluster, [grow the queues](https://www.rabbitmq.com/docs/quorum-queues#replica-management) that exist onto them.
+
 ### Shared dead letter queues
 
 The transport uses a dead letter queue that exists as it is, whatever its type, so services with different queue types can share one. If a service on 1.x shares it, let that service create it: 1.x can't start if the queue has another type than the virtual host's default. If 2.0 has to be first, give its service another `deadLetterQueueName`.
@@ -100,8 +102,6 @@ The transport uses a dead letter queue that exists as it is, whatever its type, 
 RabbitMQ 3.13 reserves three file handles for each quorum queue. A service has 15 queues, so with a limit of 1,024, which is common in containers, about 20 services use them up. **The broker then hangs, and doesn't start again.** Raise the limit, as [RabbitMQ advises](https://www.rabbitmq.com/docs/production-checklist#resource-limits-file-handle-limit), such as with `docker run --ulimit nofile=65536`. RabbitMQ 4.x doesn't have this problem.
 
 On 3.13, don't delete a quorum queue and declare it again within a few milliseconds while the service runs. RabbitMQ then doesn't tell the service that its consumer is gone, and messages sent to the new queue may be lost when the service stops.
-
-The queues need the `stream_queue` feature flag, which can be off on a cluster that was upgraded from an old version. If you add nodes to a cluster, [grow the queues](https://www.rabbitmq.com/docs/quorum-queues#replica-management) that exist onto them.
 
 ### Moving to a new queue
 
