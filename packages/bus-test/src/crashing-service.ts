@@ -1,5 +1,5 @@
 import { Bus, handlerFor, Logger, sleep, Transport } from '@node-ts/bus-core'
-import { messageTypes, TestCommand } from './helpers'
+import { defineCommand } from '@node-ts/bus-messages'
 
 /**
  * How many abandoned deliveries in a row the crash tests allow
@@ -7,7 +7,14 @@ import { messageTypes, TestCommand } from './helpers'
 export const ABANDONED_MESSAGE_LIMIT = 3
 
 /**
- * The `value` of the `TestCommand` whose handler kills the process
+ * What the crash tests send. Nothing else handles it, as on a shared broker they'd get each other's messages.
+ */
+export const CrashTestCommand = defineCommand(
+  '@node-ts/bus-test/crash-test-command'
+)<{ value: string }>()
+
+/**
+ * The `value` of the `CrashTestCommand` whose handler kills the process
  */
 export const CRASHING_VALUE = 'crashing'
 
@@ -28,7 +35,7 @@ export const silentLogger: Logger = {
 }
 
 /**
- * Starts a bus that's killed while it handles a `TestCommand` whose value is `CRASHING_VALUE`, as when a handler runs out
+ * Starts a bus that's killed while it handles a `CrashTestCommand` whose value is `CRASHING_VALUE`, as when a handler runs out
  * of memory. The process gets no chance to settle anything. Call it from a script that `transportCrashTests` runs.
  * @param transport the transport to receive with, whose queue was provisioned
  * @param concurrency how many messages to handle at once
@@ -44,13 +51,12 @@ export const runCrashingService = async (
   concurrency: number
 ): Promise<void> => {
   const bus = Bus.configure()
-    .withMessageTypes(messageTypes)
     .withLogger(() => silentLogger)
     .withTransport(transport)
     .withConcurrency(concurrency)
     .withAbandonedMessageLimit(ABANDONED_MESSAGE_LIMIT)
     .withHandler(
-      handlerFor(TestCommand, async ({ value }) => {
+      handlerFor(CrashTestCommand, async ({ value }) => {
         if (value === CRASHING_VALUE) {
           await sleep(CRASH_AFTER_MS)
           process.kill(process.pid, 'SIGKILL')

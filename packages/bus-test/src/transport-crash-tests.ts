@@ -1,12 +1,12 @@
 import { Bus, BusInstance, handlerFor, Transport } from '@node-ts/bus-core'
-import { MessageAttributes } from '@node-ts/bus-messages'
+import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { EventEmitter, once } from 'node:events'
 import {
   ABANDONED_MESSAGE_LIMIT,
   CRASHING_VALUE,
+  CrashTestCommand,
   silentLogger
 } from './crashing-service'
-import { messageTypes, TestCommand } from './helpers'
 import { runUntilKilled } from './run-until-killed'
 import { DeadLetteredMessage } from './transport-tests'
 
@@ -49,7 +49,7 @@ export const transportCrashTests = (
     'when a message kills every process that handles it, %s',
     (_name, concurrency) => {
       const queueName = `@node-ts/bus-test-crash-${concurrency}`
-      const crashing = new TestCommand(CRASHING_VALUE, new Date())
+      const crashing = CrashTestCommand({ value: CRASHING_VALUE })
       const attributes: MessageAttributes = {
         messageId: 'crashing-id',
         correlationId: 'crashing-correlation',
@@ -68,7 +68,6 @@ export const transportCrashTests = (
 
       beforeAll(async () => {
         bus = Bus.configure()
-          .withMessageTypes(messageTypes)
           .withLogger(() => silentLogger)
           .withTransport(createTransport(queueName))
           .withConcurrency(concurrency)
@@ -80,7 +79,7 @@ export const transportCrashTests = (
             }
           })
           .withHandler(
-            handlerFor(TestCommand, ({ value }) => {
+            handlerFor(CrashTestCommand, ({ value }) => {
               handled.push(value)
               events.emit(value)
             })
@@ -91,7 +90,7 @@ export const transportCrashTests = (
         await Promise.all([
           bus.send(crashing, attributes),
           ...neighbours.map(async value =>
-            bus.send(new TestCommand(value, new Date()))
+            bus.send(CrashTestCommand({ value }))
           )
         ])
         for (let run = 0; run < ABANDONED_MESSAGE_LIMIT; run++) {
@@ -106,7 +105,7 @@ export const transportCrashTests = (
         await bus.start()
         deadLetters = await readAllFromDeadLetterQueue(queueName)
         const isWorking = once(events, 'after')
-        await bus.send(new TestCommand('after', new Date()))
+        await bus.send(CrashTestCommand({ value: 'after' }))
         await isWorking
       })
 
@@ -122,7 +121,9 @@ export const transportCrashTests = (
 
       it('should dead-letter it alone, as it was sent', () => {
         expect(
-          deadLetters.map(({ message }) => (message as TestCommand).value)
+          deadLetters.map(
+            ({ message }) => (message as Message & { value: string }).value
+          )
         ).toEqual([CRASHING_VALUE])
         const [deadLetter] = deadLetters
         expect(JSON.stringify(deadLetter.message)).toEqual(
