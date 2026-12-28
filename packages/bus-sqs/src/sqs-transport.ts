@@ -169,17 +169,17 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * The URL of the queue this transport reads from. It's `undefined` until the bus is initialized or provisioned, or
-   * if the transport is send-only.
+   * The URL of the queue this transport reads from. It's set once the bus is initialized or provisioned, and stays
+   * `undefined` if the bus only sends.
    */
-  get queueUrl(): string {
+  get queueUrl(): string | undefined {
     return this.names.queueUrl
   }
 
   /**
-   * The URL of the queue that messages are moved to once they've failed too often, which is `undefined` as `queueUrl` is
+   * The URL of the queue that messages are moved to once they've failed too often. It's set when `queueUrl` is.
    */
-  get deadLetterQueueUrl(): string {
+  get deadLetterQueueUrl(): string | undefined {
     return this.names.deadLetterQueueUrl
   }
 
@@ -598,7 +598,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageAttributes: sqsMessage.MessageAttributes,
       // Standard queues reject a deduplication id. The message id, unlike the message's own deduplication id, is new
       // each time a message is replayed, so SQS doesn't drop the copy when it's dead-lettered again.
-      ...(this.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
+      ...(this.names.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
         ? {
             MessageGroupId: sqsMessage.Attributes?.MessageGroupId,
             MessageDeduplicationId: sqsMessage.MessageId

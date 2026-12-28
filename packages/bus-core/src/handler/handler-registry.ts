@@ -8,6 +8,10 @@ interface RegisteredHandlers {
   handlers: HandlerDefinition[]
 }
 
+/**
+ * The handlers of each message, by its name
+ * @internal
+ */
 export interface HandlerRegistrations {
   [key: string]: RegisteredHandlers
 }
@@ -30,6 +34,10 @@ export interface CustomResolver<MessageType = any> {
   topicIdentifier?: string
 }
 
+/**
+ * A handler registered with `withCustomHandler`, and how to tell which messages it handles
+ * @internal
+ */
 export interface HandlerResolver {
   handler: HandlerDefinition
   resolver(message: unknown): boolean
