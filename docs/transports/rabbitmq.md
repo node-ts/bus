@@ -55,7 +55,7 @@ If the service queue is deleted, or RabbitMQ refuses the consumer, the process k
 
 - **Receiving** stops, and an error that names the queue is logged, then at most once a minute while it lasts. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, start again when the connection comes back, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
 - **Sending** still works, even if the connection is lost and comes back. With `withAutoProvision()`, messages this service handles are [held back or rejected](#sending-while-the-topology-is-refused) instead of lost.
-- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, unless the connection is lost too. If the bus stops, those it had received but not started handling are put back on the queue if it's there again, or else go to the dead letter queue. If the queue is deleted in the last few milliseconds before the bus stops, RabbitMQ hasn't told the transport yet, and those messages are lost without a log.
+- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, even if the connection is lost too. If the bus stops, those it had received but not started handling are put back on the queue if it's there again, or else go to the dead letter queue. If the queue is deleted in the last few milliseconds before the bus stops, RabbitMQ hasn't told the transport yet, and those messages are lost without a log.
 - **Messages in the queue** when it's deleted are lost, as are those routed to it while it's missing. A retry that falls due meanwhile is lost with classic queues. With quorum queues it waits, and arrives up to 3 minutes after the queue is back.
 
 Recreate the queue with [`bus provision`](/guide/provisioning), which also binds it to the exchanges of the messages it handles. A queue that's only declared, without its bindings, receives nothing that's sent or published.
@@ -101,7 +101,7 @@ The transport uses a dead letter queue that exists as it is, whatever its type, 
 
 RabbitMQ 3.13 reserves three file handles for each quorum queue. A service has 15 queues, so with a limit of 1,024, which is common in containers, about 20 services use them up. **The broker then hangs, and doesn't start again.** Raise the limit, as [RabbitMQ advises](https://www.rabbitmq.com/docs/production-checklist#resource-limits-file-handle-limit), such as with `docker run --ulimit nofile=65536`. RabbitMQ 4.x doesn't have this problem.
 
-On 3.13, don't delete a quorum queue and declare it again within a few milliseconds while the service runs. RabbitMQ then doesn't tell the service that its consumer is gone, and messages sent to the new queue may be lost when the service stops.
+On 3.13, don't delete a quorum queue and declare it again within a few milliseconds while the service runs. RabbitMQ then doesn't tell the service that its consumer is gone. So the service doesn't bind the new queue, and messages sent to it may be lost when the service stops.
 
 ### Moving to a new queue
 
