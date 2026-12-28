@@ -151,17 +151,23 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * transports. The transport doesn't close a client it's given.
    * @param administrationClient an administration client for `provision()` and `verifySubscriptions`, such as one
    * pointed at the Service Bus emulator's management port
+   *
+   * Both are typed by their public members, since `@azure/service-bus` declares its classes once for ES modules and once
+   * for CommonJS, and their private fields would make TypeScript refuse an ES module's client.
    */
   constructor(
     private readonly configuration: AzureServiceBusTransportConfiguration,
-    client?: ServiceBusClient,
-    administrationClient?: ServiceBusAdministrationClient
+    client?: Pick<ServiceBusClient, keyof ServiceBusClient>,
+    administrationClient?: Pick<
+      ServiceBusAdministrationClient,
+      keyof ServiceBusAdministrationClient
+    >
   ) {
     this.endpointName = configuration.queueName
     this.clients = new AzureServiceBusClients(
       configuration,
-      client,
-      administrationClient
+      client as ServiceBusClient | undefined,
+      administrationClient as ServiceBusAdministrationClient | undefined
     )
     this.topology = new AzureServiceBusTopology(configuration)
   }

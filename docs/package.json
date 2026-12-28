@@ -9,7 +9,7 @@
     "docs:dev": "pnpm run docs:api && vitepress dev",
     "docs:build": "pnpm run docs:api && vitepress build",
     "docs:preview": "vitepress preview",
-    "docs:typecheck": "tsc --noEmit",
+    "docs:typecheck": "tsc --noEmit && tsc --noEmit --project esm",
     "docs:check-redirects": "node scripts/check-redirects.mjs",
     "docs:sync-readmes": "node scripts/sync-readmes.mjs",
     "docs:check-readmes": "node scripts/sync-readmes.mjs --check",
@@ -17,6 +17,8 @@
     "check:message-types": "bus generate-message-types --entry 'snippets/**/*.ts' --out snippets/message-types.generated.ts --check"
   },
   "devDependencies": {
+    "@aws-sdk/client-sns": "^3.1142.0",
+    "@aws-sdk/client-sqs": "^3.1142.0",
     "@azure/service-bus": "^7.10.0",
     "@nestjs/common": "^12.1.2",
     "@nestjs/core": "^12.1.2",
@@ -38,7 +40,9 @@
     "@types/aws-lambda": "^8.10.164",
     "@types/jest": "^30.0.0",
     "@types/node": "^24.19.0",
+    "@types/pg": "^8.23.1",
     "mongodb": "^7.9.1",
+    "pg": "^8.23.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "typedoc": "^0.28.20",

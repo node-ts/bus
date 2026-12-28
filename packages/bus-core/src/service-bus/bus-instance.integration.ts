@@ -81,8 +81,9 @@ describe('BusInstance', () => {
       })
 
       describe('when its not started', () => {
-        it('should throw an error', async () => {
-          await expect(bus.stop()).rejects.toThrow(InvalidBusState)
+        it('should have nothing to do', async () => {
+          await expect(bus.stop()).resolves.toBeUndefined()
+          expect(bus.state).toEqual(BusState.Stopped)
         })
       })
     })
@@ -497,27 +498,6 @@ describe('BusInstance', () => {
         expect(queue.deadLetterQueueDepth).toEqual(1)
         await bus.dispose()
       })
-    })
-  })
-
-  describe('when stopping a bus that has not been started', () => {
-    let error: InvalidBusState
-    let sut: BusInstance
-
-    beforeAll(async () => {
-      sut = Bus.configure()
-        .withMessageTypes(testMessageTypes)
-        .withLogger(() => Mock.ofType<Logger>().object)
-        .build()
-      await sut.initialize()
-      error = await sut.stop().catch(e => e)
-    })
-
-    afterAll(async () => sut.dispose())
-
-    it('should report the started states as the expected states', () => {
-      expect(error).toBeInstanceOf(InvalidBusState)
-      expect(error.expectedState).toEqual([BusState.Started, BusState.Starting])
     })
   })
 

@@ -6,8 +6,8 @@ export class FulfilmentWorkflowState extends WorkflowState {
   readonly $name = FulfilmentWorkflowState.NAME
 
   // The workflow's own fields
-  itemId: string
-  customerId: string
-  status: 'shipping-item' | 'emailing-receipt' | 'complete'
+  itemId!: string
+  customerId!: string
+  status!: 'shipping-item' | 'emailing-receipt' | 'complete'
   shippedAt?: Date
 }

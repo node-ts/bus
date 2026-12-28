@@ -95,7 +95,9 @@ This page installs the bus, and starts one that runs entirely in memory. Start h
 </Steps>
 
 ::: tip CommonJS
-In a project without `"type": "module"`, wrap the code that uses `await` in an `async` function, or TypeScript reports an error such as TS1309.
+In a project without `"type": "module"`, wrap the code that uses `await` in an `async` function, or TypeScript reports an error such as TS1309. That goes for the code on the next pages too, the test included:
+
+<<< @/snippets/commonjs.ts
 :::
 
 This bus uses an in-memory queue, so it can only receive messages that it sends itself, and loses them when the process stops. That's useful for development and tests. In production, [configure a transport](/transports) so that your application can be distributed and survive restarts.

@@ -126,18 +126,23 @@ jobs:
         environment:
           # Secondary containers share the primary's network. Use 127.0.0.1 so node doesn't try ::1 first
           RABBITMQ_URL: amqp://guest:guest@127.0.0.1
+          POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/postgres
       - image: << parameters.image >>
         environment:
           # 3.13 reserves three file handles for each quorum queue, and hangs
           # once it runs out of them. The tests declare enough queues for that,
           # and CircleCI can't raise the container's limit. 4.x ignores this.
           RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit file_handles_high_watermark 60000
+      # For the test that a service on both ends once it gets a signal
+      - image: postgres:16
+        environment:
+          POSTGRES_PASSWORD: password
     resource_class: medium
     steps:
       - setup:
           build: --filter '@node-ts/bus-rabbitmq...' run build
       - wait-for-ports:
-          ports: 5672 15672
+          ports: 5672 15672 5432
       - integration-test:
           packages: bus-rabbitmq
       - mark-passed

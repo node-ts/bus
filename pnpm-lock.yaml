@@ -238,6 +238,12 @@ importers:
 
   docs:
     devDependencies:
+      '@aws-sdk/client-sns':
+        specifier: ^3.1142.0
+        version: 3.1142.0
+      '@aws-sdk/client-sqs':
+        specifier: ^3.1142.0
+        version: 3.1142.0
       '@azure/service-bus':
         specifier: ^7.10.0
         version: 7.10.0(supports-color@11.0.0)
@@ -301,9 +307,15 @@ importers:
       '@types/node':
         specifier: ^24.19.0
         version: 24.19.0
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       mongodb:
         specifier: ^7.9.1
         version: 7.10.1
+      pg:
+        specifier: ^8.23.0
+        version: 8.23.0
       reflect-metadata:
         specifier: ^0.2.2
         version: 0.2.2
@@ -628,6 +640,9 @@ importers:
       '@node-ts/bus-core':
         specifier: workspace:^
         version: link:../bus-core
+      '@node-ts/bus-postgres':
+        specifier: workspace:^
+        version: link:../bus-postgres
       '@node-ts/bus-test':
         specifier: workspace:^
         version: link:../bus-test
@@ -4069,9 +4084,6 @@ packages:
   pg-protocol@1.16.0:
     resolution: {integrity: sha512-sILXutLVjCLjcDuOmvhX5e2Z4cS5qG/6Bu3VkpFwdf/633ElGLpEh9bgmuI5I4sqKqkifQiGyiCcx1HdtrK7tg==}
 
-  pg-protocol@1.5.0:
-    resolution: {integrity: sha512-muRttij7H8TqRNu/DxrAJQITO4Ac7RmX3Klyr/9mJEOBeIpgnF8f9jAfRz5d3XwQZl5qBjF9gLsUtMPJE0vezQ==}
-
   pg-types@2.2.0:
     resolution: {integrity: sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA==}
     engines: {node: '>=4'}
@@ -6559,7 +6571,7 @@ snapshots:
   '@types/pg@8.23.1':
     dependencies:
       '@types/node': 24.19.0
-      pg-protocol: 1.5.0
+      pg-protocol: 1.16.0
       pg-types: 2.2.0
 
   '@types/stack-utils@2.0.3': {}
@@ -8627,8 +8639,6 @@ snapshots:
       pg: 8.23.0
 
   pg-protocol@1.16.0: {}
-
-  pg-protocol@1.5.0: {}
 
   pg-types@2.2.0:
     dependencies:

@@ -37,6 +37,12 @@ const errorOf = async (promise: Promise<unknown>): Promise<unknown> =>
     (error: unknown) => error
   )
 
+const errorsOfSending = async (bus: BusInstance) =>
+  Promise.all([
+    errorOf(bus.send(new TestCommand())),
+    errorOf(bus.publish(new TestEvent()))
+  ])
+
 describe('BusInstance', () => {
   jest.setTimeout(10_000)
 
@@ -321,6 +327,43 @@ describe('BusInstance', () => {
     })
   })
 
+  describe('when the bus is stopped while it is stopping', () => {
+    const stopBoth = async (stop: () => Promise<void>) => {
+      const { bus, queue } = createSut()
+      await bus.initialize()
+      await bus.start()
+      const gate = createGate()
+      queue.next.stop = async () => {
+        await gate.wait()
+        await stop()
+      }
+      const stopping = errorOf(bus.stop())
+      let isAgainStopped = false
+      const stoppingAgain = errorOf(bus.stop()).finally(
+        () => (isAgainStopped = true)
+      )
+      await new Promise(resolve => setImmediate(resolve))
+      expect(isAgainStopped).toEqual(false)
+      gate.open()
+      const errors = await Promise.all([stopping, stoppingAgain])
+      expect(bus.state).toEqual(BusState.Stopped)
+      expect(queue.count('stop')).toEqual(1)
+      await bus.dispose()
+      return errors
+    }
+
+    it('should wait for the same stop', async () => {
+      expect(await stopBoth(async () => undefined)).toEqual([
+        undefined,
+        undefined
+      ])
+    })
+
+    it('should reject if that does', async () => {
+      expect(await stopBoth(fail)).toEqual([connectionError, connectionError])
+    })
+  })
+
   describe('when the bus is stopped again before it could start', () => {
     const { bus, queue } = createSut()
 
@@ -487,6 +530,42 @@ describe('BusInstance', () => {
         await expect(call()).rejects.toBeInstanceOf(InvalidOperation)
         expect(sut.queue.steps).toEqual(steps)
       })
+
+      it('should refuse to send and publish after it, and say why', async () => {
+        for (const error of await errorsOfSending(sut.bus)) {
+          expect(error).toBeInstanceOf(InvalidOperation)
+          expect(String(error)).toMatch(/has been disposed/)
+        }
+      })
+    })
+
+    describe('while a message is being handled', () => {
+      let sendError: unknown
+
+      beforeAll(async () => {
+        const gate = createGate()
+        const handling = createGate()
+        const { bus } = createSut(configuration =>
+          configuration.withHandler(
+            handlerFor(TestCommand, async () => {
+              handling.open()
+              await gate.wait()
+              sendError = await errorOf(bus.publish(new TestEvent()))
+            })
+          )
+        )
+        await bus.initialize()
+        await bus.start()
+        await bus.send(new TestCommand())
+        await handling.wait()
+        const disposing = bus.dispose()
+        gate.open()
+        await disposing
+      })
+
+      it('should let its handler send', () => {
+        expect(sendError).toBeUndefined()
+      })
     })
 
     describe('while it is connecting', () => {
@@ -575,6 +654,61 @@ describe('BusInstance', () => {
         await bus.dispose()
         expect(disposePersistence).toHaveBeenCalledTimes(2)
       })
+    })
+  })
+
+  describe('when sending and publishing before it is initialized', () => {
+    const refused = [expect.any(InvalidOperation), expect.any(InvalidOperation)]
+
+    it('should refuse, and say to call initialize()', async () => {
+      const { bus } = createSut()
+      const errors = await errorsOfSending(bus)
+      expect(errors).toEqual(refused)
+      expect(String(errors[0])).toMatch(/Call initialize\(\)/)
+    })
+
+    it('should refuse while it is being initialized, and send afterwards', async () => {
+      const { bus, queue, handleOne } = createSut()
+      const gate = createGate()
+      const connecting = createGate()
+      queue.next.connect = async () => {
+        connecting.open()
+        await gate.wait()
+      }
+      const initializing = bus.initialize()
+      await connecting.wait()
+      expect(await errorsOfSending(bus)).toEqual(refused)
+      gate.open()
+      await initializing
+      await bus.start()
+      await handleOne()
+      await bus.dispose()
+    })
+
+    it('should refuse to receive, without calling the receiver', async () => {
+      const receive = jest.fn(async () => [])
+      const { bus } = createSut(configuration =>
+        configuration.withReceiver({ receive })
+      )
+      const error = await errorOf(bus.receive({}))
+      expect(error).toBeInstanceOf(InvalidOperation)
+      expect(String(error)).toMatch(/Call initialize\(\)/)
+      expect(receive).not.toHaveBeenCalled()
+    })
+
+    it('should refuse after it could not be initialized', async () => {
+      const { bus, queue } = createSut()
+      queue.next.connect = fail
+      await errorOf(bus.initialize())
+      expect(await errorsOfSending(bus)).toEqual(refused)
+    })
+
+    it('should refuse on a send-only bus, and send once it is initialized', async () => {
+      const { bus } = createSut(configuration => configuration.asSendOnly())
+      expect(await errorsOfSending(bus)).toEqual(refused)
+      await bus.initialize()
+      expect(await errorsOfSending(bus)).toEqual([undefined, undefined])
+      await bus.dispose()
     })
   })
 

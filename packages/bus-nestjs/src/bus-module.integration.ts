@@ -3,6 +3,7 @@ import 'reflect-metadata'
 import {
   BeforeApplicationShutdown,
   Injectable,
+  OnApplicationBootstrap,
   OnApplicationShutdown,
   OnModuleDestroy,
   Scope
@@ -367,6 +368,42 @@ describe('BusModule', () => {
 
     it('should leave the bus stopped', () => {
       expect(bus.state).toEqual(BusState.Stopped)
+    })
+  })
+
+  describe('when a provider of another module sends a message as the application bootstraps', () => {
+    const queue = new ProvisionedQueue()
+    let app: TestingModule
+
+    class Greeting implements OnApplicationBootstrap {
+      async onApplicationBootstrap(): Promise<void> {
+        await app.get(BusInstance).send(new ChargeCreditCard('greeting', 10))
+      }
+    }
+    class GreetingModule {}
+
+    beforeAll(async () => {
+      app = await Test.createTestingModule({
+        imports: [
+          { module: GreetingModule, providers: [Greeting] },
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration.withTransport(queue).withMessageTypes(messageTypes)
+          })
+        ],
+        providers: [ChargeCreditCardHandler]
+      })
+        .setLogger(testLogger() || console)
+        .compile()
+      await app.init()
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should be handled, since the bus is initialized first', () => {
+      expect(app.get(Recorder).by(ChargeCreditCardHandler.name)).toHaveLength(1)
     })
   })
 

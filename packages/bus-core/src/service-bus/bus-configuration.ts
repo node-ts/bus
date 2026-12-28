@@ -793,17 +793,26 @@ export class BusConfiguration {
   }
 
   /**
-   * Sets the process signals that gracefully stop the bus, replacing the defaults. Pass an empty array to listen
-   * for none, so a host such as NestJS or AWS Lambda can own shutdown and call `bus.stop()` or `bus.dispose()` itself.
-   * Send-only buses never listen for signals.
-   * @param signals The signals that stop the bus
+   * Sets the process signals that shut the bus down, replacing the defaults. Pass an empty array to listen for none, so
+   * a host such as NestJS or AWS Lambda can own shutdown and call `bus.stop()` or `bus.dispose()` itself.
+   *
+   * On the first signal the bus disposes itself once the messages being handled are finished, so that the process can
+   * end. If anything other than a bus listens for that signal too, it only stops, and the application calls
+   * `bus.dispose()` when it's done sending. If it hasn't 5 seconds after the bus stopped, the bus logs a warning.
+   *
+   * Signals within a second of the first are taken for repeats of it. After that the bus no longer listens, so the next
+   * one ends the process.
+   *
+   * When every bus in the process is send-only or still initializing, the signal is left to the application or Node.js.
+   * Linux ignores it if the process is process 1 of a container, so a bus that's initializing is then disposed.
+   * @param signals The signals that shut the bus down
    * @default ['SIGINT', 'SIGTERM']
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @example
    * // Let the host handle SIGINT and SIGTERM
    * Bus.configure().withInterruptSignals([])
    * @example
-   * // Also stop on SIGUSR2
+   * // Also shut down on SIGUSR2
    * Bus.configure().withInterruptSignals(['SIGINT', 'SIGTERM', 'SIGUSR2'])
    */
   withInterruptSignals(signals: NodeJS.Signals[]): this {

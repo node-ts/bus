@@ -258,6 +258,49 @@ The `droppedHeaders` header of the dead letter lists the names of the headers th
 
 Another client can also send a header that can't be sent again, such as `NaN`, or tables nested more than 100 levels deep. Retries and dead letters leave it out, and name it in `droppedHeaders`. A property such as `messageId`, or the name of a header, can also be too long to send again if it isn't valid UTF-8. Copies leave that out too, and a warning names the property.
 
+## Replaying dead letters
+
+Once the cause is fixed, move the messages back to the service queue with a [shovel](https://www.rabbitmq.com/docs/shovel), a plugin that comes with RabbitMQ but is off by default. Run these where the broker runs. If that's a container, open a shell in it with `docker exec -it <container> bash` first.
+
+1. Enable the plugin. This needs no restart, and only has to be done once:
+
+   ```sh
+   rabbitmq-plugins enable rabbitmq_shovel
+   ```
+
+2. Move the messages, with the names of your own queues as `src-queue` and `dest-queue`:
+
+   ```sh
+   rabbitmqctl set_parameter shovel replay '{
+     "src-protocol": "amqp091",
+     "src-uri": "amqp://",
+     "src-predeclared": true,
+     "src-queue": "reservations-service-dead-letter",
+     "src-delete-after": "queue-length",
+     "dest-protocol": "amqp091",
+     "dest-uri": "amqp://",
+     "dest-predeclared": true,
+     "dest-queue": "reservations-service"
+   }'
+   ```
+
+3. Check that it's done. The shovel moves the messages that were in the queue when it started, and then removes itself, so this lists nothing:
+
+   ```sh
+   rabbitmqctl shovel_status
+   ```
+
+   If it lists `replay` as `terminated`, a queue name is wrong and nothing was moved. Remove it with `rabbitmqctl clear_parameter shovel replay` and start again.
+   If the queues are on another virtual host, such as `prod`, change both URIs to `amqp:///prod`.
+
+   On RabbitMQ 3.13, leave out the two `predeclared` lines, which it doesn't know. Check the names first: without those, it creates a queue that's missing and moves the messages there.
+
+Every message in the dead letter queue is moved, so give each service [its own](#configuration). The service can keep running: a message that fails again goes back to the dead letter queue, and isn't moved twice.
+
+If the broker restarts or you remove the shovel before it's done, no message is lost, but some can be delivered twice. With `withOutbox()`, the [inbox](/guide/outbox#the-inbox) skips the copies. Without it, handlers can run again for a message.
+
+A replayed message keeps its attributes, `messageId` included, and gets all its attempts again. It still has the `bus-failure` header of the last time on its first attempt. If it's dead-lettered again, that's replaced with the new failure.
+
 ## Messages that never finish
 
 A message that crashes the process each time is [dead-lettered](/guide/recoverability#messages-that-never-finish) after 10 deliveries that ended without it being settled. RabbitMQ counts those itself for quorum queues. It doesn't for classic ones, so the transport replaces a redelivered message with a copy that has the count in an `abandonedDeliveries` header.
@@ -277,7 +320,7 @@ For a service queue called `<queue>`, the transport declares:
 
 The [plan](/guide/provisioning#running-bus-provision) of `bus provision --dry-run` has each queue's type and arguments.
 
-The number of failed attempts is kept in the `failedAttempts` message header. Dead-lettered messages have their [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header instead, so a message moved back with a shovel gets all its attempts again.
+The number of failed attempts is kept in the `failedAttempts` message header. Dead-lettered messages have their [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header instead, so a [replayed](#replaying-dead-letters) message gets all its attempts again.
 
 ## Provisioning
 

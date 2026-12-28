@@ -14,18 +14,20 @@ description: Store workflow state, delayed messages and the transactional outbox
 ::: code-group
 
 ```sh [npm]
-npm i @node-ts/bus-mongodb @node-ts/bus-core
+npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
 
 ```sh [pnpm]
-pnpm add @node-ts/bus-mongodb @node-ts/bus-core
+pnpm add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
 
 ```sh [yarn]
-yarn add @node-ts/bus-mongodb @node-ts/bus-core
+yarn add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
 ```
 
 :::
+
+`mongodb` is only needed to pass your own `MongoClient`, or to use [transactions](#transactions). Install version 7: `npm i mongodb` installs 8, which isn't supported yet. The persistence then still uses its own copy of 7, and TypeScript refuses a `MongoClient` or `ClientSession` of the other version.
 
 Create a `MongodbPersistence` and pass it to the bus configuration:
 

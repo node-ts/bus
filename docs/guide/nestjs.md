@@ -11,20 +11,20 @@ description: Run a bus in a NestJS application with @node-ts/bus-nestjs, with ha
 
 ## Installation
 
-It works with NestJS 11 and 12.
+It works with NestJS 11 and 12. `@node-ts/bus-messages` has the base classes for your messages, and `@node-ts/bus-rabbitmq` is the [transport](/transports) these examples use.
 
 ::: code-group
 
 ```sh [npm]
-npm i @node-ts/bus-nestjs @node-ts/bus-core
+npm i @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
 
 ```sh [pnpm]
-pnpm add @node-ts/bus-nestjs @node-ts/bus-core
+pnpm add @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
 
 ```sh [yarn]
-yarn add @node-ts/bus-nestjs @node-ts/bus-core
+yarn add @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
 
 :::
