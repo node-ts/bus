@@ -361,6 +361,18 @@ jobs:
           # Needs a GITHUB_TOKEN project environment variable (see CONTRIBUTING.md)
           command: node .circleci/create-github-releases.mjs
 
+  quick-start:
+    # Checks what was just published: installs it from npm in an empty directory
+    # and runs the documented quick start. While changesets are pending, the
+    # docs are ahead of npm, and it does nothing.
+    <<: *defaults
+    resource_class: small
+    steps:
+      - checkout
+      - run:
+          name: Run the documented quick start
+          command: node .circleci/quick-start.mjs
+
 workflows:
   build-deploy:
     jobs:
@@ -398,6 +410,13 @@ workflows:
           requires:
             - build
             - azure-service-bus
+          filters:
+            branches:
+              only:
+                - master
+      - quick-start:
+          requires:
+            - deploy
           filters:
             branches:
               only:
