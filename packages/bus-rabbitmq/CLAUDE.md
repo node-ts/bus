@@ -59,7 +59,13 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 - Copies have no time limit, since giving up would run the handler again without counting an attempt. Stopping only ends the wait, and a late confirm still acks.
 - `failedAttempts` is our header. For messages returned by earlier versions, it falls back to `x-death` on the legacy retry exchange. A sender can set either to anything.
 - `deadLetterPending` marks a dead letter that waits, and its value is the `failedAt` of its failure, not `true`. An older version would copy `true` to its own dead letter, and every replay would go straight back to the dead letter queue.
-- Retry queues are per power of two, since a TTL only expires at the head of a queue.
+- Retry queues are per power of four from 64 ms (`retry-delay.ts`), since a TTL only expires at the head of a queue. More would let a message wait less behind a longer one, but on 3.13 each quorum queue reserves three file handles, and the broker hangs when it runs out.
+
+**Deliveries that didn't finish** (#372). bus-core decides what they lead to; the transport only reports `abandonedDeliveries` and implements `setAside`.
+
+- Quorum queues count them: `x-acquired-count` on 4.3, and `x-delivery-count` before. Classic ones only say `redelivered`, so a redelivered message is replaced by a copy with one more in our `abandonedDeliveries` header, and the copy is what's handled.
+- Every return raises the broker's count, those of `stop()` included. So `stop()` copies an unread message that was counted before, instead of returning it, or a service that restarts often would have healthy messages dead-lettered.
+- Copies never have the broker's headers (`isBrokerHeader`). On 3.13, a retry with the `x-death` of the delivery limit is dropped as a dead-letter cycle, without an error.
 
 **Headers**
 
@@ -69,7 +75,12 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 **Topology**
 
-- A queue's arguments can't change: declaring it with others fails with a 406. So keep `<queue>-retry` (an exchange, and a queue with a 1 ms TTL), though nothing sends to it: the service queue's `x-dead-letter-*` arguments point at it.
+- A queue's arguments can't change: declaring it with others fails with a 406. So with `classic`, keep `<queue>-retry` (an exchange, and a queue with a 1 ms TTL), though nothing sends to it: the service queue's `x-dead-letter-*` arguments point at it. Quorum queues don't have it.
+- The service queue is declared first, so that a mismatch changes nothing. The 406 names whichever argument differs, so the keeper declares the other type to find out what's there. Never suggest deleting a queue that may hold messages.
+- The dead letter queue may be another service's, of either type, so it's only declared if a passive declare doesn't find it.
+- Every definition has `x-queue-type`, `classic` included: the default type of a virtual host can be quorum.
+- Quorum retry queues need `x-dead-letter-strategy: at-least-once` with `x-overflow: reject-publish`, and never a classic queue in front of a quorum one: what falls due while the broker is down is lost.
+- `x-delivery-limit` must be a number. On 3.13, `-1` drops a message at its first redelivery, and on 4.x the default is 20.
 - The plan and the declares use the same definitions, so tools that declare from the plan get identical queues.
 - RabbitMQ 4.3.1 needs `read` permission for a passive declare, so `runtimePermissions` covers what's checked.
 - `prune()` can't tell a hand-made binding of the bus' shape from its own; only `keep` saves it. It unbinds on a channel each, since the broker closes one whose unbind it refuses.
@@ -84,8 +95,9 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 ## Known limits
 
-- **A broker crash can lose a retry that has just fallen due** (#419): classic queues dead-letter without confirms. Quorum retry queues only fix it with `x-dead-letter-strategy: at-least-once` and `x-overflow: reject-publish` (#372). After a crash, 3.13 can hold what's due for 3 minutes.
-- The nacks of `stop()` raise `x-delivery-count` on a quorum queue, so a delivery limit must allow for deploys as well as crashes (#372).
+- **With classic queues, a broker crash can lose a retry that has just fallen due** (#419): they dead-letter without confirms.
+- With quorum queues, a retry the broker can't move, since the service queue is missing or still starting, is only tried again after 3 minutes.
+- On 3.13, a quorum queue that's deleted and declared again within about 30 ms doesn't cancel its consumers. They look alive, and messages sent to the new queue are lost once such a consumer acks an old message and is then cancelled. Plain amqplib does the same.
 - A message that the broker accepts, and only then closes the connection for, would be sent again forever. Neither 3.13 nor 4.3 did that with any message tried (#419).
 - A quorum queue without a majority holds up the whole channel for 65 s per publish.
 
@@ -94,5 +106,8 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 - They need a broker: `docker compose up -d rabbitmq`, or `RABBITMQ_URL` and `RABBITMQ_MANAGEMENT_URL`.
 - `src/test/tcp-proxy.ts` sits between the transport and the broker, to lose, hold back or change bytes and inject frames, which CI can't cause any other way. `src/test/fake-broker.ts` is for what depends on timers, or a broker can't be made to do.
 - CI has no cluster, so the 404 of a queue whose node is down is only faked. Check changes to it on a real one: declare the queue on one node, connect the bus to another, stop the first and drop the connection.
+- On a quorum queue, `messageCount` can be 0 before an unconfirmed message has been written, and deleting the queue then loses it. So wait for the confirm of what a test sends, before counting.
+- Buses that handle the same message type get each other's messages, since test files share a broker. Give a file its own message types.
+- 3.13 needs more file handles than containers get. See `test-rabbitmq` in `.circleci/config.yml`.
 - Empty a full queue with a purge. RabbitMQ confirms what's in a queue when that's deleted, so a message can be lost with it.
 - Shorten a time limit with `withLimits(configuration, { stopTimeoutMs: 100 })`.

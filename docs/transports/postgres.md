@@ -46,7 +46,7 @@ Configure a `PostgresTransport` and pass it to the bus configuration:
 | `queueName`           |         | The queue this service receives from. Every queue is in the same tables, so give each service its own name.                                                                                         |
 | `connection`          |         | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                                                                |
 | `schemaName`          |         | The schema of the transport's tables, such as `bus`. Provisioning creates it if it doesn't exist. It can be the schema of `PostgresPersistence`. The name is quoted, so it's case-sensitive.        |
-| `visibilityTimeoutMs` | `30000` | How long a handler has, in milliseconds, before the message is received again. Set it above how long your slowest handler takes.                                                                    |
+| `visibilityTimeoutMs` | `30000` | How long a handler has, in milliseconds, before the message is received again. Set it at least a second above how long your slowest handler takes.                                                  |
 | `pollIntervalMs`      | `1000`  | How often the queue is checked for messages when no notification arrives, in milliseconds. Each wait varies randomly by up to half of it.                                                           |
 | `listen`              | `true`  | Whether to listen for notifications of new messages, on a connection of its own outside the pool. Turn it off behind a pooler that doesn't support `LISTEN`, such as PgBouncer in transaction mode. |
 
@@ -86,7 +86,7 @@ from (select distinct queue from inserted) as notified;
 
 ## Retries and dead letters
 
-When the [recoverability policy](/guide/recoverability) retries a message, it's hidden until the delay has passed. Each receipt counts as an attempt, so `failedAttempts` is how many times the message was received before, including receipts whose visibility timeout ended.
+When the [recoverability policy](/guide/recoverability) retries a message, it's hidden until the delay has passed. `failedAttempts` is how many times it was returned like that. A receipt whose visibility timeout ended isn't a failed attempt: those are counted apart, and after 10 in a row the message is [dead-lettered](/guide/recoverability#messages-that-never-finish). A message on its last attempt may first wait a second, which counts towards the timeout.
 
 A dead-lettered message is moved to the `transport_dead_letters` table in one statement, with the queue it failed on and its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header. Dead letters are kept until you remove them. To move a queue's dead letters back to it:
 
