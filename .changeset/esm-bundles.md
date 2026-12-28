@@ -1,0 +1,8 @@
+---
+'@node-ts/bus-core': minor
+'@node-ts/bus-sqs': patch
+---
+
+A service bundled with esbuild as an ES module no longer throws `Dynamic require of "node:util" is not supported` when it starts (#379). `@node-ts/bus-core` needs no options, and the drivers of most adapters need a banner: see [Bundling](https://node-ts.github.io/bus/guide/bundling) for what each package needs, and for AWS Lambda.
+
+**Breaking:** the default logger no longer uses the `debug` package. `DEBUG` takes the same patterns, and output that's piped to a file is the same. In a terminal, logs now start with the time instead of being coloured and ending with `+0ms`, and `DEBUG_*` variables such as `DEBUG_DEPTH` do nothing.

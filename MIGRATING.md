@@ -159,6 +159,7 @@ Two things behave differently:
   - `TypedEmitter`, for events of your own → `EventEmitter` from `node:events`.
 - **Exports marked `@internal` are only for the `@node-ts` packages**, and can change in a minor version, so stop using them. For `sleep`, use `setTimeout` from `node:timers/promises`.
 - Warnings and errors from the default logger now go to stderr even without `DEBUG` set. Pass your own logger with `withLogger` to change that.
+- The default logger no longer uses the `debug` package. `DEBUG` takes the same patterns, but in a terminal logs start with the time rather than being coloured and ending with `+0ms`, and `DEBUG_COLORS`, `DEBUG_DEPTH` and the other `DEBUG_*` variables do nothing. To keep them, pass a logger that writes with `debug` to `withLogger`.
 
 ## @node-ts/bus-cli
 
