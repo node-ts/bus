@@ -68,7 +68,7 @@ describe('BusInstance abandoned messages', () => {
   let calls: string[]
   let bus: BusInstance
 
-  const start = async (
+  const initialize = async (
     handle: (messageId: string) => Promise<void> | void,
     configure: (configuration: BusConfiguration) => BusConfiguration = c => c
   ) => {
@@ -99,6 +99,10 @@ describe('BusInstance abandoned messages', () => {
         )
     ).build()
     await bus.initialize()
+  }
+
+  const start = async (...options: Parameters<typeof initialize>) => {
+    await initialize(...options)
     await bus.start()
   }
 
@@ -233,6 +237,80 @@ describe('BusInstance abandoned messages', () => {
 
     it('should handle a message that has more attempts left', () => {
       expect(handled).toContain('other')
+    })
+
+    it('should only log a warning for the one it handles, as the others are delivered again', () => {
+      const verifyWarnings = (messageId: string, times: Times) =>
+        logger.verify(
+          l =>
+            l.warn(
+              It.is<string>(message => message.startsWith(ABANDONED_LOG)),
+              It.isObjectWith({ messageId })
+            ),
+          times
+        )
+      verifyWarnings('first', Times.once())
+      verifyWarnings('second', Times.never())
+      verifyWarnings('third', Times.never())
+    })
+  })
+
+  describe.each<[string, () => void]>([
+    ['was handled', () => undefined],
+    [
+      'failed',
+      () => {
+        throw new Error('Handler failed')
+      }
+    ]
+  ])('when the last attempt of a message %s', (_outcome, handle) => {
+    const handled: string[] = []
+
+    beforeEach(async () => {
+      handled.length = 0
+      await start(messageId => {
+        handled.push(messageId)
+        handle()
+      })
+      await send('first', LIMIT - 1)
+      await queue.idle()
+      await send('second', LIMIT - 1)
+      await queue.idle()
+    })
+
+    it('should give the next message its last attempt straight away', () => {
+      expect(handled).toEqual(['first', 'second'])
+      expect(queue.setAsideFor.size).toEqual(0)
+    })
+  })
+
+  describe('when a receiver is given several messages on their last attempt', () => {
+    const handled: string[] = []
+
+    beforeEach(async () => {
+      await initialize(
+        messageId => {
+          handled.push(messageId)
+        },
+        configuration =>
+          configuration.withConcurrency(2).withReceiver({
+            receive: async (messageIds: string[]) =>
+              messageIds.map(messageId => ({
+                id: messageId,
+                domainMessage: new TestCommand(),
+                raw: undefined,
+                attributes: { messageId, attributes: {}, stickyAttributes: {} },
+                failedAttempts: 0,
+                abandonedDeliveries: LIMIT - 1
+              }))
+          })
+      )
+      await bus.receive(['first', 'second'])
+    })
+
+    it('should handle them all, since the host decides when it passes one on again', () => {
+      expect(handled).toEqual(['first', 'second'])
+      expect(queue.setAsideFor.size).toEqual(0)
     })
   })
 })

@@ -112,16 +112,17 @@ export class MessageProcessor<TTransportMessage> {
   private async admitAndHandle(
     message: TransportMessage<TTransportMessage>
   ): Promise<Settlement> {
-    this.logAbandonedDeliveries(message)
     const admission = await this.abandonedMessageGuard.admit(message)
-    if (admission === 'deadLetter') {
-      return this.messageSettler.deadLetterAbandoned(message)
-    }
     if (admission === 'setAside') {
       return this.messageSettler.setAside(
         message,
         this.abandonedMessageGuard.setAsideDelay()
       )
+    }
+    // Not for one that's set aside, which comes back with the same count
+    this.logAbandonedDeliveries(message)
+    if (admission === 'deadLetter') {
+      return this.messageSettler.deadLetterAbandoned(message)
     }
 
     let handlingFailure: { error: unknown } | undefined
