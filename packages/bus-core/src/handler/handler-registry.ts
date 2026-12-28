@@ -37,11 +37,9 @@ export interface HandlerResolver {
   topicIdentifier: string | undefined
 }
 
-export type MessageName = string
-
 /**
- * An internal singleton that contains all registrations of messages to functions that handle
- * those messages.
+ * Holds a bus' registrations of messages to the functions that handle them
+ * @internal
  */
 export interface HandlerRegistry {
   /**

@@ -124,6 +124,22 @@ const countRequestsInFlight = () => {
   return requests
 }
 
+const DEAD_LETTER_QUEUE_ARN = 'arn:aws:sqs:us-west-2:12345678:dead-letter'
+const DEAD_LETTER_QUEUE_URL =
+  'https://sqs.us-west-2.amazonaws.com/12345678/dead-letter'
+
+/**
+ * Has a transport resolve its queues without asking SQS about them
+ */
+const withoutVerifying: TransportInitializationOptions = {
+  sendOnly: false,
+  handledMessageNames: [],
+  topicIdentifiers: [],
+  isHandled: () => false,
+  verifyResources: false,
+  autoProvision: false
+}
+
 describe('sqs-transport', () => {
   describe('when converting SNS attribute values to message attributes', () => {
     const correlationId = randomUUID()
@@ -389,12 +405,13 @@ describe('sqs-transport', () => {
       sendToDeadLetterQueue: (
         input: SendMessageCommand['input']
       ) => Promise<unknown> = async () => undefined,
-      deadLetterQueueUrl = 'dead-letter-queue-url'
+      deadLetterQueueArn = DEAD_LETTER_QUEUE_ARN
     ) => {
       const sqs = Mock.ofType<SQSClient>()
       const sut = new SqsTransport(
         {
-          queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
+          queueArn: 'arn:aws:sqs:us-west-2:12345678:test',
+          deadLetterQueueArn
         } as SqsTransportConfiguration,
         sqs.object
       )
@@ -406,7 +423,7 @@ describe('sqs-transport', () => {
           { messages: {}, types: {} }
         )
       })
-      sut.deadLetterQueueUrl = deadLetterQueueUrl
+      await sut.initialize(withoutVerifying)
 
       let requestedAttributes: string[] | undefined
       const deadLettered: SendMessageCommand['input'][] = []
@@ -483,7 +500,7 @@ describe('sqs-transport', () => {
       it('should copy it unchanged to the dead letter queue', () => {
         expect(result.deadLettered).toEqual([
           {
-            QueueUrl: 'dead-letter-queue-url',
+            QueueUrl: DEAD_LETTER_QUEUE_URL,
             MessageBody: body,
             MessageAttributes: {
               ...message.MessageAttributes,
@@ -635,7 +652,7 @@ describe('sqs-transport', () => {
         const { deadLettered, requestedAttributes } = await readMessage(
           message,
           undefined,
-          'dead-letter-queue-url.fifo'
+          `${DEAD_LETTER_QUEUE_ARN}.fifo`
         )
         expect(requestedAttributes).toContain('MessageGroupId')
         expect(deadLettered.map(groupOf)).toEqual([
@@ -1686,7 +1703,8 @@ describe('sqs-transport', () => {
     beforeAll(async () => {
       const sut = new SqsTransport(
         {
-          queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
+          queueArn: 'arn:aws:sqs:us-west-2:12345678:test',
+          deadLetterQueueArn: DEAD_LETTER_QUEUE_ARN
         } as SqsTransportConfiguration,
         sqs.object
       )
@@ -1694,7 +1712,7 @@ describe('sqs-transport', () => {
         loggerFactory: () => Mock.ofType<Logger>().object,
         messageSerializer
       })
-      sut.deadLetterQueueUrl = 'dead-letter-queue-url'
+      await sut.initialize(withoutVerifying)
       sqs
         .setup(s => s.send(It.isAny(), It.isAny()))
         .returns(async () => ({}) as any)
@@ -1709,7 +1727,7 @@ describe('sqs-transport', () => {
             It.is(
               (command: SendMessageCommand) =>
                 command instanceof SendMessageCommand &&
-                command.input.QueueUrl === 'dead-letter-queue-url' &&
+                command.input.QueueUrl === DEAD_LETTER_QUEUE_URL &&
                 command.input.MessageBody === sqsMessage.Body &&
                 command.input.MessageAttributes?.[FAILURE_HEADER]?.DataType ===
                   'String' &&

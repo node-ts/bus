@@ -21,6 +21,10 @@ import {
 const createRegistrations = (): HandlerRegistrations =>
   Object.create(null) as HandlerRegistrations
 
+/**
+ * The `HandlerRegistry` of a bus
+ * @internal
+ */
 export class DefaultHandlerRegistry implements HandlerRegistry {
   private registry = createRegistrations()
   private readonly isFirstUnhandled = createFirstSeenTracker()

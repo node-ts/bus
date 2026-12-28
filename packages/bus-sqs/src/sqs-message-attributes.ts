@@ -188,6 +188,10 @@ export const parseSnsEnvelope = (body: string | undefined): SQSMessageBody => {
   return envelope
 }
 
+/**
+ * Reads the attributes of a message from those of its SNS envelope
+ * @internal
+ */
 export function fromMessageAttributeMap(
   sqsAttributes: SqsMessageAttributes | undefined
 ): MessageAttributes {

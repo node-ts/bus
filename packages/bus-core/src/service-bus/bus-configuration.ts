@@ -73,16 +73,6 @@ const resolveClassHandlerMessageType = (
  */
 const TRANSPORTS_IN_USE = new WeakSet<Transport>()
 
-export interface BusInitializeOptions {
-  /**
-   * If true, will initialize the bus in send only mode.
-   * This will provide a bus instance that is capable of sending/publishing
-   * messages only and won't handle incoming messages or workflows
-   * @default false
-   */
-  sendOnly: boolean
-}
-
 export class BusConfiguration {
   private configuredTransport: Transport | undefined
   private concurrency = 1
@@ -487,14 +477,15 @@ export class BusConfiguration {
   /**
    * Configures Bus to use a different transport than the default MemoryQueue. A transport instance holds one
    * queue and one connection, so each bus needs its own instance.
+   * @param transport the transport to send and receive messages with
    * @throws BusAlreadyInitialized if called after the bus has been built
    */
-  withTransport(transportConfiguration: Transport): this {
+  withTransport(transport: Transport): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    this.configuredTransport = transportConfiguration
+    this.configuredTransport = transport
     return this
   }
 

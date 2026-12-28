@@ -25,6 +25,7 @@ const parseMessage = (serializedMessage: string): Message => {
 /**
  * The `MessageSerializer` of a bus, which reads each message with the serializer the bus is configured with, as the class
  * of the handler registered for it. Each bus has its own, with its handlers and message types.
+ * @internal
  */
 export class DefaultMessageSerializer implements MessageSerializer {
   /**

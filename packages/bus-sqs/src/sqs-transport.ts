@@ -108,8 +108,6 @@ export class SqsTransport implements Transport<SQSMessage> {
 
   private coreDependencies: CoreDependencies
   private logger: Logger
-  queueUrl: string
-  deadLetterQueueUrl: string
   private readonly names: SqsResourceNames
   private provisioner: SqsProvisioner
   private pruner: SqsSubscriptionPruner
@@ -166,6 +164,21 @@ export class SqsTransport implements Transport<SQSMessage> {
   get endpointName(): string {
     const { queueName, queueArn } = this.sqsConfiguration
     return queueName ?? (queueArn ? parse(queueArn).resource : '')
+  }
+
+  /**
+   * The URL of the queue this transport reads from. It's `undefined` until the bus is initialized or provisioned, or
+   * if the transport is send-only.
+   */
+  get queueUrl(): string {
+    return this.names.queueUrl
+  }
+
+  /**
+   * The URL of the queue that messages are moved to once they've failed too often, which is `undefined` as `queueUrl` is
+   */
+  get deadLetterQueueUrl(): string {
+    return this.names.deadLetterQueueUrl
   }
 
   /**
@@ -740,7 +753,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws ResourcesNotProvisioned if a queue, topic, subscription or the policy doesn't exist
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
-    this.resolveNames(options.sendOnly)
+    this.names.resolve(options.sendOnly)
     this.autoProvision = options.autoProvision
     if (!options.sendOnly) {
       // Before the first message is received, since checking its return address can't wait
@@ -770,7 +783,7 @@ export class SqsTransport implements Transport<SQSMessage> {
   async provision(
     options: TransportProvisionOptions
   ): Promise<ProvisioningPlan> {
-    this.resolveNames(options.sendOnly)
+    this.names.resolve(options.sendOnly)
     const resources = planResources(this.names, this.sqsConfiguration, options)
     const plan = describeProvisioning(
       resources,
@@ -815,22 +828,11 @@ export class SqsTransport implements Transport<SQSMessage> {
    * isn't set
    */
   async prune(options: TransportPruneOptions): Promise<PruningPlan> {
-    this.resolveNames(false)
+    this.names.resolve(false)
     return this.pruner.prune(
       planResources(this.names, this.sqsConfiguration, options),
       options
     )
-  }
-
-  /**
-   * Resolves the names of the queues and topics, and keeps the queue URLs that it receives from and dead-letters to
-   */
-  private resolveNames(sendOnly: boolean): void {
-    this.names.resolve(sendOnly)
-    if (!sendOnly) {
-      this.queueUrl = this.names.queueUrl
-      this.deadLetterQueueUrl = this.names.deadLetterQueueUrl
-    }
   }
 
   private async publishMessage(
@@ -904,6 +906,7 @@ export class SqsTransport implements Transport<SQSMessage> {
  * Works out how many times handling an SQS message has failed from how many times it has been received
  * @param approximateReceiveCount the message's `ApproximateReceiveCount` system attribute
  * @returns one less than the receive count, or 0 if it's missing
+ * @internal
  */
 export const toFailedAttempts = (
   approximateReceiveCount: string | undefined
