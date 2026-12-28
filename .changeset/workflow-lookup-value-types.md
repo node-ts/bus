@@ -9,7 +9,6 @@ A workflow's `lookup` must give a string, number, bigint, boolean or Date, and f
 
 - A Date or bigint now finds the field it was saved in, which holds its ISO string or digits.
 - A message with any other type of value, such as an array or an object, finds no workflow. The bus logs a warning and ignores it for that workflow.
-- The inbox handles a message whose `messageId` isn't a string without recording it, like one that has none.
 
 **Breaking:**
 

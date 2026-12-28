@@ -1,8 +1,8 @@
 ---
-'@node-ts/bus-sqs': patch
+'@node-ts/bus-sqs': minor
 ---
 
-Fix the default `SQSClient` sending requests for a queue to real AWS when the endpoint is only set in the environment (#367). Every SQS request now goes to the endpoint the environment sets:
+**Breaking:** the default `SQSClient` no longer sends requests for a queue to the public AWS endpoint when another endpoint is only set in the environment (#367). Every SQS request now goes to the endpoint the environment sets:
 
 - `AWS_ENDPOINT_URL` or `AWS_ENDPOINT_URL_SQS`, such as LocalStack or a VPC endpoint.
 - FIPS or dual-stack endpoints, with `AWS_USE_FIPS_ENDPOINT` or `AWS_USE_DUALSTACK_ENDPOINT`. Requests for a queue used to ignore these settings, so check your network and IAM policies allow those endpoints.

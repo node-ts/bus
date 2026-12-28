@@ -15,6 +15,8 @@ DEBUG='@node-ts/*' node dist/index.js
 
 Warnings, errors and fatal errors are always written to stderr, even without `DEBUG`, so failures such as errors thrown by handlers are visible. With `DEBUG` set for a namespace, `debug` writes them along with the rest of that namespace's output instead.
 
+No log, at any level, holds a message's body or attributes, or a workflow's state. The bus logs a message's name, its [`messageId`](/guide/message-attributes/message-id), how many attempts failed and the error. The errors your handlers throw are logged as they are, so don't put sensitive data in them.
+
 Each bus has its own default logger, so two buses in one process log independently. To change the format or send logs elsewhere, use a [custom logger](/guide/loggers/custom-loggers).
 
 ## See also

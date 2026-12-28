@@ -24,7 +24,7 @@ It also has a readonly `endpointName`: the name of the endpoint the bus runs as,
 
 Set `hasMessageTopics` to `true` if each message goes through a topic or exchange of its own, which must exist before it's sent. `bus provision` then warns when a bus hasn't said which messages it sends.
 
-`prepare(coreDependencies)` is called by `build()`. It's given two things to keep: the bus' `messageSerializer`, to write and read message bodies so their Dates and classes are restored, and its `loggerFactory`. Log errors with `serializeError()` from `@node-ts/bus-core`, which never throws, so logging one can't stop a message from being settled.
+`prepare(coreDependencies)` is called by `build()`. It's given two things to keep: the bus' `messageSerializer`, to write and read message bodies so their Dates and classes are restored, and its `loggerFactory`. Log errors with `serializeError()` from `@node-ts/bus-core`, which never throws, so logging one can't stop a message from being settled. Never log a message's body, attributes or return address, or the broker's raw message, at any level: log its name and `messageId`. An error that quotes them is logged too, such as the `SyntaxError` of `JSON.parse`, so replace it.
 
 This skeleton adapts an imaginary broker client:
 
