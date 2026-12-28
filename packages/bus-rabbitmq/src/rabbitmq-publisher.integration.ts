@@ -15,7 +15,7 @@ import {
   sleep
 } from '@node-ts/bus-core'
 import { Command, Event, MessageAttributes } from '@node-ts/bus-messages'
-import { Channel, ChannelModel, connect, ConsumeMessage } from 'amqplib'
+import { ChannelModel, ConfirmChannel, connect, ConsumeMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import {
@@ -87,7 +87,7 @@ const isPending = async (promise: Promise<unknown>): Promise<boolean> => {
 
 describe('RabbitMqPublisher', () => {
   let connection: ChannelModel
-  let channel: Channel
+  let channel: ConfirmChannel
   let proxy: TcpProxy
   let sut: RabbitMqTransport
   let bus: BusInstance
@@ -206,7 +206,7 @@ describe('RabbitMqPublisher', () => {
 
   beforeAll(async () => {
     connection = await connect(connectionString)
-    channel = await connection.createChannel()
+    channel = await connection.createConfirmChannel()
     proxy = new TcpProxy(connectionString)
     logger = new EventLogger()
     await proxy.listen()
@@ -1023,8 +1023,8 @@ describe('RabbitMqPublisher', () => {
       ['is opened', { reply: REPLIES.prefetchSet, after: 1 }, c => c],
       [
         'declares the topology',
-        // It binds three queues of its own and the exchange of `TestJob`
-        { reply: REPLIES.queueBound, after: 4 },
+        // It binds the service queue to its own exchange and that of `TestJob`
+        { reply: REPLIES.queueBound, after: 2 },
         c => c.withAutoProvision()
       ]
     ])(
@@ -1114,7 +1114,7 @@ describe('RabbitMqPublisher', () => {
   })
 
   describe('when the service queue is deleted while the topology is refused', () => {
-    const retryQueueName = `${queueName}-retry-8ms`
+    const retryQueueName = `${queueName}-retry-64ms`
 
     afterEach(async () => {
       await channel.deleteQueue(retryQueueName)
@@ -1158,10 +1158,15 @@ describe('RabbitMqPublisher', () => {
       // The bus hears of the message and that its consumer was cancelled once it's stopping
       proxy.holdReplies = true
       enqueue(new TestJob('unread'), headers)
+      // A quorum queue doesn't count a message it hasn't written yet
+      await channel.waitForConfirms()
       while ((await channel.checkQueue(queueName)).messageCount) {
         await sleep(10)
       }
       await channel.deleteQueue(queueName)
+      while (!proxy.isReplyHeld(REPLIES.consumerCancelled)) {
+        await sleep(10)
+      }
       const stopped = bus.stop()
       proxy.release()
       await stopped
@@ -1309,7 +1314,7 @@ describe('RabbitMqPublisher', () => {
         ...base,
         attributes: JSON.stringify({ large: 'x'.repeat(65_250) })
       }
-      const retryQueue = `${queueName}-retry-32768ms`
+      const retryQueue = `${queueName}-retry-65536ms`
       await channel.purgeQueue(retryQueue)
       await handleAheadOfOthers(headers, deadLetter())
       const message = await nextMessage(retryQueue)

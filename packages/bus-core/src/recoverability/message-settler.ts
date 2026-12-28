@@ -9,10 +9,14 @@ import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { RequestedSettlement } from '../middleware'
 import { ReceivedMessageReturnedToQueue } from '../receiver'
 import { MessageNotSendable, Transport, TransportMessage } from '../transport'
-import { serializeError } from '../util'
+import { Milliseconds, serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
 import { createMessageFailure } from './create-message-failure'
-import { FailMessageRequested, ReturnMessageRequested } from './error'
+import {
+  FailMessageRequested,
+  MessageAbandoned,
+  ReturnMessageRequested
+} from './error'
 import {
   deadLetter,
   isRecoverabilityAction,
@@ -24,7 +28,7 @@ import { RecoverabilityPolicy } from './recoverability-policy'
  * How a received message was settled on the transport once handling finished
  */
 export type Settlement =
-  | { outcome: 'handled' | 'deadLettered' }
+  | { outcome: 'handled' | 'deadLettered' | 'setAside' }
   | {
       outcome: 'retried'
       /**
@@ -69,7 +73,7 @@ export class MessageSettler<TTransportMessage> {
   constructor(
     private readonly transport: Pick<
       Transport<TTransportMessage>,
-      'deleteMessage' | 'returnMessage' | 'fail' | 'endpointName'
+      'deleteMessage' | 'returnMessage' | 'setAside' | 'fail' | 'endpointName'
     >,
     private readonly recoverability: RecoverabilityPolicy,
     private readonly messageHandlingContext: Pick<
@@ -256,6 +260,36 @@ export class MessageSettler<TTransportMessage> {
   }
 
   /**
+   * Puts a message back in the queue unhandled, without counting an attempt
+   * @param delay how long until it can be read again
+   */
+  async setAside(
+    message: TransportMessage<TTransportMessage>,
+    delay: Milliseconds
+  ): Promise<Settlement> {
+    await this.transport.setAside!(message, delay)
+    return { outcome: 'setAside' }
+  }
+
+  /**
+   * Moves a message to the dead letter queue because too many deliveries in a row ended without it being settled. The
+   * recoverability policy isn't asked, since a retry would start the count again.
+   */
+  async deadLetterAbandoned(
+    message: TransportMessage<TTransportMessage>
+  ): Promise<Settlement> {
+    await this.deadLetterMessage(
+      message,
+      new MessageAbandoned(
+        message.domainMessage.$name,
+        message.abandonedDeliveries!
+      ),
+      message.failedAttempts ?? 0
+    )
+    return { outcome: 'deadLettered' }
+  }
+
+  /**
    * How many times handling a message has failed, counting the failure being settled
    */
   private failedAttemptsOf(message: TransportMessage<unknown>): number {
@@ -308,13 +342,15 @@ export class MessageSettler<TTransportMessage> {
 
   /**
    * Moves a message to the dead letter queue with its failure metadata
+   * @param failedAttempts how many times handling it has failed
    */
   private async deadLetterMessage(
     message: TransportMessage<TTransportMessage>,
-    error: unknown
+    error: unknown,
+    failedAttempts = this.failedAttemptsOf(message)
   ): Promise<void> {
     const failure = createMessageFailure(error, {
-      failedAttempts: this.failedAttemptsOf(message),
+      failedAttempts,
       endpoint: this.transport.endpointName,
       messageId: message.attributes.messageId
     })

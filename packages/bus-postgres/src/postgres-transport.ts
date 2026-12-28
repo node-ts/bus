@@ -146,6 +146,8 @@ interface MessageRow {
   attributes: Partial<MessageAttributes> | null
   headers: TransportHeaders | null
   deliveries: number
+  failed_attempts: number
+  abandoned_deliveries: number
   lease_token: string
 }
 
@@ -534,8 +536,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Makes a message visible again after `delay`. It's received with one more failed attempt, since each receipt
-   * counts one. Its stale `bus-failure` header, if it was replayed from the dead letter table, is removed.
+   * Makes a message visible again after `delay`, with one more failed attempt and no abandoned deliveries. Its stale
+   * `bus-failure` header, if it was replayed from the dead letter table, is removed.
    * @param message the message to return
    * @param delay how long until it can be received again, in milliseconds
    */
@@ -550,11 +552,35 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       set
         visible_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000),
         lease_token = null,
+        failed_attempts = failed_attempts + 1,
+        abandoned_deliveries = 0,
         headers = headers - ${escapeLiteral(FAILURE_HEADER)}
       where id = $1 and lease_token = $2;`,
       [raw.id, raw.leaseToken, Math.max(0, delay)]
     )
     this.warnIfLeaseLost(result.rowCount, raw, 'returned')
+  }
+
+  /**
+   * Makes a message visible again after `delay`, unhandled, with the same failed attempts and abandoned deliveries
+   * @param message the message to put back
+   * @param delay how long until it can be received again, in milliseconds
+   */
+  async setAside(
+    message: TransportMessage<unknown>,
+    delay: Milliseconds
+  ): Promise<void> {
+    const raw = message.raw as PostgresTransportMessage
+    const result = await this.postgres.query(
+      `
+      update ${this.messagesTable()}
+      set
+        visible_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000),
+        lease_token = null
+      where id = $1 and lease_token = $2;`,
+      [raw.id, raw.leaseToken, Math.max(0, delay)]
+    )
+    this.warnIfLeaseLost(result.rowCount, raw, 'set aside')
   }
 
   /**
@@ -656,7 +682,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
 
   /**
    * Claims the queue's next visible message in one statement: it's hidden from other receivers for
-   * `visibilityTimeoutMs`, counts one more delivery, and gets a new lease token that settling it must match
+   * `visibilityTimeoutMs`, counts one more delivery, and gets a new lease token that settling it must match. One that
+   * still has a token was abandoned: settling it would have removed that.
    */
   private async claimNextMessage(): Promise<MessageRow | undefined> {
     // skip locked lets several receivers claim at once without waiting on, or returning, each other's rows
@@ -674,11 +701,12 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       set
         visible_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000),
         deliveries = message.deliveries + 1,
+        abandoned_deliveries = message.abandoned_deliveries + (message.lease_token is not null)::int,
         lease_token = $3
       from next
       where message.id = next.id
       returning message.id, message.queue, message.body, message.attributes, message.headers, message.deliveries,
-        message.lease_token;`,
+        message.failed_attempts, message.abandoned_deliveries, message.lease_token;`,
       [this.configuration.queueName, this.visibilityTimeoutMs, randomUUID()]
     )
     return (result.rows as MessageRow[])[0]
@@ -702,6 +730,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       attributes,
       headers: row.headers ?? {},
       deliveries: row.deliveries,
+      failedAttempts: row.failed_attempts,
+      abandonedDeliveries: row.abandoned_deliveries,
       leaseToken: row.lease_token
     }
     try {
@@ -712,7 +742,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         ),
         raw,
         attributes,
-        failedAttempts: row.deliveries - 1
+        failedAttempts: raw.failedAttempts,
+        abandonedDeliveries: raw.abandonedDeliveries
       }
     } catch (error) {
       // Parsing fails the same way every time, so retrying can't help
@@ -723,7 +754,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       await this.deadLetter(
         raw,
         createMessageFailure(error, {
-          failedAttempts: row.deliveries,
+          failedAttempts: raw.failedAttempts + 1,
           endpoint: this.endpointName,
           messageId: attributes.messageId
         })
@@ -941,8 +972,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
-   * Finds what the bus needs that doesn't exist: the schema, the tables and index, and unless it only sends, its
-   * queue and subscriptions
+   * Finds what the bus needs that doesn't exist: the schema, the tables and index, and unless it only sends, the columns
+   * that count deliveries, and its queue and subscriptions
    * @returns a description of each one that's missing
    */
   private async findMissingResources(
@@ -980,6 +1011,23 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     if (missing.length || sendOnly) {
       return missing
     }
+
+    // The table may have been made before these were counted
+    const columns = ['failed_attempts', 'abandoned_deliveries']
+    const found = await this.postgres.query(
+      'select attname from pg_attribute where attrelid = to_regclass($1) and attname = any($2::text[]) and not attisdropped;',
+      [this.messagesTable(), columns]
+    )
+    const existingColumns = new Set(
+      (found.rows as { attname: string }[]).map(({ attname }) => attname)
+    )
+    columns
+      .filter(column => !existingColumns.has(column))
+      .forEach(column =>
+        missing.push(
+          `Postgres column ${column} of table ${this.messagesTable()}`
+        )
+      )
 
     const queue = await this.postgres.query(
       `select 1 from ${this.queuesTable()} where name = $1;`,
@@ -1020,9 +1068,16 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         headers jsonb not null,
         visible_at timestamptz not null,
         deliveries integer not null default 0,
+        failed_attempts integer not null default 0,
+        abandoned_deliveries integer not null default 0,
         lease_token uuid,
         sent_at timestamptz not null default now()
       );`,
+      // A table made before these were counted
+      `
+      alter table ${this.messagesTable()}
+        add column if not exists failed_attempts integer not null default 0,
+        add column if not exists abandoned_deliveries integer not null default 0;`,
       `create index if not exists ${escapeIdentifier(MESSAGES_INDEX_NAME)} on ${this.messagesTable()} (queue, visible_at);`,
       `
       create table if not exists ${this.queuesTable()} (

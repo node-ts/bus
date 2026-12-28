@@ -94,6 +94,13 @@ export const reserveRoomOrFail = handlerFor(
 )
 // #endregion fail-message
 
+// #region abandoned-message-limit
+Bus.configure()
+  .withMessageTypes(messageTypes)
+  // Handlers that need a lot of memory: stop a message that runs out of it sooner
+  .withAbandonedMessageLimit(3)
+// #endregion abandoned-message-limit
+
 // #region unhandled-policy
 const otherFailures = defaultRecoverability({ maxAttempts: 5, delay: 1_000 })
 const untilDeployed = exponentialBackoff({

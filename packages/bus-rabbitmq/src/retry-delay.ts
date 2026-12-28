@@ -19,14 +19,22 @@ export const toRetryDelay = (delay: Milliseconds): Milliseconds => {
 }
 
 /**
- * Picks the retry queue a delayed message waits in. Each retry queue holds delays between half its
- * size and its size, rounded up to a power of two.
+ * The delay of every retry queue a message can wait in: each power of four from 64 ms up to the longest delay RabbitMQ
+ * accepts. Each queue costs the broker something, so there are no more than keep a message's wait reasonable.
+ */
+export const RETRY_QUEUE_DELAYS: Milliseconds[] = Array.from(
+  { length: 14 },
+  (_, index) => 4 ** (index + 3)
+)
+
+/**
+ * Picks the retry queue a delayed message waits in, which is the first whose delay is long enough.
  *
  * RabbitMQ only expires messages from the head of a queue, so a message waits for the ones ahead of
- * it to expire first. Grouping similar delays keeps that wait under the queue size: a message waits
- * at most twice its own delay, and never less than it.
+ * it to expire first. Grouping similar delays keeps that wait under the queue's delay: a message waits
+ * at most four times its own delay, or 64 ms, and never less than its own.
  * @param delay a delay from `toRetryDelay`
  * @returns the upper bound of the delays the queue holds, in milliseconds
  */
 export const toRetryQueueDelay = (delay: Milliseconds): Milliseconds =>
-  delay <= 1 ? 1 : 2 ** Math.ceil(Math.log2(delay))
+  RETRY_QUEUE_DELAYS.find(queueDelay => queueDelay >= delay)!

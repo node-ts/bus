@@ -127,6 +127,7 @@ const BODY_FIELD = 'body'
 const ATTRIBUTES_FIELD = 'attributes'
 const HEADERS_FIELD = 'headers'
 const FAILED_ATTEMPTS_FIELD = 'failedAttempts'
+const ABANDONED_DELIVERIES_FIELD = 'abandonedDeliveries'
 
 /**
  * A stream entry as Redis returns it: its id and its fields and values, one after the other
@@ -719,21 +720,26 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     delay: Milliseconds
   ): Promise<void> {
     const raw = message.raw as RedisTransportMessage
-    const settled = await this.runScript(
-      RETURN_SCRIPT,
-      [
-        this.keys.queue(this.endpointName),
-        this.keys.delayed(this.endpointName)
-      ],
-      [
-        ...this.receiptArguments(raw),
-        String(Math.max(0, Math.round(delay))),
-        ...this.fieldsOf(raw),
-        FAILED_ATTEMPTS_FIELD,
-        String(failedAttemptsOf(raw) + 1)
-      ]
-    )
-    this.warnIfTakenOver(settled, raw, 'returned')
+    await this.addAgain(raw, delay, 'returned', {
+      [FAILED_ATTEMPTS_FIELD]: raw.failedAttempts + 1
+    })
+  }
+
+  /**
+   * Puts a message back to be received again after `delay`, unhandled, with the same failed attempts and abandoned
+   * deliveries
+   * @param message the message to put back
+   * @param delay how long until it can be received again, in milliseconds
+   */
+  async setAside(
+    message: TransportMessage<unknown>,
+    delay: Milliseconds
+  ): Promise<void> {
+    const raw = message.raw as RedisTransportMessage
+    await this.addAgain(raw, delay, 'set aside', {
+      [FAILED_ATTEMPTS_FIELD]: raw.failedAttempts,
+      [ABANDONED_DELIVERIES_FIELD]: raw.abandonedDeliveries
+    })
   }
 
   /**
@@ -1053,7 +1059,6 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       attributes: storedAttributes.attributes ?? {},
       stickyAttributes: storedAttributes.stickyAttributes ?? {}
     }
-    const failedAttemptsBefore = Number(fields[FAILED_ATTEMPTS_FIELD] ?? 0)
     const raw: RedisTransportMessage = {
       id: entry.id,
       body: fields[BODY_FIELD] ?? '',
@@ -1061,9 +1066,10 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       attributesJson: fields[ATTRIBUTES_FIELD] ?? '{}',
       headers: parseJsonField<TransportHeaders>(fields[HEADERS_FIELD]) ?? {},
       headersJson: fields[HEADERS_FIELD] ?? '{}',
-      failedAttemptsBefore: Number.isFinite(failedAttemptsBefore)
-        ? failedAttemptsBefore
-        : 0,
+      failedAttempts: toCount(fields[FAILED_ATTEMPTS_FIELD]),
+      // Each delivery of an entry before this one was taken over, as settling it would have removed the entry
+      abandonedDeliveries:
+        toCount(fields[ABANDONED_DELIVERIES_FIELD]) + entry.deliveries - 1,
       deliveries: entry.deliveries
     }
     try {
@@ -1074,7 +1080,8 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
         ),
         raw,
         attributes,
-        failedAttempts: failedAttemptsOf(raw)
+        failedAttempts: raw.failedAttempts,
+        abandonedDeliveries: raw.abandonedDeliveries
       }
     } catch (error) {
       // Parsing fails the same way every time, so retrying can't help
@@ -1085,13 +1092,42 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       await this.deadLetter(
         raw,
         createMessageFailure(error, {
-          failedAttempts: failedAttemptsOf(raw) + 1,
+          failedAttempts: raw.failedAttempts + 1,
           endpoint: this.endpointName,
           messageId: attributes.messageId
         })
       )
       return undefined
     }
+  }
+
+  /**
+   * Replaces a message with a copy that's received after `delay`
+   * @param counts the fields that count its deliveries, for the copy
+   */
+  private async addAgain(
+    raw: RedisTransportMessage,
+    delay: Milliseconds,
+    action: string,
+    counts: Record<string, number>
+  ): Promise<void> {
+    const settled = await this.runScript(
+      RETURN_SCRIPT,
+      [
+        this.keys.queue(this.endpointName),
+        this.keys.delayed(this.endpointName)
+      ],
+      [
+        ...this.receiptArguments(raw),
+        String(Math.max(0, Math.round(delay))),
+        ...this.fieldsOf(raw),
+        ...Object.entries(counts).flatMap(([field, count]) => [
+          field,
+          String(count)
+        ])
+      ]
+    )
+    this.warnIfTakenOver(settled, raw, action)
   }
 
   private async deadLetter(
@@ -1444,8 +1480,9 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
 }
 
 /**
- * How many times handling a message failed before this delivery: the failed attempts it was returned with, plus each
- * earlier delivery of this stream entry that was never settled, such as one to a process that stopped
+ * Reads a field that counts something, which is `0` when an entry doesn't have it
  */
-const failedAttemptsOf = (raw: RedisTransportMessage): number =>
-  raw.failedAttemptsBefore + raw.deliveries - 1
+const toCount = (field: string | undefined): number => {
+  const count = Number(field ?? 0)
+  return Number.isFinite(count) ? count : 0
+}

@@ -5,6 +5,7 @@ import {
   MessageFailure
 } from '@node-ts/bus-core'
 import {
+  deliveryCountHeaderOf,
   fitDeadLetterHeaders,
   fitRetryHeaders,
   headersFit,
@@ -55,16 +56,16 @@ describe('copy headers', () => {
     fromFailureHeader(headers?.[FAILURE_HEADER])
 
   describe('when a retry fits', () => {
-    it('should keep every header', () => {
-      const headers = { ...kept, ...deaths, 'x-tenant': 'acme' }
-      expect(fitRetryHeaders(headers)).toEqual(headers)
-    })
-  })
-
-  describe('when a retry only fits without what the broker wrote', () => {
-    it('should leave that out', () => {
+    it('should keep every header other than what the broker wrote', () => {
       const headers = fill(kept, 'x-large', 100)
-      expect(fitRetryHeaders({ ...headers, ...deaths })).toEqual(headers)
+      expect(
+        fitRetryHeaders({
+          ...headers,
+          ...deaths,
+          'x-delivery-count': 2,
+          'x-acquired-count': 2
+        })
+      ).toEqual(headers)
     })
   })
 
@@ -254,6 +255,18 @@ describe('copy headers', () => {
         failure
       )!
       expect(result.headers.droppedHeaders).toEqual(['x-old', 'x-large'])
+    })
+  })
+
+  describe('when choosing the header that a broker counts deliveries in', () => {
+    it.each([
+      ['3.13.7', 'x-delivery-count'],
+      ['4.2.9', 'x-delivery-count'],
+      ['4.3.0', 'x-acquired-count'],
+      ['4.10.0', 'x-acquired-count'],
+      ['5.0.0', 'x-acquired-count']
+    ])('should, for version %s, be %s', (version, header) => {
+      expect(deliveryCountHeaderOf(version)).toEqual(header)
     })
   })
 })

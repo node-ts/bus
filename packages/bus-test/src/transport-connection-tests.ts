@@ -13,6 +13,11 @@ export interface TransportConnectionTestOptions {
    * @default false
    */
   keepsConnecting?: boolean
+  /**
+   * Whether the transport reports `abandonedDeliveries` and implements `setAside()`
+   * @default false
+   */
+  countsAbandonedDeliveries?: boolean
 }
 
 /**
@@ -25,6 +30,7 @@ export interface TransportConnectionTestOptions {
  *   - `dispose()` settles and closes every connection once its signal is aborted, whatever the transport is waiting for,
  *     and that all of it then rejects or settles
  *   - a message that couldn't be settled is delivered again
+ *   - with `countsAbandonedDeliveries`, that delivery is counted apart from failed attempts, until the message is retried
  * @param broker where the broker listens
  * @param createTransport Creates a transport that connects to the address it's given instead, which is a new one each time.
  * They all use the same queue. For a transport that hides a message while it's handled, that shouldn't take over a few
@@ -34,7 +40,10 @@ export interface TransportConnectionTestOptions {
 export const transportConnectionTests = (
   broker: ServerAddress,
   createTransport: (address: ServerAddress) => Transport,
-  { keepsConnecting = false }: TransportConnectionTestOptions = {}
+  {
+    keepsConnecting = false,
+    countsAbandonedDeliveries = false
+  }: TransportConnectionTestOptions = {}
 ): void => {
   jest.setTimeout(60_000)
 
@@ -79,6 +88,37 @@ export const transportConnectionTests = (
      */
     const disposeOutOfTime = async () =>
       transport.dispose!({ signal: AbortSignal.abort() })
+
+    /**
+     * Loses the connection while a message is handled, then makes a new bus, as when the process is started again
+     * @returns the value of the message
+     */
+    const abandonMessage = async (): Promise<string> => {
+      await bus.initialize()
+      await bus.start()
+      let release: () => void = () => undefined
+      const value = randomUUID()
+      held = { value, until: new Promise(resolve => (release = resolve)) }
+      const handling = once(handled, 'held')
+      await bus.send(new TestCommand(value, new Date()))
+      await handling
+      server.mode = 'frozen'
+      const stopping = bus.stop()
+      const finished = once(handled, value)
+      release()
+      await finished
+      await disposeOutOfTime()
+      await stopping
+      await server.allClosed()
+      // As when the process ends, so the broker sees that the connection is gone
+      await server.close()
+
+      held = undefined
+      server = new UnreliableServer(broker)
+      bus = build(await server.listen())
+      await bus.initialize()
+      return value
+    }
 
     const isReceiving = async () => {
       const value = randomUUID()
@@ -182,32 +222,48 @@ export const transportConnectionTests = (
     })
 
     it('should close when the broker stops answering while a message is handled, which is delivered again', async () => {
-      await bus.initialize()
-      await bus.start()
-      let release: () => void = () => undefined
-      const value = randomUUID()
-      held = { value, until: new Promise(resolve => (release = resolve)) }
-      const handling = once(handled, 'held')
-      await bus.send(new TestCommand(value, new Date()))
-      await handling
-      server.mode = 'frozen'
-      const stopping = bus.stop()
-      const finished = once(handled, value)
-      release()
-      await finished
-      await disposeOutOfTime()
-      await stopping
-      await server.allClosed()
-      // As when the process ends, so the broker sees that the connection is gone
-      await server.close()
-
-      held = undefined
-      server = new UnreliableServer(broker)
-      bus = build(await server.listen())
-      await bus.initialize()
+      const value = await abandonMessage()
       const deliveredAgain = once(handled, value)
       await bus.start()
       await expect(deliveredAgain).resolves.toBeDefined()
     })
+
+    if (countsAbandonedDeliveries) {
+      it('should count that delivery as abandoned, even after the message is set aside, until it is retried', async () => {
+        const value = await abandonMessage()
+        await transport.start?.()
+        const counts: [number, number | undefined][] = []
+        const readAgain = async () => {
+          while (true) {
+            const message = await transport.readNextMessage()
+            if ((message?.domainMessage as TestCommand)?.value === value) {
+              counts.push([
+                message!.failedAttempts,
+                message!.abandonedDeliveries
+              ])
+              return message!
+            }
+            if (message) {
+              await transport.deleteMessage(message)
+            }
+          }
+        }
+
+        await transport.setAside!(await readAgain(), 0)
+        await transport.setAside!(await readAgain(), 10)
+        await transport.returnMessage(await readAgain(), 0)
+        await transport.setAside!(await readAgain(), 10)
+        await transport.deleteMessage(await readAgain())
+        await transport.stop?.()
+
+        expect(counts).toEqual([
+          [0, 1],
+          [0, 1],
+          [0, 1],
+          [1, 0],
+          [1, 0]
+        ])
+      })
+    }
   })
 }

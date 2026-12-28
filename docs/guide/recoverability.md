@@ -5,7 +5,7 @@ description: Decide when a failed message is retried and when it goes to the dea
 
 # Recoverability
 
-When a handler throws, the bus asks its recoverability policy what to do with the message: retry it after a delay, or move it to the dead letter queue. This page covers the default policy, writing your own, failing a message from a handler, and the failure metadata on every dead-lettered message.
+When a handler throws, the bus asks its recoverability policy what to do with the message: retry it after a delay, or move it to the dead letter queue. This page covers the default policy, writing your own, failing a message from a handler, messages that crash the process, and the failure metadata on every dead-lettered message.
 
 Retrying helps when messages fail because of race conditions, a service being unavailable, or contention with other messages being handled at the same time. Those failures usually clear up on a later attempt. A message that fails every time, such as because of a bug or data that was changed by hand, is a poison message: once it's out of attempts, it goes to the dead letter queue, where it can be inspected and replayed once the problem is fixed.
 
@@ -125,6 +125,36 @@ The function gets any message that has no handler, including those from other sy
 
 To keep them without retrying, add `HandlerNotRegistered` to the policy's `unrecoverable` errors, which dead-letters them at once.
 
+## Messages that never finish
+
+The policy is only asked once handling a message has failed. A message that kills the process, such as by using up its memory, never gets that far, so the broker delivers it again. The same happens to a message whose handler always takes longer than its transport allows.
+
+The bus counts these deliveries apart from failed attempts. **After 10 of them in a row, the message goes to the dead letter queue** without its handlers running again. Its error is `MessageAbandoned`, and its `failedAttempts` only counts the failures the policy saw. Change the limit with `withAbandonedMessageLimit()`, or pass `Infinity` to turn it off:
+
+<<< @/snippets/recoverability.ts#abandoned-message-limit
+
+- **Once two deliveries in a row didn't finish, each new one logs a warning** with the message's name, its id, and how many there were. Alert on it, since it's the first sign of a message that crashes the service.
+- **A message's last attempt runs apart from others that are on theirs.** A crash also ends the messages that were being handled beside the one that caused it, so their counts go up too. The bus gives one message at a time its last attempt, for up to a minute, and puts the others back in the queue for a few seconds.
+- **Retrying a message sets the count back to 0**, so the limit never cuts a policy short.
+- **On RabbitMQ, use a limit of 2 or more.** Stopping the bus can count once for a message that it had received but not handled yet, so with a limit of 1, that message is dead-lettered without ever being handled.
+- **A message with `MessageAbandoned` may have been handled.** If the connection to the broker or database is lost during its last attempt, its handler can still finish, but the message can't be settled any more. Check that before you replay it, unless its handlers are [idempotent](/guide/message-attributes/message-id).
+- No [middleware](/guide/middleware) runs for a message that's dead-lettered this way, since it could be what crashes. So there's no [OpenTelemetry](/guide/opentelemetry) span for it either.
+
+::: warning Crashes that aren't a message's fault
+The bus can't tell why a process stopped. If a service crashes over and over for another reason, such as a memory limit that's too low, healthy messages that were being handled each time can reach the limit too. They're kept in the dead letter queue: [replay them](#replaying-dead-lettered-messages) once the service is stable. A deployment or a restart now and then doesn't come close to the limit.
+:::
+
+What counts as a delivery that didn't finish depends on the transport:
+
+| Transport                                                                 | Counted when                                                                                                                  | Who dead-letters it                                                                        |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [RabbitMQ](/transports/rabbitmq#messages-that-never-finish)               | The process stopped, the connection was lost, or the broker's `consumer_timeout` passed. Stopping the bus counts once at most | The bus, after 10                                                                          |
+| [Postgres](/transports/postgres) and [Redis](/transports/redis)           | The message wasn't settled within `visibilityTimeoutMs`                                                                       | The bus, after 10                                                                          |
+| [Amazon SQS](/transports/amazon-sqs) and [Lambda](/transports/sqs-lambda) | It can't be told from a failed attempt                                                                                        | SQS, after [`maxReceiveCount`](#the-sqs-redrive-policy) receives, without failure metadata |
+| [Azure Service Bus](/transports/azure-service-bus)                        | It can't be told from a delivery that was throttled                                                                           | Service Bus, after `maxDeliveryCount` deliveries, without failure metadata                 |
+
+The transport reads a message before the bus gets it, so a message that crashes the process while its body is being parsed isn't covered.
+
 ## Failure metadata
 
 Every message the bus dead-letters carries a `bus-failure` header with why and where it failed, as one JSON value:
@@ -161,7 +191,7 @@ A [receiver](/transports/sqs-lambda) such as AWS Lambda applies the same policy.
 
 ## The SQS redrive policy
 
-The SQS transport still [provisions](/guide/provisioning) its queue with a redrive policy, which moves a message to the dead letter queue after `maxReceiveCount` receives, 15 by default. It's a backstop for messages that crash the process before the bus can settle them, which the bus can't count. Those reach the dead letter queue without failure metadata. Keep `maxReceiveCount` above your policy's `maxAttempts`, or SQS dead-letters messages before the bus does.
+The SQS transport still [provisions](/guide/provisioning) its queue with a redrive policy, which moves a message to the dead letter queue after `maxReceiveCount` receives, 15 by default. It's a backstop for [messages that never finish](#messages-that-never-finish), which the bus can't count on SQS. Those reach the dead letter queue without failure metadata. Keep `maxReceiveCount` above your policy's `maxAttempts`, or SQS dead-letters messages before the bus does.
 
 ## See also
 

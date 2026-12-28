@@ -22,6 +22,10 @@ export class FakeBroker {
    */
   missingReason: string | undefined
   /**
+   * Loses the channel of each request to check or declare the service queue, before it answers
+   */
+  losesChecks = false
+  /**
    * The name of an exchange the user may no longer declare
    */
   forbiddenExchange: string | undefined
@@ -123,6 +127,7 @@ class FakeChannel extends EventEmitter {
   deliver: ((message: ConsumeMessage | null) => void) | undefined
   consumerTag: string | undefined
   isClosed = false
+  readonly connection = { serverProperties: { version: '4.3.0' } }
 
   constructor(private readonly broker: FakeBroker) {
     super()
@@ -147,6 +152,7 @@ class FakeChannel extends EventEmitter {
   assertQueue = async (name: string) => {
     if (name === 'orders') {
       this.broker.queueDeclares++
+      this.loseCheck()
       if (this.broker.isQueueMissing) {
         throw refusal(404, this.broker.missingReason)
       }
@@ -163,6 +169,7 @@ class FakeChannel extends EventEmitter {
   checkQueue = async (name: string) => {
     if (name === 'orders') {
       this.broker.queueChecks++
+      this.loseCheck()
       if (this.broker.isQueueMissing) {
         throw refusal(404, this.broker.missingReason)
       }
@@ -206,6 +213,12 @@ class FakeChannel extends EventEmitter {
     if (!this.isClosed) {
       this.isClosed = true
       this.emit('close')
+    }
+  }
+
+  private loseCheck(): void {
+    if (this.broker.losesChecks) {
+      throw new Error('Channel ended, no reply will be forthcoming')
     }
   }
 }

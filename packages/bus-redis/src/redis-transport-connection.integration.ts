@@ -32,6 +32,6 @@ describe('RedisTransport', () => {
         connection: { url: url.toString() }
       })
     },
-    { keepsConnecting: true }
+    { keepsConnecting: true, countsAbandonedDeliveries: true }
   )
 })

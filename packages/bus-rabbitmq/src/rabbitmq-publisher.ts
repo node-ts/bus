@@ -255,8 +255,8 @@ export class RabbitMqPublisher {
    * Sends a copy of a received message, ahead of other sends and with no time limit, since the original is safe until
    * it's acked
    * @param message the copy and where to send it
-   * @param isNeeded whether the original can still be acked. Once it can't, the copy resolves without being sent, since
-   * the broker delivers the original again.
+   * @param isNeeded whether the copy has to be made. Once it doesn't, it resolves without being sent, since the broker
+   * delivers the original again.
    * @throws RabbitMqMessageNotConfirmed if the broker refuses it or the bus is disposed first
    * @throws EndpointNotFound if its queue doesn't exist
    */

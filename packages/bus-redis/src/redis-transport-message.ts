@@ -38,9 +38,15 @@ export interface RedisTransportMessage {
   headersJson: string
 
   /**
-   * How many times handling it failed before it was added to the stream again, from its `failedAttempts` field
+   * How many times handling it has failed, from its `failedAttempts` field
    */
-  failedAttemptsBefore: number
+  failedAttempts: number
+
+  /**
+   * How many deliveries in a row, before this one, were never settled, such as one to a process that stopped: those of
+   * this stream entry, and those in its `abandonedDeliveries` field if it was set aside since
+   */
+  abandonedDeliveries: number
 
   /**
    * How many times this stream entry has been delivered, including this time. With the consumer that received it,
