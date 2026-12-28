@@ -365,7 +365,11 @@ describe('PostgresTransport', () => {
       options: {
         concurrency?: number
         pool?: Pool
-        receipts?: number[]
+        /**
+         * The failed attempts and abandoned deliveries of each receipt
+         */
+        receipts?: [number, number | undefined][]
+        abandonedMessageLimit?: number
         recoverability?: RecoverabilityPolicy
       } = {}
     ): Promise<BusInstance> => {
@@ -379,6 +383,9 @@ describe('PostgresTransport', () => {
       if (options.recoverability) {
         configure.withRecoverability(options.recoverability)
       }
+      if (options.abandonedMessageLimit) {
+        configure.withAbandonedMessageLimit(options.abandonedMessageLimit)
+      }
       const bus = configure
         .withLogger(silentLogger)
         .withMessageTypes(messageTypes)
@@ -391,7 +398,9 @@ describe('PostgresTransport', () => {
         .withAutoProvision()
         .withMiddleware({
           incoming: async (context, next) => {
-            options.receipts?.push(context.transportMessage.failedAttempts)
+            const { failedAttempts, abandonedDeliveries } =
+              context.transportMessage
+            options.receipts?.push([failedAttempts, abandonedDeliveries])
             await next()
           }
         })
@@ -562,7 +571,7 @@ describe('PostgresTransport', () => {
     })
 
     describe('and a message is not settled before its visibility timeout ends', () => {
-      const receipts: number[] = []
+      const receipts: [number, number | undefined][] = []
       let bus: BusInstance
 
       beforeAll(async () => {
@@ -587,8 +596,54 @@ describe('PostgresTransport', () => {
 
       afterAll(async () => bus.dispose())
 
-      it('should receive it again, counting the expired receipt as a failed attempt', () => {
-        expect(receipts).toEqual([0, 1])
+      it('should receive it again, counting the expired receipt as abandoned rather than failed', () => {
+        expect(receipts).toEqual([
+          [0, 0],
+          [0, 1]
+        ])
+      })
+    })
+
+    describe('and handling a message always outlasts its visibility timeout', () => {
+      const receipts: [number, number | undefined][] = []
+      const messageId = randomUUID()
+      let bus: BusInstance
+      let failure: MessageFailure | undefined
+
+      beforeAll(async () => {
+        const released = Promise.withResolvers<void>()
+        bus = await startBus(
+          { visibilityTimeoutMs: 200, pollIntervalMs: 50 },
+          async () => released.promise,
+          { concurrency: 4, receipts, abandonedMessageLimit: 3 }
+        )
+        await bus.send(new TestCommand('outlasting', new Date()), { messageId })
+        while (!failure) {
+          const { rows } = await postgres.query(
+            `select headers from "${RECEIVING_SCHEMA}".transport_dead_letters where queue = $1 and attributes->>'messageId' = $2;`,
+            [queueName, messageId]
+          )
+          failure = fromFailureHeader(
+            (rows as { headers: Record<string, unknown> }[])[0]?.headers[
+              FAILURE_HEADER
+            ]
+          )
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+        released.resolve()
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should dead-letter it once it has been abandoned as often as the limit', () => {
+        expect(failure).toMatchObject({
+          error: { name: 'MessageAbandoned' },
+          failedAttempts: 0
+        })
+      })
+
+      it('should not handle it more often than that', () => {
+        expect(receipts.length).toBeLessThanOrEqual(3)
       })
     })
 
@@ -675,7 +730,7 @@ describe('PostgresTransport', () => {
         error: { name: 'NonError' }
       }
     ])('and $name', ({ queue, attributes, createError, error }) => {
-      const receipts: number[] = []
+      const receipts: [number, number | undefined][] = []
       let bus: BusInstance
       let deadLetters: { headers: Record<string, unknown> }[] = []
       let remaining: number | null
@@ -721,7 +776,10 @@ describe('PostgresTransport', () => {
       afterAll(async () => bus.dispose())
 
       it('should retry it, counting the failed attempt', () => {
-        expect(receipts).toEqual([0, 1])
+        expect(receipts).toEqual([
+          [0, 0],
+          [1, 0]
+        ])
       })
 
       it('should dead-letter it once, with its failure', () => {

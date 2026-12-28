@@ -36,7 +36,9 @@ describe('PostgresTransport', () => {
     })
   }
 
-  transportConnectionTests(broker, createTransport)
+  transportConnectionTests(broker, createTransport, {
+    countsAbandonedDeliveries: true
+  })
 
   describe('when a message is settled as it closes out of time, with no idle connection', () => {
     const server = new UnreliableServer(broker)
