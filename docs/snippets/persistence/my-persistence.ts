@@ -17,7 +17,7 @@ import {
 import { DocumentStore } from './document-store.js'
 
 export class MyPersistence implements Persistence {
-  private logger: Logger
+  private logger!: Logger
 
   constructor(private readonly store: DocumentStore) {}
 
