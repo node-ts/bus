@@ -102,21 +102,44 @@ describe('RabbitMqTransport', () => {
     jest.useRealTimers()
   })
 
-  describe('when a retry waits for a missing queue', () => {
+  describe('when the channel of a message is lost while its retry waits for the queue', () => {
     let returned: Promise<void>
 
-    beforeEach(async () => {
+    const loseChannelWhileWaiting = async (missingReason?: string) => {
       await start({ autoProvision: true })
       const message = await receive()
+      if (missingReason) {
+        broker.missingReason = missingReason
+      }
       await loseQueue()
       returned = sut.returnMessage(message, 1)
-    })
-
-    it('should give it up once the channel of its message is lost, since the broker delivers that again', async () => {
       expect(await isPending(returned)).toEqual(true)
       await broker.consuming.close()
-      expect(await isPending(returned)).toEqual(false)
-      expect(broker.sent).toEqual([])
+    }
+
+    describe('and the queue was deleted', () => {
+      beforeEach(async () => loseChannelWhileWaiting())
+
+      it('should send the retry once there is a queue, since the broker no longer has the message', async () => {
+        expect(await isPending(returned)).toEqual(true)
+        broker.isQueueMissing = false
+        await jest.advanceTimersByTimeAsync(10_000)
+        expect(await isPending(returned)).toEqual(false)
+        expect(broker.sent).toHaveLength(1)
+      })
+    })
+
+    describe('and the queue is only unavailable', () => {
+      beforeEach(async () =>
+        loseChannelWhileWaiting(
+          "NOT_FOUND - queue 'orders' in vhost '/' process is stopped by supervisor"
+        )
+      )
+
+      it('should give the retry up, since the broker delivers the message again', async () => {
+        expect(await isPending(returned)).toEqual(false)
+        expect(broker.sent).toEqual([])
+      })
     })
   })
 
