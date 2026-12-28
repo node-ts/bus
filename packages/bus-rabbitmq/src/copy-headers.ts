@@ -17,8 +17,8 @@ export const FAILED_ATTEMPTS_HEADER = 'failedAttempts'
 export const ABANDONED_DELIVERIES_HEADER = 'abandonedDeliveries'
 
 /**
- * The headers in which a quorum queue counts the deliveries of a message that weren't settled, from the one to read
- * first. RabbitMQ 4.3 also counts those that `x-delivery-count` leaves out, such as after a consumer timeout.
+ * The headers in which a quorum queue counts the deliveries of a message that weren't settled: `x-acquired-count` on
+ * RabbitMQ 4.3, which includes those after a consumer timeout, and `x-delivery-count` before
  */
 export const DELIVERY_COUNT_HEADERS = ['x-acquired-count', 'x-delivery-count']
 

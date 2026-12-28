@@ -198,19 +198,23 @@ export const dropDeliveryCounts = ({ properties }: RabbitMqMessage): void => {
 }
 
 /**
- * How many deliveries the broker says weren't settled since the message was sent or copied. On a first delivery a header
- * of that name is the sender's.
+ * How many deliveries the broker says weren't settled since the message was sent or copied. Each version of RabbitMQ
+ * writes one of the headers and leaves the sender's value in the other, so the highest is used: a sender can't hide a
+ * delivery. On a first delivery both are the sender's.
  * @returns undefined if the queue doesn't count them, as a classic one doesn't
  */
 const getBrokerDeliveryCount = ({
   fields,
   properties
-}: RabbitMqMessage): number | undefined =>
-  fields.redelivered
-    ? DELIVERY_COUNT_HEADERS.map(
-        (name): unknown => properties.headers?.[name]
-      ).find(count => typeof count === 'number')
-    : 0
+}: RabbitMqMessage): number | undefined => {
+  if (!fields.redelivered) {
+    return 0
+  }
+  const counts = DELIVERY_COUNT_HEADERS.map(
+    (name): unknown => properties.headers?.[name]
+  ).filter((count): count is number => Number.isInteger(count))
+  return counts.length ? Math.max(...counts) : undefined
+}
 
 /**
  * Whether a message was delivered before by a queue that doesn't count that, so nothing says how often

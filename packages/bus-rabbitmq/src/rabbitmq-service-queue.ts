@@ -3,7 +3,7 @@ import {
   ResourcesNotProvisioned,
   serializeError
 } from '@node-ts/bus-core'
-import { Channel, ConsumeMessage } from 'amqplib'
+import { Channel, Message } from 'amqplib'
 import {
   isChannelLost,
   isNotFound,
@@ -64,7 +64,8 @@ export interface HeldMessages {
  * - A retry waits, since it comes back through the queue's exchange, unless the queue is still consumed from.
  * - Anything else is sent, dead letters included.
  * - Once the time that stopping takes has passed, nothing waits. Sends are rejected, and retries dead-lettered.
- * - A message that wasn't read is copied when the bus stops, if the broker cancelled its consumer (`takesBack`).
+ * - A message whose consumer the broker cancelled is copied, rather than left to the broker, when the bus stops before
+ *   reading it or its channel is lost (`takesBack`).
  */
 export class RabbitMqServiceQueue {
   private currentRefusal: TopologyRefusal | undefined
@@ -305,18 +306,11 @@ export class RabbitMqServiceQueue {
   }
 
   /**
-   * Whether the queue still has a message that wasn't read, or takes it back. Otherwise RabbitMQ would drop it without an
-   * error.
+   * Whether the queue still has a message that isn't settled, or takes it back. Otherwise RabbitMQ would drop it without an
+   * error, and doesn't deliver it again if the connection is lost.
    */
-  takesBack({ fields }: ConsumeMessage): boolean {
+  takesBack({ fields }: Message): boolean {
     return !this.cancelledTags.has(fields.consumerTag!) || this.isUnavailable
-  }
-
-  /**
-   * Called once the messages of earlier consumers that weren't read are returned or copied
-   */
-  unreadReturned(): void {
-    this.cancelledTags.clear()
   }
 
   /**

@@ -752,6 +752,32 @@ describe('RabbitMqTransport', () => {
         })
       })
 
+      describe('and their queue was deleted and is there again, and the connection was lost', () => {
+        const sut = createSut(
+          `unread-disconnected-${autoProvision}`,
+          autoProvision,
+          {},
+          HANDLING_COUNT
+        )
+
+        beforeAll(async () => {
+          await holdUnread(sut)
+          await replaceQueue(sut)
+          const restored = sut.restored()
+          await closeConnections(sut.queueName)
+          await restored
+          await stop(sut)
+        })
+
+        afterAll(sut.dispose)
+
+        it('should put every message in the new queue', async () => {
+          await expect(
+            sut.drainAll(sut.queueName, 2 * HANDLING_COUNT)
+          ).resolves.toEqual([...handled, ...unread].sort())
+        })
+      })
+
       describe('and their queue is still missing', () => {
         const sut = createSut(
           `unread-missing-${autoProvision}`,

@@ -305,7 +305,6 @@ export class RabbitMqConsumer {
         this.deliveries.returnUnread(message)
       }
     }
-    this.serviceQueue.unreadReturned()
   }
 
   /**
@@ -350,9 +349,11 @@ export class RabbitMqConsumer {
     if (this.connection.isClosing) {
       return
     }
-    // Messages received on the closed channel can't be acked. The broker redelivers them.
+    // Messages received on the closed channel can't be acked. The broker redelivers them, unless their queue was deleted.
     this.unread = this.unread.filter(
-      message => !this.deliveries.wasReceivedOn(message, channel)
+      message =>
+        !this.deliveries.wasReceivedOn(message, channel) ||
+        !this.serviceQueue.takesBack(message)
     )
     // So a copy that's held for one of them is given up
     this.publisher.recheckHeld()

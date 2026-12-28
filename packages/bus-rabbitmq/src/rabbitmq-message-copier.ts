@@ -459,7 +459,7 @@ export class RabbitMqMessageCopier {
       prepare: async () =>
         this.topology.ensureRetryQueue(queue).catch(error => {
           // A closed channel is logged as stale when settling the message
-          if (this.deliveries.canSettle(rawMessage) && !isChannelLost(error)) {
+          if (this.needsCopy(rawMessage) && !isChannelLost(error)) {
             throw error
           }
         })
@@ -551,6 +551,17 @@ export class RabbitMqMessageCopier {
     }
   }
 
+  /**
+   * Whether a message has to be copied to be kept: either it can still be acked, or its channel has closed and its queue
+   * was deleted, so the broker doesn't deliver it again
+   */
+  private needsCopy(message: RabbitMqMessage): boolean {
+    return (
+      this.deliveries.canSettle(message) ||
+      !this.serviceQueue.takesBack(message)
+    )
+  }
+
   private async copyToFirst(
     message: RabbitMqMessage,
     action: string,
@@ -558,7 +569,7 @@ export class RabbitMqMessageCopier {
     onRefused: (error: unknown, copy: RabbitMqCopy) => void,
     isOptional: boolean
   ): Promise<boolean> {
-    const canBeAcked = () => this.deliveries.canSettle(message)
+    const isNeeded = () => this.needsCopy(message)
     // The broker refuses another user's `userId`
     const { userId: _userId, ...properties } = message.properties
     const longProperties = findLongProperties(properties)
@@ -579,7 +590,7 @@ export class RabbitMqMessageCopier {
         await this.connection.waitFor(pauseMs, this.stopPeriod.signal)
       }
       try {
-        if (canBeAcked()) {
+        if (isNeeded()) {
           await prepare?.()
           await this.publisher.publishCopy(
             {
@@ -604,11 +615,11 @@ export class RabbitMqMessageCopier {
                 mandatory: true
               }
             },
-            canBeAcked
+            isNeeded
           )
         }
       } catch (error) {
-        if (canBeAcked()) {
+        if (isNeeded()) {
           // Disconnecting returns the original to its queue. A retry that can't wait any longer is dead-lettered.
           const isStopped =
             error instanceof RabbitMqMessageNotConfirmed &&
@@ -625,10 +636,8 @@ export class RabbitMqMessageCopier {
           continue
         }
       }
-      // Logs that it's stale if its channel has closed, as the broker then delivers it again
-      this.deliveries.settle(message, action, open => {
-        open.ack(message)
-        this.logger.debug('Message copied and acked', {
+      const copied = () => {
+        this.logger.debug('Message copied', {
           messageId: message.properties.messageId,
           action,
           queue
@@ -636,7 +645,16 @@ export class RabbitMqMessageCopier {
         if (refusal) {
           onRefused(refusal.error, copy)
         }
-      })
+      }
+      if (this.deliveries.canSettle(message) || !isNeeded()) {
+        // Logs that it's stale if its channel has closed, as the broker then delivers it again
+        this.deliveries.settle(message, action, open => {
+          open.ack(message)
+          copied()
+        })
+      } else {
+        copied()
+      }
       return true
     }
 

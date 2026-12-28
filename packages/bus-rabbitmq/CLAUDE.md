@@ -97,6 +97,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 - **With classic queues, a broker crash can lose a retry that has just fallen due** (#419): they dead-letter without confirms.
 - With quorum queues, a retry the broker can't move, since the service queue is missing or still starting, is only tried again after 3 minutes.
+- Consuming from a quorum queue while it's being deleted can make the broker close the whole connection (541), where a classic one closes the channel (404). So a message whose consumer was cancelled is copied even once its channel is lost (`takesBack`).
 - On 3.13, a quorum queue that's deleted and declared again within about 30 ms doesn't cancel its consumers. They look alive, and messages sent to the new queue are lost once such a consumer acks an old message and is then cancelled. Plain amqplib does the same.
 - A message that the broker accepts, and only then closes the connection for, would be sent again forever. Neither 3.13 nor 4.3 did that with any message tried (#419).
 - A quorum queue without a majority holds up the whole channel for 65 s per publish.
