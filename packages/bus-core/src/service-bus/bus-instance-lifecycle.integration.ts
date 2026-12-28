@@ -138,6 +138,41 @@ describe('BusInstance', () => {
     })
   })
 
+  describe('when the bus is started again and reads of its queue come back at once with nothing', () => {
+    const concurrency = 5
+    let reads = 0
+
+    beforeAll(async () => {
+      const { bus, queue } = createSut(c => c.withConcurrency(concurrency))
+      const events = new EventEmitter()
+      queue.readNextMessage = async () => {
+        // Lets the test run even if the workers never wait
+        await new Promise(resolve => setImmediate(resolve))
+        if (++reads === concurrency) {
+          events.emit('every worker read')
+        }
+        return undefined
+      }
+      await bus.initialize()
+      await bus.start()
+      await bus.stop()
+
+      reads = 0
+      const everyWorkerRead = once(events, 'every worker read')
+      await bus.start()
+      await everyWorkerRead
+      for (let turn = 0; turn < 100; turn++) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      await bus.dispose()
+    })
+
+    it('should wait before each worker reads again', () => {
+      // Without the wait, each reads about 100 times. A slow machine could be past the first wait.
+      expect(reads).toBeLessThan(concurrency * 10)
+    })
+  })
+
   describe('when the transport fails to connect', () => {
     describe.each<[string, (bus: BusInstance) => Promise<unknown>]>([
       ['initialize()', async bus => bus.initialize()],

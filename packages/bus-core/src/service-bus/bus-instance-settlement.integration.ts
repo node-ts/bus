@@ -220,7 +220,7 @@ describe('BusInstance settlement', () => {
         await bus.initialize()
         await bus.start()
         const attempted = once(events, 'attempted')
-        await bus.send(command)
+        await bus.send(command, { messageId: 'unsettled' })
         await attempted
         // Waits for the worker to finish with the message, so another attempt to settle it is caught
         await bus.stop()
@@ -232,13 +232,20 @@ describe('BusInstance settlement', () => {
         expect(attempts).toEqual([method])
       })
 
-      it('should log the error of the transport', () => {
+      it('should log the error of the transport, and which message it was', () => {
         logger.verify(
           l =>
             l.error(
               'Failed to handle and dispatch message from transport',
-              It.is<{ error: { message: string } }>(
-                ({ error }) => error.message === 'Broker unavailable'
+              It.is<{
+                messageName: string
+                messageId: string
+                error: { message: string }
+              }>(
+                ({ messageName, messageId, error }) =>
+                  messageName === command.$name &&
+                  messageId === 'unsettled' &&
+                  error.message === 'Broker unavailable'
               )
             ),
           Times.once()

@@ -86,7 +86,7 @@ export class MessageProcessor<TTransportMessage> {
     } catch (error) {
       this.logger.error(
         'Failed to handle and dispatch message from transport',
-        { error: serializeError(error) }
+        { ...describeMessage(message), error: serializeError(error) }
       )
       // Receivers expect the host to return the message to the queue for retry
       if (this.hasReceiver) {
