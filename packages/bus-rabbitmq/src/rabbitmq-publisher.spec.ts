@@ -7,11 +7,9 @@ import {
   RabbitMqNotConfirmedReason,
   RabbitMqTopologyRefused
 } from './error'
-import {
-  OutgoingRabbitMqMessage,
-  RabbitMqPublisher,
-  TopologyRefusal
-} from './rabbitmq-publisher'
+import { OutgoingRabbitMqMessage } from './rabbitmq-message-format'
+import { RabbitMqPublisher } from './rabbitmq-publisher'
+import { RabbitMqServiceQueue, TopologyRefusal } from './rabbitmq-service-queue'
 
 interface Written {
   value: string
@@ -198,10 +196,10 @@ describe('RabbitMqPublisher', () => {
       },
       logger.object,
       {
-        maxUnconfirmed,
-        topologyRefusal: ({ exchange }) =>
+        refusalFor: ({ exchange }: OutgoingRabbitMqMessage) =>
           exchange === 'handled' ? refusal : undefined
-      }
+      } as RabbitMqServiceQueue,
+      maxUnconfirmed
     )
   }
 
@@ -992,14 +990,14 @@ describe('RabbitMqPublisher', () => {
       it('should write the others in order once it is accepted', async () => {
         refusal = undefined
         sendHandled('c')
-        sut.topologyChanged()
+        sut.recheckHeld()
         await settle()
         expect(channel().values).toEqual(['other', 'c', 'a', 'b'])
       })
 
       it('should reject them once somebody has to fix it', async () => {
         refusal = refused
-        sut.topologyChanged()
+        sut.recheckHeld()
         await settle()
         expect(results.get('a')).toBeInstanceOf(RabbitMqTopologyRefused)
         expect(results.get('b')).toMatchObject({ mayArrive: false })

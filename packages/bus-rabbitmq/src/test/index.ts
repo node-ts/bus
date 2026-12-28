@@ -1,4 +1,5 @@
 export * from './event-logger'
+export * from './fake-broker'
 export * from './message-types.generated'
 export * from './rabbitmq-management'
 export * from './tcp-proxy'

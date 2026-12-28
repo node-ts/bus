@@ -23,6 +23,8 @@ A command is handled by a single service, unlike an event, which can have many s
 
 <<< @/snippets/commands.ts#send
 
+Sending a command that has no handler is allowed, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped, without a warning. So [provision](/guide/provisioning) the service that handles a command before you send it.
+
 ## Handling a command
 
 Commands are handled by a function declared with `handlerFor`, or a class that implements `Handler`. Both get the message, its attributes and a [`HandlerContext`](/api/bus-core/interfaces/HandlerContext). Events published through the context are held until the handler resolves, and dropped if it throws, so a failed command doesn't announce that it succeeded.

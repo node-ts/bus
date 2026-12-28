@@ -1,12 +1,10 @@
 import {
   closeOrDestroy,
   CoreDependencies,
-  createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
   DisposeOptions,
   Logger,
   MessageFailure,
-  MessageNotSendable,
   Milliseconds,
   ProvisioningPlan,
   PruningPlan,
@@ -27,8 +25,7 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { ConsumeMessage, GetMessage, Message as RabbitMqMessage } from 'amqplib'
-import { isChannelLost } from './broker-error'
+import { GetMessage, Message as RabbitMqMessage } from 'amqplib'
 import { RabbitMqManagementUrlMissing } from './error'
 import { openPublishChannel } from './open-publish-channel'
 import { RabbitMqBindingPruner } from './rabbitmq-binding-pruner'
@@ -39,16 +36,13 @@ import { limitsOf, RabbitMqLimits } from './rabbitmq-limits'
 import { RabbitMqManagementClient } from './rabbitmq-management-client'
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
 import {
+  DEFAULT_EXCHANGE,
   getFailedAttempts,
   toPublishOptions,
   toTransportMessage
 } from './rabbitmq-message-format'
-import {
-  DEFAULT_EXCHANGE,
-  OutgoingRabbitMqMessage,
-  RabbitMqPublisher,
-  TopologyRefusal
-} from './rabbitmq-publisher'
+import { RabbitMqPublisher } from './rabbitmq-publisher'
+import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
 import { RabbitMqTopologyDefinition } from './rabbitmq-topology'
 import { RabbitMqTopologyKeeper } from './rabbitmq-topology-keeper'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
@@ -92,14 +86,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private logger: Logger
   private connection: RabbitMqConnection
   private topology: RabbitMqTopologyKeeper
+  private serviceQueue: RabbitMqServiceQueue
+  // Each connection has new ones of these
   private consumer: RabbitMqConsumer
-  /**
-   * Sends messages on a channel of its own. Each connection has a new one.
-   */
   private publisher: RabbitMqPublisher
-  /**
-   * Copies the messages that are retried or dead-lettered
-   */
   private copier: RabbitMqMessageCopier
 
   /**
@@ -134,73 +124,43 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.topology = new RabbitMqTopologyKeeper(
       this.definition,
       this.connection,
-      {
-        topologyChanged: () => this.publisher.topologyChanged(),
-        heldCount: () => this.publisher.heldCount,
-        isRestoringConsumer: () => this.consumer.isRecovering
-      },
       this.logger
     )
-    this.consumer = new RabbitMqConsumer(
-      this.definition.queueName,
+    this.serviceQueue = new RabbitMqServiceQueue(
+      this.definition,
       this.connection,
-      {
-        serviceQueueError: async () => this.topology.serviceQueueError(),
-        restoreServiceQueue: async () => this.topology.restoreServiceQueue(),
-        queueMayBeMissing: () => this.topology.queueMayBeMissing(),
-        // So a copy that's held for one of its messages is given up
-        channelLost: () => this.publisher.topologyChanged(),
-        keepUnread: async message => this.keepUnread(message)
-      },
+      this.topology,
+      this.stopPeriod,
       this.logger
-    )
-    this.copier = new RabbitMqMessageCopier(
-      {
-        publishCopy: async (copy, isNeeded) =>
-          this.publisher.publishCopy(copy, isNeeded),
-        canSettle: message => this.consumer.deliveries.canSettle(message),
-        settle: (message, action, settle) =>
-          this.consumer.deliveries.settle(message, action, settle),
-        prepareRetryQueue: async (message, queue) =>
-          this.prepareRetryQueue(message, queue),
-        forgetQueue: queue => this.topology.forgetQueue(queue),
-        declaresQueues: () => this.topology.declaresAtRuntime,
-        restoreQueues: async () => {
-          try {
-            await this.topology.restoreServiceQueue()
-          } catch {
-            // The service queue's settings mustn't keep messages from being dead-lettered
-            await this.topology.declareDeadLetterQueue()
-          }
-        },
-        pauseUnlessStopped: async delay =>
-          this.connection.waitFor(delay, this.stopPeriod.signal),
-        stopSignal: () => this.stopPeriod.signal,
-        stopDeadline: startedAt =>
-          this.stopPeriod.deadline(startedAt, !!this.topology.refusal),
-        mayLoseOriginals: () =>
-          this.stopPeriod.signal.aborted && this.isQueueInDoubt()
-      },
-      {
-        serviceQueue: this.definition.queueName,
-        deadLetterQueue: this.definition.deadLetterQueueName,
-        retryQueue: this.definition.retryQueue
-      },
-      this.logger,
-      this.limits
     )
   }
 
   async connect(options: TransportConnectionOptions): Promise<void> {
     this.logger.info('Connecting to RabbitMQ...')
-    this.topology.clearRefusal()
     this.publisher = new RabbitMqPublisher(
       async () =>
-        openPublishChannel(this.connection, this.topology, this.logger),
+        openPublishChannel(this.connection, this.serviceQueue, this.logger),
       this.logger,
-      {
-        topologyRefusal: message => this.topologyRefusalFor(message)
-      }
+      this.serviceQueue
+    )
+    this.serviceQueue.connecting(this.publisher)
+    this.consumer = new RabbitMqConsumer(
+      this.definition.queueName,
+      this.connection,
+      this.serviceQueue,
+      this.publisher,
+      this.logger
+    )
+    this.copier = new RabbitMqMessageCopier(
+      this.definition,
+      this.topology,
+      this.serviceQueue,
+      this.publisher,
+      this.consumer.deliveries,
+      this.connection,
+      this.stopPeriod,
+      this.limits,
+      this.logger
     )
     try {
       await this.connection.open(this.publisher)
@@ -355,12 +315,12 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   private async close(timeoutMs: Milliseconds): Promise<void> {
-    await this.consumer.unreadKept()
+    await this.consumer?.unreadKept()
     this.stopPeriod.freeze()
     this.connection.startClosing()
     const deadline = (await this.publisher?.close(timeoutMs)) ?? Date.now()
     if (!this.publisher?.isBlocked) {
-      await this.consumer.close(deadline)
+      await this.consumer?.close(deadline)
     }
     await this.connection.close(deadline)
   }
@@ -502,50 +462,9 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   async stop(): Promise<void> {
     // Before the publisher's limit, so that it doesn't warn that it waits for these
-    this.stopPeriod.begin(() => this.publisher.topologyChanged())
+    this.stopPeriod.begin(() => this.publisher.recheckHeld())
     this.publisher.limitSends(this.limits.stopTimeoutMs)
-    await this.consumer.stop(this.limits.stopTimeoutMs)
-  }
-
-  /**
-   * Whether the service queue may be missing, or not be the one that messages were received from, so that returning them to
-   * it could lose them. It's there while it's consumed from.
-   */
-  private isQueueInDoubt(): boolean {
-    return !!this.topology.refusal && !this.consumer.isQueueThere
-  }
-
-  /**
-   * Copies a message that wasn't read to another queue, without counting an attempt. It's dead-lettered if its headers
-   * leave no room for a retry, as the bus does with a message it has read.
-   */
-  private async keepUnread(message: ConsumeMessage): Promise<void> {
-    const failedAttempts = this.getFailedAttempts(message)
-    try {
-      if (await this.copier.deadLetterIfPending(message)) {
-        return
-      }
-      try {
-        await this.copier.retry(message, 0, failedAttempts)
-      } catch (error) {
-        if (!(error instanceof MessageNotSendable)) {
-          throw error
-        }
-        await this.copier.deadLetter(
-          message,
-          createMessageFailure(error, {
-            failedAttempts,
-            endpoint: this.endpointName,
-            messageId: message.properties.messageId as string | undefined
-          })
-        )
-      }
-    } catch (error) {
-      this.logger.error('Could not keep a message that was not handled', {
-        messageId: message.properties.messageId,
-        error: serializeError(error)
-      })
-    }
+    await this.consumer.stop(this.limits.stopTimeoutMs, this.copier)
   }
 
   /**
@@ -588,13 +507,10 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           error: serializeError(error)
         }
       )
-      await this.copier.deadLetter(
+      await this.copier.deadLetterWith(
         rabbitMessage,
-        createMessageFailure(error, {
-          failedAttempts: this.getFailedAttempts(rabbitMessage) + 1,
-          endpoint: this.endpointName,
-          messageId: rabbitMessage.properties.messageId as string | undefined
-        })
+        error,
+        this.getFailedAttempts(rabbitMessage) + 1
       )
       return undefined
     }
@@ -637,71 +553,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     )
   }
 
-  /**
-   * Checks or declares the retry queue a message is about to be copied to
-   * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
-   */
-  private async prepareRetryQueue(
-    message: RabbitMqMessage,
-    retryQueue: string
-  ): Promise<void> {
-    try {
-      await this.topology.ensureRetryQueue(retryQueue)
-    } catch (error) {
-      // A closed channel is logged as stale when settling the message
-      if (
-        this.consumer.deliveries.canSettle(message) &&
-        !isChannelLost(error)
-      ) {
-        throw error
-      }
-    }
-  }
-
   private getFailedAttempts(message: RabbitMqMessage): number {
     return getFailedAttempts(message, this.definition.retryQueueExchange)
-  }
-
-  /**
-   * Why a message can't be sent yet, if the topology it needs may be missing, so that RabbitMQ could confirm it but then
-   * drop it.
-   *
-   * Only the exchanges this service handles need its topology. A message sent straight to a queue is returned if the
-   * queue is missing, so it can't be lost that way. While a node is down, though, RabbitMQ would refuse to keep one for
-   * the service queue.
-   *
-   * A retry comes back through the service queue's exchange. If the queue was deleted, that would drop it, so its copy
-   * waits. With a consumer, the queue is there.
-   *
-   * Nothing waits for longer than the transport takes to stop.
-   */
-  private topologyRefusalFor({
-    exchange,
-    routingKey,
-    isCopy,
-    isLastResort
-  }: OutgoingRabbitMqMessage): TopologyRefusal | undefined {
-    const refusal = this.topology.refusal
-    if (!refusal || isLastResort) {
-      return undefined
-    }
-    const isAffected = isCopy
-      ? this.isQueueInDoubt() &&
-        routingKey !== this.definition.deadLetterQueueName
-      : exchange === DEFAULT_EXCHANGE
-        ? this.topology.declaresAtRuntime &&
-          refusal.isTemporary &&
-          routingKey === refusal.queueName
-        : this.topology.isHandled(exchange)
-    if (!isAffected) {
-      return undefined
-    }
-    if (!isCopy && !refusal.isTemporary) {
-      return refusal
-    }
-    return this.stopPeriod.isOverdue
-      ? { ...refusal, isTemporary: false, hasStopped: true }
-      : { ...refusal, isTemporary: true }
   }
 
   /**
@@ -740,7 +593,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         },
         ensureExchange: isToQueue
           ? undefined
-          : again => this.topology.ensureExchange(exchange, again)
+          : again => this.serviceQueue.ensureExchange(exchange, again)
       },
       sendOptions.timeoutMs
     )
