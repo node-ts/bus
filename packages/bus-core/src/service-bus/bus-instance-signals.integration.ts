@@ -71,12 +71,20 @@ describe('BusInstance signals', () => {
       })
     })
 
-    describe('and one Ctrl+C arrives twice while no message is being handled', () => {
-      beforeAll(async () =>
-        signalWhen('idle', 'ready', 'SIGINT', [5, 'SIGINT'])
-      )
+    describe('and one Ctrl+C arrives again once the bus is disposed', () => {
+      beforeAll(async () => {
+        sut = new ServiceProcess(script, 'disposed by a signal')
+        await sut.printed('ready')
+        sut.signal('SIGINT')
+        await sut.printed('finished')
+        sut.signal('SIGINT')
+        // Nothing keeps the process running after this
+        sut.signal('SIGUSR2')
+        end = await sut.end()
+      })
 
       it('should let the process end by itself', () => {
+        expect(sut.output).toEqual(['ready', 'bus disposed', 'finished'])
         expect(end).toEqual(0)
       })
     })
@@ -137,6 +145,32 @@ describe('BusInstance signals', () => {
       })
     })
 
+    describe('and stops the bus once it has stopped by itself', () => {
+      beforeAll(async () =>
+        signalWhen(
+          'application stops the bus after it has stopped',
+          'ready',
+          'SIGTERM'
+        )
+      )
+
+      it('should have nothing left to do, and not reject', () => {
+        expect(sut.output).toEqual(['ready', 'bus stopped', 'bus disposed'])
+        expect(end).toEqual(0)
+      })
+    })
+
+    describe('and only sends', () => {
+      beforeAll(async () =>
+        signalWhen('send-only with a listener', 'ready', 'SIGTERM')
+      )
+
+      it('should leave shutting down to the application', () => {
+        expect(sut.output).toEqual(['ready', 'sent', 'sender disposed'])
+        expect(end).toEqual(0)
+      })
+    })
+
     describe('and one Ctrl+C arrives twice, but the application only listens once', () => {
       beforeAll(async () =>
         signalWhen(
@@ -154,16 +188,40 @@ describe('BusInstance signals', () => {
     })
 
     describe('and never disposes the bus', () => {
-      beforeAll(async () =>
-        signalWhen('application never disposes the bus', 'ready', 'SIGTERM', [
-          AFTER_REPEATS_MS,
-          'SIGTERM'
+      beforeAll(async () => {
+        sut = new ServiceProcess(script, 'application never disposes the bus')
+        await sut.printed('ready')
+        sut.signal('SIGTERM')
+        await sut.printed(/^warning/)
+        sut.signal('SIGTERM')
+        end = await sut.end()
+      })
+
+      it('should warn once, with the signal and what to do', () => {
+        expect(sut.output).toEqual([
+          'ready',
+          'heard',
+          expect.stringMatching(/SIGTERM.*bus\.dispose\(\)/)
         ])
-      )
+      })
 
       it('should end the process at the second signal', () => {
-        expect(sut.output).toEqual(['ready', 'heard'])
         expect(end).toEqual('SIGTERM')
+      })
+    })
+
+    describe('and never disposes a bus that has no connections', () => {
+      beforeAll(async () =>
+        signalWhen(
+          'application never disposes a bus that has no connections',
+          'ready',
+          'SIGTERM'
+        )
+      )
+
+      it('should let the process end without waiting to warn', () => {
+        expect(sut.output).toEqual(['ready', 'heard'])
+        expect(end).toEqual(0)
       })
     })
 
@@ -236,7 +294,56 @@ describe('BusInstance signals', () => {
     )
   })
 
+  describe('when a signal does not end the process, as in a container', () => {
+    describe('and the buses are connecting', () => {
+      beforeAll(async () =>
+        signalWhen('connecting as process 1', 'two connecting', 'SIGTERM')
+      )
+
+      it('should dispose them once they have connected, without starting them', () => {
+        expect(sut.output).toEqual(
+          expect.arrayContaining([
+            'one disposed',
+            'two disposed',
+            'start() resolved'
+          ])
+        )
+        expect(end).toEqual(0)
+      })
+    })
+
+    describe('and the bus only sends', () => {
+      beforeAll(async () => {
+        sut = new ServiceProcess(script, 'send-only as process 1')
+        await sut.printed('ready')
+        sut.signal('SIGTERM')
+        sut.signal('SIGUSR2')
+        end = await sut.end()
+      })
+
+      it('should still send', () => {
+        expect(sut.output).toEqual(['ready', 'sent', 'sender disposed'])
+        expect(end).toEqual(0)
+      })
+    })
+  })
+
   describe('when a process has several buses', () => {
+    describe('and they come from two copies of bus-core', () => {
+      beforeAll(async () =>
+        signalWhen('two copies of bus-core', 'ready', 'SIGTERM')
+      )
+
+      it('should dispose them all', () => {
+        expect(sut.output).toEqual([
+          'ready',
+          expect.stringMatching(/^(one|two) disposed$/),
+          expect.stringMatching(/^(one|two) disposed$/)
+        ])
+        expect(end).toEqual(0)
+      })
+    })
+
     describe('and one is handling a message', () => {
       beforeAll(async () => signalWhen('several buses', 'handling', 'SIGTERM'))
 

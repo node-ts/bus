@@ -31,7 +31,7 @@ export interface TransportConnectionTestOptions {
  * disposed meanwhile. It runs the transport through a TCP proxy, which it takes down and freezes.
  *
  * It checks that:
- *   - the bus refuses to send and publish until it's initialized
+ *   - the bus refuses to send and publish until it's initialized, and once it's disposed
  *   - the bus can connect again after `connect()` fails, and that a failed attempt leaves no connection open
  *   - a bus that's started while it's stopping receives messages
  *   - `dispose()` settles and closes every connection once its signal is aborted, whatever the transport is waiting for,
@@ -189,6 +189,16 @@ export const transportConnectionTests = (
       await isReceiving()
       await bus.dispose()
       await server.allClosed()
+    })
+
+    it('should refuse to send and publish once it is disposed', async () => {
+      await bus.initialize()
+      await bus.dispose()
+      const command = new TestCommand(randomUUID(), new Date())
+      await expect(bus.send(command)).rejects.toBeInstanceOf(InvalidOperation)
+      await expect(bus.publish(new TestEvent())).rejects.toBeInstanceOf(
+        InvalidOperation
+      )
     })
 
     it('should stop connecting to a broker that never answers', async () => {

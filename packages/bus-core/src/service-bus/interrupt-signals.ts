@@ -33,6 +33,8 @@ export class InterruptSignals {
    * @param hasWorkToFinish whether the bus has anything to finish. If no bus in the process does, a signal is left to
    * the application, or to Node.js, which ends the process.
    * @param onInterrupt called once the application's own listeners have been, with whether there are any for that signal
+   * @param onOutlived called if the process is still there after a signal that was left to Node.js. Linux ignores a signal
+   * that process 1 of a container doesn't listen for.
    */
   constructor(
     signals: NodeJS.Signals[],
@@ -40,7 +42,8 @@ export class InterruptSignals {
     private readonly onInterrupt: (
       signal: NodeJS.Signals,
       applicationListens: boolean
-    ) => void
+    ) => void,
+    private readonly onOutlived: (signal: NodeJS.Signals) => void
   ) {
     this.listeners = signals.map(signal => [
       signal,
@@ -75,11 +78,18 @@ export class InterruptSignals {
       return
     }
     const listeners: InterruptSignalListener[] = process.listeners(signal)
+    const applicationListens = listeners.some(
+      listener => !listener[HAS_WORK_TO_FINISH]
+    )
     if (!listeners.some(listener => listener[HAS_WORK_TO_FINISH]?.())) {
       this.removeListeners()
       if (!process.listenerCount(signal)) {
         // Nothing listens for it any more, so Node.js ends the process
         process.kill(process.pid, signal)
+      }
+      if (!applicationListens) {
+        // Every bus gets the signal, and the last one kills the process, before this is called
+        process.nextTick(() => this.onOutlived(signal))
       }
       return
     }
@@ -87,9 +97,6 @@ export class InterruptSignals {
       () => this.removeListeners(),
       REPEATS_MS
     ).unref()
-    const applicationListens = listeners.some(
-      listener => !listener[HAS_WORK_TO_FINISH]
-    )
     process.nextTick(() => this.onInterrupt(signal, applicationListens))
   }
 

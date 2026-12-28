@@ -45,7 +45,7 @@ import { assertMessageTypesConfigured } from '../serialization/assert-message-ty
 import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
-import { serializeError, sleep } from '../util'
+import { Milliseconds, serializeError, sleep } from '../util'
 import {
   Persistence,
   PersistenceNotConfigured,
@@ -68,6 +68,12 @@ import { MessageProcessor } from './message-processor'
  * straight away when it has no messages doesn't spin
  */
 const EMPTY_QUEUE_SLEEP_MS = 500
+
+/**
+ * How long after a signal stopped the bus it warns that it hasn't been disposed. It's under the 10 seconds `docker stop`
+ * gives a process to end.
+ */
+const UNDISPOSED_WARNING_MS: Milliseconds = 5_000
 
 /**
  * What a bus is constructed with, in the order of its constructor's parameters
@@ -111,6 +117,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Aborted by `stop()`, to wake workers that are waiting to read again
    */
   private stopping = new AbortController()
+  /**
+   * The last time the bus was stopped
+   */
+  private lastStop: Promise<void> = Promise.resolve()
   private logger: Logger
   private isInitialized = false
   private readonly provisioner: BusProvisioner
@@ -125,6 +135,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private startStopCalls = 0
   private isTransportStarted = false
   private isDisposed = false
+  /**
+   * Whether the bus has begun to close its connections. Until then `dispose()` waits for handlers, which may still send.
+   */
+  private isClosed = false
   private disposal: Promise<void> | undefined
   private readonly messagesBeingHandled = new Set<TransportMessage<unknown>>()
   private readonly interruptSignals: InterruptSignals
@@ -176,7 +190,15 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.interruptSignals = new InterruptSignals(
       dependencies.interruptSignals,
       () => this.isInitialized && !sendOnly,
-      (signal, applicationListens) => this.interrupt(signal, applicationListens)
+      (signal, applicationListens) =>
+        this.interrupt(signal, applicationListens),
+      signal => {
+        // A process that only sends, such as an HTTP server, may still be answering requests
+        if (!sendOnly) {
+          // It doesn't wait for good for a broker that can't be reached, since no other bus has work to finish
+          this.disposeOnInterrupt(signal, async () => this.dispose())
+        }
+      }
     )
     // build() has checked the persistence supports the outbox
     this.outboxPersistence =
@@ -304,7 +326,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * reported as handled, so the host deletes it from the source queue.
    * @param message The message, or batch of messages, received by the host (e.g. a Lambda event)
    * @returns Nothing, unless the receiver implements `toReceiveResult`, in which case its result is returned
-   * @throws InvalidOperation if no Receiver has been configured
+   * @throws InvalidOperation if no Receiver has been configured, `initialize()` hasn't finished, or the bus has been
+   * disposed
    * @throws the handling error of a message that's being retried, unless the receiver implements `toReceiveResult`
    * @throws ReceivedMessageReturnedToQueue if a handler called `returnMessage()` and the message is being retried,
    * unless the receiver implements `toReceiveResult`, which then gets it as a failure
@@ -321,6 +344,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         'Cannot use handler when a Receiver is not set. Use Bus.configure().withReceiver() to set a Receiver.'
       )
     }
+    this.assertInitialized('receiving')
     const { batchReceiver } = this
     return this.dependencies.workInProgress.runBusWork(async () =>
       batchReceiver.receive<TReceiveResult>(message)
@@ -385,7 +409,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
 
     await this.provisioner.initializeResources()
-    this.assertNotDisposed()
+    if (!this.isInterrupted) {
+      this.assertNotDisposed()
+    }
 
     this.delayedDelivery.warnIfOutboxIsNeverDispatched()
     this.isInitialized = true
@@ -483,7 +509,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @param options A set of attributes to attach to the outgoing message when published, and when to publish it. A
    * new `messageId` and `sentAt` are set unless given, and so is this bus' return address (`replyTo`) unless it's
    * send-only or a scheduler. Pass `replyTo: undefined` to leave the return address out.
-   * @throws InvalidOperation if `initialize()` hasn't finished
+   * @throws InvalidOperation if `initialize()` hasn't finished, or the bus has been disposed
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
@@ -518,7 +544,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @param options A set of attributes to attach to the outgoing message when sent, and when to send it. A new
    * `messageId` and `sentAt` are set unless given, and so is this bus' return address (`replyTo`) unless it's
    * send-only or a scheduler. Pass `replyTo: undefined` to leave the return address out.
-   * @throws InvalidOperation if `initialize()` hasn't finished
+   * @throws InvalidOperation if `initialize()` hasn't finished, or the bus has been disposed
    * @throws DelayedDeliveryNotSupported if `deliverAfter` or `deliverAt` is given and the persistence can't store
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
@@ -578,7 +604,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @param work what to run in the transaction, given a context to send and publish from
    * @returns what the work returns, once the transaction is committed
    * @throws OutboxNotEnabled if the bus wasn't configured with `withOutbox()`
-   * @throws InvalidOperation if the bus hasn't been initialized
+   * @throws InvalidOperation if the bus hasn't been initialized, or has been disposed
    * @throws the error the work throws, once the transaction has been rolled back
    * @throws MessageNotSendable if the transport's broker would refuse a message the work sent, once the work has finished
    * and the transaction has been rolled back
@@ -672,20 +698,20 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Like `dispose()`, it waits for your code for as long as it takes, and then gives the broker and database 25 seconds
    * to answer. After that it logs an error and resolves, with the bus still `stopping`.
    *
-   * @throws InvalidBusState if the bus is already stopped or stopping
+   * If the bus is already stopping, such as because a signal arrived, it waits for that. If it's stopped, or was never
+   * started, there's nothing to do.
+   * @throws the error of the transport if it fails to stop
    */
   async stop(): Promise<void> {
-    const stoppedStates = [BusState.Stopped, BusState.Stopping]
-    if (stoppedStates.includes(this.state)) {
-      throw new InvalidBusState(
-        'Bus must be started before it can be stopped',
-        this.state,
-        [BusState.Started, BusState.Starting]
-      )
+    if (this.state === BusState.Stopped) {
+      return
     }
     const closePeriod = new ClosePeriod(this.dependencies.workInProgress)
     try {
-      await this.waitFor(this.stopInTurn(), closePeriod)
+      await this.waitFor(
+        this.state === BusState.Stopping ? this.lastStop : this.stopInTurn(),
+        closePeriod
+      )
     } finally {
       closePeriod.end()
     }
@@ -733,6 +759,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         Promise.all([this.lastStep, closePeriod.workEnded]),
         closePeriod
       )
+      this.isClosed = true
       try {
         await this.transport.dispose?.({ signal: closePeriod.signal })
       } finally {
@@ -833,6 +860,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   private assertInitialized(action: string): void {
+    if (this.isClosed) {
+      this.assertNotDisposed()
+    }
     if (!this.isInitialized) {
       throw new InvalidOperation(
         `The bus must be initialized before ${action}. Call initialize() first, and wait until it resolves.`
@@ -896,7 +926,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.stopping.abort()
     this.logger.info('Bus stopping...')
     const call = ++this.startStopCalls
-    await this.inTurn(async () => this.stopTransportAndWorkers(call))
+    this.lastStop = this.inTurn(async () => this.stopTransportAndWorkers(call))
+    await this.lastStop
   }
 
   private async stopTransportAndWorkers(call: number): Promise<void> {
@@ -985,39 +1016,68 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * it closes things in its own order and may still send, so the bus only stops.
    */
   private interrupt(signal: NodeJS.Signals, applicationListens: boolean): void {
-    // Nothing awaits a signal listener, so log a failure instead of leaving it unhandled
     if (!applicationListens) {
-      this.logger.info(
-        `Received ${signal}. Disposing the bus once the messages being handled are finished. Another signal ends the process at once.`
-      )
-      this.disposeOnInterrupt().catch(error =>
-        this.logger.error('Failed to dispose bus after an interrupt signal', {
-          signal,
-          error: serializeError(error)
-        })
-      )
+      this.disposeOnInterrupt(signal, async () => {
+        if (!this.isInitialized) {
+          // Another bus has work to finish. Disposing this one now could make initialize() reject, which could end the process.
+          await this.lastStep
+        }
+        await this.dispose()
+      })
       return
     }
-    // The application's listener may have stopped it already
-    if ([BusState.Started, BusState.Starting].includes(this.state)) {
+    // The application's listener may have disposed it already
+    if (this.isInitialized && !this.isDisposed) {
       this.logger.info(
-        `Received ${signal}. Stopping the bus. The application listens for it too, so it has to call dispose() to close the bus' connections.`
+        `Received ${signal}. Stopping the bus. Something else listens for it too, so the application has to call dispose() to close the bus' connections.`
       )
-      this.stop().catch(error =>
-        this.logger.error('Failed to stop bus after an interrupt signal', {
-          signal,
-          error: serializeError(error)
-        })
-      )
+      // Not awaited, since a signal listener can't be. It never rejects.
+      void this.stopOnInterrupt(signal)
     }
   }
 
-  private async disposeOnInterrupt(): Promise<void> {
-    this.isInterrupted = true
-    if (!this.isInitialized) {
-      // Another bus has work to finish. Disposing this one now would make initialize() reject, which could end the process.
-      await this.lastStep
+  private async stopOnInterrupt(signal: NodeJS.Signals): Promise<void> {
+    try {
+      await this.stop()
+    } catch (error) {
+      this.logger.error('Failed to stop bus after an interrupt signal', {
+        signal,
+        error: serializeError(error)
+      })
     }
-    await this.dispose()
+    // It doesn't keep the process running, so there's only a warning if something else does
+    await setTimeout(UNDISPOSED_WARNING_MS, undefined, { ref: false })
+    this.warnIfNotDisposed(signal)
+  }
+
+  private disposeOnInterrupt(
+    signal: NodeJS.Signals,
+    dispose: () => Promise<void>
+  ): void {
+    this.isInterrupted = true
+    this.logger.info(
+      `Received ${signal}. Disposing the bus once the messages being handled are finished.`
+    )
+    dispose().catch(error =>
+      this.logger.error('Failed to dispose bus after an interrupt signal', {
+        signal,
+        error: serializeError(error)
+      })
+    )
+  }
+
+  /**
+   * Says why the process may still be running, unless the application has disposed the bus, or started it again
+   */
+  private warnIfNotDisposed(signal: NodeJS.Signals): void {
+    if (
+      this.isDisposed ||
+      [BusState.Started, BusState.Starting].includes(this.state)
+    ) {
+      return
+    }
+    this.logger.warn(
+      `The bus stopped after ${signal} but hasn't been disposed, so its connections may keep the process running. It only disposes itself when nothing else listens for ${signal}, and something does: your application, or a library such as OpenTelemetry's auto-instrumentation. Call bus.dispose() from a ${signal} listener of your own once the application is done sending, or remove the other listener so that the bus disposes itself. See https://node-ts.github.io/bus/getting-started/shutting-down`
+    )
   }
 }

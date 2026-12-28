@@ -39,19 +39,24 @@ export class ServiceProcess {
 
   /**
    * Waits until it has printed a line
+   * @param line the whole line, or what it matches
    * @throws Error if it ends first, or doesn't within 15 seconds
    */
-  async printed(line: string): Promise<void> {
+  async printed(line: string | RegExp): Promise<void> {
     const hasPrinted = new Promise<true>(resolve => {
       this.onLine = () => {
-        if (this.output.includes(line)) {
+        if (
+          this.output.some(printed =>
+            line instanceof RegExp ? line.test(printed) : printed === line
+          )
+        ) {
           resolve(true)
         }
       }
       this.onLine()
     })
     const ending = this.ended.then(() => false)
-    if (!(await this.inTime(Promise.race([hasPrinted, ending]), line))) {
+    if (!(await this.inTime(Promise.race([hasPrinted, ending]), `${line}`))) {
       throw new Error(`It ended without printing "${line}": ${this.output}`)
     }
   }
