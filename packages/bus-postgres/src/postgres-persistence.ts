@@ -20,13 +20,7 @@ import {
 } from '@node-ts/bus-core'
 import { Message } from '@node-ts/bus-messages'
 import { createHash } from 'node:crypto'
-import {
-  DatabaseError,
-  escapeIdentifier,
-  escapeLiteral,
-  Pool,
-  QueryResult
-} from 'pg'
+import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
 import { assertStorable, isStorable } from './assert-storable'
 import { PostgresConfiguration } from './postgres-configuration'
 import {
@@ -41,6 +35,7 @@ import {
   isUndefinedTableError,
   logIdleConnectionErrors,
   Queryable,
+  queryStoredData,
   RUNTIME_ROLE
 } from './postgres-sql'
 
@@ -162,7 +157,8 @@ const insertOutgoingMessages = async (
       lease_ms: leaseMs ?? null
     })
   )
-  const result = await postgres.query(
+  const result = await queryStoredData(
+    postgres,
     `
     insert into ${table} (id, kind, destination, message, attributes, headers, due_at, available_at, attempts)
     select id, kind, destination, message, attributes, headers, due_at,
@@ -204,7 +200,8 @@ const claimOutgoingMessages = async (
 ): Promise<OutgoingMessage[]> => {
   // skip locked lets several processes claim at once without waiting on, or returning, each other's rows. Leased
   // rows have a later available_at, so they don't slow the index scan down as they pile up.
-  const result = await postgres.query(
+  const result = await queryStoredData(
+    postgres,
     `
     with claimable as (
       select id
@@ -725,19 +722,13 @@ export class PostgresPersistence implements Persistence {
       $version: newVersion
     }
 
-    try {
-      await this.upsertWorkflowState(
-        postgres,
-        qualifiedName,
-        workflowState,
-        plainWorkflowState,
-        newVersion
-      )
-    } catch (error) {
-      // Where Postgres quotes state it can't store, and errors are logged
-      delete (error as Partial<DatabaseError>).where
-      throw error
-    }
+    await this.upsertWorkflowState(
+      postgres,
+      qualifiedName,
+      workflowState,
+      plainWorkflowState,
+      newVersion
+    )
   }
 
   private outgoingMessagesTable(): string {
@@ -974,7 +965,8 @@ export class PostgresPersistence implements Persistence {
       })
 
       // This is a new workflow, so just insert the data
-      await postgres.query(
+      await queryStoredData(
+        postgres,
         `
         insert into ${tableName} (
           id,
@@ -996,7 +988,8 @@ export class PostgresPersistence implements Persistence {
       })
 
       // This is an existing workflow, so update the data
-      const result = await postgres.query(
+      const result = await queryStoredData(
+        postgres,
         `
         update
           ${tableName}

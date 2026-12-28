@@ -207,6 +207,42 @@ describe('PostgresPersistence', () => {
     })
   })
 
+  describe('when a constraint refuses an outgoing message or workflow state', () => {
+    const sentId = `refused-${randomUUID()}`
+    const savedId = `refused-${randomUUID()}`
+    const stateTable = 'node-tsbus-postgresunstorable-order-state'
+
+    beforeAll(async () => {
+      for (const [table, column] of [
+        ['outgoing_messages', 'message'],
+        [stateTable, 'data']
+      ]) {
+        await pool.query(
+          `alter table "${configuration.schemaName}"."${table}"
+           add constraint "${table}_refused" check (${column}->>'orderId' not like 'refused-%')`
+        )
+      }
+      await bus.send(TakeOrder({ orderId: sentId }))
+      await bus.send(StartOrder({ orderId: savedId }))
+      await queue.idle()
+    })
+
+    it.each([
+      ['message', sentId, 'outgoing_messages'],
+      ['state', savedId, stateTable]
+    ])(
+      'should name the constraint and table that refused the %s, without quoting it',
+      (_, orderId, table) => {
+        const error = JSON.stringify(serializeError(policyErrors.get(orderId)))
+        expect(error).toContain(`"constraint":"${table}_refused"`)
+        expect(error).toContain(`"table":"${table}"`)
+        // Postgres shortens the values it quotes, so the id alone may not be there
+        expect(error).not.toContain('Failing row contains')
+        expect(error).not.toContain(orderId)
+      }
+    )
+  })
+
   describe('when workflow state holds text it cannot store', () => {
     const orderId = `recognisable${NUL}`
 

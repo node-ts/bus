@@ -13,7 +13,8 @@ import {
   ProvisioningPlan,
   RecoverabilityPolicy,
   ResourcesNotProvisioned,
-  retry
+  retry,
+  serializeError
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
@@ -47,6 +48,7 @@ const DRY_RUN_SCHEMA = 'transport_dry_run'
 const RECEIVING_SCHEMA = 'transport_receiving'
 const OUTBOX_SCHEMA = 'transport_outbox'
 const OVERLAP_SCHEMA = 'transport_outbox_overlap'
+const REFUSING_SCHEMA = 'transport_refusing'
 
 const TEST_SCHEMAS = [
   TRANSPORT_SCHEMA,
@@ -55,7 +57,8 @@ const TEST_SCHEMAS = [
   DRY_RUN_SCHEMA,
   RECEIVING_SCHEMA,
   OUTBOX_SCHEMA,
-  OVERLAP_SCHEMA
+  OVERLAP_SCHEMA,
+  REFUSING_SCHEMA
 ]
 
 /**
@@ -1190,6 +1193,50 @@ describe('PostgresTransport', () => {
         [queueName]
       )
       expect(rowCount).toEqual(0)
+    })
+  })
+
+  describe('when a constraint refuses a message', () => {
+    const value = randomUUID()
+    const errors: unknown[] = []
+
+    beforeAll(async () => {
+      const queueName = 'refusing'
+      const sut = new PostgresTransport({
+        queueName,
+        schemaName: REFUSING_SCHEMA,
+        connection
+      })
+      const bus = Bus.configure()
+        .withLogger(silentLogger)
+        .withMessageTypes(messageTypes)
+        .withTransport(sut)
+        .withHandler(handlerFor(TestCommand, () => undefined))
+        .withAutoProvision()
+        .build()
+      await bus.initialize()
+      await postgres.query(
+        `alter table "${REFUSING_SCHEMA}".transport_messages
+         add constraint refused check (body not like '%${value}%')`
+      )
+      const command = new TestCommand(value, new Date())
+      for (const send of [
+        async () => bus.send(command),
+        async () => sut.sendToAddress(queueName, command)
+      ]) {
+        await send().catch((error: unknown) => errors.push(error))
+      }
+      await bus.dispose()
+    })
+
+    it('should name the constraint and table, without quoting the message', () => {
+      expect(errors).toHaveLength(2)
+      errors.forEach(error => {
+        const serialized = JSON.stringify(serializeError(error))
+        expect(serialized).toContain('"constraint":"refused"')
+        expect(serialized).toContain('"table":"transport_messages"')
+        expect(serialized).not.toContain(value)
+      })
     })
   })
 

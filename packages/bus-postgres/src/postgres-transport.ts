@@ -38,6 +38,7 @@ import {
   createIfMissing,
   logIdleConnectionErrors,
   qualifyName,
+  queryStoredData,
   RUNTIME_ROLE
 } from './postgres-sql'
 import { PostgresTransportConfiguration } from './postgres-transport-configuration'
@@ -444,7 +445,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     const row = this.toRow(message, messageAttributes, sendOptions)
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with inserted as (
         insert into ${this.messagesTable()} (queue, body, attributes, headers, visible_at)
@@ -556,7 +558,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     delay: Milliseconds
   ): Promise<void> {
     const raw = message.raw as PostgresTransportMessage
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       update ${this.messagesTable()}
       set
@@ -581,7 +584,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     delay: Milliseconds
   ): Promise<void> {
     const raw = message.raw as PostgresTransportMessage
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       update ${this.messagesTable()}
       set
@@ -635,7 +639,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOptions: TransportSendOptions | undefined
   ): Promise<void> {
     const row = this.toRow(message, messageAttributes, sendOptions)
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with inserted as (
         insert into ${this.messagesTable()} (queue, body, attributes, headers, visible_at)
@@ -698,7 +703,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    */
   private async claimNextMessage(): Promise<MessageRow | undefined> {
     // skip locked lets several receivers claim at once without waiting on, or returning, each other's rows
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with next as (
         select id
@@ -778,7 +784,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     raw: PostgresTransportMessage,
     failure: MessageFailure
   ): Promise<void> {
-    const result = await this.postgres.query(
+    const result = await queryStoredData(
+      this.postgres,
       `
       with failed as (
         delete from ${this.messagesTable()}
