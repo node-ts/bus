@@ -745,6 +745,9 @@ importers:
       '@types/aws-lambda':
         specifier: ^8.10.164
         version: 8.10.164
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       typemoq:
         specifier: ^2.1.0
         version: 2.1.0
