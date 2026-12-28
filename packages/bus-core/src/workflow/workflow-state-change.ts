@@ -38,13 +38,17 @@ type OpaqueValue =
  *
  * Nothing is checked when `TValue` is `any`, or when `TTarget` has no known fields, such as `unknown`, `object` or
  * `Record<string, unknown>`: any field fits it.
+ *
+ * Recursive types are followed until a value and target pair repeats. A state with very many linked object types can
+ * still reach TypeScript's instantiation depth limit (`TS2589`).
  * @example
  * type Extra = UnknownWorkflowStateFields<{ orderId: string; total: number }, OrderState> // 'total'
  */
 export type UnknownWorkflowStateFields<
   TValue,
   TTarget,
-  TPath extends string = ''
+  TPath extends string = '',
+  TSeen = never
 > = 0 extends 1 & TValue
   ? never
   : unknown extends TTarget
@@ -53,7 +57,14 @@ export type UnknownWorkflowStateFields<
       ? never
       : [keyof NonNullable<TTarget>] extends [never]
         ? never
-        : UnknownFieldsOfValue<TValue, TTarget, TPath>
+        : (<G>() => G extends [TValue, TTarget] ? 1 : 2) extends TSeen
+          ? never
+          : UnknownFieldsOfValue<
+              TValue,
+              TTarget,
+              TPath,
+              TSeen | (<G>() => G extends [TValue, TTarget] ? 1 : 2)
+            >
 
 /**
  * `UnknownWorkflowStateFields` once `TTarget` is known to have fields
@@ -61,12 +72,18 @@ export type UnknownWorkflowStateFields<
 type UnknownFieldsOfValue<
   TValue,
   TTarget,
-  TPath extends string
+  TPath extends string,
+  TSeen
 > = TValue extends OpaqueValue
   ? never
   : TValue extends readonly (infer TElement)[]
     ? NonNullable<TTarget> extends readonly (infer TTargetElement)[]
-      ? UnknownWorkflowStateFields<TElement, TTargetElement, `${TPath}[]`>
+      ? UnknownWorkflowStateFields<
+          TElement,
+          TTargetElement,
+          `${TPath}[]`,
+          TSeen
+        >
       : never
     : TValue extends object
       ? {
@@ -76,7 +93,8 @@ type UnknownFieldsOfValue<
             ? UnknownWorkflowStateFields<
                 TValue[TKey],
                 NonNullable<TTarget>[TKey],
-                `${TPath}${TKey}.`
+                `${TPath}${TKey}.`,
+                TSeen
               >
             : `${TPath}${TKey}`
         }[keyof TValue & string]

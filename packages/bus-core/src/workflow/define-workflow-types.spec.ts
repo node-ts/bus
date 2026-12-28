@@ -7,6 +7,7 @@ import { Bus } from '../service-bus'
 import { defineWorkflow, WorkflowHandlerFunction } from './define-workflow'
 import { MessageWorkflowMapping } from './message-workflow-mapping'
 import { TestWorkflow } from './test'
+import { Workflow, WorkflowMapper } from './workflow'
 import { WorkflowContext } from './workflow-context'
 import { WorkflowState } from './workflow-state'
 import {
@@ -34,6 +35,56 @@ const OrderPlaced = defineCommand(
   '@node-ts/bus-core/define-workflow-types-spec-order-placed'
 )<{ orderId: string; total: number }>()
 type OrderPlaced = MessageOf<typeof OrderPlaced>
+
+interface Category {
+  name: string
+  parent?: Category
+  children?: Category[]
+  department?: Department
+}
+
+interface Department {
+  name: string
+  category?: Category
+}
+
+class ListingState extends WorkflowState {
+  static NAME = '@node-ts/bus-core/define-workflow-types-spec-listing-state'
+  $name = ListingState.NAME
+
+  listingId: string
+  category?: Category
+  department?: Department
+}
+
+const ListingCreated = defineCommand(
+  '@node-ts/bus-core/define-workflow-types-spec-listing-created'
+)<{ listingId: string }>()
+type ListingCreated = MessageOf<typeof ListingCreated>
+
+const ListingRenamed = defineCommand(
+  '@node-ts/bus-core/define-workflow-types-spec-listing-renamed'
+)<{ listingId: string }>()
+type ListingRenamed = MessageOf<typeof ListingRenamed>
+
+class ListingWorkflow extends Workflow<ListingState> {
+  configureWorkflow(
+    mapper: WorkflowMapper<ListingState, ListingWorkflow>
+  ): void {
+    mapper
+      .withState(ListingState)
+      .startedBy(ListingCreated, 'started')
+      .when(ListingRenamed, 'renamed')
+  }
+
+  started(message: ListingCreated) {
+    return { listingId: message.listingId }
+  }
+
+  renamed(message: ListingRenamed) {
+    return { listingId: message.listingId }
+  }
+}
 
 // These are compile-time checks: ts-jest fails the suite on a type error, or on an unused @ts-expect-error
 describe('defineWorkflow', () => {
@@ -264,6 +315,69 @@ describe('defineWorkflow', () => {
       workflow.startedBy(OrderPlaced, annotated)
 
       expect(workflow.name).toEqual(OrderState.NAME)
+    })
+  })
+
+  describe('when the workflow state has recursive types', () => {
+    const listingWorkflow = defineWorkflow(ListingState)
+
+    it('should compile handlers returning other fields', () => {
+      listingWorkflow.startedBy(ListingCreated, message => ({
+        listingId: message.listingId
+      }))
+      listingWorkflow.when(ListingRenamed, message => ({
+        listingId: message.listingId
+      }))
+      listingWorkflow.startedBy(
+        ListingCreated,
+        (message): Partial<ListingState> => ({
+          listingId: message.listingId
+        })
+      )
+      listingWorkflow.when(
+        ListingRenamed,
+        (message): Partial<ListingState> => ({
+          listingId: message.listingId
+        })
+      )
+
+      expect(listingWorkflow.name).toEqual(ListingState.NAME)
+    })
+
+    it('should compile handlers returning matching recursive fields', () => {
+      listingWorkflow.startedBy(ListingCreated, message => ({
+        listingId: message.listingId,
+        category: {
+          name: 'root',
+          parent: { name: 'parent' },
+          children: [{ name: 'child' }],
+          department: { name: 'department', category: { name: 'nested' } }
+        },
+        department: {
+          name: 'department',
+          category: { name: 'nested', children: [] }
+        }
+      }))
+
+      expect(listingWorkflow.name).toEqual(ListingState.NAME)
+    })
+
+    it('should compile class workflows with the same state', () => {
+      Bus.configure().withMessageTypes().withWorkflow(ListingWorkflow)
+
+      expect(ListingWorkflow).toBeDefined()
+    })
+
+    it('should report a misspelt field inside a recursive type by its path', () => {
+      // @ts-expect-error category.parent.nmae is not in the workflow state
+      listingWorkflow.startedBy(ListingCreated, () => ({
+        category: {
+          name: 'root',
+          parent: { name: 'parent', nmae: 'parent' }
+        }
+      }))
+
+      expect(listingWorkflow.name).toEqual(ListingState.NAME)
     })
   })
 })
