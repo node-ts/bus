@@ -155,7 +155,7 @@ Two things behave differently:
 ## @node-ts/bus-cli
 
 - **`bus provision <module>`** is new: it creates what the bus a module exports needs, at deploy time (see above).
-- `bus generate-message-types` also reads `defineCommand`/`defineEvent` definitions and interfaces or type aliases with a literal `$name`, and prints a warning for each declaration with a `$name` it skips. Regenerate your message types, and check the warnings: an interface that used to be skipped quietly may now be read, or be reported as a duplicate `$name`. A message class whose static `NAME` isn't its `$name` now fails generation.
+- **`bus generate-message-types`** is new: it writes the message types that `withMessageTypes()` takes, for messages and workflow state with fields JSON can't restore. It prints a warning for each declaration with a `$name` that it skips, saying why, and fails for a message class whose static `NAME` isn't its `$name`.
 
 ## @node-ts/bus-mongodb
 
@@ -238,7 +238,7 @@ Two things behave differently:
 
 - **The package ships compiled JavaScript from `dist`** instead of its TypeScript source. If you added `@node-ts/bus-test` to jest's `transformIgnorePatterns` exceptions so ts-jest would compile it, you can remove that. Import `transportTests` and the test messages from the package root, since paths such as `@node-ts/bus-test/src/...` no longer exist.
 - **`@node-ts/bus-core` is a peer dependency.** Install it next to `@node-ts/bus-test` (your transport already needs it). `typescript` is no longer installed with the suite, so add it to your own dev dependencies if you relied on getting it through the suite.
-- **The suites pass `@node-ts/bus-test`'s own generated message types (exported as `messageTypes`) to their buses.** Other buses your tests build that receive messages need `withMessageTypes()` with their own fixtures' types, and each needs its own transport instance.
+- **The suites pass `@node-ts/bus-test`'s own generated message types (exported as `messageTypes`) to their buses.** Any other bus your tests build needs `withMessageTypes()` with its own fixtures' types if they have fields JSON can't restore, and a transport instance of its own.
 - **The suites provision their buses with `bus.provision()`, then initialize them without provisioning.** A transport or persistence that needs resources must implement `provision()`, and its `initialize()` must create nothing.
 - **The suites check what your adapter logs**: no message body, attribute, return address or workflow state, at any level. `workflowStateRoundTripTests` also checks that saving stale state throws `WorkflowStateVersionConflict`.
 - **`transportTests` checks recoverability**: `failedAttempts` counts up on each delivery, a message is dead-lettered at the suite policy's `maxAttempts` of 5, an unrecoverable error is dead-lettered on its first failure, and every dead-lettered message has `bus-failure` metadata. `readAllFromDeadLetterQueue` must return each message's `failure`, read with `fromFailureHeader()`, and wait until a message has been dead-lettered.
