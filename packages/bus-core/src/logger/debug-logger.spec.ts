@@ -141,15 +141,22 @@ describe('DebugLogger', () => {
     })
   })
 
-  describe('when DEBUG changes after the logger is created', () => {
-    it('should use the new patterns', () => {
-      setPatterns(undefined)
-      sut = new DebugLogger(LOGGER_NAME)
-      const before = captureStderr(() => sut.info('before'))
-      setPatterns('*')
-      const after = captureStderr(() => sut.info('after'))
-      expect(before).toEqual('')
-      expect(after).toContain('after')
-    })
-  })
+  describe.each([
+    [undefined, '*', true],
+    ['*', undefined, false],
+    ['*', 'other', false],
+    ['other', '*', true]
+  ])(
+    'when DEBUG changes from %j to %j after the first log',
+    (before, after, isEnabled) => {
+      it(`should ${isEnabled ? 'start' : 'stop'} writing logs`, () => {
+        setPatterns(before)
+        sut = new DebugLogger(LOGGER_NAME)
+        const first = captureStderr(() => sut.info(''))
+        setPatterns(after)
+        const second = captureStderr(() => sut.info(''))
+        expect([first !== '', second !== '']).toEqual([!isEnabled, isEnabled])
+      })
+    }
+  )
 })
