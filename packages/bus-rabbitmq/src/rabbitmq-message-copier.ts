@@ -87,6 +87,10 @@ interface RabbitMqCopy {
    */
   isLastResort?: boolean
   /**
+   * Whether the message is left unsettled, rather than returned to its queue, if this is the last copy and it's refused
+   */
+  isOptional?: boolean
+  /**
    * Declares or checks the queue
    */
   prepare?: () => Promise<void>
@@ -247,7 +251,7 @@ export class RabbitMqMessageCopier {
       return await this.copyThenAck(
         message,
         'returned',
-        copies.map(copy => ({ ...copy, isRetry: true })),
+        copies.map(copy => ({ ...copy, isRetry: true, isOptional })),
         (error, { queue }) =>
           this.logger.error(
             'The retry queue refused a message, so it was put at the back of the service queue to be retried without its delay. Check that the queue exists',
@@ -257,8 +261,7 @@ export class RabbitMqMessageCopier {
               queue,
               error: serializeError(error)
             }
-          ),
-        isOptional
+          )
       )
     } catch (error) {
       if (!(error instanceof RabbitMqTopologyRefused)) {
@@ -489,9 +492,8 @@ export class RabbitMqMessageCopier {
    * @param action what happens to the message, for logs
    * @param copies the copy to make, then those to make instead if the broker refuses it
    * @param onRefused called when a later copy was accepted, with why the first was refused and the copy that was made
-   * @param isOptional whether to leave the original unsettled if none does
-   * @returns whether the original was settled
-   * @throws the error of the first copy if every copy is refused, unless that's allowed
+   * @returns whether the original was settled, which it's not if every copy is refused and the last is optional
+   * @throws the error of the first copy if every copy is refused otherwise
    * @throws RabbitMqTopologyRefused if the transport stops while a retry waits for the topology, without settling the
    * original
    * @throws RabbitMqMessageNotConfirmed if the transport stops first
@@ -500,18 +502,11 @@ export class RabbitMqMessageCopier {
     message: RabbitMqMessage,
     action: string,
     copies: RabbitMqCopy[],
-    onRefused: (error: unknown, copy: RabbitMqCopy) => void,
-    isOptional = false
+    onRefused: (error: unknown, copy: RabbitMqCopy) => void
   ): Promise<boolean> {
     const startedAt = Date.now()
     const { signal } = this.stopPeriod
-    const settled = this.copyToFirst(
-      message,
-      action,
-      copies,
-      onRefused,
-      isOptional
-    )
+    const settled = this.copyToFirst(message, action, copies, onRefused)
     let timeout: NodeJS.Timeout | undefined
     let onStop: (() => void) | undefined
     const stopped = new Promise<never>((_resolve, reject) => {
@@ -566,8 +561,7 @@ export class RabbitMqMessageCopier {
     message: RabbitMqMessage,
     action: string,
     copies: RabbitMqCopy[],
-    onRefused: (error: unknown, copy: RabbitMqCopy) => void,
-    isOptional: boolean
+    onRefused: (error: unknown, copy: RabbitMqCopy) => void
   ): Promise<boolean> {
     const isNeeded = () => this.needsCopy(message)
     // The broker refuses another user's `userId`
@@ -646,7 +640,10 @@ export class RabbitMqMessageCopier {
           onRefused(refusal.error, copy)
         }
       }
-      if (this.deliveries.canSettle(message) || !isNeeded()) {
+      if (
+        this.deliveries.canSettle(message) ||
+        this.serviceQueue.takesBack(message)
+      ) {
         // Logs that it's stale if its channel has closed, as the broker then delivers it again
         this.deliveries.settle(message, action, open => {
           open.ack(message)
@@ -658,7 +655,7 @@ export class RabbitMqMessageCopier {
       return true
     }
 
-    if (isOptional) {
+    if (copies.at(-1)!.isOptional) {
       return false
     }
     this.deliveries.settle(message, action, open =>
