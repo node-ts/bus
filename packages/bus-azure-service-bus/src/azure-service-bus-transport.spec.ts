@@ -32,7 +32,8 @@ import {
   AzureServiceBusConnectionNotConfigured,
   AzureServiceBusMessageTooLarge,
   AzureServiceBusOperationTimedOut,
-  AzureServiceBusTierNotSupported
+  AzureServiceBusTierNotSupported,
+  AzureServiceBusTransportDisposed
 } from './error'
 
 class TestEvent extends Event {
@@ -367,7 +368,8 @@ describe('AzureServiceBusTransport', () => {
             ({
               name: 'orders',
               lockDuration: 'PT1M',
-              maxDeliveryCount: 10
+              maxDeliveryCount: 10,
+              defaultMessageTimeToLive: 'PT30M'
             }) as any
         )
       // Service Bus reports where a subscription forwards to as a URL
@@ -403,6 +405,17 @@ describe('AzureServiceBusTransport', () => {
       )
     })
 
+    // The emulator's answer to an update can't be parsed, so this isn't an integration test
+    it("should keep the queue's other settings", () => {
+      administrationClient.verify(
+        a =>
+          a.updateQueue(
+            It.isObjectWith({ defaultMessageTimeToLive: 'PT30M' }) as any
+          ),
+        Times.once()
+      )
+    })
+
     it('should leave subscriptions that already forward to the queue as they are', () => {
       administrationClient.verify(
         a => a.updateSubscription(It.isAny()),
@@ -417,7 +430,7 @@ describe('AzureServiceBusTransport', () => {
     beforeAll(async () => {
       const { sut, sender } = await startedTransport()
       sender
-        .setup(s => s.sendMessages(It.isAny()))
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
         .returns(async () =>
           Promise.reject(serviceBusError('MessagingEntityNotFound'))
         )
@@ -438,7 +451,7 @@ describe('AzureServiceBusTransport', () => {
     beforeAll(async () => {
       const { sut, sender } = await startedTransport()
       sender
-        .setup(s => s.sendMessages(It.isAny()))
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
         .returns(async () =>
           Promise.reject(serviceBusError('MessageSizeExceeded'))
         )
@@ -558,6 +571,8 @@ describe('AzureServiceBusTransport', () => {
         void started.deliver(message).then(() => (isReleased = true))
         const read = (await started.sut.readNextMessage())!
         error = await started.sut.returnMessage(read, 5_000).catch(e => e)
+        // Its callback returns a few promises after it's released
+        await new Promise(resolve => setImmediate(resolve))
         wasReleasedByReturning = isReleased
         await started.sut.fail(read, {
           error: { name: 'Error', message: 'The handler failed' },
@@ -836,6 +851,19 @@ describe('AzureServiceBusTransport', () => {
       receiver.verify(r => r.completeMessage(It.isAny()), Times.never())
     })
 
+    it('should throw that the retry copy was not accepted even if the message can not be abandoned', async () => {
+      const { sut, receiver, sender } = await startedTransport()
+      sender
+        .setup(s => s.sendMessages(It.isAny(), It.isAny()))
+        .returns(async () => unanswered())
+      receiver
+        .setup(r => r.abandonMessage(It.isAny()))
+        .returns(async () => Promise.reject(serviceBusError('MessageLockLost')))
+      const error = sut.returnMessage(toTransportMessage(raw), 0).catch(e => e)
+      await jest.advanceTimersByTimeAsync(10_001)
+      expect(await error).toMatchObject({ operation: 'schedule the retry' })
+    })
+
     it('should make no retry copy if the lock is not renewed in 10 seconds', async () => {
       const { sut, receiver, sender } = await startedTransport()
       receiver
@@ -845,6 +873,71 @@ describe('AzureServiceBusTransport', () => {
       await jest.advanceTimersByTimeAsync(10_000)
       expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
       sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
+    })
+
+    it('should not send a message whose topic is only created after its time limit', async () => {
+      const { client, sender } = await startedTransport()
+      const administrationClient = Mock.ofType<ServiceBusAdministrationClient>()
+      let createTopic: () => void
+      administrationClient
+        .setup(a => a.createTopic(It.isAny()))
+        .returns(
+          async () =>
+            new Promise(resolve => {
+              createTopic = () => resolve(undefined as any)
+            })
+        )
+      const sut = new AzureServiceBusTransport(
+        configuration,
+        client.object,
+        administrationClient.object
+      )
+      prepare(sut)
+      await sut.initialize({
+        ...handledMessages,
+        sendOnly: false,
+        isHandled: () => false,
+        verifyResources: false,
+        autoProvision: true
+      })
+      const error = sut
+        .publish(new TestEvent(), undefined, { timeoutMs: 1_000 })
+        .catch(e => e)
+      await jest.advanceTimersByTimeAsync(1_000)
+      expect(await error).toBeInstanceOf(AzureServiceBusOperationTimedOut)
+      createTopic!()
+      await jest.advanceTimersByTimeAsync(0)
+      sender.verify(s => s.sendMessages(It.isAny(), It.isAny()), Times.never())
+    })
+
+    it('should start again once the previous link closes, however long that takes', async () => {
+      const { sut, receiver, client } = await startedTransport()
+      receiver.reset()
+      receiver
+        .setup(r => r.subscribe(It.isAny(), It.isAny()))
+        .returns(() => ({ close: async () => undefined }))
+      receiver
+        .setup(r => r.close())
+        .returns(
+          async () => new Promise(resolve => setTimeout(resolve, 15_000))
+        )
+      const started = sut.start()
+      await jest.advanceTimersByTimeAsync(15_000)
+      await expect(started).resolves.toBeUndefined()
+      client.verify(
+        c => c.createReceiver(It.isAny(), It.isAny()),
+        Times.exactly(2)
+      )
+    })
+
+    it('should not start again once it is disposed while it waits for the previous link', async () => {
+      const { sut, receiver, client } = await startedTransport()
+      receiver.reset()
+      receiver.setup(r => r.close()).returns(async () => unanswered())
+      const error = sut.start().catch(e => e)
+      await sut.dispose({ signal: AbortSignal.abort() })
+      expect(await error).toBeInstanceOf(AzureServiceBusTransportDisposed)
+      client.verify(c => c.createReceiver(It.isAny(), It.isAny()), Times.once())
     })
 
     it('should disconnect without it', async () => {
@@ -970,6 +1063,35 @@ describe('AzureServiceBusTransport', () => {
       it('should read it', () => {
         expect(result?.id).toEqual('expired')
       })
+    })
+  })
+
+  describe('when the service queue can not be checked', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      const { sut, client, receiver } = await startedTransport()
+      client
+        .setup(c => c.createReceiver(It.isAny()))
+        .returns(() => receiver.object)
+      receiver
+        .setup(r => r.peekMessages(It.isAny(), It.isAny()))
+        .returns(async () =>
+          Promise.reject(serviceBusError('UnauthorizedAccess'))
+        )
+      error = await sut
+        .initialize({
+          ...handledMessages,
+          sendOnly: false,
+          isHandled: () => false,
+          verifyResources: true,
+          autoProvision: false
+        })
+        .catch(e => e)
+    })
+
+    it('should throw the error from Service Bus, not that the queue is missing', () => {
+      expect(error).toMatchObject({ code: 'UnauthorizedAccess' })
     })
   })
 
