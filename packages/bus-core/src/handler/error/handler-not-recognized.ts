@@ -1,4 +1,4 @@
-import { inspect } from 'node:util'
+import { inspect } from '../../util/node-builtins'
 import { isClass } from '../is-class'
 
 const describe = (

@@ -1,4 +1,3 @@
-import debug from 'debug'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { DebugLogger } from './debug-logger'
 
@@ -11,6 +10,33 @@ describe('DebugLogger', () => {
   let consoleOutput: IMock<ConsoleOutput>
   let sut: DebugLogger
 
+  const originalPatterns = process.env.DEBUG
+  const setPatterns = (patterns: string | undefined) => {
+    if (patterns === undefined) {
+      delete process.env.DEBUG
+    } else {
+      process.env.DEBUG = patterns
+    }
+  }
+
+  /** Runs `write`, and returns what it wrote to stderr itself rather than through the console */
+  const captureStderr = (write: () => void): string => {
+    const originalWrite = process.stderr.write
+    let written = ''
+    process.stderr.write = (text: string | Uint8Array) => {
+      written += text.toString()
+      return true
+    }
+    try {
+      write()
+    } finally {
+      process.stderr.write = originalWrite
+    }
+    return written
+  }
+
+  afterAll(() => setPatterns(originalPatterns))
+
   const logAllLevels = () => {
     sut.debug('debug message', META)
     sut.trace('trace message', META)
@@ -22,7 +48,7 @@ describe('DebugLogger', () => {
 
   describe('when DEBUG is not enabled for the namespace', () => {
     beforeAll(() => {
-      debug.disable()
+      setPatterns(undefined)
       consoleOutput = Mock.ofType<ConsoleOutput>()
       sut = new DebugLogger(LOGGER_NAME, consoleOutput.object)
       logAllLevels()
@@ -59,18 +85,71 @@ describe('DebugLogger', () => {
   })
 
   describe('when DEBUG is enabled for the namespace', () => {
+    let written: string
+
     beforeAll(() => {
-      debug.enable(LOGGER_NAME)
+      setPatterns(LOGGER_NAME)
       consoleOutput = Mock.ofType<ConsoleOutput>()
       sut = new DebugLogger(LOGGER_NAME, consoleOutput.object)
-      logAllLevels()
+      written = captureStderr(logAllLevels)
     })
 
-    afterAll(() => debug.disable())
+    it('should write every level to stderr with the time and namespace', () => {
+      const lines = written.trimEnd().split('\n')
+      const times = lines.map(line => line.slice(0, line.indexOf(' ')))
+      expect(times.map(time => new Date(time).toISOString())).toEqual(times)
+      expect(lines.map(line => line.slice(line.indexOf(' ') + 1))).toEqual([
+        `${LOGGER_NAME} debug message { meta: 'example' }`,
+        `${LOGGER_NAME} trace message { meta: 'example' }`,
+        `${LOGGER_NAME} info message { meta: 'example' }`,
+        `${LOGGER_NAME} warn message { meta: 'example' }`,
+        `${LOGGER_NAME} error message { meta: 'example' }`,
+        `${LOGGER_NAME} fatal message`
+      ])
+    })
 
     it('should not also write to the console', () => {
       consoleOutput.verify(c => c.warn(It.isAny(), It.isAny()), Times.never())
       consoleOutput.verify(c => c.error(It.isAny(), It.isAny()), Times.never())
+    })
+  })
+
+  // What the `debug` package does with each
+  describe.each([
+    ['*', true],
+    ['@node-ts/*', true],
+    ['@node-ts/bus-core:*', true],
+    ['*:debug-logger-spec', true],
+    ['*bus*spec', true],
+    ['other, @node-ts/*', true],
+    ['other @node-ts/*', true],
+    ['*,-@node-ts/bus-sqs:*', true],
+    ['', false],
+    ['other', false],
+    ['@node-ts/bus-core', false],
+    ['@NODE-TS/*', false],
+    ['@node-ts.bus-core:*', false],
+    ['@node-ts/bus-(core|sqs):*', false],
+    ['-other', false],
+    ['*,-@node-ts/bus-core:*', false],
+    ['-@node-ts/bus-core:*,*', false]
+  ])('when DEBUG is %j', (patterns, isEnabled) => {
+    it(`should ${isEnabled ? '' : 'not '}write logs`, () => {
+      setPatterns(patterns)
+      const written = captureStderr(() => new DebugLogger(LOGGER_NAME).info(''))
+      expect(written !== '').toEqual(isEnabled)
+    })
+  })
+
+  describe('when DEBUG changes after the logger is created', () => {
+    it('should use the new patterns', () => {
+      setPatterns(undefined)
+      sut = new DebugLogger(LOGGER_NAME)
+      const before = captureStderr(() => sut.info('before'))
+      setPatterns('*')
+      const after = captureStderr(() => sut.info('after'))
+      expect(before).toEqual('')
+      expect(after).toContain('after')
     })
   })
 })

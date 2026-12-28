@@ -1,5 +1,4 @@
 import { Message } from '@node-ts/bus-messages'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { Logger } from '../logger'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { OutgoingMessageDropReason } from '../middleware'
@@ -8,6 +7,7 @@ import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message
 import { TransportSender } from '../outgoing-message/transport-sender'
 import { Serializer } from '../serialization'
 import { serializeError } from '../util'
+import { AsyncLocalStorage } from '../util/node-builtins'
 import { Persistence, PersistenceTransaction } from '../workflow/persistence'
 import { BufferedWorkflowStateStore } from './buffered-workflow-state-store'
 import {

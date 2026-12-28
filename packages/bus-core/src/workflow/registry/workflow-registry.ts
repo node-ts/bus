@@ -3,7 +3,6 @@ import {
   MessageAttributes,
   MessageDeclaration
 } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
 import { ContainerAdapter } from '../../container'
 import {
   FunctionHandler,
@@ -22,6 +21,7 @@ import { UnrestoredValueWarning } from '../../serialization/unrestored-value-war
 import { BusDependencies } from '../../service-bus/bus-dependencies'
 import { TransportMessage } from '../../transport'
 import { ClassConstructor } from '../../util'
+import { randomUUID } from '../../util/node-builtins'
 import { applyWorkflowStateChange } from '../apply-workflow-state-change'
 import { configureClassWorkflow } from '../configure-class-workflow'
 import { FunctionWorkflow } from '../define-workflow'

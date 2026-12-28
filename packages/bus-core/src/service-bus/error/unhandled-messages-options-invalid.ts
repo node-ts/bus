@@ -1,4 +1,4 @@
-import { inspect } from 'node:util'
+import { inspect } from '../../util/node-builtins'
 
 /**
  * Thrown when the `discard` given to `withUnhandledMessages()` is anything but a boolean or a function, such as when

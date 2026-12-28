@@ -1,16 +1,34 @@
-import debug, { Debugger } from 'debug'
+import { format } from '../util/node-builtins'
 import { Logger } from './logger'
 
 /**
- * The default logger based on the `debug` package. To see all log output, run
- * the application with `DEBUG=@node-ts/bus-*` set as an environment variable.
+ * Checks a logger's name against the `DEBUG` environment variable, as the `debug` package does: patterns are separated
+ * by commas or spaces, `*` matches anything, and those that start with `-` exclude what they match.
+ */
+const isEnabled = (name: string, patterns: string): boolean => {
+  const matches = (pattern: string) =>
+    new RegExp(
+      `^${pattern.replace(/[^\w*]/g, '\\$&').replace(/\*+/g, '.*')}$`
+    ).test(name)
+  const all = patterns.split(/[\s,]+/).filter(Boolean)
+  return (
+    all.some(pattern => !pattern.startsWith('-') && matches(pattern)) &&
+    !all.some(pattern => pattern.startsWith('-') && matches(pattern.slice(1)))
+  )
+}
+
+/**
+ * The default logger. To see all log output, run the application with `DEBUG=@node-ts/*` set as an environment
+ * variable. It takes the same patterns as the `debug` package, such as `@node-ts/*,-@node-ts/bus-sqs:*`, and writes to
+ * stderr.
  *
  * Warnings, errors and fatal errors are always written to stderr so that failures are visible
- * without `DEBUG` set. When `DEBUG` is enabled for the logger's namespace they're written by `debug`
+ * without `DEBUG` set. When `DEBUG` is enabled for the logger's namespace they're written
  * along with the rest of the output instead.
  */
 export class DebugLogger implements Logger {
-  private logger: Debugger
+  private patterns: string | undefined
+  private enabled = false
 
   /**
    * @param name The namespace of the logger, such as `@node-ts/bus-core:service-bus`
@@ -18,18 +36,26 @@ export class DebugLogger implements Logger {
    * @default consoleOutput console
    */
   constructor(
-    name: string,
+    private readonly name: string,
     private readonly consoleOutput: Pick<Console, 'warn' | 'error'> = console
-  ) {
-    this.logger = debug(name)
-  }
+  ) {}
 
-  private log(message: string, meta?: object): void {
-    if (meta) {
-      this.logger(message, meta)
-    } else {
-      this.logger(message)
+  /**
+   * Writes a log if `DEBUG` is enabled for this logger's namespace
+   * @returns whether it is
+   */
+  private log(message: string, meta?: object): boolean {
+    // Read each time, since `debug.enable()` and dotenv set it while the application runs
+    const patterns = process.env.DEBUG
+    if (patterns !== this.patterns) {
+      this.patterns = patterns
+      this.enabled = isEnabled(this.name, patterns ?? '')
     }
+    if (this.enabled) {
+      const line = `${new Date().toISOString()} ${this.name} ${message}`
+      process.stderr.write(`${meta ? format(line, meta) : format(line)}\n`)
+    }
+    return this.enabled
   }
 
   private logToConsole(
@@ -37,11 +63,10 @@ export class DebugLogger implements Logger {
     message: string,
     meta?: object
   ): void {
-    if (this.logger.enabled) {
-      this.log(message, meta)
+    if (this.log(message, meta)) {
       return
     }
-    const line = `${this.logger.namespace} ${message}`
+    const line = `${this.name} ${message}`
     if (meta) {
       this.consoleOutput[level](line, meta)
     } else {
