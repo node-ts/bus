@@ -95,7 +95,7 @@ Quorum queues need the `stream_queue` feature flag, which can be off on a cluste
 
 ### Shared dead letter queues
 
-The transport uses a dead letter queue that exists as it is, whatever its type, so services with different queue types can share one. If a service on 1.x shares it, let that service create it: 1.x can't start if the queue has another type than the virtual host's default. If 2.0 has to be first, give its service another `deadLetterQueueName`.
+The transport uses a dead letter queue that exists as it is, whatever its type, so services with different queue types can share one. If you declare a quorum one yourself, give it a high `x-delivery-limit`, as the transport does. Looking at a message counts as a delivery, and RabbitMQ 4 otherwise deletes one that's been looked at 21 times. If a service on 1.x shares it, let that service create it: 1.x can't start if the queue has another type than the virtual host's default. If 2.0 has to be first, give its service another `deadLetterQueueName`.
 
 ### On RabbitMQ 3.13
 

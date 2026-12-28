@@ -80,7 +80,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 - The dead letter queue may be another service's, of either type, so it's only declared if a passive declare doesn't find it.
 - Every definition has `x-queue-type`, `classic` included: the default type of a virtual host can be quorum.
 - Quorum retry queues need `x-dead-letter-strategy: at-least-once` with `x-overflow: reject-publish`, and never a classic queue in front of a quorum one: what falls due while the broker is down is lost.
-- `x-delivery-limit` must be a number. On 3.13, `-1` drops a message at its first redelivery, and on 4.x the default is 20.
+- `x-delivery-limit` must be a number. On 3.13, `-1` drops a message at its first redelivery, and on 4.x the default is 20. The dead letter queue needs one too, or looking at a dead letter 21 times deletes it.
 - The plan and the declares use the same definitions, so tools that declare from the plan get identical queues.
 - RabbitMQ 4.3.1 needs `read` permission for a passive declare, so `runtimePermissions` covers what's checked.
 - `prune()` can't tell a hand-made binding of the bus' shape from its own; only `keep` saves it. It unbinds on a channel each, since the broker closes one whose unbind it refuses.

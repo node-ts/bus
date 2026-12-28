@@ -13,6 +13,12 @@ import { RETRY_QUEUE_DELAYS } from './retry-delay'
 const DELIVERY_LIMIT = 1_000
 
 /**
+ * How often RabbitMQ delivers a message of the dead letter queue. Looking at one counts, and there's nowhere to
+ * dead-letter it to, so RabbitMQ 4 would delete it at its default limit of 20.
+ */
+const DEAD_LETTER_DELIVERY_LIMIT = 1_000_000
+
+/**
  * Has a quorum queue keep a message that it dead-letters until the queue that gets it has confirmed it. RabbitMQ requires
  * the overflow setting for that. Otherwise the message is lost if the broker crashes in between.
  */
@@ -199,7 +205,10 @@ export class RabbitMqTopologyDefinition {
     return {
       name: this.deadLetterQueueName,
       durable: true,
-      arguments: { 'x-queue-type': this.queueType }
+      arguments: {
+        'x-queue-type': this.queueType,
+        ...(this.isQuorum && { 'x-delivery-limit': DEAD_LETTER_DELIVERY_LIMIT })
+      }
     }
   }
 

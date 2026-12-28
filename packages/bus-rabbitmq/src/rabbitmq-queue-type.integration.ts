@@ -319,6 +319,43 @@ describe('RabbitMqTransport queue types', () => {
     }
   )
 
+  describe('when a dead letter is looked at more often than RabbitMQ 4 delivers a message by default', () => {
+    useVirtualHost('classic')
+    let isFound = true
+
+    /**
+     * Receives the dead letter, and closes the channel without settling it. It may take a moment to be back since the last
+     * time.
+     */
+    const look = async () => {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const looking = await connection.createChannel()
+        const message = await looking.get(DEAD_LETTER_QUEUE_NAME)
+        await looking.close()
+        if (message) {
+          return true
+        }
+        await sleep(20)
+      }
+      return false
+    }
+
+    beforeAll(async () => {
+      await provision()
+      channel.sendToQueue(DEAD_LETTER_QUEUE_NAME, Buffer.from('{}'), {
+        persistent: true
+      })
+      await channel.waitForConfirms()
+      for (let looks = 0; looks < 25 && isFound; looks++) {
+        isFound = await look()
+      }
+    })
+
+    it('should keep it', () => {
+      expect(isFound).toEqual(true)
+    })
+  })
+
   describe("when RabbitMQ dead-letters a message for its own delivery limit, because a policy lowers that below the bus' limit", () => {
     useVirtualHost('classic')
     const handled: string[] = []

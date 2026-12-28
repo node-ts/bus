@@ -230,7 +230,10 @@ describe('RabbitMqTransport', () => {
         })
         expect(sut.queue('dead-letter')).toEqual({
           durable: true,
-          arguments: { 'x-queue-type': 'quorum' }
+          arguments: {
+            'x-queue-type': 'quorum',
+            'x-delivery-limit': 1_000_000
+          }
         })
         expect(sut.queue('orders-retry-64ms')).toEqual({
           durable: true,
