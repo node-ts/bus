@@ -22,7 +22,7 @@ Give transports and persistence adapters only what they need (#423).
 - `Transport.disconnect()` is removed. Transports close their connections in `dispose()`.
 - `Transport.returnMessage()` may throw `MessageNotSendable` when the broker would refuse the retry however often it's tried, and the bus then calls `fail()`.
 - `CoreDependencies` only has `loggerFactory` and `messageSerializer`, and `Persistence.prepare()` gets `PersistenceDependencies`, with only the `loggerFactory`.
-- `MessageSerializer` is an interface, so a test can pass a plain object. The class is now `DefaultMessageSerializer`.
+- `MessageSerializer` is an interface, instead of a class. Pass a plain object where you constructed one.
 - `Persistence.getWorkflowState()` gets one `WorkflowStateQuery`, `{ workflowStateType, field, value, includeCompleted }`. The bus runs each message's lookup.
 
 See MIGRATING.md.
