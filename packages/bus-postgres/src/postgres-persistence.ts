@@ -320,7 +320,7 @@ export class PostgresPersistence implements Persistence {
 
   prepare(dependencies: PersistenceDependencies): void {
     this.logger = dependencies.loggerFactory(
-      '@node-ts/bus-persistence:postgres-persistence'
+      '@node-ts/bus-postgres:postgres-persistence'
     )
   }
 

@@ -4,14 +4,12 @@ import {
   deadLetter,
   defineWorkflow,
   InMemoryQueue,
-  Logger,
   Persistence,
   Workflow,
   WorkflowMapper
 } from '@node-ts/bus-core'
 import { randomInt, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { Mock } from 'typemoq'
 import {
   messageTypes,
   TestAddress,
@@ -27,6 +25,7 @@ import {
   TestStartRoundTripWorkflow
 } from './helpers'
 import { createTestRoundTripCommand } from './message-round-trip-cases'
+import { RecordingLogger } from './recording-logger'
 
 /**
  * A suite that starts a class workflow and a workflow declared with `defineWorkflow`, each with state that has
@@ -120,6 +119,7 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
       addFound(lookupId, state)
     )
   const queue = new InMemoryQueue()
+  const logger = new RecordingLogger()
 
   const once = (event: string) =>
     new Promise(resolve => events.once(event, resolve))
@@ -134,7 +134,7 @@ export const workflowStateRoundTripTests = (persistence: Persistence): void => {
 
     beforeAll(async () => {
       bus = Bus.configure()
-        .withLogger(() => Mock.ofType<Logger>().object)
+        .withLogger(logger.factory)
         .withMessageTypes(messageTypes)
         .withTransport(queue)
         .withPersistence(persistence)

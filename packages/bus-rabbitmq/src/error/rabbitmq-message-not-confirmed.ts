@@ -55,7 +55,8 @@ export class RabbitMqMessageNotConfirmed extends Error {
   /**
    * @param messageName the `$name` of the message, or undefined for a copy of one that couldn't be parsed
    * @param messageId the message's `messageId`
-   * @param destination the exchange, or the queue for a reply or a copy
+   * @param destination the exchange, or the queue for a copy. For a reply, it says that it's the return address, without the
+   * address itself, since the sender of the request chose it.
    * @param reason why it wasn't confirmed
    * @param mayArrive whether a queue may have it, or get it later, so sending it again could repeat it
    * @param error the error of the broker, the connection or amqplib, if there was one

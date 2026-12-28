@@ -15,6 +15,7 @@ import { MessageSender } from '../outgoing-message/message-sender'
 import { MessageSettler } from '../recoverability/message-settler'
 import { BusDependencies } from '../service-bus/bus-dependencies'
 import { Transport, TransportMessage } from '../transport'
+import { describeMessage } from '../transport/describe-message'
 import { ClassConstructor } from '../util'
 import { PersistenceTransaction } from '../workflow/persistence'
 import { HandlerDispatchRejected, HandlerNotRegistered } from './error'
@@ -154,7 +155,7 @@ export class HandlerDispatcher {
     }
 
     this.logger.debug('Message dispatched to all handlers', {
-      message,
+      ...describeMessage(transportMessage),
       numHandlers: handlers.length
     })
   }

@@ -447,7 +447,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       [address, row.body, row.attributes, row.headers]
     )
     if (result.rowCount === 0) {
-      throw new EndpointNotFound(address, 'PostgresTransport')
+      throw new EndpointNotFound('PostgresTransport')
     }
   }
 

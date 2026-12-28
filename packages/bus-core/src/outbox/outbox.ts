@@ -6,6 +6,14 @@ import { BufferedWorkflowStateStore } from './buffered-workflow-state-store'
 import { dropOutgoing, OutboxedMessage } from './outboxed-message'
 import { UnitOfWorkScope } from './unit-of-work-context'
 
+/**
+ * Names a message in a log, without what it holds
+ */
+const describeOutgoing = ({ message, attributes }: OutboxedMessage) => ({
+  messageName: message.$name,
+  messageId: attributes.messageId
+})
+
 export enum OutboxState {
   /**
    * The handlers are running, so outgoing messages are buffered
@@ -85,7 +93,6 @@ export class Outbox {
     outgoingMessage: OutboxedMessage,
     sentBy: UnitOfWorkScope | undefined
   ): boolean {
-    const { message } = outgoingMessage
     switch (this.currentState) {
       case OutboxState.Open:
         outgoingMessage.sentBy = sentBy
@@ -94,13 +101,13 @@ export class Outbox {
       case OutboxState.Flushed:
         this.logger.warn(
           'Message was sent after its handler resolved, so it will be dispatched immediately instead of outboxed. Await all sends in the handler to avoid this.',
-          { message }
+          describeOutgoing(outgoingMessage)
         )
         return false
       case OutboxState.Discarded:
         this.logger.warn(
           'Message was sent after its handler failed and will be dropped',
-          { message }
+          describeOutgoing(outgoingMessage)
         )
         dropOutgoing(
           outgoingMessage,

@@ -456,7 +456,8 @@ export class WorkflowRegistry {
         async (message, messageAttributes, context) => {
           this.logger.debug('Starting new workflow instance', {
             workflowName,
-            msg: message
+            messageName: message.$name,
+            messageId: messageAttributes.messageId
           })
           await this.dispatchMessageToWorkflowInstance(
             message,
@@ -491,7 +492,8 @@ export class WorkflowRegistry {
         messageConstructor,
         async (message, attributes, context) => {
           this.logger.debug('Getting workflow state for message handler', {
-            msg: message,
+            messageName: message.$name,
+            messageId: attributes.messageId,
             workflowName
           })
           const lookupResult: unknown = messageMapping.lookup(
@@ -581,11 +583,10 @@ export class WorkflowRegistry {
       lookupValue
     } = unmatched
     const logContext = {
-      busMessage: message,
       messageName: message.$name,
+      messageId: attributes.messageId,
       workflowName,
-      mapsTo,
-      lookupValue
+      mapsTo
     }
 
     if (
@@ -636,7 +637,6 @@ export class WorkflowRegistry {
       this.logger.warn('No workflow instance found for message. Ignoring.', {
         ...logContext,
         lookupValueType,
-        attributes,
         help:
           `Check that the message was meant for ${workflowName}, and that its lookup returns the ${mapsTo}` +
           ` of an instance` +
@@ -691,7 +691,7 @@ export class WorkflowRegistry {
     workflowState: WorkflowState
   ): TransportMessage<unknown> {
     this.logger.debug('Starting new workflow handling context', {
-      workflowState
+      workflowId: workflowState.$workflowId
     })
     const handlingContext = this.messageHandlingContext.get()!
     // Copy only what changes. A deep clone would throw on a transport `raw` message that can't be cloned.
@@ -766,7 +766,8 @@ export class WorkflowRegistry {
     context: HandlerContext
   ) {
     this.logger.debug('Dispatching message to workflow', {
-      msg: message,
+      messageName: message.$name,
+      messageId: attributes.messageId,
       workflowName
     })
 
@@ -802,20 +803,11 @@ export class WorkflowRegistry {
         'Changes detected in workflow state and will be persisted.',
         {
           workflowId: immutableWorkflowState.$workflowId,
-          workflowName,
-          changes: workflowStateOutput ?? immutableWorkflowState
+          workflowName
         }
       )
 
-      try {
-        await this.persist(updatedWorkflowState)
-      } catch (error) {
-        this.logger.warn('Error persisting workflow state', {
-          err: error,
-          workflow: workflowName
-        })
-        throw error
-      }
+      await this.persist(updatedWorkflowState)
     }
   }
 
@@ -845,15 +837,12 @@ export class WorkflowRegistry {
 
   private async persist(data: WorkflowState) {
     this.unrestoredValueWarning.checkSavedState(data)
-    try {
-      // The persistence stores plain JSON values, so it doesn't need this bus' serializer
-      await this.workflowStateStore().saveWorkflowState(
-        this.dependencies.serializer.toPlain(data) as WorkflowState
-      )
-      this.logger.debug('Workflow state saved', { data })
-    } catch (err) {
-      this.logger.error('Error persisting workflow state', { err })
-      throw err
-    }
+    // The persistence stores plain JSON values, so it doesn't need this bus' serializer
+    await this.workflowStateStore().saveWorkflowState(
+      this.dependencies.serializer.toPlain(data) as WorkflowState
+    )
+    this.logger.debug('Workflow state saved', {
+      workflowId: data.$workflowId
+    })
   }
 }

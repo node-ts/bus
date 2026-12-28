@@ -203,9 +203,9 @@ describe('PostgresTransport', () => {
       }
     })
 
-    it('should throw EndpointNotFound naming the address', () => {
+    it('should throw EndpointNotFound without the address, which the sender chose', () => {
       expect(error).toBeInstanceOf(EndpointNotFound)
-      expect((error as EndpointNotFound).address).toEqual('missing')
+      expect((error as EndpointNotFound).message).not.toContain('missing')
     })
   })
 

@@ -68,10 +68,9 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
     message: MessageBase
   ): HandlerDefinition<MessageType>[] {
     const logger = loggerFactory('@node-ts/bus-core:handler-registry')
-    logger.debug('Getting handlers for message', { msg: message })
-    const customHandlers = this.resolveCustomHandlers(message)
-
     const messageName = '$name' in message ? message.$name : undefined
+    logger.debug('Getting handlers for message', { messageName })
+    const customHandlers = this.resolveCustomHandlers(message)
 
     const noHandlersForMessage =
       !customHandlers.length &&
@@ -81,8 +80,6 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
         `No handlers were registered for message`,
         { messageName, help: new HandlerNotRegistered(messageName).help }
       )
-
-      logger.debug('No handlers found for message', { msg: message })
       return []
     }
 
@@ -92,7 +89,7 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
         : []
 
     logger.debug('Found handlers for message', {
-      msg: message,
+      messageName,
       numMessageHandlers: messageHandlers.length,
       numCustomHandlers: customHandlers.length
     })

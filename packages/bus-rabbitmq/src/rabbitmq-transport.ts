@@ -527,10 +527,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     message: TransportMessage<RabbitMqMessage>
   ): Promise<void> {
     this.logger.debug('Deleting message', {
-      rawMessage: {
-        ...message.raw,
-        content: message.raw.content.toString()
-      }
+      messageId: message.raw.properties.messageId as string | undefined
     })
     this.consumer.deliveries.settle(message.raw, 'deleted', channel =>
       channel.ack(message.raw)

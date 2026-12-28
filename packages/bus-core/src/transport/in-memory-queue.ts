@@ -16,6 +16,7 @@ import {
   DEFAULT_IN_MEMORY_ENDPOINT_NAME,
   DefaultInMemoryQueueConfiguration
 } from './default-in-memory-queue-configuration'
+import { describeMessage } from './describe-message'
 import {
   EndpointNotFound,
   InMemoryQueueDisposed,
@@ -166,7 +167,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     sendOptions?: TransportSendOptions
   ): Promise<void> {
     if (address !== this.endpointName) {
-      throw new EndpointNotFound(address, 'InMemoryQueue')
+      throw new EndpointNotFound('InMemoryQueue')
     }
     if (
       !this.messagesWithHandlers.has(message.$name) &&
@@ -355,7 +356,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     // Each read hands out a copy with the current failedAttempts, so find the message by its raw message
     const messageIndex = this.queue.findIndex(m => m.raw === message.raw)
     if (messageIndex < 0) {
-      this.logger.debug('Message already deleted', { message, messageIndex })
+      this.logger.debug('Message already deleted', describeMessage(message))
       return
     }
     this.logger.debug('Deleting message', {
@@ -394,7 +395,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     if (!this.messagesWithHandlers.has(message.$name)) {
       this.logger.debug(
         'Message was not sent as it has no registered handlers',
-        { message }
+        { messageName: message.$name }
       )
       return
     }
@@ -407,7 +408,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
    */
   private logDropped(message: Message): void {
     this.logger.debug('Message was not sent as it has no registered handlers', {
-      message
+      messageName: message.$name
     })
     if (!this.droppedMessages.has(message.$name)) {
       this.droppedMessages.add(message.$name)
@@ -434,7 +435,8 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     )
     this.queue.push(transportMessage)
     this.logger.debug('Added message to queue', {
-      message,
+      messageName: message.$name,
+      messageId: messageOptions.messageId,
       queueSize: this.queue.length
     })
     this.queueEvents.emit('visible')

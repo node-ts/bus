@@ -449,11 +449,11 @@ describe('sqs-transport', () => {
     })
 
     describe.each([
-      ['is not JSON', '{not json', 'SyntaxError'],
+      ['is not JSON', '{not json', 'SnsEnvelopeMissing'],
       [
         'has an envelope whose message is not JSON',
         JSON.stringify({ Message: '{not json' }),
-        'SyntaxError'
+        'ReceivedMessageInvalid'
       ],
       [
         'is an S3 notification with no envelope',
@@ -819,7 +819,13 @@ describe('sqs-transport', () => {
 
       it('should throw EndpointNotFound, which the default recoverability policy dead-letters', () => {
         expect(error).toBeInstanceOf(EndpointNotFound)
-        expect(error).toMatchObject({ address, transportName: 'SqsTransport' })
+        expect(error).toMatchObject({ transportName: 'SqsTransport' })
+      })
+
+      it('should not have the address in the error, which is logged', () => {
+        expect(JSON.stringify(serializeError(error))).not.toContain(
+          'missing-service'
+        )
       })
     })
   })

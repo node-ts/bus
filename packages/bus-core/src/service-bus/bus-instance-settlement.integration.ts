@@ -246,4 +246,41 @@ describe('BusInstance settlement', () => {
       })
     }
   )
+
+  describe('when a custom transport reads a message whose body is null', () => {
+    class NullBodyQueue extends RecordingInMemoryQueue {
+      async readNextMessage(): Promise<
+        TransportMessage<InMemoryMessage> | undefined
+      > {
+        const message = await super.readNextMessage()
+        return message && { ...message, domainMessage: null as never }
+      }
+    }
+    const queue = new NullBodyQueue(() => undefined, { receiveTimeoutMs: 50 })
+    let bus: BusInstance
+    let failure: MessageFailure
+
+    beforeAll(async () => {
+      let attempts = 0
+      bus = buildBus(queue, Mock.ofType<Logger>().object, () => {
+        attempts++
+        if (attempts > 1) {
+          throw new Error('Policy failed')
+        }
+        return retry(0)
+      })
+      await bus.initialize()
+      await bus.start()
+      const failed = once(queue.settled, 'failed')
+      await bus.send(new TestCommand())
+      ;[, failure] = (await failed) as [unknown, MessageFailure]
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should retry it, then dead-letter it', () => {
+      expect(failure).toMatchObject({ failedAttempts: 2 })
+      expect(queue.depth).toEqual(0)
+    })
+  })
 })

@@ -15,6 +15,7 @@ import { parse } from '@aws-sdk/util-arn-parser'
 import {
   Logger,
   ResourcesNotProvisioned,
+  serializeError,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
 import { isQueueMissing } from './aws-error'
@@ -188,7 +189,7 @@ export class SqsProvisioner {
         this.logger.error('SQS queue could not be created', {
           queueName,
           endpoint,
-          error
+          error: serializeError(err)
         })
         throw err
       }

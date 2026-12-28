@@ -235,7 +235,6 @@ describe('InMemoryQueue', () => {
     it('should throw EndpointNotFound', () => {
       expect(sendError).toBeInstanceOf(EndpointNotFound)
       expect(sendError).toMatchObject({
-        address: 'another-endpoint',
         transportName: 'InMemoryQueue'
       })
     })

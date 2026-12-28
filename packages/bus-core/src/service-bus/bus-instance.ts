@@ -43,6 +43,7 @@ import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
 import { Transport, TransportMessage } from '../transport'
+import { describeMessage } from '../transport/describe-message'
 import { serializeError, sleep } from '../util'
 import {
   Persistence,
@@ -733,12 +734,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.logger.error(
       'The broker or database did not answer in time, so the bus stops waiting for it. The messages it was still settling are delivered again if it never does',
       {
-        unsettledMessages: [...this.messagesBeingHandled].map(
-          ({ domainMessage, attributes }) => ({
-            messageName: domainMessage.$name,
-            messageId: attributes.messageId
-          })
-        )
+        unsettledMessages: [...this.messagesBeingHandled].map(describeMessage)
       }
     )
   }

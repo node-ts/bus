@@ -351,7 +351,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       await this.sendTo(address, message, messageAttributes, sendOptions)
     } catch (error) {
       if (isEntityMissing(error)) {
-        throw new EndpointNotFound(address, TRANSPORT_NAME, error)
+        // Without the error, which names the queue
+        throw new EndpointNotFound(TRANSPORT_NAME)
       }
       throw error
     }
@@ -605,7 +606,6 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       ...properties
     }
     this.logger.debug('Sending message to Service Bus', {
-      entityName,
       messageName: message.$name,
       messageId: messageAttributes.messageId
     })

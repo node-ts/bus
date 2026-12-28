@@ -3,7 +3,7 @@ import {
   ListSubscriptionsByTopicResponse,
   SNSClient
 } from '@aws-sdk/client-sns'
-import { Logger } from '@node-ts/bus-core'
+import { Logger, serializeError } from '@node-ts/bus-core'
 import { isAccessDenied, isTopicMissing } from './aws-error'
 
 /**
@@ -56,7 +56,7 @@ export const checkSubscription = async (
     if (external && isAccessDenied(error)) {
       logger.warn(
         "Couldn't check the subscription to a topic managed outside the bus, since reading its subscriptions isn't allowed",
-        { topicArn, queueArn, error }
+        { topicArn, queueArn, error: serializeError(error) }
       )
       return SubscriptionCheck.Unknown
     }

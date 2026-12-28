@@ -25,6 +25,7 @@ import {
   Db,
   Document,
   Filter,
+  MongoBulkWriteError,
   MongoClient
 } from 'mongodb'
 import { ReplicaSetRequired, WorkflowStateNotFound } from './error'
@@ -127,7 +128,7 @@ export class MongodbPersistence implements Persistence {
 
   prepare(dependencies: PersistenceDependencies): void {
     this.logger = dependencies.loggerFactory(
-      '@node-ts/bus-persistence:mongodb-persistence'
+      '@node-ts/bus-mongodb:mongodb-persistence'
     )
   }
 
@@ -453,7 +454,10 @@ export class MongodbPersistence implements Persistence {
     if (!includeCompleted) {
       findObject[resolveWorkflowStateFieldPath('$status')] = 'running'
     }
-    this.logger.debug('Querying workflow state', { findObject })
+    this.logger.debug('Querying workflow state', {
+      collection: tableName,
+      field
+    })
     const documents = await collection.find(findObject, { session }).toArray()
 
     this.logger.debug('Got workflow state', {
@@ -574,10 +578,12 @@ export class MongodbPersistence implements Persistence {
           }
         })
       )
-    const result = await this.outgoingMessages().bulkWrite(operations, {
-      ordered: false,
-      session
-    })
+    const result = await this.outgoingMessages()
+      .bulkWrite(operations, { ordered: false, session })
+      .catch((error: unknown) => {
+        removeOperations(error)
+        throw error
+      })
     // Only inserted messages are upserted, so the rest were already stored
     const upsertedIndexes = new Set(Object.keys(result.upsertedIds).map(Number))
     return outgoingMessages
@@ -772,6 +778,17 @@ export class MongodbPersistence implements Persistence {
       }
     }
   }
+}
+
+/**
+ * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
+ * logged
+ */
+const removeOperations = (error: unknown): void => {
+  const { writeErrors = [] } = error as Partial<MongoBulkWriteError>
+  ;[writeErrors].flat().forEach(({ err }) => {
+    delete (err as { op?: unknown } | undefined)?.op
+  })
 }
 
 /**

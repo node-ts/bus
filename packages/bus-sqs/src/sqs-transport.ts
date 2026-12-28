@@ -325,12 +325,15 @@ export class SqsTransport implements Transport<SQSMessage> {
         toAttributeMap(messageAttributes, sendOptions.headers)
       )
     })
-    this.logger.debug('Sending message straight to sqs queue', { command })
+    this.logger.debug('Sending message straight to sqs queue', {
+      messageName: message.$name,
+      messageId: messageAttributes.messageId
+    })
     try {
       await this.sendToRegion(region, command)
     } catch (error) {
       if (isQueueMissing(error)) {
-        throw new EndpointNotFound(queueUrl, 'SqsTransport', error)
+        throw new EndpointNotFound('SqsTransport', error)
       }
       if (isMessageInvalid(error)) {
         throw toNotSendable(message.$name, 'SQS', error)
@@ -651,7 +654,9 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
 
     const sqsMessage = result.Messages[0]
-    this.logger.debug('Received message from SQS', { sqsMessage })
+    this.logger.debug('Received message from SQS', {
+      sqsMessageId: sqsMessage.MessageId
+    })
 
     let messageId: string | undefined
     try {
@@ -663,10 +668,6 @@ export class SqsTransport implements Transport<SQSMessage> {
       const snsMessage = parseSnsEnvelope(sqsMessage.Body)
 
       const attributes = fromMessageAttributeMap(snsMessage.MessageAttributes)
-      this.logger.debug('Received message attributes', {
-        transportAttributes: snsMessage.MessageAttributes,
-        messageAttributes: attributes
-      })
       messageId = attributes.messageId
 
       const domainMessage = this.coreDependencies.messageSerializer.deserialize(
@@ -686,7 +687,11 @@ export class SqsTransport implements Transport<SQSMessage> {
       // Reading it fails the same way on every delivery, so retrying can't help
       this.logger.warn(
         'Could not read message. It will be sent to the dead letter queue',
-        { sqsMessage, error }
+        {
+          sqsMessageId: sqsMessage.MessageId,
+          messageId,
+          error: serializeError(error)
+        }
       )
 
       await this.deadLetterSqsMessage(
@@ -844,10 +849,6 @@ export class SqsTransport implements Transport<SQSMessage> {
 
     const topicName = this.names.topicName(message.$name)
     const topicArn = this.names.topicArn(topicName)
-    this.logger.trace('Publishing message to sns', { message, topicArn })
-
-    this.logger.debug('Resolved message attributes', { attributeMap })
-
     const command = new PublishCommand({
       TopicArn: topicArn,
       Subject: message.$name,
@@ -855,7 +856,11 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageAttributes: attributeMap
     })
 
-    this.logger.debug('Sending message to SNS', { command })
+    this.logger.debug('Sending message to SNS', {
+      messageName: message.$name,
+      messageId: messageAttributes.messageId,
+      topicArn
+    })
 
     try {
       await this.sns.send(command)
@@ -888,7 +893,9 @@ export class SqsTransport implements Transport<SQSMessage> {
       QueueUrl: this.queueUrl,
       ReceiptHandle: sqsMessage.ReceiptHandle!
     })
-    this.logger.debug('Deleting message from sqs queue', { command })
+    this.logger.debug('Deleting message from sqs queue', {
+      sqsMessageId: sqsMessage.MessageId
+    })
     await this.sqs.send(command)
   }
 }

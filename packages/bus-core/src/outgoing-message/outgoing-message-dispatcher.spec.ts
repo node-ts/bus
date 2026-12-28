@@ -1436,7 +1436,7 @@ describe('OutgoingMessageDispatcher', () => {
       [
         'go to a queue that does not exist',
         async () => {
-          throw new EndpointNotFound('requester-queue', 'MyTransport')
+          throw new EndpointNotFound('MyTransport')
         }
       ],
       [
