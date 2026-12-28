@@ -39,6 +39,7 @@ import { BusDependencies } from './bus-dependencies'
 import { BusInstance } from './bus-instance'
 import { discardUnhandledMessages } from './discard-unhandled-messages'
 import {
+  AbandonedMessageLimitInvalid,
   BusAlreadyInitialized,
   ConcurrencyInvalid,
   InvalidOperation,
@@ -94,6 +95,7 @@ export class BusConfiguration {
   private persistence: Persistence = new InMemoryPersistence()
   private middleware: BusMiddleware[] = []
   private recoverability: RecoverabilityPolicy = defaultRecoverability()
+  private abandonedMessageLimit = 10
   private discardUnhandled: UnhandledMessagesOptions['discard'] = false
   private delayedDelivery: Required<DelayedDeliveryOptions> = { dispatch: true }
   private scheduler = false
@@ -203,6 +205,7 @@ export class BusConfiguration {
       messageHandlingContext,
       messageLifecycleContext,
       this.recoverability,
+      this.abandonedMessageLimit,
       this.persistence,
       this.delayedDelivery,
       this.scheduler,
@@ -726,6 +729,34 @@ export class BusConfiguration {
     }
 
     this.recoverability = policy
+    return this
+  }
+
+  /**
+   * Sets how many times in a row a message may be handled without finishing, because the process stopped or its lease ran
+   * out, before it's moved to the dead letter queue. Other messages that are also on their last attempt wait for it.
+   * `Infinity` turns it off. Failures that the bus catches aren't counted: those are for `withRecoverability()`.
+   *
+   * It has no effect with SQS, AWS Lambda and Azure Service Bus, which dead-letter such a message themselves after
+   * `maxReceiveCount` or `maxDeliveryCount` deliveries.
+   * @param limit how many times, an integer of 1 or more, or `Infinity`
+   * @default 10
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws AbandonedMessageLimitInvalid if it isn't a positive integer or `Infinity`
+   * @example
+   * // Handlers that need a lot of memory: stop a message that runs out of it sooner
+   * Bus.configure().withAbandonedMessageLimit(3)
+   */
+  withAbandonedMessageLimit(limit: number): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    if (limit !== Infinity && (!Number.isInteger(limit) || limit < 1)) {
+      throw new AbandonedMessageLimitInvalid(limit)
+    }
+
+    this.abandonedMessageLimit = limit
     return this
   }
 

@@ -35,6 +35,10 @@ import {
 import { Receiver } from '../receiver'
 import { BatchReceiver } from '../receiver/batch-receiver'
 import { RecoverabilityPolicy } from '../recoverability'
+import {
+  AbandonedMessageGuard,
+  DEFAULT_ISOLATION_TIMINGS
+} from '../recoverability/abandoned-message-guard'
 import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
@@ -83,6 +87,7 @@ type BusInstanceArguments<TTransportMessage> = [
   messageHandlingContext: MessageHandlingContext,
   messageLifecycleContext: MessageLifecycleContext,
   recoverability: RecoverabilityPolicy,
+  abandonedMessageLimit: number,
   persistence: Persistence,
   delayedDelivery: Required<DelayedDeliveryOptions>,
   scheduler: boolean,
@@ -150,6 +155,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly messageHandlingContext: MessageHandlingContext,
     messageLifecycleContext: MessageLifecycleContext,
     recoverability: RecoverabilityPolicy,
+    abandonedMessageLimit: number,
     private readonly persistence: Persistence,
     delayedDelivery: Required<DelayedDeliveryOptions>,
     private readonly scheduler: boolean,
@@ -244,6 +250,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       middlewarePipeline,
       handlerDispatcher,
       this.messageSettler,
+      new AbandonedMessageGuard(
+        abandonedMessageLimit,
+        concurrency,
+        // A receiver's host decides when it passes a message on again
+        !!transport.setAside && !receiver,
+        DEFAULT_ISOLATION_TIMINGS
+      ),
       this.messagesBeingHandled,
       !!receiver,
       this.logger

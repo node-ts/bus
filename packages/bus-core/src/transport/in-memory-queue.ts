@@ -451,6 +451,8 @@ export const toTransportMessage = (
   domainMessage: message,
   attributes: messageOptions,
   failedAttempts: 0,
+  // The queue is lost with the process
+  abandonedDeliveries: 0,
   raw: {
     failedAttempts: 0,
     payload: message,

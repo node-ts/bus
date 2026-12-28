@@ -343,7 +343,8 @@ export interface Transport<TransportMessageType = {}> {
    * it when handling the message failed and its recoverability policy decided to retry it. The transport doesn't
    * decide when a message has run out of attempts; the bus does, and calls `fail()` instead.
    *
-   * The next time the message is read, its `failedAttempts` must be one more than it was. A delay the transport can't
+   * The next time the message is read, its `failedAttempts` must be one more than it was, and its `abandonedDeliveries` 0
+   * if the transport reports that. A delay the transport can't
    * honour exactly, such as below SQS's one second resolution, is rounded to the nearest it supports.
    *
    * A transport that retries by sending a copy may find that the broker would refuse it however often it's sent, such
@@ -356,6 +357,21 @@ export interface Transport<TransportMessageType = {}> {
    * there for `fail()`.
    */
   returnMessage(
+    message: TransportMessage<TransportMessageType>,
+    delay: Milliseconds
+  ): Promise<void>
+
+  /**
+   * Puts a message back in the queue for `delay`, unhandled. Both `failedAttempts` and `abandonedDeliveries` must be the
+   * same when it's next read. The bus calls it for a message whose next abandoned delivery would be its last, while it
+   * gives another one its last attempt. If that one stops the process, this one isn't abandoned with it.
+   *
+   * Implement it if the transport reports `abandonedDeliveries`. Without it, a message's last attempt isn't isolated from
+   * others.
+   * @param message the message to put back
+   * @param delay how long to wait before the message can be read again, in milliseconds
+   */
+  setAside?(
     message: TransportMessage<TransportMessageType>,
     delay: Milliseconds
   ): Promise<void>
