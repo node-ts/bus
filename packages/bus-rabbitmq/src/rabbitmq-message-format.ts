@@ -10,7 +10,9 @@ import { ConsumeMessage, Options, Message as RabbitMqMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { assertOptionsSendable } from './assert-sendable'
 import {
+  ABANDONED_DELIVERIES_HEADER,
   DEAD_LETTER_PENDING_HEADER,
+  DELIVERY_COUNT_HEADERS,
   DROPPED_HEADERS_HEADER,
   FAILED_ATTEMPTS_HEADER,
   isBrokerHeader
@@ -62,6 +64,7 @@ const RESERVED_HEADERS = new Set([
   'stickyAttributes',
   SENT_AT_HEADER,
   FAILED_ATTEMPTS_HEADER,
+  ABANDONED_DELIVERIES_HEADER,
   FAILURE_HEADER,
   DROPPED_HEADERS_HEADER,
   DEAD_LETTER_PENDING_HEADER
@@ -154,7 +157,8 @@ export const toTransportMessage = (
     domainMessage: payload,
     raw: rabbitMessage,
     attributes,
-    failedAttempts: getFailedAttempts(rabbitMessage, retryQueueExchange)
+    failedAttempts: getFailedAttempts(rabbitMessage, retryQueueExchange),
+    abandonedDeliveries: getAbandonedDeliveries(rabbitMessage)
   }
 }
 
@@ -180,5 +184,41 @@ export const getFailedAttempts = (
     ...[failedAttempts, legacyFailedAttempts].filter((count): count is number =>
       Number.isFinite(count)
     )
+  )
+}
+
+/**
+ * How many deliveries the broker says weren't settled since the message was sent or copied. On a first delivery a header
+ * of that name is the sender's.
+ * @returns undefined if the queue doesn't count them, as a classic one doesn't
+ */
+const getBrokerDeliveryCount = ({
+  fields,
+  properties
+}: RabbitMqMessage): number | undefined =>
+  fields.redelivered
+    ? DELIVERY_COUNT_HEADERS.map(
+        (name): unknown => properties.headers?.[name]
+      ).find(count => typeof count === 'number')
+    : 0
+
+/**
+ * Whether a message was delivered before by a queue that doesn't count that, so nothing says how often
+ */
+export const isDeliveryUncounted = (message: RabbitMqMessage): boolean =>
+  getBrokerDeliveryCount(message) === undefined
+
+/**
+ * Counts how many deliveries in a row ended without the message being settled before this one. When its queue doesn't
+ * count them, there was one more than when it was last copied.
+ * @param message the message as amqplib delivered it
+ */
+export const getAbandonedDeliveries = (message: RabbitMqMessage): number => {
+  // A sender can set it to anything
+  const counted: unknown =
+    message.properties.headers?.[ABANDONED_DELIVERIES_HEADER]
+  return (
+    (Number.isInteger(counted) ? Math.max(0, counted as number) : 0) +
+    (getBrokerDeliveryCount(message) ?? 1)
   )
 }

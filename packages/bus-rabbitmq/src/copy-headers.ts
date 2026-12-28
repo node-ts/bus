@@ -12,6 +12,17 @@ import { isShortString, MAX_HEADERS, sizeOfHeaders } from './headers-size'
 export const FAILED_ATTEMPTS_HEADER = 'failedAttempts'
 
 /**
+ * Counts how many deliveries in a row were abandoned before this copy was made. A quorum queue counts those since.
+ */
+export const ABANDONED_DELIVERIES_HEADER = 'abandonedDeliveries'
+
+/**
+ * The headers in which a quorum queue counts the deliveries of a message that weren't settled, from the one to read
+ * first. RabbitMQ 4.3 also counts those that `x-delivery-count` leaves out, such as after a consumer timeout.
+ */
+export const DELIVERY_COUNT_HEADERS = ['x-acquired-count', 'x-delivery-count']
+
+/**
  * Names the headers that were left out of a dead letter because they didn't fit
  */
 export const DROPPED_HEADERS_HEADER = 'droppedHeaders'
@@ -52,10 +63,12 @@ const KEPT_HEADERS = new Set([
 type Headers = Record<string, unknown>
 
 /**
- * Whether the broker writes a header when it dead-letters a message, as it does when a retry queue's delay ends
+ * Whether the broker writes a header: when it dead-letters a message, as it does when a retry queue's delay ends, or when
+ * a quorum queue delivers one again
  */
 export const isBrokerHeader = (name: string): boolean =>
   name === DEATHS_HEADER ||
+  DELIVERY_COUNT_HEADERS.includes(name) ||
   name.startsWith('x-first-death-') ||
   name.startsWith('x-last-death-')
 
@@ -180,14 +193,14 @@ export const pendingFailureOf = (
 }
 
 /**
- * Makes the headers of a retried message fit, by leaving out those the broker wrote if they don't. Those that can't be
- * sent again are always left out.
+ * Leaves out the headers of a retried message that the broker wrote, and those that can't be sent again. RabbitMQ 3.13
+ * silently drops a retry whose `x-death` says that the service queue dead-lettered it before, as a cycle.
  * @param headers the headers the copy should have
  * @returns the headers to copy it with, or undefined if they can't fit
  */
 export const fitRetryHeaders = (received: Headers): Headers | undefined => {
-  const { headers } = withoutUnencodableHeaders(received)
-  return [headers, withoutBrokerHeaders(headers)].find(headersFit)
+  const { headers } = withoutUnencodableHeaders(withoutBrokerHeaders(received))
+  return headersFit(headers) ? headers : undefined
 }
 
 /**

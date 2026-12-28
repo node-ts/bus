@@ -55,16 +55,16 @@ describe('copy headers', () => {
     fromFailureHeader(headers?.[FAILURE_HEADER])
 
   describe('when a retry fits', () => {
-    it('should keep every header', () => {
-      const headers = { ...kept, ...deaths, 'x-tenant': 'acme' }
-      expect(fitRetryHeaders(headers)).toEqual(headers)
-    })
-  })
-
-  describe('when a retry only fits without what the broker wrote', () => {
-    it('should leave that out', () => {
+    it('should keep every header other than what the broker wrote', () => {
       const headers = fill(kept, 'x-large', 100)
-      expect(fitRetryHeaders({ ...headers, ...deaths })).toEqual(headers)
+      expect(
+        fitRetryHeaders({
+          ...headers,
+          ...deaths,
+          'x-delivery-count': 2,
+          'x-acquired-count': 2
+        })
+      ).toEqual(headers)
     })
   })
 

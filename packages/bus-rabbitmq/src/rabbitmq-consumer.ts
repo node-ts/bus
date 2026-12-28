@@ -6,6 +6,10 @@ import { ignoreIllegalOperation, isChannelLost } from './broker-error'
 import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqDeliveries } from './rabbitmq-deliveries'
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
+import {
+  getAbandonedDeliveries,
+  isDeliveryUncounted
+} from './rabbitmq-message-format'
 import { RabbitMqPublisher } from './rabbitmq-publisher'
 import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
 import { RepeatedErrorLog } from './repeated-error-log'
@@ -56,7 +60,7 @@ export class RabbitMqConsumer {
   private unread: ConsumeMessage[] = []
   private readonly unreadEvents = new EventEmitter()
   /**
-   * The copies being made of messages that weren't read, as their queue may be missing
+   * The copies being made of messages that weren't read, as returning them would lose or count them
    */
   private unreadCopies: Promise<void>[] = []
   private concurrency = 1
@@ -280,6 +284,9 @@ export class RabbitMqConsumer {
    * Returns the messages that were received but not read to the queue, other than those of the current consumer, which
    * there is if the transport started again before a slow broker confirmed the cancel. Those from a queue that may be gone
    * are copied elsewhere instead, since RabbitMQ would drop them without an error.
+   *
+   * RabbitMQ counts a message that's returned as delivered, though nothing handled it. So one that was counted before is
+   * copied too, or a service that's restarted often enough would have healthy messages dead-lettered.
    */
   private returnUnreadMessages(copier: RabbitMqMessageCopier): void {
     const isCurrent = (message: ConsumeMessage) =>
@@ -287,10 +294,13 @@ export class RabbitMqConsumer {
     const unreadMessages = this.unread.filter(message => !isCurrent(message))
     this.unread = this.unread.filter(isCurrent)
     for (const message of unreadMessages) {
-      if (this.serviceQueue.takesBack(message)) {
-        this.deliveries.returnUnread(message)
+      const isQueueGone = !this.serviceQueue.takesBack(message)
+      const isCounted =
+        getAbandonedDeliveries(message) > 0 && !isDeliveryUncounted(message)
+      if (isQueueGone || isCounted) {
+        this.unreadCopies.push(copier.keepUnread(message, isQueueGone))
       } else {
-        this.unreadCopies.push(copier.keepUnread(message))
+        this.deliveries.returnUnread(message)
       }
     }
     this.serviceQueue.unreadReturned()

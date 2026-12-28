@@ -1123,7 +1123,7 @@ describe('RabbitMqTransport', () => {
 
     it('should only return the message once the broker has delivered it again', () => {
       expect(next.id).toEqual('2')
-      expect(next.raw.fields.redelivered).toEqual(true)
+      expect(next.abandonedDeliveries).toEqual(1)
     })
 
     it('should be able to settle it', () => {
