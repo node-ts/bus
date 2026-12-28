@@ -283,9 +283,15 @@ describe('RedisTransport', () => {
   })
 
   describe('when receiving', () => {
+    interface Receipt {
+      failedAttempts: number
+      abandonedDeliveries: number | undefined
+      at: number
+    }
+
     /**
-     * Builds, initializes and starts a bus with its own queue, which records the failed attempts and time of each
-     * receipt
+     * Builds, initializes and starts a bus with its own queue, which records the failed attempts, abandoned deliveries
+     * and time of each receipt
      */
     const startBus = async (
       queueName: string,
@@ -294,7 +300,8 @@ describe('RedisTransport', () => {
       options: {
         concurrency?: number
         logger?: Logger
-        receipts?: { failedAttempts: number; at: number }[]
+        receipts?: Receipt[]
+        abandonedMessageLimit?: number
         recoverability?: RecoverabilityPolicy
         serializer?: Serializer
       } = {}
@@ -315,6 +322,7 @@ describe('RedisTransport', () => {
           incoming: async (context, next) => {
             options.receipts?.push({
               failedAttempts: context.transportMessage.failedAttempts,
+              abandonedDeliveries: context.transportMessage.abandonedDeliveries,
               at: Date.now()
             })
             await next()
@@ -323,6 +331,9 @@ describe('RedisTransport', () => {
         .withHandler(handlerFor(TestCommand, async command => handle(command)))
       if (options.recoverability) {
         configure.withRecoverability(options.recoverability)
+      }
+      if (options.abandonedMessageLimit) {
+        configure.withAbandonedMessageLimit(options.abandonedMessageLimit)
       }
       if (options.serializer) {
         configure.withSerializer(options.serializer)
@@ -334,7 +345,7 @@ describe('RedisTransport', () => {
     }
 
     describe('and a message is not settled before its visibility timeout ends', () => {
-      const receipts: { failedAttempts: number; at: number }[] = []
+      const receipts: Receipt[] = []
       let bus: BusInstance
       let pending: number
 
@@ -374,9 +385,15 @@ describe('RedisTransport', () => {
 
       afterAll(async () => bus.dispose())
 
-      it('should receive it again, counting the expired receipt as a failed attempt', () => {
-        expect(receipts.map(({ failedAttempts }) => failedAttempts)).toEqual([
-          0, 1
+      it('should receive it again, counting the expired receipt as abandoned rather than failed', () => {
+        expect(
+          receipts.map(({ failedAttempts, abandonedDeliveries }) => [
+            failedAttempts,
+            abandonedDeliveries
+          ])
+        ).toEqual([
+          [0, 0],
+          [0, 1]
         ])
       })
 
@@ -385,9 +402,43 @@ describe('RedisTransport', () => {
       })
     })
 
+    describe('and handling a message always outlasts its visibility timeout', () => {
+      const queueName = 'always-outlasting'
+      const receipts: Receipt[] = []
+      let bus: BusInstance
+      let failure: MessageFailure | undefined
+
+      beforeAll(async () => {
+        const released = Promise.withResolvers<void>()
+        bus = await startBus(
+          queueName,
+          { visibilityTimeoutMs: 200 },
+          async () => released.promise,
+          { concurrency: 4, receipts, abandonedMessageLimit: 3 }
+        )
+        await bus.send(new TestCommand('outlasting', new Date()))
+        const [deadLetter] = await takeDeadLetters(queueName)
+        failure = fromFailureHeader(deadLetter[FAILURE_HEADER])
+        released.resolve()
+      }, 15_000)
+
+      afterAll(async () => bus.dispose())
+
+      it('should dead-letter it once it has been abandoned as often as the limit', () => {
+        expect(failure).toMatchObject({
+          error: { name: 'MessageAbandoned' },
+          failedAttempts: 0
+        })
+      })
+
+      it('should not handle it more often than that', () => {
+        expect(receipts.length).toBeLessThanOrEqual(3)
+      })
+    })
+
     describe('and a message is returned with a delay', () => {
       const RETRY_DELAY = 1_500
-      const receipts: { failedAttempts: number; at: number }[] = []
+      const receipts: Receipt[] = []
       let bus: BusInstance
 
       beforeAll(async () => {
@@ -447,7 +498,7 @@ describe('RedisTransport', () => {
 
     describe('and a dead-lettered message is moved back to the queue', () => {
       const queueName = 'redrive'
-      const receipts: { failedAttempts: number; at: number }[] = []
+      const receipts: Receipt[] = []
       let bus: BusInstance
       let redriven: number
 
@@ -775,7 +826,7 @@ describe('RedisTransport', () => {
         body: JSON.stringify(new TestCommand(randomUUID(), new Date())),
         ...entry
       }
-      const receipts: { failedAttempts: number; at: number }[] = []
+      const receipts: Receipt[] = []
       let bus: BusInstance
       let deadLetters: Record<string, string>[]
       let remaining: number

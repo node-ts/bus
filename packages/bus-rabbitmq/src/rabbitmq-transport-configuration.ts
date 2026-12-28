@@ -1,6 +1,12 @@
 import { TransportConfiguration } from '@node-ts/bus-core'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 
+/**
+ * The type of a RabbitMQ queue. RabbitMQ replicates `quorum` queues across a cluster, and counts how often each of their
+ * messages was delivered.
+ */
+export type RabbitMqQueueType = 'quorum' | 'classic'
+
 export interface RabbitMqTransportConfiguration extends TransportConfiguration {
   /**
    * The amqp connection string to use to connect to the rabbit mq instance
@@ -16,6 +22,14 @@ export interface RabbitMqTransportConfiguration extends TransportConfiguration {
    * @example http://rabbitmq:15672
    */
   managementUrl?: string
+
+  /**
+   * The type of the queues the transport declares. RabbitMQ can't change the type of a queue, so set it to `classic` to
+   * keep the queue of a service that ran on 1.x. Retries that fall due while the broker crashes can be lost with
+   * `classic`.
+   * @default 'quorum'
+   */
+  queueType?: RabbitMqQueueType
 
   /**
    * Whether messages are sent as persistent, so they survive a broker restart. Set it to `false` for messages that

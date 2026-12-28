@@ -117,13 +117,21 @@ jobs:
       - mark-passed
 
   test-rabbitmq:
+    parameters:
+      image:
+        type: string
     working_directory: ~/repo
     docker:
       - image: node:24.11.1
         environment:
           # Secondary containers share the primary's network. Use 127.0.0.1 so node doesn't try ::1 first
           RABBITMQ_URL: amqp://guest:guest@127.0.0.1
-      - image: rabbitmq:3-management
+      - image: << parameters.image >>
+        environment:
+          # 3.13 reserves three file handles for each quorum queue, and hangs
+          # once it runs out of them. The tests declare enough queues for that,
+          # and CircleCI can't raise the container's limit. 4.x ignores this.
+          RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit file_handles_high_watermark 60000
     resource_class: medium
     steps:
       - setup:
@@ -145,7 +153,7 @@ jobs:
       - image: localstack/localstack:3
         environment:
           SERVICES: sqs,sns,iam,sts
-      - image: rabbitmq:3-management
+      - image: rabbitmq:4.3-management
     resource_class: medium
     steps:
       - setup:
@@ -353,7 +361,12 @@ workflows:
     jobs:
       - checks
       - test
-      - test-rabbitmq
+      - test-rabbitmq:
+          name: test-rabbitmq
+          image: rabbitmq:4.3-management
+      - test-rabbitmq:
+          name: test-rabbitmq-3
+          image: rabbitmq:3.13-management
       - test-sqs
       - test-databases
       - test-redis:
@@ -365,11 +378,12 @@ workflows:
       - azure-service-bus
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-sqs test-databases test-redis test-valkey azure-service-bus
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus
           requires:
             - checks: terminal
             - test: terminal
             - test-rabbitmq: terminal
+            - test-rabbitmq-3: terminal
             - test-sqs: terminal
             - test-databases: terminal
             - test-redis: terminal

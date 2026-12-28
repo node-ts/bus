@@ -49,14 +49,18 @@ describe('RabbitMqTransport', () => {
     })
   })
 
-  transportConnectionTests(broker, server => {
-    const url = new URL(connectionString)
-    url.hostname = server.host
-    url.port = String(server.port)
-    return new RabbitMqTransport({
-      queueName,
-      deadLetterQueueName,
-      connectionString: url.toString()
-    })
-  })
+  transportConnectionTests(
+    broker,
+    server => {
+      const url = new URL(connectionString)
+      url.hostname = server.host
+      url.port = String(server.port)
+      return new RabbitMqTransport({
+        queueName,
+        deadLetterQueueName,
+        connectionString: url.toString()
+      })
+    },
+    { countsAbandonedDeliveries: true }
+  )
 })

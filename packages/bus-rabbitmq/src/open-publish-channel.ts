@@ -36,7 +36,7 @@ export const openPublishChannel = async (
         // Fails if the channel closed before it could be listened for
         await channel.prefetch(0)
         if (!isTopologyRefused) {
-          await serviceQueue.restoreOn(channel)
+          await serviceQueue.declareOn(channel)
         }
         if (isClosed) {
           // Its last reply and its close can arrive together

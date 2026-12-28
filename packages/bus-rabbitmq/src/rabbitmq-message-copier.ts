@@ -12,7 +12,9 @@ import { Message } from '@node-ts/bus-messages'
 import { Message as RabbitMqMessage } from 'amqplib'
 import { isChannelLost } from './broker-error'
 import {
+  ABANDONED_DELIVERIES_HEADER,
   DEAD_LETTER_PENDING_HEADER,
+  DELIVERY_COUNT_HEADERS,
   FAILED_ATTEMPTS_HEADER,
   findLongProperties,
   fitDeadLetterHeaders,
@@ -28,7 +30,12 @@ import {
 import { RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqDeliveries } from './rabbitmq-deliveries'
 import { RabbitMqLimits } from './rabbitmq-limits'
-import { DEFAULT_EXCHANGE, getFailedAttempts } from './rabbitmq-message-format'
+import {
+  DEFAULT_EXCHANGE,
+  getAbandonedDeliveries,
+  getFailedAttempts,
+  isDeliveryUncounted
+} from './rabbitmq-message-format'
 import { RabbitMqPublisher } from './rabbitmq-publisher'
 import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
 import { RabbitMqTopologyDefinition } from './rabbitmq-topology'
@@ -80,6 +87,10 @@ interface RabbitMqCopy {
    */
   isLastResort?: boolean
   /**
+   * Whether the message is left unsettled, rather than returned to its queue, if this is the last copy and it's refused
+   */
+  isOptional?: boolean
+  /**
    * Declares or checks the queue
    */
   prepare?: () => Promise<void>
@@ -98,8 +109,8 @@ const messageNameOf = ({ content }: RabbitMqMessage): string | undefined => {
 }
 
 /**
- * Retries and dead-letters received messages, by copying each to another queue and acking it once the broker confirms the
- * copy, so that it's always on at least one queue
+ * Retries, sets aside and dead-letters received messages, by copying each to another queue and acking it once the broker
+ * confirms the copy, so that it's always on at least one queue
  */
 export class RabbitMqMessageCopier {
   /**
@@ -142,24 +153,81 @@ export class RabbitMqMessageCopier {
     retryDelay: Milliseconds,
     attempt: number
   ): Promise<void> {
-    const meta = {
-      attempt,
-      messageId: message.properties.messageId
+    await this.copyBack(message, retryDelay, {
+      [FAILED_ATTEMPTS_HEADER]: attempt
+    })
+  }
+
+  /**
+   * Puts a message back in the service queue unhandled, with the same counts, then acks it. It's dead-lettered if its
+   * headers leave no room for them.
+   * @param message the message to put back
+   * @param delay how long until it's redelivered, in milliseconds. Without one, it goes straight to the back of the queue.
+   * @param isOptional whether to leave the message unsettled if no queue takes the copy
+   * @returns whether the message was settled
+   */
+  async setAside(
+    message: RabbitMqMessage,
+    delay: Milliseconds | undefined,
+    isOptional = false
+  ): Promise<boolean> {
+    const failedAttempts = this.failedAttemptsOf(message)
+    try {
+      return await this.copyBack(
+        message,
+        delay,
+        {
+          [FAILED_ATTEMPTS_HEADER]: failedAttempts,
+          [ABANDONED_DELIVERIES_HEADER]: getAbandonedDeliveries(message)
+        },
+        isOptional
+      )
+    } catch (error) {
+      if (!(error instanceof MessageNotSendable)) {
+        throw error
+      }
+      await this.deadLetterWith(message, error, failedAttempts)
+      return true
     }
+  }
 
-    const delay = toRetryDelay(retryDelay)
-    const retryQueue = this.retryQueueFor(delay)
+  /**
+   * Counts a delivery that was abandoned, if the queue of the message doesn't, by replacing the message with a copy that
+   * has the count
+   * @returns whether it did, so that the copy is delivered instead. If the queue refuses the copy, as when it's full, the
+   * message is handled as it is.
+   */
+  async countAbandonedDelivery(message: RabbitMqMessage): Promise<boolean> {
+    return (
+      isDeliveryUncounted(message) &&
+      (await this.setAside(message, undefined, true))
+    )
+  }
 
+  /**
+   * Copies a message so that it comes back to the service queue, then acks it. It's dead-lettered instead if the bus stops
+   * while its queue may be missing.
+   * @param delay how long until it's redelivered, or undefined to put it at the back of the service queue
+   * @param counts the headers that count its deliveries, for the copy
+   * @param isOptional whether to leave the message unsettled if no queue takes the copy
+   * @returns whether the message was settled
+   * @throws MessageNotSendable if its headers leave no room for the counts, without settling it
+   */
+  private async copyBack(
+    message: RabbitMqMessage,
+    delay: Milliseconds | undefined,
+    counts: Record<string, number>,
+    isOptional = false
+  ): Promise<boolean> {
+    const meta = { ...counts, messageId: message.properties.messageId }
     // A replayed dead letter carries the failure metadata of its last failure, which is stale once it's retried
     const {
       [FAILURE_HEADER]: _staleFailure,
       [DEAD_LETTER_PENDING_HEADER]: _stalePending,
+      [ABANDONED_DELIVERIES_HEADER]: _staleCount,
       ...received
     } = message.properties.headers ?? {}
-    const headers = fitRetryHeaders({
-      ...received,
-      [FAILED_ATTEMPTS_HEADER]: attempt
-    })
+    const headers = fitRetryHeaders({ ...received, ...counts })
     if (!headers) {
       throw new MessageNotSendable(
         messageNameOf(message) ?? 'a message',
@@ -167,18 +235,32 @@ export class RabbitMqMessageCopier {
         'its headers leave no room to count another attempt'
       )
     }
-    this.logger.debug('Returning message', { ...meta, delay, retryQueue })
+    const copies = [
+      ...(delay === undefined
+        ? []
+        : [this.retryCopy(message, toRetryDelay(delay), headers)]),
+      this.lastCopy(headers)
+    ]
+    const [{ queue: firstQueue }] = copies
+    this.logger.debug('Returning message', {
+      ...meta,
+      delay,
+      queue: firstQueue
+    })
     try {
-      await this.copyThenAck(
+      return await this.copyThenAck(
         message,
         'returned',
-        [this.retryCopy(message, delay, headers), this.lastCopy(headers)].map(
-          copy => ({ ...copy, isRetry: true })
-        ),
+        copies.map(copy => ({ ...copy, isRetry: true, isOptional })),
         (error, { queue }) =>
           this.logger.error(
             'The retry queue refused a message, so it was put at the back of the service queue to be retried without its delay. Check that the queue exists',
-            { ...meta, retryQueue, queue, error: serializeError(error) }
+            {
+              ...meta,
+              retryQueue: firstQueue,
+              queue,
+              error: serializeError(error)
+            }
           )
       )
     } catch (error) {
@@ -190,7 +272,8 @@ export class RabbitMqMessageCopier {
         'The bus stopped before a message could be retried, as its service queue may be missing. It will be sent to the dead letter queue',
         { ...meta, error: serializeError(error) }
       )
-      await this.deadLetterWith(message, error, attempt)
+      await this.deadLetterWith(message, error, counts[FAILED_ATTEMPTS_HEADER])
+      return true
     }
   }
 
@@ -214,8 +297,8 @@ export class RabbitMqMessageCopier {
   }
 
   /**
-   * Copies a message to the dead letter queue with its failure metadata, then acks it. The `failedAttempts` header is
-   * left off the copy.
+   * Copies a message to the dead letter queue with its failure metadata, then acks it. The headers that count its
+   * deliveries are left off the copy.
    *
    * If the queue refuses it, such as when it's missing or full, the copy waits in a retry queue and `readNextMessage`
    * tries again, without the handler running.
@@ -225,11 +308,13 @@ export class RabbitMqMessageCopier {
     failure: MessageFailure
   ): Promise<void> {
     const {
-      // The attempt count is in the failure metadata, and leaving it off lets a replayed message start again
+      // The attempt count is in the failure metadata, and leaving these off lets a replayed message start again
       [FAILED_ATTEMPTS_HEADER]: _failedAttempts,
+      [ABANDONED_DELIVERIES_HEADER]: _abandonedDeliveries,
       [DEAD_LETTER_PENDING_HEADER]: _pending,
       ...received
     } = rawMessage.properties.headers ?? {}
+    DELIVERY_COUNT_HEADERS.forEach(name => delete received[name])
     const isPending = !!pendingFailureOf(rawMessage.properties.headers ?? {})
     // Headers that are too large would make the broker close the connection
     const fitted = fitDeadLetterHeaders(
@@ -311,9 +396,7 @@ export class RabbitMqMessageCopier {
     failure: MessageFailure
   ): Promise<void> {
     const { messageId } = rawMessage.properties
-    const headers = fitRetryHeaders(
-      withoutBrokerHeaders(rawMessage.properties.headers ?? {})
-    )
+    const headers = fitRetryHeaders(rawMessage.properties.headers ?? {})
     this.logger.error(
       'The headers of a message leave no room to dead-letter it, so it waits in a retry queue, and its handler will run again',
       { messageId, retryDelay: this.limits.deadLetterRetryDelayMs, failure }
@@ -379,7 +462,7 @@ export class RabbitMqMessageCopier {
       prepare: async () =>
         this.topology.ensureRetryQueue(queue).catch(error => {
           // A closed channel is logged as stale when settling the message
-          if (this.deliveries.canSettle(rawMessage) && !isChannelLost(error)) {
+          if (this.needsCopy(rawMessage) && !isChannelLost(error)) {
             throw error
           }
         })
@@ -409,7 +492,8 @@ export class RabbitMqMessageCopier {
    * @param action what happens to the message, for logs
    * @param copies the copy to make, then those to make instead if the broker refuses it
    * @param onRefused called when a later copy was accepted, with why the first was refused and the copy that was made
-   * @throws the error of the first copy if every copy is refused
+   * @returns whether the original was settled, which it's not if every copy is refused and the last is optional
+   * @throws the error of the first copy if every copy is refused otherwise
    * @throws RabbitMqTopologyRefused if the transport stops while a retry waits for the topology, without settling the
    * original
    * @throws RabbitMqMessageNotConfirmed if the transport stops first
@@ -419,7 +503,7 @@ export class RabbitMqMessageCopier {
     action: string,
     copies: RabbitMqCopy[],
     onRefused: (error: unknown, copy: RabbitMqCopy) => void
-  ): Promise<void> {
+  ): Promise<boolean> {
     const startedAt = Date.now()
     const { signal } = this.stopPeriod
     const settled = this.copyToFirst(message, action, copies, onRefused)
@@ -455,11 +539,22 @@ export class RabbitMqMessageCopier {
     })
     try {
       // Whichever is later is still handled by the race, so it's never an unhandled rejection
-      await Promise.race([settled, stopped])
+      return await Promise.race([settled, stopped])
     } finally {
       clearTimeout(timeout)
       signal.removeEventListener('abort', onStop!)
     }
+  }
+
+  /**
+   * Whether a message has to be copied to be kept: either it can still be acked, or its channel has closed and its queue
+   * was deleted, so the broker doesn't deliver it again
+   */
+  private needsCopy(message: RabbitMqMessage): boolean {
+    return (
+      this.deliveries.canSettle(message) ||
+      !this.serviceQueue.takesBack(message)
+    )
   }
 
   private async copyToFirst(
@@ -467,8 +562,8 @@ export class RabbitMqMessageCopier {
     action: string,
     copies: RabbitMqCopy[],
     onRefused: (error: unknown, copy: RabbitMqCopy) => void
-  ): Promise<void> {
-    const canBeAcked = () => this.deliveries.canSettle(message)
+  ): Promise<boolean> {
+    const isNeeded = () => this.needsCopy(message)
     // The broker refuses another user's `userId`
     const { userId: _userId, ...properties } = message.properties
     const longProperties = findLongProperties(properties)
@@ -489,7 +584,7 @@ export class RabbitMqMessageCopier {
         await this.connection.waitFor(pauseMs, this.stopPeriod.signal)
       }
       try {
-        if (canBeAcked()) {
+        if (isNeeded()) {
           await prepare?.()
           await this.publisher.publishCopy(
             {
@@ -514,11 +609,11 @@ export class RabbitMqMessageCopier {
                 mandatory: true
               }
             },
-            canBeAcked
+            isNeeded
           )
         }
       } catch (error) {
-        if (canBeAcked()) {
+        if (isNeeded()) {
           // Disconnecting returns the original to its queue. A retry that can't wait any longer is dead-lettered.
           const isStopped =
             error instanceof RabbitMqMessageNotConfirmed &&
@@ -535,10 +630,8 @@ export class RabbitMqMessageCopier {
           continue
         }
       }
-      // Logs that it's stale if its channel has closed, as the broker then delivers it again
-      this.deliveries.settle(message, action, open => {
-        open.ack(message)
-        this.logger.debug('Message copied and acked', {
+      const copied = () => {
+        this.logger.debug('Message copied', {
           messageId: message.properties.messageId,
           action,
           queue
@@ -546,10 +639,25 @@ export class RabbitMqMessageCopier {
         if (refusal) {
           onRefused(refusal.error, copy)
         }
-      })
-      return
+      }
+      if (
+        this.deliveries.canSettle(message) ||
+        this.serviceQueue.takesBack(message)
+      ) {
+        // Logs that it's stale if its channel has closed, as the broker then delivers it again
+        this.deliveries.settle(message, action, open => {
+          open.ack(message)
+          copied()
+        })
+      } else {
+        copied()
+      }
+      return true
     }
 
+    if (copies.at(-1)!.isOptional) {
+      return false
+    }
     this.deliveries.settle(message, action, open =>
       open.nack(message, false, true)
     )
@@ -577,31 +685,34 @@ export class RabbitMqMessageCopier {
   }
 
   /**
-   * Copies a message that wasn't read to another queue, without counting an attempt. It's dead-lettered if its headers
-   * leave no room for a retry, as the bus does with a message it has read. It never throws.
+   * Puts back a message that wasn't read, with the same counts, or dead-letters one that waits for that. It never throws.
+   * @param isQueueGone whether the queue it came from may be gone, so that RabbitMQ would drop it if it isn't copied. The
+   * copy then goes through a retry queue, which keeps it until the service queue is there.
    */
-  async keepUnread(message: RabbitMqMessage): Promise<void> {
-    const failedAttempts = getFailedAttempts(
-      message,
-      this.definition.retryQueueExchange
-    )
+  async keepUnread(
+    message: RabbitMqMessage,
+    isQueueGone: boolean
+  ): Promise<void> {
     try {
-      if (await this.deadLetterIfPending(message)) {
-        return
-      }
-      try {
-        await this.retry(message, 0, failedAttempts)
-      } catch (error) {
-        if (!(error instanceof MessageNotSendable)) {
-          throw error
-        }
-        await this.deadLetterWith(message, error, failedAttempts)
+      if (!(await this.deadLetterIfPending(message))) {
+        await this.setAside(message, isQueueGone ? 0 : undefined)
       }
     } catch (error) {
-      this.logger.error('Could not keep a message that was not handled', {
+      const context = {
         messageId: message.properties.messageId,
         error: serializeError(error)
-      })
+      }
+      if (isQueueGone) {
+        this.logger.error(
+          'Could not keep a message that was not handled',
+          context
+        )
+      } else {
+        this.logger.debug(
+          'Could not put back a message that was not handled, so RabbitMQ delivers it again',
+          context
+        )
+      }
     }
   }
 
@@ -621,6 +732,10 @@ export class RabbitMqMessageCopier {
       this.logStillRefused(error)
     }
     return true
+  }
+
+  private failedAttemptsOf(message: RabbitMqMessage): number {
+    return getFailedAttempts(message, this.definition.retryQueueExchange)
   }
 
   /**

@@ -244,6 +244,8 @@ export class RabbitMqConnection {
   ): Promise<ChannelModel | RecoveringChannelModel> {
     const socketOptions = {
       signal: this.sockets.signal,
+      // Otherwise a small packet, such as an ack, waits for the broker's delayed acknowledgement of the one before
+      noDelay: true,
       clientProperties: { connection_name: this.configuration.queueName }
     }
 

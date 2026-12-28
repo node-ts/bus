@@ -3,9 +3,10 @@ import {
   ResourcesNotProvisioned,
   serializeError
 } from '@node-ts/bus-core'
-import { Channel, ConsumeMessage } from 'amqplib'
+import { Channel, Message } from 'amqplib'
 import {
   isChannelLost,
+  isNotFound,
   isQueueUnavailable,
   isRefused,
   isTemporaryRefusal
@@ -55,15 +56,16 @@ export interface HeldMessages {
  * Knows whether the service queue may be missing, gets it back, and decides what happens to messages meanwhile. RabbitMQ
  * confirms a message whose exchange has no queue bound to it, and then drops it.
  *
- * `refusal` is set from when the broker cancels the consumer, or refuses to declare the topology again, until it accepts
- * the topology. When the bus didn't provision at startup, that's until the queue exists. Until then:
+ * `refusal` is set from when the broker cancels the consumer, says that the queue is missing, or refuses to declare the
+ * topology again, until it accepts the topology. When the bus didn't provision at startup, that's until the queue exists. Until then:
  *
  * - A message this service handles waits, or is rejected if somebody has to fix the queue first (`refusalFor`). That's only
  *   known when the bus provisioned at startup.
  * - A retry waits, since it comes back through the queue's exchange, unless the queue is still consumed from.
  * - Anything else is sent, dead letters included.
  * - Once the time that stopping takes has passed, nothing waits. Sends are rejected, and retries dead-lettered.
- * - A message that wasn't read is copied when the bus stops, if the broker cancelled its consumer (`takesBack`).
+ * - A message whose consumer the broker cancelled is copied, rather than left to the broker, when the bus stops before
+ *   reading it or its channel is lost (`takesBack`).
  */
 export class RabbitMqServiceQueue {
   private currentRefusal: TopologyRefusal | undefined
@@ -207,7 +209,7 @@ export class RabbitMqServiceQueue {
     if (this.topology.declaresAtRuntime) {
       const channel = await this.connection.openCheckChannel()
       try {
-        await this.restoreOn(channel)
+        await this.declareOn(channel)
       } finally {
         abandonChannel(channel)
       }
@@ -216,6 +218,8 @@ export class RabbitMqServiceQueue {
     const { queueName } = this.definition
     const error = await this.check()
     if (error) {
+      // It can have been there since it was last missing, without a consumer that would be told it was deleted again
+      this.missing()
       throw isQueueUnavailable(error, queueName)
         ? error
         : new ResourcesNotProvisioned('RabbitMqTransport', [
@@ -231,7 +235,7 @@ export class RabbitMqServiceQueue {
    * @param channel the channel to declare it on
    * @throws the broker's error if it's refused
    */
-  async restoreOn(channel: Channel): Promise<void> {
+  async declareOn(channel: Channel): Promise<void> {
     try {
       await this.topology.declareAgain(channel)
     } catch (error) {
@@ -250,7 +254,7 @@ export class RabbitMqServiceQueue {
    * unavailable, it's checked first: only the old one still has the messages it delivered.
    * @throws as `restore` does
    */
-  async restoreToConsume(): Promise<void> {
+  async restoreForConsumer(): Promise<void> {
     if (this.isUnavailable) {
       const error = await this.check()
       this.isUnavailable = isQueueUnavailable(error, this.definition.queueName)
@@ -267,6 +271,10 @@ export class RabbitMqServiceQueue {
   consumeFailed(error: unknown): void {
     if (!isChannelLost(error)) {
       this.isUnavailable = isQueueUnavailable(error, this.definition.queueName)
+    }
+    if (isNotFound(error)) {
+      // A quorum queue can still be found for a moment while it's being deleted, so the check before this passed
+      this.missing()
     }
   }
 
@@ -294,6 +302,21 @@ export class RabbitMqServiceQueue {
     this.isConsumed = isConsumed
     this.cancelledTags.add(tag)
     this.isUnavailable = false
+    this.missing()
+  }
+
+  /**
+   * Whether the queue still has a message that isn't settled, or takes it back. Otherwise RabbitMQ would drop it without an
+   * error, and doesn't deliver it again if the connection is lost.
+   */
+  takesBack({ fields }: Message): boolean {
+    return !this.cancelledTags.has(fields.consumerTag!) || this.isUnavailable
+  }
+
+  /**
+   * The queue was deleted, or the node that has it is down
+   */
+  private missing(): void {
     if (!this.currentRefusal) {
       this.currentRefusal = {
         queueName: this.definition.queueName,
@@ -301,21 +324,6 @@ export class RabbitMqServiceQueue {
       }
       void this.recover()
     }
-  }
-
-  /**
-   * Whether the queue still has a message that wasn't read, or takes it back. Otherwise RabbitMQ would drop it without an
-   * error.
-   */
-  takesBack({ fields }: ConsumeMessage): boolean {
-    return !this.cancelledTags.has(fields.consumerTag!) || this.isUnavailable
-  }
-
-  /**
-   * Called once the messages of earlier consumers that weren't read are returned or copied
-   */
-  unreadReturned(): void {
-    this.cancelledTags.clear()
   }
 
   /**

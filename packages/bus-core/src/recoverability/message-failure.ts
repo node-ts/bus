@@ -27,12 +27,14 @@ export interface MessageFailureError {
 export interface MessageFailure {
   /**
    * The error that made the message fail. When a handler failed it with `failMessage()`, it's a
-   * `FailMessageRequested`, unless a handler threw or a message it sent was refused.
+   * `FailMessageRequested`, unless a handler threw or a message it sent was refused. When deliveries kept ending without
+   * the message being settled, it's a `MessageAbandoned`.
    */
   readonly error: MessageFailureError
 
   /**
-   * How many times handling the message failed, counting the last failure
+   * How many times handling the message failed, counting the last failure. For a `MessageAbandoned`, whose deliveries
+   * ended without a failure the bus could catch, it's how many times it failed before that, which can be `0`.
    */
   readonly failedAttempts: number
 

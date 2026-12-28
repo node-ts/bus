@@ -10,7 +10,11 @@ import { TestEventClassHandler } from '../test/test-event-class-handler'
 import { ClassConstructor } from '../util'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
-import { ConcurrencyInvalid, UnhandledMessagesOptionsInvalid } from './error'
+import {
+  AbandonedMessageLimitInvalid,
+  ConcurrencyInvalid,
+  UnhandledMessagesOptionsInvalid
+} from './error'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
 
 let numConstructed = 0
@@ -316,6 +320,23 @@ describe('BusConfiguration', () => {
         expect(error.help).toContain('process.env.BUS_CONCURRENCY ?? 1')
       }
     )
+  })
+
+  describe('when withAbandonedMessageLimit() is given anything but a positive integer or Infinity', () => {
+    it.each([0, -1, 1.5, NaN, '4', undefined])(
+      'should throw AbandonedMessageLimitInvalid for %p',
+      limit => {
+        expect(() => sut.withAbandonedMessageLimit(limit as number)).toThrow(
+          AbandonedMessageLimitInvalid
+        )
+      }
+    )
+  })
+
+  describe('when withAbandonedMessageLimit() is given a positive integer or Infinity', () => {
+    it.each([1, 10, Infinity])('should accept %p', limit => {
+      expect(() => sut.withAbandonedMessageLimit(limit)).not.toThrow()
+    })
   })
 
   describe('when withConcurrency() is given a positive integer', () => {

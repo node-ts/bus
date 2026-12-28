@@ -101,7 +101,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.endpointName = configuration.queueName
     this.definition = new RabbitMqTopologyDefinition(
       configuration.queueName,
-      configuration.deadLetterQueueName || DEFAULT_DEAD_LETTER_QUEUE_NAME
+      configuration.deadLetterQueueName || DEFAULT_DEAD_LETTER_QUEUE_NAME,
+      configuration.queueType ?? 'quorum'
     )
     this.persistentMessages = configuration.persistentMessages ?? true
     this.limits = limitsOf(configuration)
@@ -145,7 +146,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     )
     this.serviceQueue.connecting(this.publisher)
     this.consumer = new RabbitMqConsumer(
-      this.definition.queueName,
+      this.definition,
       this.connection,
       this.serviceQueue,
       this.publisher,
@@ -203,14 +204,17 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
 
   /**
    * Declares a durable fanout exchange for each message, and unless the transport only sends, the service queue
-   * with its exchange, the dead letter queue, a retry queue for each power of two of milliseconds a retry can be
-   * delayed by (1 ms to about 50 days), and binds the exchange of each message the bus handles to the service
+   * with its exchange, the dead letter queue, a retry queue for each power of four of milliseconds a retry can be
+   * delayed by (64 ms to about 50 days), and binds the exchange of each message the bus handles to the service
    * queue. Declaring is idempotent, so what exists is left as it is.
    *
-   * It needs `configure` permission on every exchange and queue, `write` on the queues it binds and `read` on the
-   * exchanges it binds them to.
+   * It needs `configure` permission on every exchange and queue, `write` on the queues it binds and on the exchanges its
+   * queues dead-letter to, which with quorum queues include `amq.default`, and `read` on its queues and the exchanges it
+   * binds them to.
    * @param options the messages the bus handles and sends, and whether it's a dry run
    * @returns the exchanges, queues and bindings, and the permissions the transport needs at runtime
+   * @throws RabbitMqQueueMismatch if the service queue exists with another type or other settings, such as one that 1.x
+   * declared. Nothing else is declared then.
    */
   async provision(
     options: TransportProvisionOptions
@@ -231,7 +235,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.logger.info('Provisioning RabbitMQ exchanges and queues', {
       resources: plan.resources.length
     })
-    await this.topology.provision(await this.consumer.getChannel(), topology)
+    await this.topology.provision(topology)
     return plan
   }
 
@@ -329,7 +333,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Checks RabbitMQ accepts a message's attributes and headers before the bus buffers, stores or sends it
    * @param outgoing the message that will be sent, with its attributes and headers
    * @throws TransportHeaderReserved if a header is named `attributes`, `stickyAttributes`, `sentAt`,
-   * `failedAttempts`, `bus-failure`, `droppedHeaders`, `deadLetterPending` or `x-death`, or starts with `x-first-death-` or `x-last-death-`
+   * `failedAttempts`, `abandonedDeliveries`, `bus-failure`, `droppedHeaders`, `deadLetterPending`, `x-death`,
+   * `x-delivery-count` or `x-acquired-count`, or starts with `x-first-death-` or `x-last-death-`
    * @throws MessageNotSendable if the headers, with the attributes, are over 57,343 bytes, the name of a header or the
    * `correlationId`, `messageId` or `replyTo` is over 255 bytes, or a header is a number AMQP can't hold
    */
@@ -470,7 +475,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   /**
    * Waits for the next consumed message. A message that can't be parsed is sent to the dead letter
    * queue and acked, and undefined is returned. A dead letter that waits for its queue is sent there again, and the next
-   * message is read.
+   * message is read. So it is when a classic queue delivers a message again: the queue doesn't count that, so the message
+   * is replaced with a copy that has the count.
    */
   async readNextMessage(): Promise<
     TransportMessage<RabbitMqMessage> | undefined
@@ -478,7 +484,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     let rabbitMessage = await this.consumer.receiveMessage()
     while (
       rabbitMessage &&
-      (await this.copier.deadLetterIfPending(rabbitMessage))
+      ((await this.copier.deadLetterIfPending(rabbitMessage)) ||
+        (await this.copier.countAbandonedDelivery(rabbitMessage)))
     ) {
       // Returning undefined while started would make the worker sleep before it reads the next. Once stopped, waiting
       // for another would never end.
@@ -551,6 +558,19 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       retryDelay,
       this.getFailedAttempts(message.raw) + 1
     )
+  }
+
+  /**
+   * Puts a message back in the service queue after `delay`, unhandled, with the same failed attempts and abandoned
+   * deliveries. It's copied as `returnMessage` does.
+   * @param message the message to put back
+   * @param delay how long until it's redelivered, in milliseconds. Without one, it goes to the back of the service queue.
+   */
+  async setAside(
+    message: TransportMessage<RabbitMqMessage>,
+    delay: Milliseconds
+  ): Promise<void> {
+    await this.copier.setAside(message.raw, delay || undefined)
   }
 
   private getFailedAttempts(message: RabbitMqMessage): number {

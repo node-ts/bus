@@ -163,124 +163,202 @@ describe('RabbitMqTransport', () => {
   })
 
   describe('when a dry run is provisioned', () => {
-    const handledMessages = {
-      handledMessageNames: ['handled-message'],
-      topicIdentifiers: ['external-topic']
-    }
-    let plan: ProvisioningPlan
-
-    // A dry run doesn't connect, so no broker is needed
-    beforeAll(async () => {
-      plan = await new RabbitMqTransport({
+    const dryRun = async (
+      queueType?: RabbitMqTransportConfiguration['queueType']
+    ) => {
+      // A dry run doesn't connect, so no broker is needed
+      const plan = await new RabbitMqTransport({
         queueName: 'orders',
-        connectionString: 'amqp://guest:guest@0.0.0.0'
+        connectionString: 'amqp://guest:guest@0.0.0.0',
+        ...(queueType && { queueType })
       }).provision({
-        ...handledMessages,
+        handledMessageNames: ['handled-message'],
+        topicIdentifiers: ['external-topic'],
         sendOnly: false,
         messageNames: ['handled-message', 'sent.message'],
         sendsAnyMessage: false,
         dryRun: true
       })
-    })
+      const ofType = (type: string) =>
+        plan.resources.filter(resource => resource.type === type)
+      return {
+        plan,
+        exchanges: ofType('rabbitmq-exchange').map(({ name }) => name),
+        queues: ofType('rabbitmq-queue').map(({ name }) => name),
+        queue: (name: string) =>
+          ofType('rabbitmq-queue').find(queue => queue.name === name)
+            ?.properties,
+        bindings: ofType('rabbitmq-binding').map(({ properties }) => properties)
+      }
+    }
+    const retryQueues = Array.from(
+      { length: 14 },
+      (_, index) => `orders-retry-${64 * 4 ** index}ms`
+    )
+    const messageExchanges = [
+      'handled-message',
+      'sent.message',
+      'external-topic'
+    ]
+    let sut: Awaited<ReturnType<typeof dryRun>>
 
-    it('should plan an exchange for each message and external topic', () => {
-      const exchanges = plan.resources
-        .filter(({ type }) => type === 'rabbitmq-exchange')
-        .map(({ name }) => name)
-      expect(exchanges).toEqual([
-        'orders-retry',
-        'orders',
-        'handled-message',
-        'sent.message',
-        'external-topic'
-      ])
-    })
-
-    it('should plan the service, dead letter and every retry queue', () => {
-      const queues = plan.resources
-        .filter(({ type }) => type === 'rabbitmq-queue')
-        .map(({ name }) => name)
-      expect(queues.slice(0, 3)).toEqual([
-        'orders',
-        'orders-retry',
-        'dead-letter'
-      ])
-      expect(queues).toContain('orders-retry-1ms')
-      expect(queues).toContain(`orders-retry-${2 ** 32}ms`)
-      expect(queues).toHaveLength(3 + 33)
-    })
-
-    it('should plan each queue with the exact arguments it is declared with', () => {
-      const queue = (name: string) =>
-        plan.resources.find(
-          resource =>
-            resource.type === 'rabbitmq-queue' && resource.name === name
-        )?.properties
-      expect(queue('orders')).toEqual({
-        durable: true,
-        arguments: {
-          'x-dead-letter-exchange': 'orders-retry',
-          'x-dead-letter-routing-key': 'retry'
-        }
+    describe('by default', () => {
+      beforeAll(async () => {
+        sut = await dryRun()
       })
-      expect(queue('orders-retry')).toEqual({
-        durable: true,
-        arguments: {
-          'x-message-ttl': 1,
-          'x-dead-letter-exchange': 'orders',
-          'x-dead-letter-routing-key': ''
-        }
-      })
-      expect(queue('dead-letter')).toEqual({ durable: true, arguments: {} })
-      expect(queue('orders-retry-8ms')).toEqual({
-        durable: true,
-        arguments: {
-          'x-dead-letter-exchange': 'orders',
-          'x-dead-letter-routing-key': ''
-        }
-      })
-    })
 
-    it('should only bind the exchanges of handled messages to the service queue', () => {
-      const boundExchanges = plan.resources
-        .filter(
-          ({ type, properties }) =>
-            type === 'rabbitmq-binding' && properties?.queue === 'orders'
+      it('should plan the exchange of the service, and one for each message and external topic', () => {
+        expect(sut.exchanges).toEqual(['orders', ...messageExchanges])
+      })
+
+      it('should plan the service, dead letter and every retry queue', () => {
+        expect(sut.queues).toEqual(['orders', 'dead-letter', ...retryQueues])
+        expect(retryQueues.at(-1)).toEqual(`orders-retry-${2 ** 32}ms`)
+      })
+
+      it('should plan quorum queues, with the exact arguments each is declared with', () => {
+        expect(sut.queue('orders')).toEqual({
+          durable: true,
+          arguments: {
+            'x-queue-type': 'quorum',
+            'x-delivery-limit': 1000,
+            'x-dead-letter-exchange': '',
+            'x-dead-letter-routing-key': 'dead-letter',
+            'x-dead-letter-strategy': 'at-least-once',
+            'x-overflow': 'reject-publish'
+          }
+        })
+        expect(sut.queue('dead-letter')).toEqual({
+          durable: true,
+          arguments: {
+            'x-queue-type': 'quorum',
+            'x-delivery-limit': 1_000_000
+          }
+        })
+        expect(sut.queue('orders-retry-64ms')).toEqual({
+          durable: true,
+          arguments: {
+            'x-queue-type': 'quorum',
+            'x-dead-letter-exchange': 'orders',
+            'x-dead-letter-routing-key': '',
+            'x-dead-letter-strategy': 'at-least-once',
+            'x-overflow': 'reject-publish'
+          }
+        })
+      })
+
+      it('should only bind the service queue, to its own exchange and those of handled messages', () => {
+        expect(sut.bindings).toEqual(
+          ['orders', 'handled-message', 'external-topic'].map(exchange => ({
+            exchange,
+            queue: 'orders',
+            routingKey: ''
+          }))
         )
-        .map(({ properties }) => properties?.exchange)
-      expect(boundExchanges).toEqual([
-        'orders',
-        'handled-message',
-        'external-topic'
-      ])
-    })
+      })
 
-    it('should need no configure permission at runtime', () => {
-      expect(plan.runtimePermissions).toMatchObject({
-        format: 'rabbitmq-permissions',
-        document: { configure: '^$' }
+      it('should need no configure permission at runtime', () => {
+        expect(sut.plan.runtimePermissions).toMatchObject({
+          format: 'rabbitmq-permissions',
+          document: { configure: '^$' }
+        })
+      })
+
+      it('should only need write permission on the exchanges it publishes to', () => {
+        const { write } = sut.plan.runtimePermissions!.document as {
+          write: string
+        }
+        const writable = new RegExp(write)
+        expect(writable.test('amq.default')).toEqual(true)
+        expect(writable.test('sent.message')).toEqual(true)
+        expect(writable.test('sentXmessage')).toEqual(false)
+        expect(writable.test('orders-retry')).toEqual(false)
+      })
+
+      it('should need read permission on its queues and their exchanges, which RabbitMQ 4.3.1 needs to check them', () => {
+        const { read } = sut.plan.runtimePermissions!.document as {
+          read: string
+        }
+        const readable = new RegExp(read)
+        for (const name of ['orders', 'dead-letter', ...retryQueues]) {
+          expect(readable.test(name)).toEqual(true)
+        }
+        expect(readable.test('orders-retry')).toEqual(false)
+        expect(readable.test('orders-retry-64msx')).toEqual(false)
+        expect(readable.test('other-service')).toEqual(false)
       })
     })
 
-    it('should only need write permission on the exchanges it publishes to', () => {
-      const { write } = plan.runtimePermissions!.document as { write: string }
-      const writable = new RegExp(write)
-      expect(writable.test('amq.default')).toEqual(true)
-      expect(writable.test('sent.message')).toEqual(true)
-      expect(writable.test('sentXmessage')).toEqual(false)
-      expect(writable.test('orders-retry')).toEqual(false)
-    })
+    describe('with classic queues', () => {
+      beforeAll(async () => {
+        sut = await dryRun('classic')
+      })
 
-    it('should need read permission on its queues and their exchanges, which RabbitMQ 4.3.1 needs to check them', () => {
-      const { read } = plan.runtimePermissions!.document as { read: string }
-      const readable = new RegExp(read)
-      expect(readable.test('orders')).toEqual(true)
-      expect(readable.test('orders-retry')).toEqual(true)
-      expect(readable.test('dead-letter')).toEqual(true)
-      expect(readable.test('orders-retry-8ms')).toEqual(true)
-      expect(readable.test(`orders-retry-${2 ** 32}ms`)).toEqual(true)
-      expect(readable.test('orders-retry-8msx')).toEqual(false)
-      expect(readable.test('other-service')).toEqual(false)
+      it('should also plan the retry exchange and queue of 1.x', () => {
+        expect(sut.exchanges).toEqual([
+          'orders-retry',
+          'orders',
+          ...messageExchanges
+        ])
+        expect(sut.queues).toEqual([
+          'orders',
+          'orders-retry',
+          'dead-letter',
+          ...retryQueues
+        ])
+        expect(sut.bindings.slice(0, 3)).toEqual([
+          {
+            exchange: 'orders-retry',
+            queue: 'orders-retry',
+            routingKey: 'retry'
+          },
+          {
+            exchange: 'orders-retry',
+            queue: 'dead-letter',
+            routingKey: 'error'
+          },
+          { exchange: 'orders', queue: 'orders', routingKey: '' }
+        ])
+      })
+
+      it('should plan the arguments that 1.x declares, with the type', () => {
+        expect(sut.queue('orders')).toEqual({
+          durable: true,
+          arguments: {
+            'x-queue-type': 'classic',
+            'x-dead-letter-exchange': 'orders-retry',
+            'x-dead-letter-routing-key': 'retry'
+          }
+        })
+        expect(sut.queue('orders-retry')).toEqual({
+          durable: true,
+          arguments: {
+            'x-queue-type': 'classic',
+            'x-message-ttl': 1,
+            'x-dead-letter-exchange': 'orders',
+            'x-dead-letter-routing-key': ''
+          }
+        })
+        expect(sut.queue('dead-letter')).toEqual({
+          durable: true,
+          arguments: { 'x-queue-type': 'classic' }
+        })
+        expect(sut.queue('orders-retry-64ms')).toEqual({
+          durable: true,
+          arguments: {
+            'x-queue-type': 'classic',
+            'x-dead-letter-exchange': 'orders',
+            'x-dead-letter-routing-key': ''
+          }
+        })
+      })
+
+      it('should need read permission on the retry queue of 1.x', () => {
+        const { read } = sut.plan.runtimePermissions!.document as {
+          read: string
+        }
+        expect(new RegExp(read).test('orders-retry')).toEqual(true)
+      })
     })
   })
 
@@ -370,7 +448,7 @@ describe('RabbitMqTransport', () => {
 
       it('should throw RabbitMqResourceCheckRefused naming what it checked', () => {
         expect(error).toBeInstanceOf(RabbitMqResourceCheckRefused)
-        expect(error).toMatchObject({ kind: 'exchange', name: 'orders-retry' })
+        expect(error).toMatchObject({ kind: 'exchange', name: 'orders' })
       })
     })
 
@@ -390,7 +468,7 @@ describe('RabbitMqTransport', () => {
               It.is<string>(m => m.includes('The retry queue refused')),
               It.is<any>(
                 ({ error }) =>
-                  error.kind === 'queue' && error.name === 'orders-retry-8ms'
+                  error.kind === 'queue' && error.name === 'orders-retry-64ms'
               )
             ),
           Times.once()
@@ -409,7 +487,7 @@ describe('RabbitMqTransport', () => {
 
       it('should check nothing, at startup or before first use', () => {
         expect(refusing.checks()).toEqual(0)
-        expect(refusing.sent).toEqual(['orders-retry-8ms'])
+        expect(refusing.sent).toEqual(['orders-retry-64ms'])
       })
     })
   })
@@ -480,6 +558,7 @@ describe('RabbitMqTransport', () => {
      * A channel whose consume, cancel and queue checks wait until the test resolves them
      */
     class FakeChannel extends EventEmitter {
+      readonly connection = { serverProperties: { version: '4.3.0' } }
       readonly consumers: {
         tag: string
         deliver: (message: ConsumeMessage | null) => void
@@ -667,10 +746,10 @@ describe('RabbitMqTransport', () => {
       const acked: unknown[] = []
 
       it('should copy it straight away, then ack it', async () => {
-        expect(queues).toEqual(['orders-retry-1ms'])
+        expect(queues).toEqual(['orders-retry-64ms'])
         await sut.stop()
         await settled
-        expect(queues).toEqual(['orders-retry-1ms', 'orders'])
+        expect(queues).toEqual(['orders-retry-64ms', 'orders'])
         expect(acked).toHaveLength(1)
       })
     })
@@ -1453,7 +1532,7 @@ describe('RabbitMqTransport', () => {
         await sut.stop()
         const returned = sut.returnMessage(message!, 10)
         await immediates()
-        expect(broker.sent).toEqual(['orders-retry-16ms'])
+        expect(broker.sent).toEqual(['orders-retry-64ms'])
         await returned
         await passStopDeadline()
       })

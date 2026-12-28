@@ -37,6 +37,16 @@ export interface PostgresTransportMessage {
   deliveries: number
 
   /**
+   * How many times it was returned after handling it failed
+   */
+  failedAttempts: number
+
+  /**
+   * How many receipts in a row, before this one, ended because their visibility timeout did
+   */
+  abandonedDeliveries: number
+
+  /**
    * Identifies this receipt of the message. The message is only deleted, returned or dead-lettered while it still
    * has it, so a receipt whose visibility timeout ended, and that another receiver has taken over, settles nothing.
    */

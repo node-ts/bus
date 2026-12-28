@@ -3,6 +3,7 @@ import { Logger } from '../logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
+import { AbandonedMessageGuard } from '../recoverability/abandoned-message-guard'
 import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { TransportMessage } from '../transport'
 import { serializeError } from '../util'
@@ -35,7 +36,11 @@ export class MessageProcessor<TTransportMessage> {
     >,
     private readonly messageSettler: Pick<
       MessageSettler<TTransportMessage>,
-      'settleMessage'
+      'settleMessage' | 'setAside' | 'deadLetterAbandoned'
+    >,
+    private readonly abandonedMessageGuard: Pick<
+      AbandonedMessageGuard,
+      'admit' | 'release' | 'setAsideDelay' | 'limit'
     >,
     private readonly messagesBeingHandled: Set<TransportMessage<unknown>>,
     private readonly hasReceiver: boolean,
@@ -45,7 +50,8 @@ export class MessageProcessor<TTransportMessage> {
   /**
    * Handles a message and settles it on the transport exactly once, after the incoming middleware and handlers
    * finish: deleted when handled, moved to the dead letter queue when failed with `failMessage()`, or retried or
-   * dead-lettered as the recoverability policy decides when handling failed or `returnMessage()` was called.
+   * dead-lettered as the recoverability policy decides when handling failed or `returnMessage()` was called. A message
+   * whose earlier deliveries kept ending without it being settled can be set aside or dead-lettered instead of handled.
    * @returns how the message was settled, or `undefined` if settling it failed
    * @throws (with a Receiver) the handling error of a message that's being retried, so the host doesn't delete it,
    * or the transport's error if it couldn't be dead-lettered
@@ -68,22 +74,7 @@ export class MessageProcessor<TTransportMessage> {
         async () =>
           this.messageLifecycleContext.run(
             { messageReturnedToQueue: false, messageFailed: false },
-            async () => {
-              let handlingFailure: { error: unknown } | undefined
-              try {
-                await this.middlewarePipeline.runIncoming(
-                  this.handlerDispatcher.createIncomingContext(message),
-                  async () =>
-                    this.handlerDispatcher.dispatchMessageToHandlers(message)
-                )
-              } catch (error) {
-                handlingFailure = { error }
-              }
-
-              // Settled outside the incoming middleware, so the message is still deleted when a middleware
-              // doesn't call next()
-              return this.messageSettler.settleMessage(message, handlingFailure)
-            }
+            async () => this.admitAndHandle(message)
           ),
         true,
         message
@@ -100,6 +91,7 @@ export class MessageProcessor<TTransportMessage> {
       return undefined
     } finally {
       this.messagesBeingHandled.delete(message)
+      this.abandonedMessageGuard.release(message)
     }
 
     if (settlement.outcome === 'retried' && this.hasReceiver) {
@@ -111,5 +103,59 @@ export class MessageProcessor<TTransportMessage> {
       throw settlement.error
     }
     return settlement
+  }
+
+  /**
+   * Handles and settles a message, unless too many of its deliveries were abandoned. That's checked before the incoming
+   * middleware, which could be what stops the process.
+   */
+  private async admitAndHandle(
+    message: TransportMessage<TTransportMessage>
+  ): Promise<Settlement> {
+    const admission = await this.abandonedMessageGuard.admit(message)
+    if (admission === 'setAside') {
+      return this.messageSettler.setAside(
+        message,
+        this.abandonedMessageGuard.setAsideDelay()
+      )
+    }
+    // Not for one that's set aside, which comes back with the same count
+    this.logAbandonedDeliveries(message)
+    if (admission === 'deadLetter') {
+      return this.messageSettler.deadLetterAbandoned(message)
+    }
+
+    let handlingFailure: { error: unknown } | undefined
+    try {
+      await this.middlewarePipeline.runIncoming(
+        this.handlerDispatcher.createIncomingContext(message),
+        async () => this.handlerDispatcher.dispatchMessageToHandlers(message)
+      )
+    } catch (error) {
+      handlingFailure = { error }
+    }
+
+    // Settled outside the incoming middleware, so the message is still deleted when a middleware doesn't call next()
+    return this.messageSettler.settleMessage(message, handlingFailure)
+  }
+
+  private logAbandonedDeliveries({
+    abandonedDeliveries,
+    domainMessage,
+    attributes
+  }: TransportMessage<unknown>): void {
+    if (!abandonedDeliveries) {
+      return
+    }
+    // One is normal when a service is deployed
+    this.logger[abandonedDeliveries > 1 ? 'warn' : 'debug'](
+      'Earlier deliveries of a message ended without it being settled. Its handler may stop the process, or outlast the time the transport gives it',
+      {
+        messageName: domainMessage.$name,
+        messageId: attributes.messageId,
+        abandonedDeliveries,
+        limit: this.abandonedMessageGuard.limit
+      }
+    )
   }
 }
