@@ -2,7 +2,8 @@
 //
 // The packages are CommonJS. esbuild can't turn a `require()` of a Node.js built-in into an import, so in an ES module
 // bundle it throws `Dynamic require of "x" is not supported` at startup. bus-core has none (see its
-// src/util/node-builtins.ts), so it needs no options. Most drivers do, so their bundles need the banner.
+// src/util/node-builtins.ts), so it needs no options. Most drivers do, so their bundles need the banner. The AWS
+// SDK has an ES module build without any, so bus-sqs has none either.
 import { build } from 'esbuild'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -31,6 +32,11 @@ const cjs = { format: 'cjs', outExtension: { '.js': '.cjs' } }
 const BUNDLES = [
   ['a small bus as ESM', 'small-bus', esm],
   ['a small bus as CommonJS', 'small-bus', cjs],
+  [
+    'the SQS packages as ESM without a banner',
+    'sqs-lambda',
+    { ...esm, mainFields: ['module', 'main'] }
+  ],
   ['every package as ESM', 'every-package', esmWithBanner],
   ['every package as CommonJS', 'every-package', cjs],
   [
