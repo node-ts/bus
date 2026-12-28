@@ -7,5 +7,11 @@ export const { AsyncLocalStorage } =
   process.getBuiltinModule('node:async_hooks')
 export const { EventEmitter } = process.getBuiltinModule('node:events')
 export const { format, inspect } = process.getBuiltinModule('node:util')
-export const { randomUUID } = process.getBuiltinModule('node:crypto')
-export const { setTimeout } = process.getBuiltinModule('node:timers/promises')
+
+// Read from their module on each call, so that tests can replace them there
+const crypto = process.getBuiltinModule('node:crypto')
+const timers = process.getBuiltinModule('node:timers/promises')
+export const randomUUID: typeof crypto.randomUUID = options =>
+  crypto.randomUUID(options)
+export const setTimeout: typeof timers.setTimeout = async (...args) =>
+  timers.setTimeout(...args)
