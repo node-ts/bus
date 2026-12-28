@@ -51,7 +51,7 @@ When the bus stops, the transport cancels its consumer and returns the messages 
 
 ### When the service queue is missing
 
-If the service queue is deleted, or RabbitMQ refuses the consumer, the process keeps running and the transport keeps trying to consume, so you can delete and recreate a queue without restarting the service:
+If the service queue is deleted, or RabbitMQ refuses the consumer, the process keeps running and the transport keeps trying to consume, so you can delete and recreate a queue without restarting the service, other than [within milliseconds on RabbitMQ 3.13](#on-rabbitmq-3-13):
 
 - **Receiving** stops, and an error that names the queue is logged, then at most once a minute while it lasts. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, start again when the connection comes back, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
 - **Sending** still works, even if the connection is lost and comes back. With `withAutoProvision()`, messages this service handles are [held back or rejected](#sending-while-the-topology-is-refused) instead of lost.
@@ -85,7 +85,7 @@ A message sent in the moment between the queue being deleted and RabbitMQ tellin
 
 ## Queue types
 
-The transport declares [quorum queues](https://www.rabbitmq.com/docs/quorum-queues) by default. RabbitMQ replicates them across a cluster, and a broker crash doesn't lose [a retry that has just fallen due](#retries-and-broker-crashes).
+The transport declares [quorum queues](https://www.rabbitmq.com/docs/quorum-queues) by default. RabbitMQ replicates them across a cluster, and a broker that crashes or restarts doesn't lose [a retry that has just fallen due](#retries-and-broker-crashes).
 
 RabbitMQ can't change the type of a queue. If the service queue already exists as another type, provisioning throws `RabbitMqQueueMismatch` and changes nothing, so the version that's running carries on. **To upgrade a service from 1.x, set `queueType: 'classic'`**, which keeps its queue and the messages in it. Instances that still run 1.x can use the queue at the same time. [Moving to a new queue](#moving-to-a-new-queue) is optional.
 
@@ -101,7 +101,7 @@ The transport uses a dead letter queue that exists as it is, whatever its type, 
 
 RabbitMQ 3.13 reserves three file handles for each quorum queue. A service has 15 queues, so with a limit of 1,024, which is common in containers, about 20 services use them up. **The broker then hangs, and doesn't start again.** Raise the limit, as [RabbitMQ advises](https://www.rabbitmq.com/docs/production-checklist#resource-limits-file-handle-limit), such as with `docker run --ulimit nofile=65536`. RabbitMQ 4.x doesn't have this problem.
 
-On 3.13, don't delete a quorum queue and declare it again within a few milliseconds while the service runs. RabbitMQ then doesn't tell the service that its consumer is gone. So the service doesn't bind the new queue, and messages sent to it may be lost when the service stops.
+**On 3.13, don't delete a quorum queue and declare it again straight away while the service runs.** If less than about 50 ms pass in between, RabbitMQ doesn't tell the service that its consumer is gone. The service then receives nothing until you restart it, without an error, and RabbitMQ still lists its consumer. Messages sent meanwhile stay in the new queue, or are lost if it isn't bound. It takes longer than that by hand, but a script that uses the management API can hit it, so have it wait a second in between.
 
 ### Moving to a new queue
 
@@ -183,19 +183,27 @@ A message can be lost:
 - When it's in a queue that's deleted, or RabbitMQ routes it to a service queue that's [missing](#when-the-service-queue-is-missing). With classic queues, that includes a retry that falls due.
 - With [classic queues](#queue-types), when the service queue is full and has `x-overflow` set to `reject-publish`, and a message in a retry queue falls due. RabbitMQ drops it without telling the transport, whether it's a retry or a [dead letter that waits](#when-a-message-can-t-be-retried-or-dead-lettered), so don't set that on a service queue.
 - Without `withOutbox()`, when the process is killed before a message is confirmed.
-- With classic queues, when the broker crashes soon after a retry falls due, even with `withOutbox()`. See [below](#retries-and-broker-crashes).
+- With classic queues, when the broker crashes or restarts soon after a retry falls due, even with `withOutbox()`. See [below](#retries-and-broker-crashes).
 
 #### Retries and broker crashes
 
 When a retry's delay ends, RabbitMQ moves it from its retry queue to the service queue.
 
-With quorum queues, it keeps the retry until the service queue has it, so a crash loses none. A retry can arrive late, though. If the service queue isn't ready yet when a broker restarts, RabbitMQ only tries again after 3 minutes. To shorten that, set this in the broker's `advanced.config`, in milliseconds:
+With quorum queues, it keeps the retry until the service queue has it, so a crash or restart loses none. **Retries can arrive about 3 minutes late, though.** If the service queue isn't ready yet when the broker starts, RabbitMQ only tries again after that long. It's more common the more busy queues a broker has: with 10 busy services, it happened in 13 of 30 clean restarts on 4.3 and 3 of 30 on 3.13, and with one service, in none.
+
+To have RabbitMQ try again after 5 seconds, set this in the broker's `advanced.config`:
 
 ```erlang
 [{rabbit, [{dead_letter_worker_publisher_confirm_timeout, 5000}]}].
 ```
 
-With classic queues, RabbitMQ can remove the retry from the first queue before the second is written to disk, and it doesn't tell the transport. If the broker is killed or its machine fails in between, **the retry is lost**, whether it was waiting in the service queue or already being handled. Restarting the broker cleanly doesn't lose any.
+Or set it with an environment variable, such as in a container:
+
+```sh
+RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="-rabbit dead_letter_worker_publisher_confirm_timeout 5000"
+```
+
+With classic queues, RabbitMQ can remove the retry from the first queue before the second is written to disk, and it doesn't tell the transport. If the broker is killed or its machine fails in between, **the retry is lost**, whether it was waiting in the service queue or already being handled. Restarting the broker cleanly can lose retries too.
 
 RabbitMQ writes the service queue to disk when it confirms a message that was sent to it, so the gap is usually well under a second on a queue that keeps getting new messages. On one that gets little but retries, it can be several seconds. A dead letter that [waits for its queue](#when-a-message-can-t-be-retried-or-dead-lettered) is moved the same way, so it can be lost too.
 

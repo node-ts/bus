@@ -136,6 +136,8 @@ The bus counts these deliveries apart from failed attempts. **After 10 of them i
 - **Once two deliveries in a row didn't finish, each new one logs a warning** with the message's name, its id, and how many there were. Alert on it, since it's the first sign of a message that crashes the service.
 - **A message's last attempt runs apart from others that are on theirs.** A crash also ends the messages that were being handled beside the one that caused it, so their counts go up too. The bus gives one message at a time its last attempt, for up to a minute, and puts the others back in the queue for a few seconds.
 - **Retrying a message sets the count back to 0**, so the limit never cuts a policy short.
+- **On RabbitMQ, use a limit of 2 or more.** Stopping the bus can count once for a message that it had received but not handled yet, so with a limit of 1, that message is dead-lettered without ever being handled.
+- **A message with `MessageAbandoned` may have been handled.** If the connection to the broker or database is lost during its last attempt, its handler can still finish, but the message can't be settled any more. Check that before you replay it, unless its handlers are [idempotent](/guide/message-attributes/message-id).
 - No [middleware](/guide/middleware) runs for a message that's dead-lettered this way, since it could be what crashes. So there's no [OpenTelemetry](/guide/opentelemetry) span for it either.
 
 ::: warning Crashes that aren't a message's fault
@@ -144,12 +146,12 @@ The bus can't tell why a process stopped. If a service crashes over and over for
 
 What counts as a delivery that didn't finish depends on the transport:
 
-| Transport                                                                 | Counted when                                                                            | Who dead-letters it                                                                        |
-| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| [RabbitMQ](/transports/rabbitmq#messages-that-never-finish)               | The process stopped, the connection was lost, or the broker's `consumer_timeout` passed | The bus, after 10                                                                          |
-| [Postgres](/transports/postgres) and [Redis](/transports/redis)           | The message wasn't settled within `visibilityTimeoutMs`                                 | The bus, after 10                                                                          |
-| [Amazon SQS](/transports/amazon-sqs) and [Lambda](/transports/sqs-lambda) | It can't be told from a failed attempt                                                  | SQS, after [`maxReceiveCount`](#the-sqs-redrive-policy) receives, without failure metadata |
-| [Azure Service Bus](/transports/azure-service-bus)                        | It can't be told from a delivery that was throttled                                     | Service Bus, after `maxDeliveryCount` deliveries, without failure metadata                 |
+| Transport                                                                 | Counted when                                                                                                                  | Who dead-letters it                                                                        |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [RabbitMQ](/transports/rabbitmq#messages-that-never-finish)               | The process stopped, the connection was lost, or the broker's `consumer_timeout` passed. Stopping the bus counts once at most | The bus, after 10                                                                          |
+| [Postgres](/transports/postgres) and [Redis](/transports/redis)           | The message wasn't settled within `visibilityTimeoutMs`                                                                       | The bus, after 10                                                                          |
+| [Amazon SQS](/transports/amazon-sqs) and [Lambda](/transports/sqs-lambda) | It can't be told from a failed attempt                                                                                        | SQS, after [`maxReceiveCount`](#the-sqs-redrive-policy) receives, without failure metadata |
+| [Azure Service Bus](/transports/azure-service-bus)                        | It can't be told from a delivery that was throttled                                                                           | Service Bus, after `maxDeliveryCount` deliveries, without failure metadata                 |
 
 The transport reads a message before the bus gets it, so a message that crashes the process while its body is being parsed isn't covered.
 

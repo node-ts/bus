@@ -20,7 +20,7 @@ Each piece of state is written by one class, and the others ask it. Calls go dow
 
 Without state: `rabbitmq-topology.ts` (names, arguments and the plan), `rabbitmq-message-format.ts` (bus messages to and from AMQP, with `assert-sendable.ts`, `copy-headers.ts` and `headers-size.ts`), `rabbitmq-binding-pruner.ts` with `rabbitmq-management-client.ts` (`prune()`), `rabbitmq-limits.ts` (the time limits that tests shorten) and `broker-error.ts` (telling the broker's errors apart).
 
-A retry goes `returnMessage` → `copier.retry` → `copyThenAck` → `topology.ensureRetryQueue` → `publisher.publishCopy`, which asks `serviceQueue.refusalFor` just before writing → the broker's confirm → `deliveries.settle` acks the original.
+A retry goes `returnMessage` → `copier.retry` → `copyBack` → `copyThenAck` → `topology.ensureRetryQueue` → `publisher.publishCopy`, which asks `serviceQueue.refusalFor` just before writing → the broker's confirm → `deliveries.settle` acks the original. A set-aside goes `setAside` → `copier.setAside` → `copyBack`, and on the same way: only the counts in its headers differ.
 
 ## When the service queue may be missing
 
@@ -64,7 +64,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 **Deliveries that didn't finish** (#372). bus-core decides what they lead to; the transport only reports `abandonedDeliveries` and implements `setAside`.
 
 - Quorum queues count them: in `x-acquired-count` from 4.3, and `x-delivery-count` before. The broker leaves the other as the sender set it, so the consumer drops that by the broker's version. Classic ones only say `redelivered`, so a redelivered message is replaced by a copy with one more in our `abandonedDeliveries` header, and the copy is what's handled.
-- Every return raises the broker's count, those of `stop()` included. So `stop()` copies an unread message that was counted before, instead of returning it, or a service that restarts often would have healthy messages dead-lettered.
+- Every return raises the broker's count, those of `stop()` included. So `stop()` copies an unread message that was counted before, instead of returning it, or a service that restarts often would have healthy messages dead-lettered. One return can't be avoided, which is why the limit has to be 2 or more.
 - Copies never have the broker's headers (`isBrokerHeader`). On 3.13, a retry with the `x-death` of the delivery limit is dropped as a dead-letter cycle, without an error.
 
 **Headers**
@@ -95,10 +95,10 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 ## Known limits
 
-- **With classic queues, a broker crash can lose a retry that has just fallen due** (#419): they dead-letter without confirms.
-- With quorum queues, a retry the broker can't move, since the service queue is missing or still starting, is only tried again after 3 minutes.
+- **With classic queues, a broker crash or clean restart can lose a retry that has just fallen due** (#419): they dead-letter without confirms.
+- With quorum queues, a retry the broker can't move, since the service queue is missing or still starting, is only tried again after 3 minutes. That's common when a broker with many busy queues starts.
 - Consuming from a quorum queue while it's being deleted can make the broker close the whole connection (541), where a classic one closes the channel (404). So a message whose consumer was cancelled is copied even once its channel is lost (`takesBack`).
-- On 3.13, a quorum queue that's deleted and declared again within about 30 ms doesn't cancel its consumers. They look alive, and messages sent to the new queue are lost once such a consumer acks an old message and is then cancelled. Plain amqplib does the same.
+- On 3.13, a quorum queue that's deleted and declared again within about 50 ms doesn't cancel its consumers (once in 66 tries on 4.3). They look alive but get nothing until the service restarts, and messages sent to the new queue are lost once such a consumer acks an old message and is then cancelled. Plain amqplib does the same.
 - A message that the broker accepts, and only then closes the connection for, would be sent again forever. Neither 3.13 nor 4.3 did that with any message tried (#419).
 - A quorum queue without a majority holds up the whole channel for 65 s per publish.
 

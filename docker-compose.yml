@@ -4,6 +4,10 @@
 services:
   rabbitmq:
     image: rabbitmq:4.3-management
+    environment:
+      # A retry that RabbitMQ can't move while it starts is tried again after
+      # 5 seconds instead of 3 minutes
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit dead_letter_worker_publisher_confirm_timeout 5000
     ports:
       - '5672:5672'
       - '15672:15672'

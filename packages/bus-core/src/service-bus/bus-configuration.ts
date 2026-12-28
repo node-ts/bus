@@ -739,6 +739,9 @@ export class BusConfiguration {
    *
    * It has no effect with SQS, AWS Lambda and Azure Service Bus, which dead-letter such a message themselves after
    * `maxReceiveCount` or `maxDeliveryCount` deliveries.
+   *
+   * Use 2 or more with RabbitMQ. It counts a message that was received but not handled yet when the bus stopped, so a
+   * limit of 1 can dead-letter one that no handler ever got.
    * @param limit how many times, an integer of 1 or more, or `Infinity`
    * @default 10
    * @throws BusAlreadyInitialized if called after the bus has been built
