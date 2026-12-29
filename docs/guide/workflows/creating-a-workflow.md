@@ -9,9 +9,11 @@ This page declares the state of a workflow and the workflow itself, and register
 
 ## Declaring the state
 
-The state is a class that extends `WorkflowState`. Give it a `static readonly NAME` and a `readonly $name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments, and its fields are set as the workflow runs. So declare them with a `!`, or `strict` reports that they have no initializer.
+The state is a class that extends `WorkflowState`. Give it a `static readonly NAME` and a `readonly $name` that's unique among all your workflow states, since the persistence stores each workflow's state under it. The class is constructed with no arguments, and its fields are set as the workflow runs. So declare them with a `!`, or `strict` reports that they have no initializer. The `$name` must be a field too: a getter compiles, but isn't saved with the state, so the bus throws `WorkflowStateNameNotField`.
 
 <<< @/snippets/workflows/fulfilment-workflow-state.ts
+
+Every workflow needs a state class of its own. Two that share one, or whose states have the same `$name`, would find and change each other's instances, so the bus throws `WorkflowNameAlreadyRegistered`, naming both: from `withWorkflow()` if both are declared with `defineWorkflow`, and otherwise from `provision()` or `initialize()`. To give several states the same fields, declare the fields in an abstract class that each state extends.
 
 ## Declaring the workflow
 
