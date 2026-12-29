@@ -4,6 +4,8 @@
   "schedule": ["before 6am on monday"],
   "timezone": "UTC",
   "prConcurrentLimit": 5,
+  "description": "ignorePaths replaces the default, which also ignores examples/",
+  "ignorePaths": ["**/node_modules/**"],
   "rangeStrategy": "update-lockfile",
   "postUpdateOptions": ["pnpmDedupe"],
   "vulnerabilityAlerts": {

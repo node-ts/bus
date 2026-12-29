@@ -41,13 +41,14 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: {
         // The docs have their own tsconfigs: the snippets and the VitePress config, and what's compiled as an ES module app.
-        // So does the template of the apps that create-bus-app creates.
+        // So does the template of the apps that create-bus-app creates. The examples share one.
         project: [
           './tsconfig.eslint.json',
           './docs/tsconfig.json',
           './docs/esm/tsconfig.json',
           './docs/cjs/tsconfig.json',
-          './packages/create-bus-app/template/tsconfig.json'
+          './packages/create-bus-app/template/tsconfig.json',
+          './examples/tsconfig.eslint.json'
         ],
         tsconfigRootDir: import.meta.dirname
       }
@@ -60,7 +61,10 @@ export default tseslint.config(
   },
   {
     // node:test waits for the promises that its functions return
-    files: ['packages/create-bus-app/template/**/*.test.ts'],
+    files: [
+      'packages/create-bus-app/template/**/*.test.ts',
+      'examples/**/*.test.ts'
+    ],
     rules: {
       '@typescript-eslint/no-floating-promises': [
         'error',
