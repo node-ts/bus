@@ -67,19 +67,21 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 export * from './sqs-message-attributes'
 
 /**
- * The longest SQS can hide a message for, counted from when it delivered it. Retry delays are cut to end within it.
+ * The longest SQS can hide a message for, counted from when it received the request that fetched the message. Retry delays are cut to end within it.
  */
 export const MAX_SQS_VISIBILITY_TIMEOUT_SECONDS: Seconds = 43200
 /**
- * Kept free at the end of that limit, since SQS delivers a message before the receive request is answered and gets the
- * change of its visibility after it's sent, which can be retried
+ * Kept free at the end of that limit. SQS counts from when it receives the receive request, which a long poll can hold
+ * for up to 20 seconds before the transport has the answer and starts its clock, and it gets the change of the message's
+ * visibility after it's sent, which can be retried
  */
 const VISIBILITY_TIMEOUT_MARGIN_SECONDS: Seconds = 30
 /**
- * How long ago a message that this transport didn't receive is taken to have been delivered. Lambda can wait 5 minutes
- * to fill a batch, and then runs for up to 15, and its events don't say when the message was received.
+ * How long ago a message that this transport didn't receive is taken to have been received. Lambda can wait 5 minutes
+ * to fill a batch, and then runs for up to 90 (on Lambda Managed Instances), and its events don't say when the message
+ * was received.
  */
-const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 20 * 60
+const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
@@ -99,11 +101,6 @@ type Milliseconds = number
  * address, so without a limit made-up regions would add clients until the transport is disposed.
  */
 const MAX_REGIONAL_CLIENTS = 10
-
-/**
- * A message with when this transport received it, on the clock of `performance.now()`, which never jumps
- */
-type ReceivedSqsMessage = SQSMessage & { receivedAt?: Milliseconds }
 
 /**
  * A client for another region, and how many requests it's sending
@@ -140,6 +137,11 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   private autoProvision = false
   private isDisposed = false
+  /**
+   * When each message was received, on the clock of `performance.now()`, which never jumps. It's kept off the message,
+   * which is handed to users.
+   */
+  private readonly receivedAt = new WeakMap<SQSMessage, Milliseconds>()
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -708,8 +710,8 @@ export class SqsTransport implements Transport<SQSMessage> {
       return undefined
     }
 
-    const sqsMessage: ReceivedSqsMessage = result.Messages[0]
-    sqsMessage.receivedAt = receivedAt
+    const sqsMessage = result.Messages[0]
+    this.receivedAt.set(sqsMessage, receivedAt)
     this.logger.debug('Received message from SQS', {
       sqsMessageId: sqsMessage.MessageId
     })
@@ -774,7 +776,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param message the message to return
    * @param delay how long until it can be received again, in milliseconds. It's rounded to whole seconds, and cut to
    * end within 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`) of when the message was received, less 30 seconds. A
-   * message this transport didn't receive, such as one from a Lambda event, is taken to have been received 20 minutes
+   * message this transport didn't receive, such as one from a Lambda event, is taken to have been received 95 minutes
    * ago.
    */
   async returnMessage(
@@ -920,14 +922,15 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   private async makeMessageVisible(
-    sqsMessage: ReceivedSqsMessage,
+    sqsMessage: SQSMessage,
     delay: Milliseconds
   ): Promise<void> {
-    // SQS refuses a timeout that would end over 12 hours after it delivered the message, rather than cutting it
+    // SQS refuses a timeout that would end over 12 hours after the receive request, rather than cutting it
+    const receivedAt = this.receivedAt.get(sqsMessage)
     const age =
-      sqsMessage.receivedAt === undefined
+      receivedAt === undefined
         ? UNKNOWN_RECEIVE_AGE_SECONDS
-        : (performance.now() - sqsMessage.receivedAt) / MILLISECONDS_IN_SECONDS
+        : (performance.now() - receivedAt) / MILLISECONDS_IN_SECONDS
     const secondsLeft = Math.floor(
       MAX_SQS_VISIBILITY_TIMEOUT_SECONDS -
         VISIBILITY_TIMEOUT_MARGIN_SECONDS -
