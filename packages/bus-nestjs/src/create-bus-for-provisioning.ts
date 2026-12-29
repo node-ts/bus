@@ -12,13 +12,13 @@ export interface CreateBusForProvisioningOptions {
    * The name of the bus to return, as given to `BusModule.forRoot({ name })`
    * @default 'default'
    */
-  bus?: string
+  bus?: string | undefined
   /**
    * The logger, or log levels, of the application it creates. Nest writes most logs to stdout, which would mix
    * with `bus provision --json`'s report.
    * @default ['error']
    */
-  logger?: LoggerService | LogLevel[] | false
+  logger?: LoggerService | LogLevel[] | false | undefined
 }
 
 /**

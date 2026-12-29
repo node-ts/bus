@@ -6,7 +6,7 @@ export interface GenerateMessageTypesOptions {
    * The tsconfig.json of the project that declares the messages
    * @default 'tsconfig.json'
    */
-  project?: string
+  project?: string | undefined
 
   /**
    * Globs of the files to read messages and workflow state from. Every exported, non-abstract class
@@ -14,23 +14,23 @@ export interface GenerateMessageTypesOptions {
    * fixtures, are read too.
    * @default every file in the project
    */
-  entry?: string[]
+  entry?: string[] | undefined
 
   /**
    * Globs of files to leave out, even if they match `entry`
    * @default []
    */
-  exclude?: string[]
+  exclude?: string[] | undefined
 
   /**
    * The file to generate
    * @default 'src/message-types.generated.ts'
    */
-  out?: string
+  out?: string | undefined
 
   /**
    * The directory relative paths and globs are resolved against
    * @default process.cwd()
    */
-  cwd?: string
+  cwd?: string | undefined
 }

@@ -29,7 +29,7 @@ export interface MessageTypeDefinition {
    * methods work, but its constructor isn't run. Object types such as interfaces have no class and are
    * restored as plain objects.
    */
-  class?: new (...args: any[]) => object
+  class?: (new (...args: any[]) => object) | undefined
 
   /**
    * The fields that need restoring, by name. Fields that aren't listed are kept as they were parsed.
@@ -48,7 +48,7 @@ export interface MessageTypes {
    * Identifies the generated file, e.g. `@my-org/messages/src/message-types.generated`, so an error
    * about two message types that conflict can say where each comes from
    */
-  source?: string
+  source?: string | undefined
 
   /**
    * Maps the `$name` of each message and workflow state to the key of its entry in `types`

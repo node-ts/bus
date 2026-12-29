@@ -35,11 +35,11 @@ export interface BusFeature {
   /**
    * Class handlers, which must also be providers, and handlers declared with `handlerFor()`
    */
-  handlers?: readonly BusFeatureHandler[]
+  handlers?: readonly BusFeatureHandler[] | undefined
   /**
    * Class workflows, which must also be providers, and workflows declared with `defineWorkflow()`
    */
-  workflows?: readonly BusFeatureWorkflow[]
+  workflows?: readonly BusFeatureWorkflow[] | undefined
 }
 
 /**
@@ -53,15 +53,19 @@ export interface CheckedBusFeature<
   /**
    * Class handlers, which must also be providers, and handlers declared with `handlerFor()`
    */
-  handlers?: {
-    [K in keyof TMessages]: HandlerRegistration<TMessages[K]> &
-      NeedsGeneratedTypes<UnrestoredHandled<TMessages[K]>>
-  }
+  handlers?:
+    | {
+        [K in keyof TMessages]: HandlerRegistration<TMessages[K]> &
+          NeedsGeneratedTypes<UnrestoredHandled<TMessages[K]>>
+      }
+    | undefined
   /**
    * Class workflows, which must also be providers, and workflows declared with `defineWorkflow()`
    */
-  workflows?: {
-    [K in keyof TWorkflows]: TWorkflows[K] &
-      NeedsGeneratedTypes<UnrestoredWorkflow<TWorkflows[K]>>
-  }
+  workflows?:
+    | {
+        [K in keyof TWorkflows]: TWorkflows[K] &
+          NeedsGeneratedTypes<UnrestoredWorkflow<TWorkflows[K]>>
+      }
+    | undefined
 }

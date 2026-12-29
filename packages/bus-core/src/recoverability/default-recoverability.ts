@@ -20,14 +20,14 @@ export interface DefaultRecoverabilityOptions {
    * never retries.
    * @default 10
    */
-  maxAttempts?: number
+  maxAttempts?: number | undefined
 
   /**
    * How long to wait before each retry: a number of milliseconds, or a function of how many times the message has
    * failed so far
    * @default exponentialBackoff()
    */
-  delay?: RetryDelay | Milliseconds
+  delay?: RetryDelay | Milliseconds | undefined
 
   /**
    * Errors that retrying can't fix, such as validation errors. A message that fails with one of these, found
@@ -35,7 +35,7 @@ export interface DefaultRecoverabilityOptions {
    * to `ALWAYS_UNRECOVERABLE`, which are always dead-lettered straight away.
    * @default []
    */
-  unrecoverable?: ErrorType[]
+  unrecoverable?: ErrorType[] | undefined
 }
 
 const DEFAULT_MAX_ATTEMPTS = 10

@@ -14,7 +14,7 @@ export interface TransportConfiguration {
    * @default dead-letter
    * @example order-booking-service-dlq
    */
-  deadLetterQueueName?: string
+  deadLetterQueueName?: string | undefined
 }
 
 export const DEFAULT_DEAD_LETTER_QUEUE_NAME = 'dead-letter'
