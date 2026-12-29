@@ -7,8 +7,8 @@
 // so nothing in an app is changed to test it. Then it creates an app for each
 // combination, installs it, and type checks and tests it. The combinations
 // given are also run, with Docker: first with `npm run dev`, and then in
-// containers. Each is sent a command with `npm run send`, and stopped with one
-// signal after the workflow's timeout.
+// containers. Each is sent a command with `npm run send`, and stopped after the
+// workflow's timeout: with one Ctrl+C, and with `docker compose stop`.
 //
 //   --only-run          Skip the combinations that aren't given
 //   --port-offset <n>   Add this to the ports the apps' containers publish, for
@@ -146,10 +146,12 @@ const run = (command, args, { cwd, env }) =>
   })
 
 /**
- * Runs the app, sends it a command, and waits until its workflow has timed out. Then presses Ctrl+C once, and expects it
- * to end by itself.
+ * Runs the app, sends it a command, and waits until its workflow has timed out. Then stops it, and expects it to end by
+ * itself.
+ * @param stop stops the app, given the process group that runs it
+ * @returns what it logged
  */
-const runUntilReleased = async (command, args, options) => {
+const runUntilReleased = async (command, args, options, stop) => {
   // In a process group of its own, all of which gets the signal, as it does in
   // a terminal
   const child = spawn(command, args, { ...options, detached: true })
@@ -197,8 +199,9 @@ const runUntilReleased = async (command, args, options) => {
       300_000,
       'handled no message and timeout in 5 minutes'
     )
-    process.kill(-child.pid, 'SIGINT')
-    await within(closed, 60_000, "didn't end a minute after Ctrl+C")
+    await stop(child.pid)
+    await within(closed, 60_000, "didn't end a minute after it was stopped")
+    return output
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       process.kill(-child.pid, 'SIGKILL')
@@ -234,19 +237,38 @@ const runApp = async (combination, options) => {
   try {
     await compose('up', '-d', '--wait', ...services)
     await run('npm', ['run', 'provision'], options)
-    await runUntilReleased('npm', ['run', 'dev'], options)
+    await runUntilReleased('npm', ['run', 'dev'], options, pid =>
+      process.kill(-pid, 'SIGINT')
+    )
     console.log('  npm run dev works')
 
     await compose('down', '--volumes')
-    await runUntilReleased('docker', ['compose', 'up', '--build'], options)
-    // 137 if it had to be killed
-    const exitCode = await run(
+    // Not with Ctrl+C: Compose can take one for two, and then kills the app
+    // instead of waiting for it (#465)
+    let stoppedAt
+    const output = await runUntilReleased(
       'docker',
-      ['compose', 'ps', '--all', '--format', '{{.ExitCode}}', 'app'],
-      options
+      ['compose', 'up', '--build'],
+      options,
+      () => {
+        stoppedAt = new Date().toISOString()
+        return compose('stop')
+      }
     )
-    if (exitCode.trim() !== '0') {
-      throw new Error(`The app's container exited ${exitCode.trim()}`)
+    const id = await compose('ps', '--all', '--quiet', 'app')
+    const state = JSON.parse(
+      await run(
+        'docker',
+        ['inspect', '--format', '{{json .State}}', id.trim()],
+        options
+      )
+    )
+    // 137 if it had to be killed. The times tell whether that was after its
+    // grace period, and so whether it hung.
+    if (state.Status !== 'exited' || state.ExitCode !== 0) {
+      throw new Error(
+        `The app's container was asked to stop at ${stoppedAt}, and didn't by itself: ${JSON.stringify(state)}\n${output}`
+      )
     }
     console.log('  docker compose up works')
   } finally {

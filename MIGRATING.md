@@ -201,6 +201,7 @@ Two things behave differently:
 - **A workflow lookup no longer matches a field that holds an array.** A `mapsTo` field with an array used to match when the array contained the value, and now matches nothing. Map to a field that holds a single value instead. The compiler reports such a mapping, unless it's annotated or cast.
 
 - **Workflow state lookups also match the state's `$name`.** States whose names differ only in case or in removed characters, such as `@acme/orders` and `acme/orders`, share a collection, and could read each other's state. Collection names don't change.
+- **A workflow state can't be named `inbox` or `outgoingmessages`**, in any case or with characters that are removed, such as `/Inbox`. Those are the bus' own collections, so `provision()` and `initialize()` throw `WorkflowStateNameReserved`. Such a state worked in 1.x: let its running workflows finish on 1.x, stop every instance of the service, drop its collection before you run `bus provision`, and give the state another `$name`, such as `my-app/inbox`. Every 1.x instance has to stay stopped from this step on: one that's restarted recreates the collection and saves new workflows there, which 2.0 doesn't find, and `bus provision` can then fail with `E11000 duplicate key error`. If `bus provision` has already run, the restarted instance drops the indexes it made on that collection.
 
 ## @node-ts/bus-postgres
 
@@ -214,11 +215,25 @@ Two things behave differently:
 
 - **Workflow state lookups also match the state's `$name`.** Workflow states whose table names collide (the same first 63 bytes once invalid characters are stripped, or names that differ only in stripped characters) shared a table and could read each other's state. Table names don't change. If you changed a state's `$name` in a way that kept its table, for example only its case, rows saved under the old `$name` are no longer found: update them with `update "<schema>"."<table>" set data = jsonb_set(data, '{$name}', '"<new name>"') where data->>'$name' = '<old name>'`.
 
+- **A workflow state can't have the name of one of the bus' own tables**, in any case or with characters that are removed, such as `/Inbox`: `inbox`, `outgoing_messages`, `transport_messages`, `transport_queues`, `transport_subscriptions` or `transport_dead_letters`, or the name of one of their indexes. `provision()` and `initialize()` throw `WorkflowStateNameReserved`, whichever transport the bus uses. Such a state worked in 1.x. Give it another `$name`, such as `my-app/inbox`, whose table is `my-appinbox`: the `$name` in lower case, with only its letters, digits, `_`, `.` and `-`. To keep its workflows, stop every instance of the service, and rename the table before you run `bus provision`. Every 1.x instance has to stay stopped from this step on: one that's restarted recreates the old table and saves new workflows there, which 2.0 doesn't find. For `inbox`, `bus provision` then fails with `column "processed_at" does not exist`, or, if it has already run, the 1.x instance can't save workflows.
+
+  Run this in an interactive `psql` session, not with `psql -c "…"`, where your shell replaces `$name`. `<old name>` and `<new name>` are the state's `$name` before and after, and `<old table>` and `<new table>` their tables:
+
+  ```sql
+  begin;
+  alter table "<schema>"."<old table>" rename to "<new table>";
+  select data->>'$name', count(*) from "<schema>"."<new table>" group by 1;
+  update "<schema>"."<new table>" set data = jsonb_set(data, '{$name}', '"<new name>"') where data->>'$name' = '<old name>';
+  ```
+
+  If the `update` reports as many rows as the `select` counted for `<old name>`, type `commit;`, and otherwise `rollback;`. If the `select` lists more than one name, such as `Inbox` and `/inbox`, those states shared the table: before you commit, run the `update` for each, with new names that share a table too, such as `my-app/Inbox` and `my-app:inbox`.
+
 ## @node-ts/bus-sqs
 
 - **`autoProvision` is removed.** Queues, topics, subscriptions and the queue policy are created by `bus provision`, or at startup with `withAutoProvision()`, never by default. Remove `autoProvision: false`. If you relied on the default, see "A bus creates nothing when it starts" above. The queue policy is only set by provisioning, and a publish no longer creates its topic unless the bus is configured with `withAutoProvision()`.
 - **`initialize()` checks what the bus receives through**: the queues (`sqs:GetQueueUrl`) and the subscription to each handled topic (`sns:ListSubscriptionsByTopic`), as it did with `autoProvision: false`, but no longer calls `sns:GetTopicAttributes`. A send-only bus checks nothing. Custom handler topics (`topicIdentifier`) are no longer created, only subscribed to, and a refusal to read their subscriptions is logged rather than failing startup.
 - **A message that can't be parsed goes straight to the dead letter queue.** It used to be made visible again until the queue's redrive policy moved it, which re-read it on every poll.
+- **The default `SNSClient` uses the region in `queueArn`**, not `awsRegion` or `AWS_REGION`. If `resolveTopicArn` names topics in another region, pass an `SNSClient` for that region as the third constructor argument, or sends to them fail with `Invalid parameter: TopicArn`.
 - **A message without an SNS envelope is moved to the dead letter queue instead of deleted.** This applies to anything sent straight to the queue, such as an S3 notification, or delivered with raw message delivery on. Its `bus-failure` attribute has a `SnsEnvelopeMissing` error. If something regularly sends such messages to a service's queue, they now build up in the dead letter queue, so stop it, or expect alarms on that queue.
 - **`messageRetentionPeriod` must be at least 60.** An explicit `0` used to be silently replaced with 14 days. Now it's passed to SQS, which rejects it (the minimum is 60 seconds). The same applies to `waitTimeSeconds: 0` and `visibilityTimeout: 0`, which now take effect.
 - Messages carry `messageId` and `sentAt` as two more top-level SNS message attributes, next to `correlationId`, and the return address as `replyTo`. `replyTo` is a reserved header name, so outgoing middleware that set it now throws `TransportHeaderReserved`.
