@@ -1,5 +1,4 @@
 import { Command, Event } from '@node-ts/bus-messages'
-import { setTimeout } from 'node:timers/promises'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import { BusSender, HandlerRegistry } from '../handler'
@@ -46,6 +45,7 @@ import { UnrestoredValueWarning } from '../serialization/unrestored-value-warnin
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { Milliseconds, serializeError, sleep } from '../util'
+import { setTimeout } from '../util/node-builtins'
 import {
   Persistence,
   PersistenceNotConfigured,

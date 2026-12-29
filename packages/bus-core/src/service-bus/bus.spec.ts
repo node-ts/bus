@@ -110,6 +110,19 @@ describe('Bus', () => {
     })
   })
 
+  describe('when registering two workflow classes with the same name, as a minifier can give them', () => {
+    it('should accept both', () => {
+      expect(() =>
+        Bus.configure()
+          .withMessageTypes(testMessageTypes)
+          .withWorkflow(
+            class extends TestWorkflow {},
+            class extends TestWorkflow {}
+          )
+      ).not.toThrow()
+    })
+  })
+
   describe('when interrupt signals are configured', () => {
     const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGUSR2']
     const countListeners = () =>

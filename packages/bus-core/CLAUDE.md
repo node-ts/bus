@@ -125,7 +125,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - Without a custom lookup, `when` matches the `workflowId` sticky attribute, which every message sent or published from a workflow handler carries, so replies find their instance.
 - Lookups match by value and type. One that returns nothing usable finds no instance and warns, rather than failing the message's other handlers.
 - `FunctionWorkflow`'s second type parameter collects the messages it handles. It's used in an invariant phantom property (`[handledMessages]`), or `[workflowA, workflowB]` in a variable would keep only one type, and lose the other's Date.
-- **Types:** returned fields are checked against the state at any depth (`CheckedWorkflowHandler`), except when the handler annotates its return type. Both type parameters of `WorkflowMapper` are `out`; without either, an unrelated workflow's mapper is accepted. So store handler names as `string`, and write argument checks in terms of `THandlerName`: anything else typed by the workflow's keys breaks the variance (TS2636).
+- **Types:** returned fields are checked against the state up to 20 levels deep (`CheckedWorkflowHandler`), except when the handler annotates its return type. The check goes level by level, since following each path never ends in a recursive state, and only follows paths to name a mistake it has found (`workflow-state-change.ts`). `recursive-workflow-state-types.spec.ts` pins the error text. Both type parameters of `WorkflowMapper` are `out`; without either, an unrelated workflow's mapper is accepted. So store handler names as `string`, and write argument checks in terms of `THandlerName`: anything else typed by the workflow's keys breaks the variance (TS2636).
 
 ## Conventions here
 

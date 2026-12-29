@@ -16,10 +16,8 @@ export const assertHandlerRecognized = (
 ): void => {
   // Typed as a handler, but checked as anything: a class with an arrow function property compiles as one
   if (typeof handler === 'function') {
-    const isHandlerClass =
-      typeof handler.prototype?.handle === 'function' && isClassHandler(handler)
     const isFunction = !isClass(handler) && !handler.prototype?.handle
-    if (isHandlerClass || isFunction) {
+    if (isClassHandler(handler) || isFunction) {
       return
     }
   }

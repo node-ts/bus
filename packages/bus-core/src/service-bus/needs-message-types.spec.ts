@@ -1,18 +1,5 @@
-import { join } from 'node:path'
-import {
-  CompilerOptions,
-  createCompilerHost,
-  createProgram,
-  createSourceFile,
-  flattenDiagnosticMessageText,
-  getPreEmitDiagnostics,
-  parseJsonConfigFileContent,
-  readConfigFile,
-  sys
-} from 'typescript'
-
-const ROOT = join(__dirname, '../../../..')
-const EXAMPLE = join(__dirname, 'example.ts')
+import { CompilerOptions } from 'typescript'
+import { compileExample } from '../test/compile-example'
 
 const DECLARATIONS = `
 import { Command, defineEvent } from '@node-ts/bus-messages'
@@ -37,43 +24,8 @@ const reserveRoom = handlerFor(ReserveRoom, command => command.checkIn)
 const widened: HandlerFor<Message, () => void> = handlerFor(ReserveRoom, () => undefined)
 `
 
-/**
- * Compiles an example with the repo's compiler options, as `tsc` does
- * @param example the code after the declarations above, with `>>>` where an error is expected
- * @param overrides compiler options to change
- * @returns the text of each error, and whether it's where `>>>` was
- */
-const compile = (
-  example: string,
-  overrides: CompilerOptions = {}
-): { text: string; isAtMarker: boolean }[] => {
-  const marked = `${DECLARATIONS}${example}`
-  const marker = marked.indexOf('>>>')
-  const source = marked.replace('>>>', '')
-  const { config } = readConfigFile(join(ROOT, 'tsconfig.test.json'), path =>
-    sys.readFile(path)
-  )
-  const options: CompilerOptions = {
-    ...parseJsonConfigFileContent(config, sys, ROOT).options,
-    noEmit: true,
-    rootDir: ROOT,
-    ...overrides
-  }
-  const host = createCompilerHost(options)
-  const { fileExists, getSourceFile } = host
-  host.fileExists = path => path === EXAMPLE || fileExists(path)
-  host.getSourceFile = (path, languageVersion, ...rest) =>
-    path === EXAMPLE
-      ? createSourceFile(path, source, languageVersion, true)
-      : getSourceFile(path, languageVersion, ...rest)
-  const program = createProgram([EXAMPLE], options, host)
-  return getPreEmitDiagnostics(program, program.getSourceFile(EXAMPLE)).map(
-    ({ messageText, start }) => ({
-      text: flattenDiagnosticMessageText(messageText, '\n'),
-      isAtMarker: start === marker
-    })
-  )
-}
+const compile = (example: string, overrides?: CompilerOptions) =>
+  compileExample(__dirname, `${DECLARATIONS}${example}`, overrides)
 
 const UNKNOWN =
   "Can't tell which message this handles. Declare a function handler with handlerFor(Message, handler), and don't widen the type of a handler or workflow"
@@ -211,5 +163,19 @@ describe('Message', () => {
     ]
   ])('should allow %s', (_, example) => {
     expect(compile(`${PLACE}${example}`, { declaration: true })).toEqual([])
+  })
+})
+
+describe('WorkflowState', () => {
+  // Each compiles bus-core's source
+  jest.setTimeout(60_000)
+
+  it.each([
+    [
+      'a class expression that extends it to be exported',
+      "export const S = class extends WorkflowState { readonly $name = 's' }"
+    ]
+  ])('should allow %s', (_, example) => {
+    expect(compile(example, { declaration: true })).toEqual([])
   })
 })
