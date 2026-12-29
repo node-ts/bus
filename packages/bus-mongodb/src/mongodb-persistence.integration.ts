@@ -1,14 +1,18 @@
 import {
   Bus,
   BusInstance,
+  defineWorkflow,
   INBOX_RETENTION_MS,
+  InMemoryQueue,
   Logger,
   ProvisioningPlan,
   ResourcesNotProvisioned,
   serializeError,
+  WorkflowState,
   WorkflowStateVersionConflict,
   WorkflowStatus
 } from '@node-ts/bus-core'
+import { defineCommand } from '@node-ts/bus-messages'
 import {
   inboxTests,
   outboxTests,
@@ -25,7 +29,7 @@ import {
 } from 'mongodb'
 import { randomUUID } from 'node:crypto'
 import { inspect } from 'node:util'
-import { Mock } from 'typemoq'
+import { It, Mock, Times } from 'typemoq'
 import {
   messageTypes,
   TestCommand,
@@ -371,65 +375,83 @@ describe('MongodbPersistence', () => {
   ])(
     'when the names of two workflow states differ only in %s',
     (_, firstName, secondName) => {
-      class FirstWorkflowState extends TestWorkflowState {
-        $name = firstName
+      class FirstState extends WorkflowState {
+        readonly $name = firstName
+        orderId!: string
       }
-      class SecondWorkflowState extends TestWorkflowState {
-        $name = secondName
+      class SecondState extends WorkflowState {
+        readonly $name = secondName
+        orderId!: string
       }
+      const StartFirst = defineCommand('test/start-first')<{ id: string }>()
+      const FinishFirst = defineCommand('test/finish-first')<{ id: string }>()
+      const ChangeSecond = defineCommand('test/change-second')<{ id: string }>()
+      const byOrderId = {
+        lookup: ({ id }: { id: string }) => id,
+        mapsTo: 'orderId'
+      } as const
 
       const databaseName = 'workflows_shared_collection'
-      const lookupValue = randomUUID()
-      const firstState = Object.assign(new FirstWorkflowState(), {
-        $workflowId: randomUUID(),
-        $status: WorkflowStatus.Running,
-        property1: lookupValue
-      })
-      let sharedSut: MongodbPersistence
-      let firstResults: TestWorkflowState[]
-      let secondResults: TestWorkflowState[]
+      const id = randomUUID()
+      const logger = Mock.ofType<Logger>()
+      const handled: string[] = []
+      let sharedBus: BusInstance
 
       beforeAll(async () => {
         await client.db(databaseName).dropDatabase()
-        sharedSut = new MongodbPersistence({ ...configuration, databaseName })
-        sharedSut.prepare({
-          loggerFactory: () => Mock.ofType<Logger>().object
-        })
-        await sharedSut.provision({
-          workflows: [FirstWorkflowState, SecondWorkflowState].map(
-            workflowStateType => ({
-              workflowStateType,
-              lookupFields: ['property1']
+        const queue = new InMemoryQueue({ receiveTimeoutMs: 50 })
+        sharedBus = Bus.configure()
+          .withLogger(() => logger.object)
+          .withTransport(queue)
+          .withPersistence(
+            new MongodbPersistence({ ...configuration, databaseName })
+          )
+          .withAutoProvision()
+          .withWorkflow(
+            defineWorkflow(FirstState)
+              .startedBy(StartFirst, message => ({ orderId: message.id }))
+              .when(FinishFirst, byOrderId, (_message, _state, ctx) => {
+                handled.push('first')
+                return ctx.complete()
+              }),
+            defineWorkflow(SecondState).when(ChangeSecond, byOrderId, () => {
+              handled.push('second')
             })
-          ),
-          dryRun: false
-        })
+          )
+          .build()
+        await sharedBus.initialize()
+        await sharedBus.start()
 
-        await sharedSut.saveWorkflowState({ ...firstState })
-        const lookup = async (workflowStateType: typeof TestWorkflowState) =>
-          sharedSut.getWorkflowState({
-            workflowStateType,
-            field: 'property1',
-            value: lookupValue,
-            includeCompleted: false
-          })
-        firstResults = await lookup(FirstWorkflowState)
-        secondResults = await lookup(SecondWorkflowState)
+        // The second workflow's message arrives while the first is running, and once it has completed
+        for (const message of [
+          StartFirst({ id }),
+          ChangeSecond({ id }),
+          FinishFirst({ id }),
+          ChangeSecond({ id })
+        ]) {
+          await sharedBus.send(message)
+          await queue.idle()
+        }
       })
 
       afterAll(async () => {
+        await sharedBus.dispose()
         await client.db(databaseName).dropDatabase()
-        await sharedSut.dispose()
       })
 
-      it('should find the state of the workflow that saved it', () => {
-        expect(firstResults).toMatchObject([
-          { $name: firstName, $workflowId: firstState.$workflowId }
-        ])
+      it('should only pass the instance to the workflow that started it', () => {
+        expect(handled).toEqual(['first'])
       })
 
-      it('should not find the state of the other workflow', () => {
-        expect(secondResults).toEqual([])
+      it('should warn that the other workflow has no instance, even a completed one', () => {
+        logger.verify(
+          l =>
+            l.warn(
+              'No workflow instance found for message. Ignoring.',
+              It.isObjectWith({ messageName: ChangeSecond.NAME })
+            ),
+          Times.exactly(2)
+        )
       })
     }
   )
