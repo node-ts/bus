@@ -31,9 +31,11 @@ Configure an `SqsTransport` and pass it to the bus configuration:
 
 <<< @/snippets/amazon-sqs.ts#configure
 
-The transport uses the AWS SDK's default credentials. Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
+The transport uses the AWS SDK's default credentials, such as the role of an ECS task or an EC2 instance, or the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, and sends its requests to `awsRegion`, or without it, to the region in `AWS_REGION` or your AWS config file, even when `queueArn` names another. What the role needs is under [Deploy permissions](#deploy-permissions) and [Runtime permissions](#runtime-permissions). Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
 
 ## Configuration
+
+Give each service its own `queueName` and `deadLetterQueueName`, [unique in the account and region](/guide/scaling-and-monitoring#naming-queues). Every service that leaves `deadLetterQueueName` out shares the queue `dlq`, which makes its messages hard to [replay](#replaying-dead-letters).
 
 Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAccountId` and `awsRegion` are also needed by a send-only bus.
 
@@ -85,7 +87,41 @@ The transport creates nothing when the service starts. Create its resources at d
 | `sns-subscription` | A subscription of the service queue to the topic of each message it handles, and to each `topicIdentifier` of a [custom handler](/guide/messages/system-messages), which isn't created. |
 | `sqs-queue-policy` | The service queue's access policy, below.                                                                                                                                               |
 
-A send-only bus only provisions topics. Provisioning an existing queue updates its `VisibilityTimeout` and `RedrivePolicy` if they differ from the configuration, and sets its policy. Deploy credentials need `sns:CreateTopic`, `sns:Subscribe`, `sqs:CreateQueue`, `sqs:GetQueueAttributes` and `sqs:SetQueueAttributes`.
+A send-only bus only provisions topics. Provisioning an existing queue updates its `VisibilityTimeout` and `RedrivePolicy` if they differ from the configuration, and sets its policy. Other attributes that you set on them yourself, such as [encryption](#encryption), are kept.
+
+Provisioning doesn't set how long the service queue keeps messages, so that's SQS's default of 4 days. **A message that waits longer is deleted**, such as when the service is stopped for a week. To keep messages for up to 14 days, raise it once the queue exists:
+
+```sh
+aws sqs set-queue-attributes --queue-url <service queue URL> --attributes MessageRetentionPeriod=1209600
+```
+
+### Deploy permissions
+
+The credentials that run `bus provision` need this policy. Here, the queues are `reservations-service` and `reservations-service-dead-letter`, and every message's `$name`, which its topic is named after, starts with `reservations/`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["sns:CreateTopic", "sns:Subscribe"],
+      "Resource": "arn:aws:sns:<region>:<account>:reservations-*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:GetQueueAttributes",
+        "sqs:SetQueueAttributes"
+      ],
+      "Resource": "arn:aws:sqs:<region>:<account>:reservations-service*"
+    }
+  ]
+}
+```
+
+They need `sns:CreateTopic` on the topic of every message the service handles or sends, including those of other services, and `sns:Subscribe` on those it handles and on the topics of its [custom handlers](/guide/messages/system-messages). `bus provision --dry-run` lists them all.
 
 ### The queue policy
 
@@ -131,6 +167,30 @@ Once provisioned, the service only sends, receives and checks. `bus provision --
 A service that [replies](#replies) also needs `sqs:SendMessage` on the queues of the services it replies to. Name those queues, or their accounts, rather than allowing `*`, since the sender of a request chooses where its reply goes. The last three are only needed while `initialize()` checks resources, which `withResourceVerification(false)` turns off.
 
 `initialize()` checks the queues and each subscription, which also shows whether its topic exists, at most 10 calls at a time. It doesn't check the topics of messages the bus only sends, since SNS rejects a publish to a topic that doesn't exist, and a send-only bus checks nothing. A custom handler's topic may be in another account, whose owner has to allow `sns:ListSubscriptionsByTopic`: when that's refused, the transport logs a warning and carries on.
+
+### Encryption
+
+SQS encrypts new queues with keys of its own, which needs nothing from you. To use a KMS key instead, use a customer managed one: SNS can't deliver to a queue that's encrypted with the AWS managed key, `alias/aws/sqs`, since you can't change that key's policy.
+
+1. **Let SNS use the key**, in the key's policy. Without this, SNS can't deliver to the queue, and the service receives nothing:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": { "Service": "sns.amazonaws.com" },
+     "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
+     "Resource": "*"
+   }
+   ```
+
+2. **Let the service's role use it**, with `kms:Decrypt` to receive messages and `kms:GenerateDataKey` to dead-letter them. It needs both on the key of a topic it publishes to, if that's encrypted, and on the key of a queue it [replies](#replies) to. `bus provision --permissions` doesn't include these.
+3. **Set the key on both queues** after provisioning them. Provisioning again keeps it:
+
+   ```sh
+   aws sqs set-queue-attributes --queue-url <queue URL> --attributes KmsMasterKeyId=<key ARN>
+   ```
+
+[Key management](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html) in the SQS guide has the details, such as limiting the key's policy to your own topics.
 
 ### Managing resources yourself
 
@@ -207,6 +267,28 @@ With the default [recoverability policy](/guide/recoverability#the-default-polic
 ::: warning FIFO queues
 On your own FIFO queues, a message that's being retried blocks the later messages of its group. With the default policy, one message with no handler delays them for about 41 minutes, and several in a group add up, since each is retried in turn: five take over 3 hours. [Discard by name](/guide/recoverability#discarding-them) the messages the service will never handle.
 :::
+
+Keep your policy's delays under 12 hours, less the time a handler takes. SQS counts 12 hours from when it delivered the message, and refuses a longer delay: the bus logs an error, and the message comes back after `visibilityTimeout` instead.
+
+## Replaying dead letters
+
+Once the cause is fixed, start a [redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) that names the service queue as its destination:
+
+```sh
+aws sqs start-message-move-task \
+  --source-arn arn:aws:sqs:us-east-1:123456789012:reservations-service-dead-letter \
+  --destination-arn arn:aws:sqs:us-east-1:123456789012:reservations-service
+
+aws sqs list-message-move-tasks --source-arn arn:aws:sqs:us-east-1:123456789012:reservations-service-dead-letter
+```
+
+**Always give the destination.** In the console, choose **Redrive to custom destination**. The bus sends its dead letters to the queue itself, so SQS doesn't know which queue they came from, and a redrive to the source queue fails with `CouldNotDetermineMessageSource`.
+
+A redrive moves every message in the queue. If services share a dead letter queue, that includes the messages of the others, so give each service its own.
+
+So that a replay doesn't flood the service, set a low `--max-number-of-messages-per-second`, which can be up to 500, and check that the first messages are handled. `aws sqs cancel-message-move-task` stops the redrive. AWS treats a redriven message as a new one, with a new id and retention period, but doesn't say whether its receive count starts again, and the bus counts attempts from it. Viewing messages in the SQS console counts as receiving them, so don't view the service queue's there.
+
+Whoever runs it needs `sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:CancelMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](#encryption), they also need `kms:Decrypt` and `kms:GenerateDataKey`.
 
 ## Messages that can't be read
 
