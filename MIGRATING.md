@@ -2,18 +2,28 @@
 
 Every `@node-ts/bus` package is released as 2.0.0. The adapters peer on `@node-ts/bus-core` `^2.0.0`, so upgrade all the `@node-ts/bus-*` packages you use together. Each package's `CHANGELOG.md` has the full list of changes.
 
+**Name every `@node-ts` package the service uses in one command, each with `@2`.** Without it, npm keeps 1.x, and one at a time, npm refuses the adapters. For example, with Postgres and RabbitMQ:
+
+```sh
+npm i @node-ts/bus-core@2 @node-ts/bus-messages@2 @node-ts/bus-postgres@2 @node-ts/bus-rabbitmq@2
+```
+
+The others are `bus-mongodb`, `bus-redis`, `bus-sqs`, `bus-sqs-lambda` and `bus-test`. [`bus-class-serializer`](#node-ts-bus-class-serializer) has no 2.0.
+
 ## Upgrading a running service
+
+**First, search your workflow states for `get $name`.** 1.x doesn't save a `$name` that's a getter, and 2.0 looks for it, so messages for the workflows that are running would be dropped. If you have such a state, [fill in its name](#states-with-a-name-getter) before you upgrade, whether or not 2.0 starts with the getter.
 
 1.x and 2.0 can run side by side, so you can upgrade a service with a rolling deployment, and roll it back the same way. This is what can and can't share a queue and a store during one:
 
-| The service uses                   | 1.x and 2.0 side by side                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| RabbitMQ                           | Yes, with [`queueType: 'classic'`](#node-ts-bus-rabbitmq)                                                     |
-| Amazon SQS                         | Yes                                                                                                           |
-| Workflows on Postgres              | Yes. A workflow can start on one version and finish on the other                                              |
-| **Workflows on MongoDB**           | **No. [Stop every 1.x instance first](#node-ts-bus-mongodb)**, or the workflows that are running never finish |
-| `MongodbPersistence`, no workflows | Yes                                                                                                           |
-| `@node-ts/bus-redis`               | No. [Drain the old queues first](#node-ts-bus-redis)                                                          |
+| The service uses                   | 1.x and 2.0 side by side                                                                                                                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| RabbitMQ                           | Yes, with [`queueType: 'classic'`](#node-ts-bus-rabbitmq). If your virtual host's default queue type is quorum, no: [move to a new queue](https://node-ts.github.io/bus/transports/rabbitmq#moving-to-a-new-queue) |
+| Amazon SQS                         | Yes                                                                                                                                                                                                                |
+| Workflows on Postgres              | Yes, once [no state has a `$name` getter](#states-with-a-name-getter). A workflow can start on one version and finish on the other                                                                                 |
+| **Workflows on MongoDB**           | **No. [Stop every 1.x instance first](#node-ts-bus-mongodb)**, or the workflows that are running never finish                                                                                                      |
+| `MongodbPersistence`, no workflows | Yes                                                                                                                                                                                                                |
+| `@node-ts/bus-redis`               | No. [Drain the old queues first](#node-ts-bus-redis)                                                                                                                                                               |
 
 Services on 1.x and 2.0 can also send each other messages, so upgrade them in any order. First update to the last 1.x release, `@node-ts/bus-core` 1.3.3, which this was tested with. Then, for each service:
 
@@ -33,6 +43,20 @@ While both versions run:
 - Only messages that 2.0 dead-letters have failure metadata.
 
 **To roll back**, start instances on 1.x, then stop those on 2.0. There's nothing to undo in the broker or in Postgres, and RabbitMQ returns the messages that wait in 2.0's retry queues to the service queue by itself. If the service already uses what step 2 leaves for later, first wait until the `outgoing_messages` table is empty. MongoDB with workflows is [different](#rolling-back-from-2-0).
+
+### States with a `$name` getter
+
+In a state with `get $name() { return 'my-app/order-state' }`, replace the getter with a field: `$name = 'my-app/order-state'`. Then fill in the name that 1.x didn't save:
+
+- **On MongoDB**, add it to `GETTER_NAMES` in the [conversion script](#node-ts-bus-mongodb).
+- **On Postgres**, before you upgrade:
+  1. **Deploy the field on 1.x**, and stop every instance that has the getter. Don't run both for long: one with the getter can fail to read what one with the field saved, and retries the message.
+  2. **Fill in the rows** of each such state. Its table is the `$name` in lower case, with only the letters, digits, `_`, `.` and `-`, such as `my-apporder-state`. The schema is your persistence's `schemaName`:
+
+     ```sql
+     update "<schema>"."<table>" set data = data || '{"$name": "my-app/order-state"}'
+     where not data ? '$name';
+     ```
 
 ## All packages
 
@@ -204,20 +228,28 @@ Two things behave differently:
 **A service with workflows can't run 1.x and 2.0 side by side.** They store the keys of workflow state differently (1.x has `__status` where 2.0 has `%24status`), so neither finds the other's workflows. An instance that gets a message for one logs that there's no such workflow and deletes the message, **so the workflow never finishes**. Upgrade it in this order. Services without workflows aren't affected, and [upgrade like any other](#upgrading-a-running-service).
 
 1. **Stop every 1.x instance**, and make sure none can start again. Messages wait in the queue meanwhile.
-2. **Back up the workflow collections**, which you need to roll back. There's one per workflow state, named after its `$name` in lower case: `mongodump --uri "<connection string>/<database>" --collection "<collection>" --out backup`.
+2. **Back up the workflow collections**, which you need to roll back. There's one per workflow state: its `$name` in lower case, with only the letters, digits, `_`, `.` and `-`, so `my-app/order-state` is in `my-apporder-state`. `mongosh "<connection string>" --eval "db.getCollectionNames()"` lists them. For each, run:
+
+   ```sh
+   mongodump --uri "<connection string>" --collection "<collection>" --out backup
+   ```
+
+   **Check that each prints `done dumping`, with the number of documents.** For a collection that doesn't exist, it saves nothing and still exits without an error.
+
 3. **Convert the workflow state and drop the old indexes** with the script below. **Never run it, or drop the indexes yourself, while a 1.x instance runs.** `bus provision` refuses to run while those indexes exist, and that's the only thing that stops the two versions from running together.
 4. **Run `bus provision`** with the new version.
 5. **Start 2.0.**
 
-If every workflow can finish on 1.x before you stop it, there's nothing left to convert, but run the script all the same, since it drops the indexes. Save it as `convert-workflows.js`, and run it with `mongosh "<connection string>/<database>" convert-workflows.js`:
+In these commands, `<connection string>` has your persistence's `databaseName` before any options: `mongodb://localhost:27017/<database>?replicaSet=rs0`. If the user was created in the `admin` database, add `authSource=admin` to the options. The user needs the `readWrite` role on the database.
+
+If every workflow can finish on 1.x before you stop it, there's nothing left to convert, but run the script all the same, since it drops the indexes. Save it as `convert-workflows.js`, and run it with `mongosh "<connection string>" convert-workflows.js`:
 
 ```js
-const RENAMED = {
-  __workflowId: '%24workflowId',
-  __name: '%24name',
-  __status: '%24status',
-  __version: '%24version'
-}
+// The fields of your workflow states whose name has a `$` or `__` in it
+const FIELDS = ['$workflowId', '$name', '$status', '$version']
+// The `$name` of each state that declares it as a getter
+const GETTER_NAMES = []
+
 const ESCAPES = { '%': '%25', $: '%24', '.': '%2E' }
 const encodeKey = key => key.replace(/[%$.]/g, char => ESCAPES[char])
 const encode = value => {
@@ -229,67 +261,103 @@ const encode = value => {
   )
 }
 
-// Only documents that 1.x saved have this key, so a second run skips the rest
-const savedBy1x = { 'data.__name': { $exists: true } }
+// By what 1.x saved them as: the key of a field, and the collection of a state
+const fields = new Map(FIELDS.map(name => [name.replace('$', '__'), name]))
+const names = new Map(
+  GETTER_NAMES.map(name => [name.replace(/[^\w.-]/g, '').toLowerCase(), name])
+)
+const savedBy1x = {
+  'data.__version': { $exists: true },
+  'data.%24version': null
+}
+const convert = (collection, { _id, data }) => {
+  data.__name ??= names.get(collection.getName())
+  const encoded = Object.entries(data).map(([key, value]) => [
+    encodeKey(fields.get(key) ?? key),
+    encode(value)
+  ])
+  const update = { $set: { data: Object.fromEntries(encoded) } }
+  return { updateOne: { filter: { _id, ...savedBy1x }, update } }
+}
+
 // The indexes 1.x made have the names that 2.0 uses, on other fields
 const oldIndexes = collection =>
   collection.getIndexes().filter(({ name, key }) => {
-    const fields = Object.keys(key)
+    const paths = Object.keys(key)
     return (
       name.endsWith('_idx"') &&
-      (fields.join() === '_id,version' || fields[0].startsWith("data.'"))
+      (paths.join() === '_id,version' || paths[0].startsWith("data.'"))
     )
   })
 const collections = db
   .getCollectionInfos({ type: 'collection' })
+  .filter(({ name }) => !name.startsWith('system.'))
   .map(({ name }) => db.getCollection(name))
   .filter(
-    collection => collection.findOne(savedBy1x) || oldIndexes(collection).length
+    collection =>
+      oldIndexes(collection).length ||
+      collection.findOne(savedBy1x) ||
+      collection.findOne({ 'data.%24version': { $exists: true } })
   )
+print(`Workflow collections in ${db.getName()}: ${collections.length}`)
 
-// 1.x saved `a$b` and `a__b` under the same key, so nothing can tell them apart
-const unclear = new Set()
+const problems = collections.length ? [] : ['Is this the right database?']
+if (fields.size < FIELDS.length || names.size < GETTER_NAMES.length) {
+  problems.push('1.x saved two entries of FIELDS or GETTER_NAMES as the same')
+}
 for (const collection of collections) {
-  collection.find(savedBy1x).forEach(({ data }) => {
-    for (const key of Object.keys(data)) {
-      if (key.includes('__') && !RENAMED[key]) {
-        unclear.add(`${collection.getName()}: ${key}`)
-      }
+  const name = collection.getName()
+  const keys = collection.aggregate([
+    { $match: savedBy1x },
+    { $project: { field: { $objectToArray: '$data' } } },
+    { $unwind: '$field' },
+    { $group: { _id: '$field.k' } }
+  ])
+  keys.forEach(({ _id: key }) => {
+    if (key.includes('__') && !fields.has(key)) {
+      problems.push(`${name}: add the field that 1.x saved as ${key} to FIELDS`)
     }
   })
+  const unnamed = collection.findOne({ ...savedBy1x, 'data.__name': null })
+  if (unnamed && !names.has(name)) {
+    problems.push(`${name}: add the $name of its state to GETTER_NAMES`)
+  }
 }
-if (unclear.size) {
-  print('Nothing was changed. Add these fields to RENAMED:', [...unclear])
-  quit(1)
+if (problems.length) {
+  throw new Error(`Nothing was changed.\n${problems.join('\n')}`)
 }
 
 for (const collection of collections) {
   let converted = 0
-  collection.find(savedBy1x).forEach(({ _id, data }) => {
-    const encoded = Object.entries(data).map(([key, value]) => [
-      RENAMED[key] || encodeKey(key),
-      encode(value)
-    ])
-    converted += collection.updateOne(
-      { _id, ...savedBy1x },
-      { $set: { data: Object.fromEntries(encoded) } }
-    ).modifiedCount
-  })
+  const found = collection.find(savedBy1x)
+  while (found.hasNext()) {
+    const updates = []
+    while (updates.length < 100 && found.hasNext()) {
+      updates.push(convert(collection, found.next()))
+    }
+    converted += collection.bulkWrite(updates).modifiedCount
+  }
+  const left = collection.countDocuments({ 'data.%24version': null })
+  print(`${collection.getName()}: converted ${converted}, ${left} left`)
+  if (left) throw new Error('1.x did not save the documents that are left')
   oldIndexes(collection).forEach(({ name }) => collection.dropIndex(name))
-  print(`${collection.getName()}: converted ${converted}`)
 }
 ```
 
-It can be run again, such as after it was interrupted: it skips what it has converted. It stores dates as 2.0 does, as ISO strings, so they need [generated message types](#node-ts-bus-class-serializer) to be read as `Date`s.
+**Only go on if it exits without an error.** It prints the database, and what it converted in each workflow collection. 100,000 small workflows took about 10 seconds. If it was interrupted, run it again: it skips what it has converted. If it stops with an error, it says why:
 
-**It can't convert a field of the state whose name has `__` in it**, or a `$` other than in `$workflowId`, `$name`, `$status` and `$version`. 1.x saved `total$` and `total__` under the same key, so the script changes nothing and lists such fields. For each, add what it's called in your workflow state to `RENAMED`, with `$` as `%24`: `total__: 'total%24'` or `total__: 'total__'`. Fields of nested objects aren't affected.
+- **A field to add to `FIELDS`**, because its name has `__` in it, or a `$`. 1.x saved `total$` and `total__` under the same key, so only your code can tell which it is. Add the name as it's in your workflow state, such as `'total$'`. Fields of nested objects aren't affected.
+- **A `$name` to add to `GETTER_NAMES`**, because the state declares it as a [getter](#states-with-a-name-getter).
+- **Documents that are left**, which something other than 1.x saved in a workflow collection. Move them elsewhere.
+
+It stores dates as 2.0 does, as ISO strings, so they need [generated message types](#node-ts-bus-class-serializer) to be read as `Date`s.
 
 ### Rolling back from 2.0
 
 1.x can't read what 2.0 saves, and there's no script to convert it back. Either:
 
 - **Let the workflows finish on 2.0 first.** Stop what starts new ones, wait until none is running, then stop every 2.0 instance and start 1.x. Nothing is lost.
-- **Restore the backup.** Stop every 2.0 instance, then run `mongorestore --uri "<connection string>/<database>" --drop --collection "<collection>" "backup/<database>/<collection>.bson"` and start 1.x. **What the workflows did on 2.0 is lost**: those that started on it are gone, and the others go back to where they were. The messages 2.0 handled for them aren't delivered again, so a workflow that was waiting for one never finishes.
+- **Restore the backup.** Stop every 2.0 instance, run `mongorestore --uri "<connection string>" --drop --collection "<collection>" "backup/<database>/<collection>.bson"` for each collection, check that it prints how many documents it restored, and start 1.x. **What the workflows did on 2.0 is lost**: those that started on it are gone, and the others go back to where they were. The messages 2.0 handled for them aren't delivered again, so a workflow that was waiting for one never finishes.
 
 ### What else changes
 
