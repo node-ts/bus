@@ -24,6 +24,7 @@ import {
   deadLetter,
   FAILURE_HEADER,
   MessageHandlingFailure,
+  RecoverabilityPolicy,
   retry
 } from '../recoverability'
 import { ReceivedMessageSchemaMismatch } from '../serialization'
@@ -83,11 +84,18 @@ const startBus = async (configuration: BusConfiguration) => {
   return bus
 }
 
+/** Without the default policy's delays, so a message that's retried by mistake fails its tests quickly */
+const retryTwice: RecoverabilityPolicy = ({ failedAttempts }) =>
+  failedAttempts < 3 ? retry(0) : deadLetter()
+
 const configureBus = (
   queue: InMemoryQueue,
   logger = new RecordingLogger()
 ): BusConfiguration =>
-  Bus.configure().withLogger(logger.factory).withTransport(queue)
+  Bus.configure()
+    .withLogger(logger.factory)
+    .withTransport(queue)
+    .withRecoverability(retryTwice)
 
 const catchError = (action: () => unknown): unknown => {
   try {
@@ -134,10 +142,9 @@ describe('BusInstance message schemas', () => {
       beforeAll(async () => {
         const bus = await startBus(
           configureBus(queue, logger)
-            .withRecoverability(({ failedAttempts }) => {
+            .withRecoverability(failure => {
               policyCalls++
-              // Not forever, so a message that shouldn't be retried fails the tests rather than hanging them
-              return failedAttempts < 3 ? retry(0) : deadLetter()
+              return retryTwice(failure)
             })
             .withHandler(
               handlerFor(Order, message => void received.push(message)),
