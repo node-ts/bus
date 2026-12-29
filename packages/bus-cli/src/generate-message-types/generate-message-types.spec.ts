@@ -244,8 +244,13 @@ describe('generateMessageTypes', () => {
       expect(sut.content).toContain(`    '${SCHEMAS}#PayOrder': {
       fields: {}
     }`)
+    })
+
+    it('should restore a type whose definition is not exported, as a custom handler gets no schema applied', () => {
       expect(sut.content).toContain(`    '${SCHEMAS}#OrderPaidEvent': {
-      fields: {}
+      fields: {
+        at: 'Date'
+      }
     }`)
     })
 
@@ -255,9 +260,9 @@ describe('generateMessageTypes', () => {
         at: 'Date'
       }
     }`)
-      expect(sut.content).toContain(`    '${SCHEMAS}#OrderAudited.paid': {
+      expect(sut.content).toContain(`    '${SCHEMAS}#OrderAudited': {
       fields: {
-        at: 'Date'
+        paid: { type: '${SCHEMAS}#OrderPaidEvent' }
       }
     }`)
     })

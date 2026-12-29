@@ -386,7 +386,7 @@ export class MessageTypeReader {
       return
     }
     this.addMessage(name, { symbol, type, typeOnly: true }, () =>
-      this.objectMessageKey(symbol, type, this.hasSchema(type))
+      this.objectMessageKey(symbol, type)
     )
   }
 
@@ -417,12 +417,13 @@ export class MessageTypeReader {
    * The key of a message without a class: a definition, interface or type alias. Unlike other object
    * types, it gets an entry even when none of its fields need restoring, so the bus knows it has its message types, and
    * provisions its topic.
-   * @param isSchema whether the message is declared with a schema
+   * @param isSchema whether it's a definition with a schema. The type of one is read as any other, for a custom handler,
+   * which the bus applies no schema for.
    */
   private objectMessageKey(
     symbol: TS.Symbol,
     type: TS.Type,
-    isSchema: boolean
+    isSchema = false
   ): string {
     // Already read as a field of another message
     const known = this.describedObjects.get(type)
