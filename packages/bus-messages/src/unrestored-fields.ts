@@ -1,6 +1,10 @@
 type JsonPrimitive = string | number | boolean | null | undefined | void
 type AnyFunction =
   ((...args: never[]) => unknown) | (abstract new (...args: never[]) => unknown)
+/**
+ * Whether a type is `any`
+ * @internal
+ */
 export type IsAny<T> = 0 extends 1 & T ? true : false
 type FieldName<T> = keyof T & (string | number)
 
@@ -16,7 +20,10 @@ export type FieldPath<
       ? `${TKey}`
       : `${TPath}.${TKey}`
 
-/** Whether any field is a method, as on a class instance or a built-in such as Uint8Array, URL or Promise */
+/**
+ * Whether any field is a method, as on a class instance or a built-in such as Uint8Array, URL or Promise
+ * @internal
+ */
 export type HasMethod<T> = true extends {
   [K in FieldName<T>]-?: IsAny<T[K]> extends true
     ? false
@@ -170,9 +177,24 @@ type UnrestoredPaths<
 
 /**
  * The fields of a message or workflow state that JSON can't restore, such as `'chargedAt (Date)'`, or `never` when
- * there are none
+ * there are none, or when the message has a schema, which restores them
+ * @internal
  */
-export type UnrestoredFields<T, TPath extends string = ''> = T extends unknown
+export type UnrestoredFields<T, TPath extends string = ''> = T extends {
+  $version: { '~schema'?: true } // a number isn't assignable to this, which most messages stop at
+}
+  ? '~schema' extends keyof T['$version']
+    ? string extends keyof T['$version'] // a $version typed any has every key
+      ? UnrestoredByJson<T, TPath>
+      : never
+    : UnrestoredByJson<T, TPath>
+  : UnrestoredByJson<T, TPath>
+
+/**
+ * The same, for a message whose schema isn't applied, if it has one
+ * @internal
+ */
+export type UnrestoredByJson<T, TPath extends string = ''> = T extends unknown
   ? | (HasHiddenMember<T> extends true
         ? 'a private or protected member (its type is hidden)'
         : never)

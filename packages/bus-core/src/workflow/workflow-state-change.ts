@@ -1,4 +1,4 @@
-import { FieldPath } from '../serialization/unrestored-fields'
+import { FieldPath } from '@node-ts/bus-messages'
 import { WorkflowState } from './workflow-state'
 
 /**
