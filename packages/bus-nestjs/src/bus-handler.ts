@@ -31,7 +31,7 @@ import {
  * ```
  */
 export function BusHandler(
-  options?: BusRegistrationOptions & { generatedTypes?: false }
+  options?: BusRegistrationOptions & { generatedTypes?: false | undefined }
 ): <THandler extends HandlerClass>(
   target: THandler & NeedsGeneratedTypes<UnrestoredByClass<THandler>>
 ) => void

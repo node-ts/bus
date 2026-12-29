@@ -8,7 +8,6 @@ import { GenerateMessageTypesOptions } from '@node-ts/bus-cli'
 import {
   Bus,
   BusMiddleware,
-  ClaimOutgoingMessagesOptions,
   ContainerContext,
   CustomResolver,
   DefaultRecoverabilityOptions,
@@ -19,20 +18,14 @@ import {
   InMemoryPersistence,
   InMemoryQueue,
   InMemoryQueueConfiguration,
-  OutgoingMessage,
   Persistence,
-  PersistenceInitializationOptions,
-  ProvisionedResource,
-  ProvisioningPlan,
   ProvisionOptions,
   PruneOptions,
   SendOptions,
   testWorkflow,
   Transport,
-  TransportMessage,
-  TransportOutgoingMessage,
   TransportPruneOptions,
-  TransportSendOptions,
+  WorkflowContextOverrides,
   WorkflowScenarioOptions,
   WorkflowState
 } from '@node-ts/bus-core'
@@ -42,16 +35,20 @@ import {
   MessageAttributes,
   messageAttributes,
   MessageAttributesInput,
+  MessageTypeDefinition,
   MessageTypes
 } from '@node-ts/bus-messages'
 import { MongodbPersistence } from '@node-ts/bus-mongodb'
 import {
   BusFeature,
+  BusFeatureAsyncOptions,
   BusFeatureRegistrationOptions,
+  BusHandler,
   BusModule,
   BusModuleAsyncOptions,
   BusModuleOptions,
   BusRegistrationOptions,
+  BusWorkflow,
   CreateBusForProvisioningOptions
 } from '@node-ts/bus-nestjs'
 import { openTelemetry, OpenTelemetryOptions } from '@node-ts/bus-opentelemetry'
@@ -71,6 +68,7 @@ import {
   BusSqsLambdaReceiverConfiguration
 } from '@node-ts/bus-sqs-lambda'
 import {
+  TransportAttributeLimits,
   TransportConnectionTestOptions,
   transportConnectionTests,
   TransportTestOptions,
@@ -96,30 +94,22 @@ type Rejected<T> = T extends unknown
 // Fails to compile with the names of the members of T that don't take undefined
 const takesUndefined = <_TRejected extends never>(): void => {}
 
-takesUndefined<Rejected<MessageAttributes>>()
-// But for SendOptions' maps, which are Partial<MessageAttributes>: leave them out
-takesUndefined<
-  Exclude<Rejected<SendOptions>, 'attributes' | 'stickyAttributes'>
->()
+takesUndefined<Rejected<SendOptions>>()
 takesUndefined<Rejected<MessageAttributesInput>>()
 takesUndefined<Rejected<DeliveryOptions>>()
 takesUndefined<Rejected<DefineMessageOptions>>()
-takesUndefined<Rejected<TransportSendOptions>>()
-takesUndefined<Rejected<TransportMessage<unknown>>>()
 takesUndefined<
   Rejected<Pick<Transport, 'returnAddress' | 'hasMessageTopics'>>
 >()
 takesUndefined<Rejected<Pick<Persistence, 'durable'>>>()
-takesUndefined<Rejected<PersistenceInitializationOptions>>()
-takesUndefined<Rejected<TransportOutgoingMessage>>()
 takesUndefined<Rejected<TransportPruneOptions>>()
-takesUndefined<Rejected<OutgoingMessage>>()
-takesUndefined<Rejected<ClaimOutgoingMessagesOptions>>()
-takesUndefined<Rejected<ProvisionedResource>>()
-takesUndefined<Rejected<ProvisioningPlan>>()
 takesUndefined<Rejected<MessageTypes>>()
+takesUndefined<Rejected<MessageTypeDefinition>>()
+takesUndefined<
+  Rejected<Pick<WorkflowContextOverrides<WorkflowState>, 'replyTo'>>
+>()
 takesUndefined<Rejected<BusMiddleware>>()
-takesUndefined<Rejected<ContainerContext>>()
+takesUndefined<Rejected<Pick<ContainerContext, 'transportMessage'>>>()
 takesUndefined<Rejected<CustomResolver<Command>>>()
 takesUndefined<Rejected<InMemoryQueueConfiguration>>()
 takesUndefined<Rejected<DelayedDeliveryOptions>>()
@@ -138,12 +128,14 @@ takesUndefined<Rejected<BusModuleOptions>>()
 // imports is NestJS' own
 takesUndefined<Exclude<Rejected<BusModuleAsyncOptions>, 'imports'>>()
 takesUndefined<Rejected<BusFeature>>()
+takesUndefined<Rejected<Pick<BusFeatureAsyncOptions<[]>, 'inject'>>>()
 takesUndefined<Rejected<BusFeatureRegistrationOptions>>()
 takesUndefined<Rejected<BusRegistrationOptions>>()
 takesUndefined<Rejected<CreateBusForProvisioningOptions>>()
 takesUndefined<Rejected<OpenTelemetryOptions>>()
 takesUndefined<Rejected<GenerateMessageTypesOptions>>()
 takesUndefined<Rejected<TransportTestOptions>>()
+takesUndefined<Rejected<TransportAttributeLimits>>()
 takesUndefined<Rejected<TransportConnectionTestOptions>>()
 
 const postgresConnection = { connection: {}, schemaName: 'bus' }
@@ -179,6 +171,21 @@ export const fakeContext = handlerContext({
   correlationId: undefined
 })
 export const attributes = messageAttributes({ correlationId: undefined })
+
+export const nestRegistrations = [
+  BusHandler({ generatedTypes: undefined }),
+  BusWorkflow({ generatedTypes: undefined }),
+  BusModule.forFeature({ handlers: [], generatedTypes: undefined }),
+  BusModule.forFeatureAsync({
+    useFactory: () => ({}),
+    generatedTypes: undefined
+  })
+]
+
+// MessageAttributes, which handlers and middleware read, can still be copied into a type with exact optional members
+export const copied = (
+  received: MessageAttributes
+): { correlationId?: string; replyTo?: string } => received
 
 export const withOwnDrivers = [
   new SqsTransport({ queueName: 'app' }, new SQSClient({}), new SNSClient({})),

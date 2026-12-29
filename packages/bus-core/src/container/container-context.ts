@@ -9,12 +9,12 @@ export interface ContainerContext {
   /**
    * The message being handled
    */
-  message?: Message | undefined
+  message?: Message
 
   /**
    * The attributes of the message being handled
    */
-  messageAttributes?: MessageAttributes | undefined
+  messageAttributes?: MessageAttributes
 
   /**
    * The delivery of the message being handled, as it was read from the transport or given to a `Receiver`. It's a

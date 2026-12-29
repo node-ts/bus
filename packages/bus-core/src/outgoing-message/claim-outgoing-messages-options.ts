@@ -22,5 +22,5 @@ export interface ClaimOutgoingMessagesOptions {
   /**
    * The time to claim at instead of the store's clock, such as in a test
    */
-  now?: Date | undefined
+  now?: Date
 }

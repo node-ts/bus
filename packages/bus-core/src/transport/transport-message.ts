@@ -37,7 +37,7 @@ export interface TransportMessage<TransportMessageType> {
    * out if the transport can't tell these from failed attempts. The bus dead-letters a message that reaches its limit (see
    * `withAbandonedMessageLimit()`).
    */
-  abandonedDeliveries?: number | undefined
+  abandonedDeliveries?: number
 
   /**
    * Why the message can't be read. A `Receiver` sets it so that only this message fails, rather than throwing from
@@ -48,5 +48,5 @@ export interface TransportMessage<TransportMessageType> {
    * A receiver that wraps another one and rebuilds its messages must keep this, otherwise the bad record is reported
    * as handled and Lambda deletes it.
    */
-  readError?: Error | undefined
+  readError?: Error
 }

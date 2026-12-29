@@ -75,7 +75,7 @@ export interface PersistenceInitializationOptions {
    * checks it can run them here, so the bus fails at startup rather than on its first message.
    * @default false
    */
-  outbox?: boolean | undefined
+  outbox?: boolean
 }
 
 export interface PersistenceProvisionOptions {

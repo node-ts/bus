@@ -25,5 +25,5 @@ export interface TransportOutgoingMessage {
    * The address a reply is sent to with `sendToAddress()`. Not set for a message sent with `send()` or `publish()`,
    * which a broker may have other limits for.
    */
-  destination?: string | undefined
+  destination?: string
 }

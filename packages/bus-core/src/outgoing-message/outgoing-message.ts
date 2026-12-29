@@ -25,7 +25,7 @@ export interface OutgoingMessage {
    * For a reply, the address it's sent to: the return address of the message it replies to. Other messages have
    * none.
    */
-  destination?: string | undefined
+  destination?: string
 
   /**
    * The command or event, as plain JSON values
@@ -53,10 +53,10 @@ export interface OutgoingMessage {
    * commits. It's claimed by anyone after that if it hasn't been deleted, or before that if it's released. Stores
    * don't return it.
    */
-  leaseMs?: number | undefined
+  leaseMs?: number
 
   /**
    * Set by `claimDueOutgoingMessages`: how many times the message has been claimed, including this claim
    */
-  attempts?: number | undefined
+  attempts?: number
 }

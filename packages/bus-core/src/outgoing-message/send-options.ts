@@ -1,4 +1,4 @@
-import { MessageAttributes } from '@node-ts/bus-messages'
+import { MessageAttributesInput } from '@node-ts/bus-messages'
 
 /**
  * Sends the message once a number of milliseconds have passed
@@ -42,4 +42,4 @@ export type DeliveryOptions = DeliverAfter | DeliverAt
  * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
  * await ctx.publish(new ReminderDue(userId), { deliverAt: new Date('2030-01-01T09:00:00Z') })
  */
-export type SendOptions = Partial<MessageAttributes> & DeliveryOptions
+export type SendOptions = MessageAttributesInput & DeliveryOptions

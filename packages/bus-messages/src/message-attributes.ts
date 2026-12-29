@@ -22,7 +22,7 @@ export interface MessageAttributes<
    * This value is sticky, in that any messages that are sent as a result
    * of receiving one message will be sent out with this same correlationId.
    */
-  correlationId?: Uuid | undefined
+  correlationId?: Uuid
 
   /**
    * A unique id for this message. The bus generates one for every message it sends, unless the caller passes
@@ -32,7 +32,7 @@ export interface MessageAttributes<
    * This is optional because messages from outside the bus, such as system messages, may not have one.
    * @example 7d2c3f4e-8a9b-4c1d-9e2f-0a1b2c3d4e5f
    */
-  messageId?: string | undefined
+  messageId?: string
 
   /**
    * When the message was sent, as an ISO 8601 timestamp. The bus sets it on every message it sends, unless the
@@ -42,7 +42,7 @@ export interface MessageAttributes<
    * This is optional because messages from outside the bus, such as system messages, may not have one.
    * @example 2026-10-03T09:30:00.000Z
    */
-  sentAt?: string | undefined
+  sentAt?: string
 
   /**
    * The return address of the message: the name of the endpoint (the queue) that sent it, where `ctx.reply()` sends
@@ -53,7 +53,7 @@ export interface MessageAttributes<
    * This is optional because messages from a send-only bus, a scheduler, or from outside the bus, may not have one.
    * @example order-booking-service
    */
-  replyTo?: string | undefined
+  replyTo?: string
 
   /**
    * Additional metadata that will be sent alongside the message payload.
