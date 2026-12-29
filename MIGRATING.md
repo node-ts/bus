@@ -201,6 +201,7 @@ Two things behave differently:
 - **A workflow lookup no longer matches a field that holds an array.** A `mapsTo` field with an array used to match when the array contained the value, and now matches nothing. Map to a field that holds a single value instead. The compiler reports such a mapping, unless it's annotated or cast.
 
 - **Workflow state lookups also match the state's `$name`.** States whose names differ only in case or in removed characters, such as `@acme/orders` and `acme/orders`, share a collection, and could read each other's state. Collection names don't change.
+- **A workflow state can't be named `inbox` or `outgoingmessages`**, in any case or with characters that are removed, such as `/Inbox`. Those are the bus' own collections, so `provision()` and `initialize()` throw `WorkflowStateNameReserved`. Such a state worked in 1.x: let its running workflows finish on 1.x, drop its collection before you run `bus provision`, and give the state another `$name`, such as `my-app/inbox`.
 
 ## @node-ts/bus-postgres
 
@@ -213,6 +214,15 @@ Two things behave differently:
 - **Index names longer than 63 bytes are shortened with a hash**, so they no longer truncate to the same name. Nothing is dropped or renamed: names that fit are unchanged, and an index 1.x created under its truncated name is reused. If 1.x skipped an index because its truncated name collided with another, provisioning creates it. That `CREATE INDEX` blocks writes to the table while it builds, so on a large table you may want to create it yourself first with `CREATE INDEX CONCURRENTLY`, using the name and definition that `bus provision --dry-run --json` lists.
 
 - **Workflow state lookups also match the state's `$name`.** Workflow states whose table names collide (the same first 63 bytes once invalid characters are stripped, or names that differ only in stripped characters) shared a table and could read each other's state. Table names don't change. If you changed a state's `$name` in a way that kept its table, for example only its case, rows saved under the old `$name` are no longer found: update them with `update "<schema>"."<table>" set data = jsonb_set(data, '{$name}', '"<new name>"') where data->>'$name' = '<old name>'`.
+
+- **A workflow state can't have the name of one of the bus' own tables**, in any case or with characters that are removed, such as `/Inbox`: `inbox`, `outgoing_messages`, `transport_messages`, `transport_queues`, `transport_subscriptions` or `transport_dead_letters`, or the name of one of their indexes. `provision()` and `initialize()` throw `WorkflowStateNameReserved`, whichever transport the bus uses. Such a state worked in 1.x. Give it another `$name`, such as `my-app/inbox`, whose table is `my-appinbox`: the `$name` in lower case, with only its letters, digits, `_`, `.` and `-`. To keep its workflows, stop the service and rename the table before you run `bus provision`:
+
+  ```sql
+  begin;
+  alter table "<schema>"."inbox" rename to "my-appinbox";
+  update "<schema>"."my-appinbox" set data = jsonb_set(data, '{$name}', '"my-app/inbox"') where data->>'$name' = 'inbox';
+  commit;
+  ```
 
 ## @node-ts/bus-sqs
 
