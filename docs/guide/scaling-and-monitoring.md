@@ -47,7 +47,7 @@ Give each instance [time to finish its messages](/getting-started/shutting-down)
 
 `initialize()` rejects if the broker can't be reached or something [isn't provisioned](/guide/provisioning#checking-resources-at-startup), which ends this process, for the platform to start it again.
 
-**The state doesn't say whether the broker can be reached.** It stays `started` during an outage, while the bus keeps trying. So don't restart instances because the broker is down: they recover by themselves, and a new one may not start until it's back. For liveness, check only that the process answers. To find a service that has stopped handling messages, alert on its queue, as below.
+**The state doesn't say whether the broker can be reached.** It stays `started` during an outage, while the bus keeps trying. So don't restart instances because the broker is down: they recover by themselves, unless you limit RabbitMQ's [`connectionRecovery`](/transports/rabbitmq#configuration), and a new one may not start until it's back. For liveness, check only that the process answers. To find a service that has stopped handling messages, alert on its queue, as below.
 
 A send-only bus, or one with a [receiver](/transports/sqs-lambda), is never started, so its state is always `stopped`.
 
@@ -60,6 +60,8 @@ Watch these for each service, whichever broker it uses:
 | Any message in the dead letter queue                                 | A message needs [someone to look at it](/guide/recoverability#replaying-dead-lettered-messages)                                                                            |
 | The oldest message keeps getting older, or the backlog keeps growing | The service has stopped, or can't keep up                                                                                                                                  |
 | Failed attempts rise                                                 | A dependency is down or a release is broken. You see it before the dead letters, which take 41 minutes with the [default policy](/guide/recoverability#the-default-policy) |
+
+**The backlog leaves out messages that are waiting to be retried**, so it can look empty while everything fails. Alert on failed attempts too. The waiting messages are in the `<queue>-retry-<n>ms` queues on RabbitMQ, the queue's scheduled messages on Azure Service Bus and `ZCARD 'bus:{<queue>}:delayed'` on Redis. With those being handled, they're also in `ApproximateNumberOfMessagesNotVisible` on Amazon SQS, and the rows with a `visible_at` in the future on Postgres. On a standard SQS queue, `ApproximateAgeOfOldestMessage` also leaves out messages that were received 3 times or more.
 
 Where to find them:
 
@@ -86,18 +88,20 @@ With [delayed delivery](/guide/delayed-delivery) or the [outbox](/guide/outbox),
 select count(*) from workflows.outgoing_messages where due_at < now() - interval '5 minutes';
 ```
 
+On MongoDB, count the documents in `outgoingmessages` whose `dueAt` is more than 5 minutes ago. If the count grows, check that a bus that [sends stored messages](/guide/delayed-delivery#running-a-dedicated-scheduler) is running, then look for its `Failed to send` logs, which have the broker's error. Nothing is lost meanwhile. If it stays at a few, they're probably messages the broker refuses, or [replies that can't be delivered](/guide/delayed-delivery#replies-that-can-t-be-delivered).
+
 [`@node-ts/bus-opentelemetry`](/guide/opentelemetry#metrics) records failed attempts as `node_ts_bus.failed.messages`, and the time from sending a message to handling it as `node_ts_bus.critical_time`, on any transport.
 
 ### Logs
 
 These come from the bus' [logger](/guide/loggers), and are worth an alert:
 
-| Message                                                          | Level   | What it means                                                                                                                |
-| ---------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `Moving message to the dead letter queue`                        | `warn`  | Logged for each message the bus dead-letters, with its `messageName`, `messageId` and `failure`                              |
-| `Failed to handle and dispatch message from transport`           | `error` | The bus couldn't read or settle a message, such as when the broker is down, the queue was deleted or a permission is missing |
-| `Earlier deliveries of a message ended without it being settled` | `warn`  | A message [may be crashing the service](/guide/recoverability#messages-that-never-finish)                                    |
-| `No handlers were registered for message`                        | `warn`  | Normal during a deployment. At other times, a [subscription is left over](/guide/recoverability#leftover-subscriptions)      |
+| Message                                                          | Level   | What it means                                                                                                                                                                                                    |
+| ---------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Moving message to the dead letter queue`                        | `warn`  | Logged for each message the bus dead-letters, with its `messageName`, `messageId` and `failure`                                                                                                                  |
+| `Failed to handle and dispatch message from transport`           | `error` | The bus couldn't read or settle a message, such as when the broker is down, the queue was deleted or a permission is missing                                                                                     |
+| `Earlier deliveries of a message ended without it being settled` | `warn`  | A message [may be crashing the service](/guide/recoverability#messages-that-never-finish). Not on Amazon SQS or Azure Service Bus, where the broker dead-letters these messages itself, without failure metadata |
+| `No handlers were registered for message`                        | `warn`  | Normal during a deployment. At other times, a [subscription is left over](/guide/recoverability#leftover-subscriptions)                                                                                          |
 
 `Message was unsuccessfully handled` is logged as an error for each failed attempt, including those that succeed when they're retried, so alert on its rate rather than on each one.
 

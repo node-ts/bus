@@ -31,7 +31,7 @@ Configure an `SqsTransport` and pass it to the bus configuration:
 
 <<< @/snippets/amazon-sqs.ts#configure
 
-The transport uses the AWS SDK's default credentials, such as the role of an ECS task or an EC2 instance, or the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, and sends its requests to `awsRegion`. What the role needs is under [Deploy permissions](#deploy-permissions) and [Runtime permissions](#runtime-permissions). Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
+The transport uses the AWS SDK's default credentials, such as the role of an ECS task or an EC2 instance, or the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, and sends its requests to `awsRegion`, or without it, to the region in `AWS_REGION` or your AWS config file, even when `queueArn` names another. What the role needs is under [Deploy permissions](#deploy-permissions) and [Runtime permissions](#runtime-permissions). Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
 
 ## Configuration
 
@@ -266,7 +266,7 @@ With the default [recoverability policy](/guide/recoverability#the-default-polic
 On your own FIFO queues, a message that's being retried blocks the later messages of its group. With the default policy, one message with no handler delays them for about 41 minutes, and several in a group add up, since each is retried in turn: five take over 3 hours. [Discard by name](/guide/recoverability#discarding-them) the messages the service will never handle.
 :::
 
-SQS can hide a message for 12 hours at most, so a longer delay from your policy is cut to that.
+Keep your policy's delays under 12 hours, less the time a handler takes. SQS counts 12 hours from when it delivered the message, and refuses a longer delay: the bus logs an error, and the message comes back after `visibilityTimeout` instead.
 
 ## Replaying dead letters
 
@@ -284,7 +284,9 @@ aws sqs list-message-move-tasks --source-arn arn:aws:sqs:us-east-1:123456789012:
 
 A redrive moves every message in the queue. If services share a dead letter queue, that includes the messages of the others, so give each service its own.
 
-Whoever runs it needs `sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](#encryption), they also need `kms:Decrypt` and `kms:GenerateDataKey`.
+So that a replay doesn't flood the service, set a low `--max-number-of-messages-per-second`, which can be up to 500, and check that the first messages are handled. `aws sqs cancel-message-move-task` stops the redrive. AWS treats a redriven message as a new one, with a new id and retention period, but doesn't say whether its receive count starts again, and the bus counts attempts from it. Viewing messages in the SQS console counts as receiving them, so don't view the service queue's there.
+
+Whoever runs it needs `sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:CancelMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](#encryption), they also need `kms:Decrypt` and `kms:GenerateDataKey`.
 
 ## Messages that can't be read
 

@@ -191,7 +191,7 @@ Before you replay a message:
 - **Check that it's still wanted.** An old command may no longer make sense. Delete a message you don't want instead.
 - **Check what its handlers did before they failed.** What they wrote to your own database is kept unless it was in the [outbox](/guide/outbox)'s transaction, so handlers that aren't [idempotent](/guide/message-attributes/message-id) do it again.
 
-Don't leave messages there for long: Amazon SQS and Redis delete dead letters after 14 days by default.
+Don't leave messages there for long: Amazon SQS and Redis delete dead letters after 14 days by default. Those that SQS dead-letters itself on a standard queue expire 14 days after they were sent, not after they were dead-lettered.
 
 ## Receivers
 
