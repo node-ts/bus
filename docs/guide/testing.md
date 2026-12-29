@@ -21,6 +21,8 @@ Call a function handler's `messageHandler` with the message, its attributes and 
 
 <<< @/snippets/testing.ts#function-handler
 
+A message declared with a schema is created with [`receivedMessage()`](/guide/messages/schemas#testing-a-handler), so the handler gets it as the schema returns it.
+
 A class handler is tested the same way. Construct it with fakes for its dependencies, which can be plain objects, and call `handle`:
 
 ::: code-group

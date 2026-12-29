@@ -36,6 +36,7 @@ import { describeMessage } from '../transport/describe-message'
 import { isInstanceOf } from '../util/error-text'
 import { randomUUID } from '../util/node-builtins'
 import { assertMessageName } from './assert-message-name'
+import { assertNotReceived } from './assert-not-received'
 import { DelayedDelivery } from './delayed-delivery'
 import { SendOptions } from './send-options'
 import { TransportSender } from './transport-sender'
@@ -250,6 +251,7 @@ export class MessageSender {
    * persistence if it's due later.
    * @param dueAt when the message is due, if it was sent with `deliverAfter` or `deliverAt`
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws ReceivedMessageNotSendable if it's a message with a schema, as a handler received it
    * @throws the error of the transport's check, if no outbox was open when the message was sent
    */
   private async dispatchOutgoing(
@@ -257,6 +259,7 @@ export class MessageSender {
     dueAt: Date | undefined
   ): Promise<void> {
     assertMessageName(draft.message)
+    assertNotReceived(draft.message)
     // Read before the middleware runs, since a refusal belongs to the outbox that was current when the message was sent
     const outbox = this.outboxRunner.current()
     // Slow middleware may finish after the outbox has closed, and its send mustn't reject then either

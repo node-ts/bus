@@ -74,6 +74,8 @@ export const messageTypes: MessageTypes = {
       'bus-docs/snippets/messages/payment#CancelOrder',
     'my-app/orders/credit-check-timed-out':
       'bus-docs/snippets/messages/credit#CreditCheckTimedOut',
+    'my-app/orders/order-accepted':
+      'bus-docs/snippets/message-schemas#OrderAccepted',
     'my-app/orders/order-approval-state':
       'bus-docs/snippets/workflows/order-approval-state#OrderApprovalState',
     'my-app/orders/order-payment-state':
@@ -84,6 +86,7 @@ export const messageTypes: MessageTypes = {
       'bus-docs/snippets/messages/credit#OrderSubmitted',
     'my-app/orders/payment-timed-out':
       'bus-docs/snippets/messages/payment#PaymentTimedOut',
+    'my-app/orders/place-order': 'bus-docs/snippets/message-schemas#PlaceOrder',
     'my-app/payments/payment-received':
       'bus-docs/snippets/messages/payment#PaymentReceived',
     'my-app/shipping/item-shipped':
@@ -110,6 +113,12 @@ export const messageTypes: MessageTypes = {
       'bus-docs/snippets/messages/reserve-room#RoomReserved'
   },
   types: {
+    'bus-docs/snippets/message-schemas#OrderAccepted': {
+      fields: {}
+    },
+    'bus-docs/snippets/message-schemas#PlaceOrder': {
+      fields: {}
+    },
     'bus-docs/snippets/messages-without-a-class#PaymentRefunded': {
       fields: {}
     },

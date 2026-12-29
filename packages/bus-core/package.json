@@ -46,10 +46,14 @@
   },
   "devDependencies": {
     "@node-ts/code-standards": "^0.0.10",
+    "@standard-schema/spec": "^1.1.0",
     "@types/node": "^24.19.0",
+    "arktype": "^3.0.11",
     "serialize-error": "8",
     "typemoq": "^2.1.0",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "valibot": "^1.6.0",
+    "zod": "^4.6.7"
   },
   "keywords": [
     "saga",

@@ -1,5 +1,11 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
+import {
+  Message,
+  MessageAttributes,
+  messageSchemaOf,
+  StandardSchema
+} from '@node-ts/bus-messages'
 import { HandlerContext } from '../handler'
+import { applyMessageSchema } from '../serialization/apply-message-schema'
 import { ClassConstructor } from '../util'
 import { randomUUID } from '../util/node-builtins'
 import {
@@ -61,11 +67,18 @@ interface ThrownSettlement {
 interface ScenarioWorkflow<TWorkflowState extends WorkflowState> {
   name: string
   workflowStateType: ClassConstructor<TWorkflowState>
-  startedBy: Map<string, ScenarioHandler<TWorkflowState>>
+  startedBy: Map<
+    string,
+    {
+      handle: ScenarioHandler<TWorkflowState>
+      schema: StandardSchema<any, object> | undefined
+    }
+  >
   when: Map<
     string,
     {
       handle: ScenarioHandler<TWorkflowState>
+      schema: StandardSchema<any, object> | undefined
       mapping: MessageWorkflowMapping | undefined
     }
   >
@@ -108,13 +121,20 @@ const readFunctionWorkflow = <TWorkflowState extends WorkflowState>(
     startedBy: new Map(
       workflow.startedByHandlers.map(handler => [
         handler.messageType.NAME,
-        handlerOf(handler)
+        {
+          handle: handlerOf(handler),
+          schema: messageSchemaOf(handler.messageType)
+        }
       ])
     ),
     when: new Map(
       workflow.whenHandlers.map(handler => [
         handler.messageType.NAME,
-        { handle: handlerOf(handler), mapping: handler.customLookup }
+        {
+          handle: handlerOf(handler),
+          schema: messageSchemaOf(handler.messageType),
+          mapping: handler.customLookup
+        }
       ])
     )
   }
@@ -176,7 +196,10 @@ const readClassWorkflow = <TWorkflowState extends WorkflowState>(
     startedBy: new Map(
       Array.from(mapper.onStartedBy, ([messageType, { workflowHandler }]) => [
         messageType.NAME,
-        handlerOf(workflowHandler)
+        {
+          handle: handlerOf(workflowHandler),
+          schema: messageSchemaOf(messageType)
+        }
       ])
     ),
     when: new Map(
@@ -184,7 +207,11 @@ const readClassWorkflow = <TWorkflowState extends WorkflowState>(
         mapper.onWhen,
         ([messageType, { workflowHandler, customLookup }]) => [
           messageType.NAME,
-          { handle: handlerOf(workflowHandler), mapping: customLookup }
+          {
+            handle: handlerOf(workflowHandler),
+            schema: messageSchemaOf(messageType),
+            mapping: customLookup
+          }
         ]
       )
     )
@@ -273,7 +300,8 @@ const outgoingAttributes = (
  *
  * It applies the bus' rules: handlers get a frozen copy of the state, the changes they return are merged over it
  * with `$workflowId`, `$version` and `$name` kept, `complete()` ends the workflow, `discard()` saves nothing, and a
- * handler that fails or returns the message saves and sends nothing. Handlers get recording contexts that check the
+ * handler that fails or returns the message saves and sends nothing. A message declared with a schema is delivered as
+ * it's sent, and handlers and lookups get the schema's output. Handlers get recording contexts that check the
  * options of sends, publishes and replies as `handlerContext()` does. The state isn't serialized, so it doesn't
  * check that the workflow state's message types are generated.
  * @param workflow a class that extends `Workflow`, or a workflow declared with `defineWorkflow`
@@ -351,6 +379,7 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
   const run = async (
     handle: ScenarioHandler<TWorkflowState>,
     message: Message,
+    handledMessage: Message,
     workflowState: TWorkflowState,
     attributes: MessageAttributes,
     thrownSettlement: ThrownSettlement
@@ -358,7 +387,7 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
     // A copy, as the bus passes handlers, so a handler that changes the state instead of returning changes throws
     const immutableWorkflowState = Object.freeze({ ...workflowState })
     const { context, invoke } = handle(
-      message,
+      handledMessage,
       immutableWorkflowState,
       attributes
     )
@@ -410,21 +439,31 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
     thrownSettlement: ThrownSettlement = { messageFailed: false }
   ): Promise<WorkflowScenarioResult<TWorkflowState>> => {
     const startedBy = scenarioWorkflow.startedBy.get(message.$name)
+    const when = scenarioWorkflow.when.get(message.$name)
+    let handledMessage: Message
+    try {
+      handledMessage = applyMessageSchema((startedBy ?? when)?.schema, message)
+    } catch (error) {
+      // The bus dead-letters it at once
+      thrownSettlement.messageFailed = true
+      throw error
+    }
+
     if (startedBy) {
       const workflowState = new workflowStateType()
       workflowState.$version = 0
       workflowState.$status = WorkflowStatus.Running
       workflowState.$workflowId = randomUUID()
       return run(
-        startedBy,
+        startedBy.handle,
         message,
+        handledMessage,
         workflowState,
         attributes,
         thrownSettlement
       )
     }
 
-    const when = scenarioWorkflow.when.get(message.$name)
     if (!when) {
       throw new MessageNotHandledByWorkflow(
         scenarioWorkflow.name,
@@ -433,9 +472,16 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
     }
     if (
       instance?.$status === WorkflowStatus.Running &&
-      mapsToInstance(when.mapping, message, attributes, instance)
+      mapsToInstance(when.mapping, handledMessage, attributes, instance)
     ) {
-      return run(when.handle, message, instance, attributes, thrownSettlement)
+      return run(
+        when.handle,
+        message,
+        handledMessage,
+        instance,
+        attributes,
+        thrownSettlement
+      )
     }
     // The bus ignores a message that finds no running instance, such as a timeout for a completed workflow
     return withTypedAccess({

@@ -1,6 +1,8 @@
 import { Command } from './command'
 import { defineCommand } from './define-command'
+import { MessageSchemaMismatch, MessageSchemaNotRecognized } from './error'
 import { MessageDeclaration, MessageOf } from './message-declaration'
+import { StandardSchema, StandardSchemaResult } from './standard-schema'
 
 const PlaceOrder = defineCommand('test/place-order')<{
   orderId: string
@@ -10,6 +12,26 @@ const PlaceOrder = defineCommand('test/place-order')<{
 type PlaceOrder = MessageOf<typeof PlaceOrder>
 
 const Ping = defineCommand('test/ping', { version: 3 })()
+
+/** A schema that returns, or throws, what it's given */
+const schemaOf = (
+  validate: (value: any) => unknown
+): StandardSchema<{ orderId: string }> => ({
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: validate as () => StandardSchemaResult<{ orderId: string }>
+  }
+})
+
+const catchError = (action: () => unknown): unknown => {
+  try {
+    action()
+  } catch (error) {
+    return error
+  }
+  return undefined
+}
 
 describe('defineCommand', () => {
   describe('when creating a command', () => {
@@ -94,6 +116,132 @@ describe('defineCommand', () => {
         },
         { $name: 'test/place-order', $version: 0 }
       ])
+    })
+  })
+
+  describe('when declaring a command with a schema', () => {
+    const checked: unknown[] = []
+    const schema = schemaOf(value => {
+      checked.push(value)
+      return { value: { orderId: 'transformed' } }
+    })
+    const sut = defineCommand('test/with-schema', { version: 2 })(schema)
+    let command: ReturnType<typeof sut>
+
+    beforeAll(() => {
+      command = sut({
+        orderId: '1',
+        // As when a received command is copied
+        ...({ $name: 'test/other', $version: 1 } as {})
+      })
+    })
+
+    it('should create it from the fields it is given, not the output', () => {
+      expect(command).toEqual({
+        orderId: '1',
+        $name: 'test/with-schema',
+        $version: 2
+      })
+    })
+
+    it('should not show the schema $name and $version', () => {
+      expect(checked).toEqual([{ orderId: '1' }])
+    })
+
+    it('should have the schema, the $name and no prototype', () => {
+      expect(sut.schema).toBe(schema)
+      expect(sut.NAME).toEqual('test/with-schema')
+      expect((sut as { prototype?: unknown }).prototype).toBeUndefined()
+    })
+  })
+
+  describe('when a schema does not accept the fields', () => {
+    const issue = (...path: PropertyKey[]) => ({ message: 'Secret', path })
+
+    it.each<[string, (value: unknown) => unknown, string]>([
+      ['an issue', () => ({ issues: [issue('secret')] }), '1 issue'],
+      [
+        'several issues',
+        () => ({
+          issues: [
+            { message: 'Secret' },
+            issue('lines', 0, 'secret'),
+            { message: 'Secret', path: [{ key: 'secret' }] }
+          ]
+        }),
+        '3 issues'
+      ],
+      [
+        'an error',
+        () => {
+          throw new Error('Secret')
+        },
+        'its schema threw'
+      ],
+      ['nothing', () => undefined, 'its schema threw'],
+      [
+        'a promise',
+        async () => ({ value: {} }),
+        "its schema returned a promise, so it's async or one of its transforms threw"
+      ],
+      [
+        'an array',
+        () => ({ value: ['secret'] }),
+        "its schema's output isn't an object"
+      ],
+      ['null', () => ({ value: null }), "its schema's output isn't an object"]
+    ])(
+      'should throw when it returns %s, without the values',
+      (_, validate, reason) => {
+        const sut = defineCommand('test/refused')(schemaOf(validate))
+        const error = catchError(() => sut({ orderId: '1' }))
+        expect(error).toBeInstanceOf(MessageSchemaMismatch)
+        expect((error as Error).message).toEqual(
+          `test/refused doesn't match its schema: ${reason}`
+        )
+        expect(JSON.stringify(error)).not.toMatch(/secret/i)
+        expect((error as Error).cause).toBeUndefined()
+      }
+    )
+  })
+
+  describe('when something else is passed as the schema', () => {
+    const schema = schemaOf(value => ({ value }))
+
+    it.each<[string, () => unknown, string]>([
+      [
+        'undefined, as in a circular import',
+        () => defineCommand('test/a')(undefined as never),
+        "it's undefined"
+      ],
+      [
+        'an object',
+        () => defineCommand('test/a')({ orderId: 'string' } as never),
+        "it doesn't implement Standard Schema"
+      ],
+      [
+        'the schema in the place of the options',
+        () => defineCommand('test/a', schema as {}),
+        'it was passed as the options'
+      ],
+      [
+        'a schema that is a function, in the place of the options',
+        () =>
+          defineCommand('test/a', Object.assign(() => undefined, schema) as {}),
+        'it was passed as the options'
+      ]
+    ])('should throw for %s', (_, declare, problem) => {
+      expect(catchError(declare)).toMatchObject({
+        message: `The schema of test/a can't be used: ${problem}`
+      })
+      expect(declare).toThrow(MessageSchemaNotRecognized)
+    })
+
+    it('should accept options that are undefined', () => {
+      expect(defineCommand('test/a', undefined)()()).toEqual({
+        $name: 'test/a',
+        $version: 0
+      })
     })
   })
 })

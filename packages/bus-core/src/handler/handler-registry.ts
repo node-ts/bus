@@ -1,4 +1,8 @@
-import { Message, MessageDeclaration } from '@node-ts/bus-messages'
+import {
+  Message,
+  MessageDeclaration,
+  StandardSchema
+} from '@node-ts/bus-messages'
 import { LoggerFactory } from '../logger'
 import { ClassConstructor } from '../util'
 import { Handler, HandlerDefinition, MessageBase } from './handler'
@@ -56,6 +60,7 @@ export interface HandlerRegistry {
    * @param messageType The message class, or the definition from `defineCommand` or `defineEvent`, to handle
    * @param handler The function handler to dispatch messages to as they arrive
    * @throws MessageNameMissing if `messageType` has no static `NAME`
+   * @throws MessageSchemaConflict if the message is registered with another schema, or with one of them having none
    */
   register<TMessage extends Message>(
     messageType: MessageDeclaration<TMessage>,
@@ -90,6 +95,12 @@ export interface HandlerRegistry {
   getMessageConstructor<TMessage extends Message>(
     messageName: string
   ): ClassConstructor<TMessage> | undefined
+
+  /**
+   * Gets the schema a message is declared with, or `undefined` if it has none or no handler registration
+   * @param messageName the `$name` of the message
+   */
+  getMessageSchema(messageName: string): StandardSchema<any, object> | undefined
 
   /**
    * Retrieves an array of all topic arns that are managed externally but require subscribing to as there are

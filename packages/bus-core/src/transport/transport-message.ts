@@ -11,7 +11,8 @@ export interface TransportMessage<TransportMessageType> {
   id: string | undefined
 
   /**
-   * The domain message payload transmitted in the payload
+   * The domain message payload transmitted in the payload, as it was received. The bus applies a schema the message is
+   * declared with to a copy, for its handlers.
    */
   domainMessage: Message
 

@@ -1,14 +1,13 @@
 import {
-  Message,
-  MessageAttributes,
-  MessageDeclaration
-} from '@node-ts/bus-messages'
-import { HandlerContext } from '../handler'
-import {
   HasMethod,
   IsAny,
+  Message,
+  MessageAttributes,
+  MessageDeclaration,
+  UnrestoredByJson,
   UnrestoredFields
-} from '../serialization/unrestored-fields'
+} from '@node-ts/bus-messages'
+import { HandlerContext } from '../handler'
 import { ClassConstructor } from '../util'
 import {
   FunctionWorkflow,
@@ -66,7 +65,10 @@ export type UnrestoredMessage<TMessage> = [TMessage] extends [never]
       ? UnknownType
       : UnrestoredFields<TMessage>
 
-/** The same for a message from another system, which gets no prototype, and may be typed `any` or `unknown` */
+/**
+ * The same for a message from another system, which gets no prototype, and may be typed `any` or `unknown`. A custom
+ * handler doesn't say which declaration it's for, so the bus can't apply a schema for it.
+ */
 export type UnrestoredCustomMessage<TMessage> =
   IsAny<TMessage> extends true
     ? never
@@ -74,7 +76,7 @@ export type UnrestoredCustomMessage<TMessage> =
       ? never
       : HasMethod<TMessage> extends true
         ? 'the message (class instance)'
-        : UnrestoredFields<TMessage>
+        : UnrestoredByJson<TMessage>
 
 /**
  * The message a function handler is called with. The indexed access stops the compiler inferring TMessage from it, which

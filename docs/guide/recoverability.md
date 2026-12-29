@@ -16,7 +16,7 @@ Retrying helps when messages fail because of race conditions, a service being un
 Once the incoming middleware and every handler of a message have finished, the bus settles the message on the transport exactly once:
 
 - When everything succeeded, the message is deleted.
-- When a handler or middleware called `failMessage()`, the message goes to the dead letter queue, even if something then threw. The policy isn't asked.
+- When a handler or middleware called `failMessage()`, the message goes to the dead letter queue, even if something then threw. The policy isn't asked. The same goes for a message that doesn't match its [schema](/guide/messages/schemas#when-a-message-doesn-t-match), which no handler gets.
 - When something threw, or `returnMessage()` was called, the policy decides. `retry(delay)` returns the message to the queue, to be handled again after `delay` milliseconds. `deadLetter()` moves it to the dead letter queue.
 
 The bus, not the transport, counts the attempts and decides when a message is out of them, so every transport behaves the same. Each retry goes back through the queue, even with a delay of 0, so other messages are handled in the meantime.
@@ -35,7 +35,7 @@ Pass options to change the number of attempts, the delay, and the errors that ar
 | `delay`         | `exponentialBackoff()` | The delay before each retry: a number of milliseconds, or a function of how many times the message has failed so far.     |
 | `unrecoverable` | `[]`                   | Error classes that retrying can't fix, such as validation errors. A message that fails with one is dead-lettered at once. |
 
-An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid`, `TransportReplyNotSupported` and `EndpointNotFound`, and `MessageNameMismatch`, for sending a message whose static `NAME` [isn't its `$name`](/guide/messages#declaring-messages), which no retry can fix.
+An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid`, `TransportReplyNotSupported` and `EndpointNotFound`, `MessageNameMismatch`, for sending a message whose static `NAME` [isn't its `$name`](/guide/messages#declaring-messages), and `ReceivedMessageNotSendable`, for sending a message with a schema [as it was received](/guide/messages/schemas#input-and-output). No retry can fix these.
 
 A handler that sends a message the broker would refuse, such as one with a [sticky attribute](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) it can't hold, runs to its end, and then the message being handled fails with `MessageNotSendable`. That's retried by default, since an instance with another configuration may be able to send it. To dead-letter the message being handled on its first failure instead, add it to `unrecoverable`:
 

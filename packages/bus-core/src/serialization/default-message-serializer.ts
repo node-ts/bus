@@ -22,6 +22,9 @@ const parseMessage = (serializedMessage: string): Message => {
   return message as Message
 }
 
+/** For a message with a schema, which is given what JSON leaves, such as an ISO string */
+const NO_MESSAGE_TYPES: MessageTypes = { messages: {}, types: {} }
+
 /**
  * The `MessageSerializer` of a bus, which reads each message with the serializer the bus is configured with, as the class
  * of the handler registered for it. Each bus has its own, with its handlers and message types.
@@ -48,7 +51,8 @@ export class DefaultMessageSerializer implements MessageSerializer {
    * plain object for a message declared with `defineCommand` or `defineEvent`. With the default `JsonSerializer`, a
    * message without one, such as one handled by a custom handler, is still restored as a plain object when the
    * bus' message types have it, e.g. for a message declared as an interface. A custom serializer only gets the
-   * messages that have a handler, since it may not use message types.
+   * messages that have a handler, since it may not use message types. For a message with a schema it's given no message
+   * types, since the schema restores the message and expects it as it was sent.
    * @param serializedMessage the message as it was received
    * @returns the message
    * @throws ReceivedMessageInvalid if it isn't JSON, or is a JSON value that isn't an object
@@ -65,7 +69,9 @@ export class DefaultMessageSerializer implements MessageSerializer {
         ? this.serializer.deserialize(
             serializedMessage,
             messageType,
-            this.messageTypes
+            this.handlerRegistry.getMessageSchema(messageName)
+              ? NO_MESSAGE_TYPES
+              : this.messageTypes
           )
         : naiveDeserializedMessage
     ) as Message

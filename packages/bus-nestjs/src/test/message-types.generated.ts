@@ -15,6 +15,8 @@ export const messageTypes: MessageTypes = {
       '@node-ts/bus-nestjs/src/test/fulfilment-state#FulfilmentState',
     '@node-ts/bus-nestjs/order-placed':
       '@node-ts/bus-nestjs/src/test/order-placed#OrderPlaced',
+    '@node-ts/bus-nestjs/send-invoice':
+      '@node-ts/bus-nestjs/src/test/schema-messages#SendInvoice',
     '@node-ts/bus-nestjs/shipping-state':
       '@node-ts/bus-nestjs/src/test/shipping-state#ShippingState'
   },
@@ -29,6 +31,9 @@ export const messageTypes: MessageTypes = {
     },
     '@node-ts/bus-nestjs/src/test/order-placed#OrderPlaced': {
       class: OrderPlaced,
+      fields: {}
+    },
+    '@node-ts/bus-nestjs/src/test/schema-messages#SendInvoice': {
       fields: {}
     },
     '@node-ts/bus-nestjs/src/test/shipping-state#ShippingState': {

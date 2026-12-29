@@ -55,7 +55,7 @@ Wrap `next()` in a `try`/`catch` to see every error that fails a message. Rethro
 
 ### Validating messages
 
-Middleware can reject a message before any handler sees it. Send a message that can never succeed to the dead letter queue with `failMessage()`, and return without calling `next()`:
+To check a message's fields, [declare it with a schema](/guide/messages/schemas), which needs no middleware. Middleware can reject a message before any handler sees it. Send a message that can never succeed to the dead letter queue with `failMessage()`, and return without calling `next()`:
 
 <<< @/snippets/middleware.ts#validation
 

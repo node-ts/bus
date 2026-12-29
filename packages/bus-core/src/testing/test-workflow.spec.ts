@@ -1,5 +1,8 @@
+import { defineCommand } from '@node-ts/bus-messages'
+import { z } from 'zod'
 import { ReturnAddressMissing } from '../error'
 import { InvalidDeliveryOptions } from '../outgoing-message'
+import { ReceivedMessageSchemaMismatch } from '../serialization'
 import {
   defineWorkflow,
   WorkflowConfigurationFailed,
@@ -669,6 +672,81 @@ describe('testWorkflow', () => {
           StartTestTimeoutWorkflow({ orderId: '1', timeoutMs: -1 })
         )
       ).rejects.toBeInstanceOf(InvalidDeliveryOptions)
+    })
+  })
+
+  describe('when its messages have schemas', () => {
+    const toDate = (text: string) => new Date(text)
+    const Start = defineCommand('@node-ts/bus-core/test-schema-start')(
+      z.object({
+        orderId: z.string().transform(id => id.toLowerCase()),
+        dueAt: z.string()
+      })
+    )
+    const Due = defineCommand('@node-ts/bus-core/test-schema-due')(
+      z.object({
+        orderId: z.string().transform(id => id.toLowerCase()),
+        dueAt: z.iso.datetime().transform(toDate)
+      })
+    )
+    class SchemaState extends WorkflowState {
+      static readonly NAME = '@node-ts/bus-core/test-schema-state'
+      $name = SchemaState.NAME
+      orderId: string
+      dueInMs?: number
+    }
+    const workflow = defineWorkflow(SchemaState)
+      .startedBy(Start, async ({ orderId, dueAt }, _, ctx) => {
+        await ctx.send(Due({ orderId: 'ORDER', dueAt }), {
+          deliverAfter: 1_000
+        })
+        return { orderId }
+      })
+      .when(
+        Due,
+        { lookup: ({ orderId }) => orderId, mapsTo: 'orderId' },
+        ({ dueAt }, _, ctx) => ctx.complete({ dueInMs: dueAt.getTime() })
+      )
+
+    describe('and they match them', () => {
+      it('should give its lookups and handlers the output, also of a timeout', async () => {
+        const sut = testWorkflow(workflow)
+        const sent = Start({ orderId: 'ORDER', dueAt: '1970-01-01T00:00:01Z' })
+        const started = await sut.when(sent)
+        const [due] = await sut.advanceTime(1_000)
+        expect(started.message).toBe(sent)
+        expect(started.state).toMatchObject({ orderId: 'order' })
+        expect(due.state).toMatchObject({ dueInMs: 1_000 })
+      })
+    })
+
+    describe("and they don't", () => {
+      it('should reject, and drop a timeout, since the bus dead-letters it', async () => {
+        const sut = testWorkflow(workflow).given({ orderId: 'order' })
+        await expect(
+          sut.when({ ...Start({ orderId: '1', dueAt: '' }), dueAt: 1 } as never)
+        ).rejects.toThrow(ReceivedMessageSchemaMismatch)
+
+        // As if the workflow had copied an invalid message
+        const copying = testWorkflow(
+          defineWorkflow(SchemaState)
+            .startedBy(Start, async (_, _state, ctx) => {
+              await ctx.send(
+                {
+                  ...Due({ orderId: '1', dueAt: '1970-01-01T00:00:01Z' }),
+                  dueAt: 1
+                },
+                { deliverAfter: 1 }
+              )
+            })
+            .when(Due, () => undefined)
+        )
+        await copying.when(Start({ orderId: '1', dueAt: '' }))
+        await expect(copying.advanceTime(1)).rejects.toThrow(
+          ReceivedMessageSchemaMismatch
+        )
+        expect(copying.scheduled).toEqual([])
+      })
     })
   })
 
