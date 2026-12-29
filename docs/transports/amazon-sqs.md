@@ -268,7 +268,7 @@ With the default [recoverability policy](/guide/recoverability#the-default-polic
 On your own FIFO queues, a message that's being retried blocks the later messages of its group. With the default policy, one message with no handler delays them for about 41 minutes, and several in a group add up, since each is retried in turn: five take over 3 hours. [Discard by name](/guide/recoverability#discarding-them) the messages the service will never handle.
 :::
 
-Keep your policy's delays under 12 hours, less the time a handler takes. SQS counts 12 hours from when it delivered the message, and refuses a longer delay: the bus logs an error, and the message comes back after `visibilityTimeout` instead.
+SQS can hide a message for at most 12 hours from when it delivered it, so the bus cuts a retry delay that would end later, to 30 seconds before then. In a [Lambda function](/transports/sqs-lambda), which doesn't say when the message was received, it takes that to be 20 minutes before the retry, and cuts delays to 11 hours, 39 minutes and 30 seconds.
 
 ## Replaying dead letters
 

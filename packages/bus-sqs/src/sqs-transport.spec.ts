@@ -64,7 +64,6 @@ import { IMock, It, Mock, Times } from 'typemoq'
 import { SqsTransportDisposed } from './error'
 import {
   fromMessageAttributeMap,
-  MAX_SQS_VISIBILITY_TIMEOUT_SECONDS,
   SnsMessageAttributeMap,
   SqsMessageAttributes,
   SqsTransport,
@@ -706,6 +705,99 @@ describe('sqs-transport', () => {
 
       await sut.returnMessage({ raw: {} } as TransportMessage<Message>, 3_000)
       sqs.verifyAll()
+    })
+  })
+
+  describe('when returning a message with a delay near the limit of SQS', () => {
+    /**
+     * Returns a message that was handled for `handlingTime`, and gets the visibility timeout that was requested
+     */
+    const requestedTimeout = async (
+      handlingTime: number,
+      delay: number,
+      receivedByTransport = true
+    ) => {
+      const sqs = Mock.ofType<SQSClient>()
+      const sut = new SqsTransport(
+        {
+          queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
+        } as SqsTransportConfiguration,
+        sqs.object
+      )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
+      await sut.initialize(withoutVerifying)
+
+      let timeout: number | undefined
+      sqs
+        .setup(s => s.send(It.isAny(), It.isAny()))
+        .returns(async (command: unknown): Promise<any> => {
+          if (command instanceof ReceiveMessageCommand) {
+            return {
+              Messages: [
+                {
+                  ReceiptHandle: 'receipt-handle',
+                  Body: JSON.stringify({
+                    Message: JSON.stringify({ $name: 'test' })
+                  })
+                }
+              ]
+            }
+          }
+          if (command instanceof ChangeMessageVisibilityCommand) {
+            timeout = command.input.VisibilityTimeout
+          }
+          return {}
+        })
+
+      const clock = jest.spyOn(performance, 'now').mockReturnValue(5_000)
+      try {
+        const message = receivedByTransport
+          ? (await sut.readNextMessage())!
+          : ({ raw: {} } as TransportMessage<Message>)
+        clock.mockReturnValue(5_000 + handlingTime)
+        await sut.returnMessage(message, delay)
+      } finally {
+        clock.mockRestore()
+      }
+      return timeout
+    }
+
+    const hours = 60 * 60 * 1_000
+
+    it('should cut a delay over 12 hours to what is left of them', async () => {
+      // 12 hours, less 10 minutes of handling and the margin of 30 seconds
+      expect(await requestedTimeout(600_000, 13 * hours)).toEqual(42_570)
+    })
+
+    it('should cut a delay just under 12 hours that would end after them', async () => {
+      expect(await requestedTimeout(600_000, 12 * hours - 1_000)).toEqual(
+        42_570
+      )
+    })
+
+    it('should round the time that is left down to whole seconds', async () => {
+      expect(await requestedTimeout(600_001, 12 * hours)).toEqual(42_569)
+    })
+
+    it('should not change a delay that ends within 12 hours', async () => {
+      expect(await requestedTimeout(600_000, 2_500)).toEqual(3)
+    })
+
+    it('should keep a delay of zero', async () => {
+      expect(await requestedTimeout(600_000, 0)).toEqual(0)
+    })
+
+    it('should not go below zero when no time is left', async () => {
+      expect(await requestedTimeout(13 * hours, 60_000)).toEqual(0)
+    })
+
+    describe('and the message was not received by the transport', () => {
+      it('should allow for it having been received 20 minutes before', async () => {
+        expect(await requestedTimeout(0, 12 * hours, false)).toEqual(41_970)
+      })
     })
   })
 
@@ -3105,44 +3197,6 @@ describe('sqs-transport', () => {
           )
         })
       })
-    })
-  })
-
-  describe('when returning a message with a retry delay above the SQS maximum', () => {
-    const sqs = Mock.ofType<SQSClient>()
-
-    beforeAll(async () => {
-      const sut = new SqsTransport(
-        {
-          queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
-        } as SqsTransportConfiguration,
-        sqs.object
-      )
-      sut.prepare({
-        loggerFactory: (name: string) => new DebugLogger(name),
-        messageSerializer
-      })
-
-      await sut.returnMessage(
-        { raw: {} } as TransportMessage<Message>,
-        (MAX_SQS_VISIBILITY_TIMEOUT_SECONDS + 1) * 1000
-      )
-    })
-
-    it('should cap the visibility timeout at the SQS maximum', () => {
-      sqs.verify(
-        s =>
-          s.send(
-            It.is(
-              (command: any) =>
-                command instanceof ChangeMessageVisibilityCommand &&
-                command.input.VisibilityTimeout ===
-                  MAX_SQS_VISIBILITY_TIMEOUT_SECONDS
-            ),
-            It.isAny()
-          ),
-        Times.once()
-      )
     })
   })
 

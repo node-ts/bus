@@ -67,9 +67,19 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 export * from './sqs-message-attributes'
 
 /**
- * The largest visibility timeout SQS accepts. Retry delays above this are capped to it.
+ * The longest SQS can hide a message for, counted from when it delivered it. Retry delays are cut to end within it.
  */
 export const MAX_SQS_VISIBILITY_TIMEOUT_SECONDS: Seconds = 43200
+/**
+ * Kept free at the end of that limit, since SQS delivers a message before the receive request is answered and gets the
+ * change of its visibility after it's sent, which can be retried
+ */
+const VISIBILITY_TIMEOUT_MARGIN_SECONDS: Seconds = 30
+/**
+ * How long ago a message that this transport didn't receive is taken to have been delivered. Lambda can wait 5 minutes
+ * to fill a batch, and then runs for up to 15, and its events don't say when the message was received.
+ */
+const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 20 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
@@ -89,6 +99,11 @@ type Milliseconds = number
  * address, so without a limit made-up regions would add clients until the transport is disposed.
  */
 const MAX_REGIONAL_CLIENTS = 10
+
+/**
+ * A message with when this transport received it, on the clock of `performance.now()`, which never jumps
+ */
+type ReceivedSqsMessage = SQSMessage & { receivedAt?: Milliseconds }
 
 /**
  * A client for another region, and how many requests it's sending
@@ -673,6 +688,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     })
 
     const result = await this.sqs.send(command)
+    const receivedAt = performance.now()
 
     if (!result.Messages || result.Messages.length === 0) {
       return undefined
@@ -692,7 +708,8 @@ export class SqsTransport implements Transport<SQSMessage> {
       return undefined
     }
 
-    const sqsMessage = result.Messages[0]
+    const sqsMessage: ReceivedSqsMessage = result.Messages[0]
+    sqsMessage.receivedAt = receivedAt
     this.logger.debug('Received message from SQS', {
       sqsMessageId: sqsMessage.MessageId
     })
@@ -755,8 +772,10 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Makes a message visible again after `delay`, by changing its visibility timeout. SQS counts each receive, which
    * is how `failedAttempts` goes up.
    * @param message the message to return
-   * @param delay how long until it can be received again, in milliseconds. It's rounded to whole seconds and capped
-   * at 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`).
+   * @param delay how long until it can be received again, in milliseconds. It's rounded to whole seconds, and cut to
+   * end within 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`) of when the message was received, less 30 seconds. A
+   * message this transport didn't receive, such as one from a Lambda event, is taken to have been received 20 minutes
+   * ago.
    */
   async returnMessage(
     message: TransportMessage<SQSMessage>,
@@ -901,15 +920,26 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   private async makeMessageVisible(
-    sqsMessage: SQSMessage,
+    sqsMessage: ReceivedSqsMessage,
     delay: Milliseconds
   ): Promise<void> {
+    // SQS refuses a timeout that would end over 12 hours after it delivered the message, rather than cutting it
+    const age =
+      sqsMessage.receivedAt === undefined
+        ? UNKNOWN_RECEIVE_AGE_SECONDS
+        : (performance.now() - sqsMessage.receivedAt) / MILLISECONDS_IN_SECONDS
+    const secondsLeft = Math.floor(
+      MAX_SQS_VISIBILITY_TIMEOUT_SECONDS -
+        VISIBILITY_TIMEOUT_MARGIN_SECONDS -
+        age
+    )
+
     const command = new ChangeMessageVisibilityCommand({
       QueueUrl: this.queueUrl,
       ReceiptHandle: sqsMessage.ReceiptHandle!,
-      VisibilityTimeout: Math.min(
-        Math.max(Math.round(delay / MILLISECONDS_IN_SECONDS), 0),
-        MAX_SQS_VISIBILITY_TIMEOUT_SECONDS
+      VisibilityTimeout: Math.max(
+        Math.min(Math.round(delay / MILLISECONDS_IN_SECONDS), secondsLeft),
+        0
       )
     })
 
