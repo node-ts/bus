@@ -21,6 +21,17 @@ export const shippingService = {
   ship: async (_itemId: string, _customerId: string): Promise<void> => {}
 }
 
+export const courier = {
+  /**
+   * Books a parcel, or does nothing if one was already booked with the reference
+   */
+  bookParcel: async (_parcel: {
+    reference: string | undefined
+    itemId: string
+    customerId: string
+  }): Promise<void> => {}
+}
+
 export const taskScheduler = {
   /**
    * Starts a container task, and resolves with its id once it's been placed
