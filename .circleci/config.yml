@@ -236,6 +236,10 @@ jobs:
           condition: << parameters.mongodb >>
           steps:
             - run:
+                # The test job runs them with the lockfile's version
+                name: Unit Test
+                command: pnpm exec dotenv -e test.env -- jest --runInBand 'packages/(<< parameters.packages >>)/.+\.spec\.ts$'
+            - run:
                 # The docs job does this with the lockfile's version
                 name: Type check an application's own client with this driver
                 command: pnpm run docs:typecheck
