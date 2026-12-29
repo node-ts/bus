@@ -38,11 +38,14 @@ export default tseslint.config(
     files: ['**/*.ts', '**/*.mts'],
     languageOptions: {
       parserOptions: {
-        // The docs have their own tsconfigs: the snippets and the VitePress config, and what's compiled as an ES module app
+        // The docs have their own tsconfigs: the snippets and the VitePress config, and what's compiled as an ES module app.
+        // So does the template of the apps that create-bus-app creates.
         project: [
           './tsconfig.eslint.json',
           './docs/tsconfig.json',
-          './docs/esm/tsconfig.json'
+          './docs/esm/tsconfig.json',
+          './docs/cjs/tsconfig.json',
+          './packages/create-bus-app/template/tsconfig.json'
         ],
         tsconfigRootDir: import.meta.dirname
       }
@@ -51,6 +54,20 @@ export default tseslint.config(
       '@typescript-eslint/await-thenable': 'error',
       '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/no-misused-promises': 'error'
+    }
+  },
+  {
+    // node:test waits for the promises that its functions return
+    files: ['packages/create-bus-app/template/**/*.test.ts'],
+    rules: {
+      '@typescript-eslint/no-floating-promises': [
+        'error',
+        {
+          allowForKnownSafeCalls: [
+            { from: 'package', package: 'node:test', name: 'test' }
+          ]
+        }
+      ]
     }
   },
   prettier

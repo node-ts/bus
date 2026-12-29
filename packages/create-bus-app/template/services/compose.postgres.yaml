@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:18
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '127.0.0.1:5432:5432'
+    healthcheck:
+      # Over TCP, since the server that runs while the image sets itself up only
+      # listens on a socket
+      test: ['CMD', 'pg_isready', '-h', 'localhost', '-U', 'postgres']
+      interval: 2s
+      timeout: 5s
+      retries: 30

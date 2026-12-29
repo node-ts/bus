@@ -22,14 +22,14 @@ import {
 import {
   AnyBulkWriteOperation,
   ClientSession,
-  CreateIndexesOptions,
   Db,
   Document,
   Filter,
+  IndexDescription,
   MongoBulkWriteError,
-  MongoClient,
-  MongoError
+  MongoClient
 } from 'mongodb'
+import { hasDriverErrorCode } from './driver-error'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
@@ -59,7 +59,7 @@ const INBOX_COLLECTION_NAME = 'inbox'
 interface MongodbIndex {
   name: string
   keys: { [field: string]: 1 }
-  options?: Pick<CreateIndexesOptions, 'unique' | 'expireAfterSeconds'>
+  options?: Pick<IndexDescription, 'unique' | 'expireAfterSeconds'>
 }
 
 /**
@@ -802,7 +802,7 @@ export class MongodbPersistence implements Persistence {
 const WRITE_CONFLICT_CODE = 112
 
 const isWriteConflict = (error: unknown): boolean =>
-  error instanceof MongoError && error.code === WRITE_CONFLICT_CODE
+  hasDriverErrorCode(error, WRITE_CONFLICT_CODE)
 
 /**
  * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are

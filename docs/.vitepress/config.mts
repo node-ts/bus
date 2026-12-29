@@ -30,6 +30,7 @@ const gettingStarted: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Installation', link: '/getting-started/installation' },
       { text: 'Handling messages', link: '/getting-started/handling-messages' },
+      { text: 'Creating a service', link: '/getting-started/create-app' },
       { text: 'Shutting down cleanly', link: '/getting-started/shutting-down' }
     ]
   }

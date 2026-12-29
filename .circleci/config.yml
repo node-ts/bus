@@ -18,6 +18,10 @@ commands:
         description: The pnpm arguments that build the packages the job needs
         type: string
         default: run build
+      mongodb:
+        description: The version of the mongodb driver to use instead of the lockfile's
+        type: string
+        default: ''
     steps:
       - checkout
       - run:
@@ -27,6 +31,17 @@ commands:
       - run:
           name: Install dependencies
           command: pnpm i
+      - when:
+          condition: << parameters.mongodb >>
+          steps:
+            - run:
+                name: Use version << parameters.mongodb >> of the mongodb driver
+                # An override, so bus-mongodb and the docs get the same copy
+                command: |
+                  sed -i 's/^overrides:$/overrides:\n  mongodb: << parameters.mongodb >>/' pnpm-workspace.yaml
+                  pnpm i --no-frozen-lockfile
+                  cd packages/bus-mongodb
+                  node -e "const { version } = require('mongodb/package.json'); console.log(version); process.exit(version === '<< parameters.mongodb >>' ? 0 : 1)"
       - run:
           name: Build
           command: pnpm << parameters.build >>
@@ -181,6 +196,18 @@ jobs:
       - mark-passed
 
   test-databases:
+    # Runs once with the lockfile's mongodb driver, which is 8, and runs
+    # bus-mongodb's again with the oldest 7 it supports
+    parameters:
+      mongodb:
+        type: string
+        default: ''
+      build:
+        type: string
+        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' run build
+      packages:
+        type: string
+        default: bus-postgres|bus-mongodb
     working_directory: ~/repo
     docker:
       - image: node:24.11.1
@@ -196,14 +223,26 @@ jobs:
     resource_class: medium
     steps:
       - setup:
-          build: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' run build
+          build: << parameters.build >>
+          mongodb: << parameters.mongodb >>
       - wait-for-ports:
           ports: 5432 27017
       - run:
           name: Initiate the replica set
           command: node .circleci/init-mongo-replica-set.mjs
       - integration-test:
-          packages: bus-postgres|bus-mongodb
+          packages: << parameters.packages >>
+      - when:
+          condition: << parameters.mongodb >>
+          steps:
+            - run:
+                # The test job runs them with the lockfile's version
+                name: Unit Test
+                command: pnpm exec dotenv -e test.env -- jest --runInBand 'packages/(<< parameters.packages >>)/.+\.spec\.ts$'
+            - run:
+                # The docs job does this with the lockfile's version
+                name: Type check an application's own client with this driver
+                command: pnpm run docs:typecheck
       - mark-passed
 
   test-redis:
@@ -265,6 +304,46 @@ jobs:
       - run:
           name: Integration Test
           command: nvm use "$(cat .nvmrc)" && pnpm exec dotenv -e test.env -- jest --runInBand 'packages/bus-azure-service-bus/.+\.integration\.ts$'
+      - mark-passed
+
+  created-apps:
+    # What create-bus-app creates, from packed packages. It runs some of the
+    # apps with their own compose.yaml, so it needs a machine executor. Two
+    # jobs share the apps to run, so that every transport and persistence is
+    # run without making the slowest job slower.
+    parameters:
+      services:
+        description: The files in template/services that the apps use, separated by commas
+        type: string
+      args:
+        description: The arguments of check-created-apps.mjs, with the apps to run
+        type: string
+    machine:
+      image: ubuntu-2404:current
+    resource_class: medium
+    working_directory: ~/repo
+    steps:
+      - checkout
+      - run:
+          name: Pull the images of the apps that run
+          command: grep -h 'image:' packages/create-bus-app/template/services/compose.{<< parameters.services >>}.yaml | awk '{print $2}' | xargs -P 4 -n 1 docker pull --quiet
+          background: true
+      # Each step is a new shell, so those that need our Node.js switch to it
+      - run:
+          name: Install Node.js and pnpm
+          command: |
+            nvm install "$(cat .nvmrc)"
+            npm install --global pnpm@12.10.0
+      - run:
+          name: Install dependencies
+          command: nvm use "$(cat .nvmrc)" && pnpm i
+      - run:
+          name: Build
+          # Every published package, since the check packs them all
+          command: nvm use "$(cat .nvmrc)" && pnpm run build
+      - run:
+          name: Create, compile, test and run apps
+          command: nvm use "$(cat .nvmrc)" && node tools/check-created-apps.mjs << parameters.args >>
       - mark-passed
 
   docs:
@@ -376,7 +455,13 @@ workflows:
           name: test-rabbitmq-3
           image: rabbitmq:3.13-management
       - test-sqs
-      - test-databases
+      - test-databases:
+          name: test-databases
+      - test-databases:
+          name: test-mongodb-7
+          mongodb: 7.9.1
+          build: run build
+          packages: bus-mongodb
       - test-redis:
           name: test-redis
           image: redis:8
@@ -384,9 +469,18 @@ workflows:
           name: test-valkey
           image: valkey/valkey:8
       - azure-service-bus
+      - created-apps:
+          # Also creates, compiles and tests the apps that no job runs
+          name: created-apps
+          services: rabbitmq,postgres,localstack,mongodb
+          args: rabbitmq-postgres sqs-mongodb
+      - created-apps:
+          name: created-apps-2
+          services: postgres,redis,mongodb
+          args: --only-run postgres-postgres redis-mongodb
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-redis test-valkey azure-service-bus created-apps created-apps-2
           requires:
             - checks: terminal
             - test: terminal
@@ -394,9 +488,12 @@ workflows:
             - test-rabbitmq-3: terminal
             - test-sqs: terminal
             - test-databases: terminal
+            - test-mongodb-7: terminal
             - test-redis: terminal
             - test-valkey: terminal
             - azure-service-bus: terminal
+            - created-apps: terminal
+            - created-apps-2: terminal
       - deploy:
           requires:
             - build

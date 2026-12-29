@@ -6,10 +6,15 @@ import {
   ServiceBusClient
 } from '@azure/service-bus'
 import { AzureServiceBusTransport } from '@node-ts/bus-azure-service-bus'
-import { MongodbPersistence } from '@node-ts/bus-mongodb'
+import { HandlerContext } from '@node-ts/bus-core'
+import {
+  MongodbPersistence,
+  mongoSession,
+  mongoTestSession
+} from '@node-ts/bus-mongodb'
 import { PostgresPersistence, PostgresTransport } from '@node-ts/bus-postgres'
 import { SqsTransport } from '@node-ts/bus-sqs'
-import { MongoClient } from 'mongodb'
+import { ClientSession, MongoClient } from 'mongodb'
 import { Pool } from 'pg'
 
 export const azureServiceBus = new AzureServiceBusTransport(
@@ -34,7 +39,15 @@ export const postgresPersistence = new PostgresPersistence(
   pool
 )
 
+const mongoClient = new MongoClient('mongodb://localhost')
 export const mongodb = new MongodbPersistence(
   { connection: 'mongodb://localhost', databaseName: 'workflows' },
-  new MongoClient('mongodb://localhost')
+  mongoClient
 )
+
+// A handler's session is one of the application's driver
+export const saveOrder = async (ctx: HandlerContext) => {
+  const session: ClientSession = mongoSession(ctx)
+  await mongoClient.db().collection('orders').insertOne({}, { session })
+}
+export const testTransaction = mongoTestSession(mongoClient.startSession())

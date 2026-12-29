@@ -18,6 +18,7 @@ pnpm lint                  # after build
 pnpm check:packages        # after build: publint, attw, and ESM and CJS entries match
 pnpm check:bundles         # after build: esbuild bundles of the packages run, as ESM and CJS
 pnpm check:message-types   # after build: fails if a message-types.generated.ts is out of date
+pnpm check:created-apps    # after build: what create-bus-app creates compiles, and its tests pass
 pnpm test:unit             # *.spec.ts
 pnpm test:integration      # *.integration.ts, needs the infra below
 
@@ -44,6 +45,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-opentelemetry`: tracing and metrics middleware.
 - `bus-nestjs`: `BusModule` for NestJS.
 - `bus-cli`: `bus provision`, `bus prune` and `bus generate-message-types`.
+- `create-bus-app`: `npm create @node-ts/bus-app`, which creates a service from its template.
 - `bus-test`: the conformance suites every adapter runs: `transportTests` and `transportConnectionTests`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests` and `inboxTests`.
 
 The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold an adapter.

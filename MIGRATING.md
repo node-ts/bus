@@ -193,7 +193,7 @@ Two things behave differently:
 ## @node-ts/bus-mongodb
 
 - **State that was saved elsewhere since it was read throws `WorkflowStateVersionConflict`**, which `@node-ts/bus-core` exports, instead of `WorkflowStateNotFound`. The message is retried as before.
-- **The `mongodb` driver is now version 7** (MongoDB server 4.2 or later). `MongodbPersistence` takes a `MongoClient` from `mongodb` 7 (7.9.1 or later), so upgrade your own copy of the driver, with `npm i mongodb@7`. Version 8 isn't supported yet.
+- **The `mongodb` driver is now version 7 or 8** (MongoDB server 4.4 or later). `MongodbPersistence` takes a `MongoClient` from `mongodb` 7.9.1 or later, so upgrade your own copy of the driver, with `npm i mongodb`.
 - **Workflow state keys use a new encoding, and existing data isn't migrated.** Keys are now percent-encoded (`%` → `%25`, `$` → `%24`, `.` → `%2E`) instead of using the old `__` scheme. Workflow state saved by 1.x isn't found by 2.0. Before you upgrade, let running workflows finish, or migrate their documents yourself. Drop any existing index on the old key paths, or provisioning fails with an index conflict.
 - **Collections and indexes are created by `bus provision`, not `initialize()`.** The service now needs only `find`, `insert`, `update` and `listIndexes` on its collections (and `remove` on `outgoingmessages` and `inbox`), and `listCollections` on the database.
 - **An `inbox` collection is provisioned**, which records the messages each endpoint has handled with `withOutbox()`, so a copy of one is skipped. It has a unique index on `{ endpoint, messageId }` and a TTL index that removes records after 7 days. `initialize()` checks it exists, like the other collections, so run `bus provision` before starting a service on this version.
