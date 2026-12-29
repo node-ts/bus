@@ -1,5 +1,7 @@
 packages:
   - packages/**
+  # The app that create-bus-app creates, which isn't a package of this repo
+  - '!packages/create-bus-app/template/**'
   - docs
 # Dependency install scripts that pnpm may run. None are needed:
 # aws-sdk only prints a maintenance warning, typemoq ships a prebuilt dist,

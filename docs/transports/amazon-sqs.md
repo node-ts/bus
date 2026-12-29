@@ -218,6 +218,10 @@ If it still can't be sent to the dead letter queue, for example because the queu
 
 In a [Lambda function](/transports/sqs-lambda#records-that-can-t-be-read), these messages are reported to Lambda as failed instead.
 
+## Shutting down
+
+A bus that's stopping waits for the receive request in progress, which SQS answers within `waitTimeSeconds`, 10 seconds by default. Ending the request early could hide a message that SQS had just handed over until its visibility timeout, and count as a failed attempt. Docker kills a container after 10 seconds, so [give it 30](/getting-started/shutting-down#in-a-container), or lower `waitTimeSeconds`.
+
 ## Running SQS locally
 
 [LocalStack](https://www.localstack.cloud/) emulates SQS and SNS:
