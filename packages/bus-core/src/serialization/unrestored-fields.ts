@@ -4,7 +4,8 @@ type AnyFunction =
 export type IsAny<T> = 0 extends 1 & T ? true : false
 type FieldName<T> = keyof T & (string | number)
 
-type FieldPath<
+/** The path of a field inside `TPath`, such as `lines[].sku` */
+export type FieldPath<
   TPath extends string,
   TKey extends string | number
 > = string extends TKey
