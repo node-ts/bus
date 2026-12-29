@@ -1,20 +1,32 @@
 /**
- * Thrown when a workflow class is registered with the bus twice, or two workflows declared with `defineWorkflow` whose
- * states have the same `$name`
+ * Thrown when a workflow is registered with the bus twice, or the states of two workflows have the same `$name`, which
+ * they'd be stored under together. `withWorkflow()` throws it if it can tell, and otherwise `provision()` or
+ * `initialize()`, which read the state of a class workflow.
  */
 export class WorkflowNameAlreadyRegistered extends Error {
   readonly help: string
 
   /**
-   * @param workflowName The name of the class, or the `$name` of the state
+   * @param workflowName The name of the class that was registered twice, or the `$name` that the states share
+   * @param workflows The two workflows whose states share it, each with the messages it handles, since a minifier can
+   * remove class names. It's empty when one workflow was registered twice.
    */
-  constructor(readonly workflowName: string) {
+  constructor(
+    readonly workflowName: string,
+    readonly workflows: readonly string[] = []
+  ) {
     super(
-      `Attempted to register two workflows with the same name (${workflowName})`
+      workflows.length
+        ? `Attempted to register two workflows whose states have the same $name (${workflowName}):` +
+            ` ${workflows.join(' and ')}`
+        : `Attempted to register two workflows with the same name (${workflowName})`
     )
-    this.help =
-      `Register ${workflowName} only once. Workflows declared with defineWorkflow are identified by the $name of` +
-      ` their state, so if they're two different ones, rename one of the states.`
+    this.help = workflows.length
+      ? `State is stored and found by its $name, so each workflow would find and change the other's instances. Give` +
+        ` each workflow a state class with its own $name, or combine them into one workflow. If they're the same` +
+        ` workflow, such as from two copies of its module, register it once. Instances that are already saved are only` +
+        ` found under their old $name.`
+      : `Register ${workflowName} only once.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

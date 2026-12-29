@@ -6,6 +6,7 @@ import {
   WorkflowMappingInvalid,
   WorkflowStateNotProvided
 } from './error'
+import { getWorkflowStateName } from './get-workflow-state-name'
 import { Workflow, WorkflowMapper } from './workflow'
 import { WorkflowState } from './workflow-state'
 
@@ -17,6 +18,10 @@ export interface ClassWorkflowConfiguration<
 > {
   mapper: WorkflowMapper<TWorkflowState, Workflow<TWorkflowState>>
   workflowStateType: ClassConstructor<TWorkflowState>
+  /**
+   * The `$name` of the state
+   */
+  workflowStateName: string
 }
 
 /**
@@ -27,6 +32,7 @@ export interface ClassWorkflowConfiguration<
  * @throws WorkflowConfigurationFailed if `configureWorkflow` isn't a method, or throws an error other than the
  * mapper's `WorkflowAlreadyStartedByMessage` or `WorkflowAlreadyHandlesMessage`, such as `WorkflowMappingInvalid`
  * @throws WorkflowStateNotProvided if it doesn't declare its state with `mapper.withState()`
+ * @throws WorkflowStateNameNotField if the state's `$name` isn't a field, such as a getter
  */
 export const configureClassWorkflow = <TWorkflowState extends WorkflowState>(
   workflowType: ClassConstructor<Workflow<TWorkflowState>>
@@ -66,5 +72,7 @@ export const configureClassWorkflow = <TWorkflowState extends WorkflowState>(
   if (!workflowStateType) {
     throw new WorkflowStateNotProvided(workflowType.name)
   }
-  return { mapper, workflowStateType }
+  // Before the bus connects to anything, so no message is received that couldn't find its instance
+  const workflowStateName = getWorkflowStateName(workflowStateType)
+  return { mapper, workflowStateType, workflowStateName }
 }
