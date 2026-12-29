@@ -24,7 +24,7 @@ Pass the schema to `defineCommand` or `defineEvent`, where the type of the field
 The schema describes an object with the message's own fields. Leave out `$name` and `$version`, which the bus adds itself and never shows to the schema. Its input has to be something JSON can carry, so take an ISO string and transform it to a `Date`, rather than taking a `Date`. A schema that breaks either rule doesn't compile.
 
 ::: warning Schemas must be synchronous
-A message whose schema returns a promise never matches, whatever the promise resolves to, and neither the compiler nor the bus can tell when it's declared. Some libraries only return one for certain values, such as Zod with an async check that comes after another one, so try each check. Look things up in the handler instead, where a failure is retried.
+A message whose schema returns a promise is always refused, but Valibot and ArkType can accept one with an async transform, and leave its promise in the message. Either way, an async check or transform that rejects can end the process, which a sender could cause by choosing the values. Do async checks in the handler instead, where a failure is retried.
 :::
 
 ## Input and output

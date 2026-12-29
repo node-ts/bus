@@ -288,47 +288,6 @@ describe('BusInstance message schemas', () => {
     })
   })
 
-  describe.each(SCHEMA_LIBRARIES)(
-    'when a check or transform of $library rejects',
-    ({ library, rejecting }) => {
-      const events = new EventEmitter()
-      const Now = defineCommand(`@node-ts/bus-core/rejects-${library}`)(
-        rejecting(async () => {
-          throw new Error('Rejected')
-        })
-      )
-      const Later = defineCommand(`@node-ts/bus-core/rejects-late-${library}`)(
-        rejecting(async () => {
-          await once(events, 'reject')
-          throw new Error('Rejected later')
-        })
-      )
-
-      beforeAll(async () => {
-        const queue = new JsonInMemoryQueue()
-        const bus = await startBus(
-          configureBus(queue).withHandler(
-            handlerFor(Now, () => undefined),
-            handlerFor(Later, () => undefined)
-          )
-        )
-        for (const Rejecting of [Now, Later]) {
-          catchError(() => Rejecting({ id: '1' }))
-          await bus.send(unchecked(Rejecting, { id: '1' }))
-        }
-        await queue.idle()
-        await bus.dispose()
-        events.emit('reject')
-        await new Promise(setImmediate)
-      })
-      afterAll(() => unhandledRejections.splice(0))
-
-      it('should not leave a rejection unhandled, which would end the process', () => {
-        expect(unhandledRejections).toEqual([])
-      })
-    }
-  )
-
   describe("when a schema's output has a then method", () => {
     const Thenable = defineCommand('@node-ts/bus-core/thenable')(
       z

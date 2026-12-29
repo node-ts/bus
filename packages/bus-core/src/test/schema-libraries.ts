@@ -36,10 +36,6 @@ export const SCHEMA_LIBRARIES: {
   strict: StandardSchema<{ orderId: string }>
   /** Has a transform that throws, with the value in its error, when `amount` isn't a number */
   throwing: StandardSchema<{ amount: string }, { amount: bigint }>
-  /** Has an async check of `id`, or an async transform where the library's checks must be synchronous */
-  rejecting: (
-    check: () => Promise<boolean>
-  ) => StandardSchema<{ id: string }, object>
 }[] = [
   {
     library: 'Zod',
@@ -52,8 +48,7 @@ export const SCHEMA_LIBRARIES: {
       placedAt: z.iso.datetime().transform(toDate)
     }),
     strict: z.strictObject({ orderId: z.string() }),
-    throwing: z.object({ amount: z.string().transform(toBigInt) }),
-    rejecting: check => z.object({ id: z.string().refine(check) })
+    throwing: z.object({ amount: z.string().transform(toBigInt) })
   },
   {
     library: 'Valibot',
@@ -66,8 +61,7 @@ export const SCHEMA_LIBRARIES: {
       placedAt: v.pipe(v.string(), v.isoTimestamp(), v.transform(toDate))
     }),
     strict: v.strictObject({ orderId: v.string() }),
-    throwing: v.object({ amount: v.pipe(v.string(), v.transform(toBigInt)) }),
-    rejecting: check => v.object({ id: v.pipe(v.string(), v.transform(check)) })
+    throwing: v.object({ amount: v.pipe(v.string(), v.transform(toBigInt)) })
   },
   {
     library: 'ArkType',
@@ -80,7 +74,6 @@ export const SCHEMA_LIBRARIES: {
       placedAt: 'string.date.iso.parse'
     }),
     strict: type({ '+': 'reject', orderId: 'string' }),
-    throwing: type({ amount: type('string').pipe(toBigInt) }),
-    rejecting: check => type({ id: type('string').pipe(check) })
+    throwing: type({ amount: type('string').pipe(toBigInt) })
   }
 ]

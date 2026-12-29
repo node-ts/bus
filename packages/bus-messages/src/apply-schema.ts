@@ -22,29 +22,6 @@ const unusable = (reason: string): { mismatch: SchemaMismatch } => ({
 const isPromise = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as PromiseLike<unknown> | undefined)?.then === 'function'
 
-const ignore = (): void => undefined
-
-/**
- * Runs a schema, and handles the rejection of every promise that's created meanwhile. An async check or transform makes
- * one that the library may drop: Zod runs a schema again once it turns out to be async, and Valibot and ArkType leave
- * the promise of an async transform in the output. If it rejected, that would end the process, and the sender of a
- * message can choose values that make it.
- */
-const validate = (schema: StandardSchema<any, object>, fields: object) => {
-  const promises: Promise<unknown>[] = []
-  // Not imported, so that an application can also be bundled for a browser with its message definitions
-  const stop = globalThis.process
-    ?.getBuiltinModule?.('node:v8')
-    .promiseHooks.onInit(promise => void promises.push(promise)) as
-    (() => void) | undefined
-  try {
-    return schema['~standard'].validate(fields) as unknown
-  } finally {
-    stop?.()
-    promises.forEach(promise => void promise.then(undefined, ignore))
-  }
-}
-
 /**
  * Runs a message's schema on its fields. The schema never sees `$name` and `$version`, since a strict one would reject
  * them, and the output gets those of the message.
@@ -59,9 +36,10 @@ export const applySchema = (
 ): { output: object } | { mismatch: SchemaMismatch } => {
   const { $name, $version, ...fields } = message as Record<string, unknown>
   try {
-    const result = validate(schema, fields)
+    const result: unknown = schema['~standard'].validate(fields)
     if (isPromise(result)) {
-      // Zod also returns one when a transform throws
+      // Zod also returns one that rejects when a transform throws. Unhandled, that would end the process.
+      result.then(undefined, () => undefined)
       return unusable(
         "its schema returned a promise, so it's async or one of its transforms threw"
       )
