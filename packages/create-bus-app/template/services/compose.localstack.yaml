@@ -1,0 +1,15 @@
+services:
+  # Stands in for Amazon SQS and SNS. Later versions need an account.
+  localstack:
+    image: localstack/localstack:3
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    environment:
+      SERVICES: sqs,sns
+    ports:
+      - '127.0.0.1:4566:4566'
+    healthcheck:
+      test: ['CMD', 'curl', '-sf', 'http://localhost:4566/_localstack/health']
+      interval: 2s
+      timeout: 5s
+      retries: 30

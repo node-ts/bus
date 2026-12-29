@@ -1,0 +1,26 @@
+# `docker compose up --build` runs the whole service in containers
+services:
+  # services
+
+  # Creates the queues and tables that the service needs, then exits
+  provision:
+    build:
+      context: .
+      target: build
+    command: npx bus provision dist/bus.js --export busConfiguration
+    environment: &environment
+      # environment
+    depends_on:
+      # depends_on
+
+  app:
+    build: .
+    # Lets a second Ctrl+C, or a handler that hangs, end the container
+    init: true
+    # It finishes what it's doing before it ends, which can take longer than the
+    # 10 seconds that Docker gives it by default
+    stop_grace_period: 30s
+    environment: *environment
+    depends_on:
+      provision:
+        condition: service_completed_successfully

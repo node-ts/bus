@@ -149,6 +149,8 @@ When the domain lapses, the redirect stops, and links to bus.node-ts.com stop wo
 
    This consumes the pending changesets, bumps each affected package's `version`, and updates its `CHANGELOG.md`. When a new version falls outside a range another package declares on it (for example a bus-core major and the adapters' `^2.0.0` peer range), the range is raised and that package gets at least a patch bump. `workspace:^` ranges are left alone and resolved at publish time.
 
+   A new major of the packages in new services needs a `major` changeset for `@node-ts/create-bus-app` too, since nothing bumps it for its `devDependencies`. `pnpm check:packages`, which CI runs, fails without one.
+
 2. Review the diff, then open a PR titled `version packages` with the `no-issue` label (the description still needs the template's sections), and merge it.
 3. On `master`, the CircleCI `deploy` job then:
    - checks `NPM_TOKEN` with `npm whoami`, on every deploy, so an expired token fails the job even when there's nothing to publish,
