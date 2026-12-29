@@ -18,6 +18,10 @@ export interface ClassWorkflowConfiguration<
 > {
   mapper: WorkflowMapper<TWorkflowState, Workflow<TWorkflowState>>
   workflowStateType: ClassConstructor<TWorkflowState>
+  /**
+   * The `$name` of the state
+   */
+  workflowStateName: string
 }
 
 /**
@@ -69,6 +73,6 @@ export const configureClassWorkflow = <TWorkflowState extends WorkflowState>(
     throw new WorkflowStateNotProvided(workflowType.name)
   }
   // Before the bus connects to anything, so no message is received that couldn't find its instance
-  getWorkflowStateName(workflowStateType)
-  return { mapper, workflowStateType }
+  const workflowStateName = getWorkflowStateName(workflowStateType)
+  return { mapper, workflowStateType, workflowStateName }
 }

@@ -49,6 +49,15 @@ class PrototypePropertyState extends WorkflowState {
 }
 Object.assign(PrototypePropertyState.prototype, { $name: STATE_NAME })
 
+const stateWithField = (field: PropertyDescriptor) =>
+  class DefinedPropertyState extends WorkflowState {
+    declare readonly $name: string
+    constructor() {
+      super()
+      Object.defineProperty(this, '$name', { value: STATE_NAME, ...field })
+    }
+  }
+
 class ConstructorAssignedState extends WorkflowState {
   readonly $name: string
   constructor() {
@@ -83,7 +92,9 @@ describe('BusInstance', () => {
     ['a getter', GetterState],
     ['an accessor of its base class', InheritedAccessorState],
     ['a getter and a setter', GetterAndSetterState],
-    ['a property of its prototype', PrototypePropertyState]
+    ['a property of its prototype', PrototypePropertyState],
+    ['a field that is not enumerable', stateWithField({ writable: true })],
+    ['a field that is not writable', stateWithField({ enumerable: true })]
   ])('when a workflow state declares its $name as %s', (_, stateType) => {
     let sut: BusInstance
     let error: WorkflowStateNameNotField
@@ -107,6 +118,18 @@ describe('BusInstance', () => {
     it('should refuse it in defineWorkflow', () => {
       expect(() => functionWorkflow(stateType)).toThrow(
         WorkflowStateNameNotField
+      )
+    })
+  })
+
+  describe.each([
+    ['no', undefined],
+    ['an empty', '']
+  ])('when a workflow state has %s $name', (_, value) => {
+    it('should say that it has no $name', () => {
+      const field = { value, enumerable: true, writable: true }
+      expect(() => functionWorkflow(stateWithField(field))).toThrow(
+        'Workflow state DefinedPropertyState has no $name'
       )
     })
   })

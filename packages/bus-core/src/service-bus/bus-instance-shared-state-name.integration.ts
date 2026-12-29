@@ -12,7 +12,7 @@ import {
   WorkflowNameAlreadyRegistered,
   WorkflowState
 } from '../workflow'
-import { TaskRan, TestCommand } from '../workflow/test'
+import { FinalTask, TaskRan, TestCommand } from '../workflow/test'
 import { Bus } from './bus'
 import { BusInstance } from './bus-instance'
 
@@ -108,7 +108,7 @@ describe('BusInstance', () => {
       ],
       [
         `OrderWorkflow (started by ${TestCommand.NAME})`,
-        `a defineWorkflow workflow (handles ${TaskRan.NAME})`
+        `defineWorkflow(a class with no name) (handles ${TaskRan.NAME})`
       ]
     ],
     [
@@ -120,14 +120,14 @@ describe('BusInstance', () => {
       [`i (started by ${TestCommand.NAME})`, `i (started by ${TaskRan.NAME})`]
     ],
     [
-      'two class workflows that share a state $name have no class names',
+      'two class workflows that share a state $name have no class names and handle the same message',
       [
         classWorkflow(stateNamed(SHARED_NAME), TestCommand),
-        classWorkflow(stateNamed(SHARED_NAME), TaskRan)
+        classWorkflow(stateNamed(SHARED_NAME), TestCommand)
       ],
       [
         `a class with no name (started by ${TestCommand.NAME})`,
-        `a class with no name (started by ${TaskRan.NAME})`
+        `a class with no name (started by ${TestCommand.NAME})`
       ]
     ]
   ])('when %s', (_, workflows, workflowNames) => {
@@ -167,16 +167,24 @@ describe('BusInstance', () => {
     })
   })
 
-  describe('when two defineWorkflow workflows have states with the same $name', () => {
-    it('should refuse the second one as it is registered, naming both', () => {
+  describe('when two defineWorkflow workflows started by the same message have states with the same $name', () => {
+    it('should refuse the second one as it is registered, telling them apart', () => {
+      class OrderState extends WorkflowState {
+        readonly $name = SHARED_NAME
+      }
       expect(() =>
         configure().withWorkflow(
-          defineWorkflow(SharedState).startedBy(TestCommand, () => ({})),
-          defineWorkflow(SharedState).startedBy(TaskRan, () => ({}))
+          defineWorkflow(OrderState)
+            .startedBy(TestCommand, () => ({}))
+            .when(TaskRan, () => ({})),
+          defineWorkflow(SharedState)
+            .startedBy(TestCommand, () => ({}))
+            .when(FinalTask, () => ({}))
         )
       ).toThrow(
-        `the same $name (${SHARED_NAME}): a defineWorkflow workflow (started by ${TestCommand.NAME})` +
-          ` and a defineWorkflow workflow (started by ${TaskRan.NAME})`
+        `the same $name (${SHARED_NAME}):` +
+          ` defineWorkflow(OrderState) (started by ${TestCommand.NAME}, handles ${TaskRan.NAME}) and` +
+          ` defineWorkflow(a class with no name) (started by ${TestCommand.NAME}, handles ${FinalTask.NAME})`
       )
     })
   })
