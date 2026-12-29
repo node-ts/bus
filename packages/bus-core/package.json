@@ -1,7 +1,7 @@
 {
   "name": "@node-ts/bus-core",
   "version": "1.3.3",
-  "description": "A service bus for message-based, distributed node applications",
+  "description": "Reliable events and sagas between TypeScript services, on the broker and database you already run.",
   "homepage": "https://node-ts.github.io/bus/",
   "type": "commonjs",
   "main": "./dist/index.js",
@@ -52,16 +52,26 @@
     "typescript": "^6.0.3"
   },
   "keywords": [
-    "esb",
-    "bus",
+    "saga",
+    "workflow",
+    "process-manager",
+    "outbox",
+    "transactional-outbox",
+    "inbox",
+    "event-driven",
+    "events",
+    "pub-sub",
+    "message-bus",
+    "service-bus",
+    "event-bus",
+    "message-queue",
     "messaging",
+    "cqrs",
     "microservices",
-    "distributed systems",
-    "CQRS",
-    "ES",
-    "NServiceBus",
-    "Mule ESB",
-    "typescript"
+    "distributed-systems",
+    "typescript",
+    "nservicebus",
+    "masstransit"
   ],
   "gitHead": "265ea7e16c614971d4b01c3642682d6c93feb52f"
 }

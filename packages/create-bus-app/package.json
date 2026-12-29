@@ -1,7 +1,7 @@
 {
   "name": "@node-ts/create-bus-app",
   "version": "0.0.0",
-  "description": "Creates a TypeScript service on @node-ts/bus: npm create @node-ts/bus-app",
+  "description": "Creates a TypeScript service with reliable events and sagas, on your broker and database: npm create @node-ts/bus-app",
   "homepage": "https://node-ts.github.io/bus/getting-started/create-app",
   "license": "MIT",
   "engines": {
@@ -50,9 +50,17 @@
     "create",
     "scaffold",
     "template",
-    "esb",
-    "bus",
+    "starter",
+    "microservice",
+    "event-driven",
+    "saga",
+    "outbox",
     "messaging",
+    "rabbitmq",
+    "sqs",
+    "redis",
+    "postgres",
+    "mongodb",
     "typescript"
   ]
 }

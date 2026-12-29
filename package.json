@@ -2,7 +2,7 @@
   "name": "@node-ts/bus",
   "version": "0.0.3",
   "main": "index.js",
-  "description": "A service bus for message-based, distributed node applications",
+  "description": "Reliable events and sagas between TypeScript services, on the broker and database you already run.",
   "repository": "github:node-ts/bus.git",
   "license": "MIT",
   "private": true,
@@ -33,12 +33,12 @@
     "test:watch": "dotenv -e test.env -- jest --watch"
   },
   "keywords": [
-    "typescript",
-    "enterprise service bus",
-    "distributed system",
-    "message bus",
-    "message queue",
-    "node"
+    "saga",
+    "outbox",
+    "event-driven",
+    "message-bus",
+    "service-bus",
+    "typescript"
   ],
   "engines": {
     "pnpm": "^12.10.0",

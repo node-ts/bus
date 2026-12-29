@@ -1,6 +1,6 @@
 # @node-ts/bus-messages
 
-The base types of [@node-ts/bus](https://node-ts.github.io/bus) messages: commands, events and their attributes. Depend on it wherever your application declares its message contracts.
+The messages of [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. It declares commands, events and their attributes, so depend on it wherever your services define the messages they share.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-messages)](https://www.npmjs.com/package/@node-ts/bus-messages)
 

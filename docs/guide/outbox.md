@@ -1,6 +1,6 @@
 ---
 title: Transactional outbox
-description: Save the workflow state, your own data and the messages a message's handlers send in one transaction with withOutbox(), so a failure or a crash never loses or repeats them, and skip copies of a message that was already handled.
+description: Save your data, a workflow's state and the messages a handler sends in one transaction, so a crash never loses them, and skip messages that were already handled.
 ---
 
 # Transactional outbox

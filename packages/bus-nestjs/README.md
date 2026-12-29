@@ -1,6 +1,6 @@
 # @node-ts/bus-nestjs
 
-A [NestJS](https://nestjs.com) module for [@node-ts/bus](https://node-ts.github.io/bus): class handlers and workflows are providers, resolved from Nest's container with their dependencies, and the bus is started and stopped with the application.
+The [NestJS](https://nestjs.com) module for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. Class handlers and workflows are providers, resolved from Nest's container with their dependencies, and the bus is started and stopped with the application.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-nestjs)](https://www.npmjs.com/package/@node-ts/bus-nestjs)
 
@@ -13,6 +13,8 @@ Requires Node.js 24 or later. Works with NestJS 11 and 12.
 ```sh
 npm i @node-ts/bus-nestjs @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-rabbitmq
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself. [@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares the messages your services send. [@node-ts/bus-rabbitmq](https://www.npmjs.com/package/@node-ts/bus-rabbitmq) is the transport in this example: install [the one for your broker](https://node-ts.github.io/bus/transports) instead.
 
 ## Usage
 

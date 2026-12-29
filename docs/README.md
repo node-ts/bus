@@ -62,7 +62,8 @@ The content, with snippets from docs/snippets.
 Frontmatter:
 
 - `title` (required): the page's title, as in the sidebar.
-- `description` (required): one sentence, used for the meta description, social cards and `llms.txt`.
+- `description` (required): one sentence, used for the meta description, social cards and `llms.txt`. Search results cut it off after about 160 characters.
+- `titleTemplate` (optional): the title in search results and social cards, when the page's own is too short to say what it is, such as `':title transport | @node-ts/bus'`.
 - `outline` (optional): the heading levels in "On this page", such as `[2, 2]`. The default is `[2, 3]`.
 - `next` / `prev` (optional): only on the last or first page of a section, to link across sections.
 
@@ -76,6 +77,7 @@ Every TypeScript code block comes from a file in `snippets/`, so that `pnpm docs
 - The getting started pages are pasted into an empty project in order, so say which file each snippet goes in, and import only from files the pages show.
 - Show a whole file with `<<< @/snippets/file.ts`, or part of one with `<<< @/snippets/file.ts#region`, marking the part with `// #region name` and `// #endregion name`. Add `[Label]` after it to title it in a code group.
 - A bus that receives messages with Dates or classes needs `.withMessageTypes(messageTypes)` before its handlers. After adding or changing a message or workflow state in `snippets/`, run `pnpm --filter bus-docs run generate:message-types` and commit `snippets/message-types.generated.ts`.
+- `order-saga.ts` is the example in the root and bus-core READMEs and on the home page. People paste it into one file, so it has everything in it and exports nothing, and `generate:message-types` skips it.
 - Snippets are linted and formatted like the rest of the repo.
 
 ## Package READMEs
@@ -85,7 +87,7 @@ Each package's `README.md` is published to npm with it, and is the first thing p
 ````md
 # @node-ts/<package>
 
-One or two sentences: what it is, and which part of @node-ts/bus it fills.
+The <what it is> for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. Then a sentence or two on what this package does.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/<package>)](https://www.npmjs.com/package/@node-ts/<package>)
 
@@ -96,8 +98,10 @@ One or two sentences: what it is, and which part of @node-ts/bus it fills.
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/<package> <its required peers, such as @node-ts/bus-core>
+npm i @node-ts/<package> <the packages it needs, such as @node-ts/bus-core and @node-ts/bus-messages>
 ```
+
+A sentence on what the other packages in the command are for.
 
 ## Usage
 
@@ -118,6 +122,7 @@ Adapters only: an Option | Default | Description table that matches the configur
 - Two to four links to the pages of the site that cover it
 ````
 
+- The first screen says what the package is, for someone who hasn't heard of @node-ts/bus, how to install it and what else it needs. Use the same pitch as the root README, the home page and the package's `description`.
 - Use absolute URLs, since npm doesn't resolve relative links, and link to the latest docs, at `https://node-ts.github.io/bus/<page>`.
 - Don't add a Development section: [CONTRIBUTING.md](../CONTRIBUTING.md) covers working on the library. Don't add support or community links either.
 - Keep short warnings that people need before they first use the package, such as giving each service its own dead letter queue. Behaviour and deep dives go on the site.
