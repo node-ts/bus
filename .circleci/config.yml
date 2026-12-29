@@ -366,12 +366,18 @@ jobs:
 
   quick-start:
     # Checks what was just published: installs it from npm in an empty directory
-    # and runs the documented quick start. While changesets are pending, the
-    # docs are ahead of npm, and it does nothing.
+    # and runs the documented quick start.
     <<: *defaults
     resource_class: small
     steps:
       - checkout
+      - run:
+          name: Skip while changesets are pending
+          # The docs are ahead of npm until they're released
+          command: |
+            node .circleci/pending-changesets.mjs || {
+              [ $? -eq 3 ] && circleci-agent step halt
+            }
       - run:
           name: Run the documented quick start
           command: node .circleci/quick-start.mjs
