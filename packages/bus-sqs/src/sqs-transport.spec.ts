@@ -57,6 +57,9 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer, Server } from 'node:http'
+import { AddressInfo, Socket } from 'node:net'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { SqsTransportDisposed } from './error'
 import {
@@ -1710,6 +1713,89 @@ describe('sqs-transport', () => {
     })
   })
 
+  describe('when disposing with idle connections', () => {
+    let server: Server
+    let connections: Socket[]
+    let restoreEnvironment: () => void
+
+    /**
+     * Sends a request to SQS and one to SNS, then disposes the transport
+     */
+    const sendAndDispose = async (sqs?: SQSClient, sns?: SNSClient) => {
+      const sut = new SqsTransport(
+        { queueArn: 'arn:aws:sqs:us-west-2:12345678:test' },
+        sqs,
+        sns
+      )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
+      await sut.initialize(withoutVerifying)
+      await sut.readNextMessage()
+      await sut.publish(new TestUnprovisionedEvent())
+      await sut.dispose()
+    }
+
+    beforeEach(async () => {
+      connections = []
+      server = createServer((request, response) => {
+        const isSqs = 'x-amz-target' in request.headers
+        response.end(
+          isSqs
+            ? '{}'
+            : '<PublishResponse><PublishResult><MessageId>1</MessageId></PublishResult></PublishResponse>'
+        )
+      })
+      server.on('connection', socket => connections.push(socket))
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const { port } = server.address() as AddressInfo
+      restoreEnvironment = isolateAwsEnvironment(`http://127.0.0.1:${port}`)
+    })
+
+    afterEach(() => {
+      restoreEnvironment()
+      server.closeAllConnections()
+      server.close()
+    })
+
+    describe('of clients it created', () => {
+      it('should close them', async () => {
+        await sendAndDispose()
+        await Promise.all(
+          connections.map(
+            async socket => socket.destroyed || once(socket, 'close')
+          )
+        )
+        expect(connections).toHaveLength(2)
+      })
+    })
+
+    describe('of clients it was given', () => {
+      const region = 'us-west-2'
+      let sqs: SQSClient
+      let sns: SNSClient
+
+      beforeEach(() => {
+        sqs = new SQSClient({ region, useQueueUrlAsEndpoint: false })
+        sns = new SNSClient({ region })
+      })
+
+      afterEach(() => {
+        sqs.destroy()
+        sns.destroy()
+      })
+
+      it('should leave them open', async () => {
+        await sendAndDispose(sqs, sns)
+        // On the same connections, if they're still open
+        await sendAndDispose(sqs, sns)
+        expect(connections).toHaveLength(2)
+      })
+    })
+  })
+
   describe('when failing a message', () => {
     const sqs = Mock.ofType<SQSClient>()
     const sqsMessage: Message = {
@@ -2335,6 +2421,25 @@ describe('sqs-transport', () => {
             }
           ]
         })
+      })
+    })
+
+    describe('and the transport only sends, with a queueArn and another awsRegion', () => {
+      let plan: ProvisioningPlan
+
+      beforeAll(async () => {
+        ;({ plan } = await provisionTransport(
+          { awsRegion: 'eu-west-1' },
+          undefined,
+          { sendOnly: true }
+        ))
+      })
+
+      it("should use topics in the ARN's region", () => {
+        expect(plan.resources.map(({ name }) => name)).toEqual([
+          topicArn,
+          sentTopicArn
+        ])
       })
     })
 
