@@ -1,6 +1,6 @@
 # @node-ts/create-bus-app
 
-Creates a TypeScript service on [@node-ts/bus](https://node-ts.github.io/bus), on the transport and persistence you choose. It has a handler, a workflow and their tests, and runs in Docker.
+Creates a service on [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. You choose the transport and persistence, and get a handler, a workflow and their tests, ready to run in Docker.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/create-bus-app)](https://www.npmjs.com/package/@node-ts/create-bus-app)
 

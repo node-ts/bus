@@ -1,6 +1,7 @@
 ---
 title: Postgres
-description: Store workflow state in Postgres with @node-ts/bus-postgres.
+titleTemplate: ':title persistence | @node-ts/bus'
+description: Store sagas, delayed messages and the transactional outbox in Postgres with @node-ts/bus-postgres.
 ---
 
 # Postgres

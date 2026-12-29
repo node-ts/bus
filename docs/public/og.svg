@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <!--
     Social card template. Edit the title and tagline below, then render og.png
-    (1200x630) from it, e.g. `inkscape og.svg -o og.png` or
-    `python3 -c "import cairosvg; cairosvg.svg2png(url='og.svg', write_to='og.png')"`.
+    (1200x630) from it with
+    `inkscape og.svg -o og.png`, setting the export-png-use-dithering option to false, or the
+    gradients are dithered into a much larger file.
     The mark is the placeholder logo from logo.svg.
   -->
   <defs>
@@ -21,7 +22,7 @@
   </defs>
   <rect width="1200" height="630" fill="url(#og-background)" />
   <path
-    d="M760 470H1060a60 60 0 0 0 0-120H900a60 60 0 0 1 0-120H1200"
+    d="M860 470H1060a60 60 0 0 0 0-120H900a60 60 0 0 1 0-120H1200"
     fill="none"
     stroke="#14b8a6"
     stroke-opacity="0.18"
@@ -43,6 +44,7 @@
     <circle cx="50" cy="46" r="5.5" fill="#ffffff" />
   </g>
   <text x="96" y="372" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="96" font-weight="700" fill="url(#og-title)" letter-spacing="-2">@node-ts/bus</text>
-  <text x="96" y="446" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="36" fill="#ccfbf1">Message-driven Node.js applications in TypeScript</text>
-  <text x="96" y="520" font-family="'JetBrains Mono', Menlo, Consolas, monospace" font-size="26" fill="#5eead4">node-ts.github.io/bus</text>
+  <text x="96" y="438" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="36" fill="#ccfbf1">Reliable events and sagas between TypeScript services,</text>
+  <text x="96" y="486" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="36" fill="#ccfbf1">on the broker and database you already run</text>
+  <text x="96" y="550" font-family="'JetBrains Mono', Menlo, Consolas, monospace" font-size="26" fill="#5eead4">node-ts.github.io/bus</text>
 </svg>

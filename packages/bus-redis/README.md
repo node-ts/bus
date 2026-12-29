@@ -1,6 +1,6 @@
 # @node-ts/bus-redis
 
-A [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/) transport for [@node-ts/bus](https://node-ts.github.io/bus), on Redis or Valkey. Each service's queue is a stream read by a consumer group, with fan-out to subscribers, delayed retries and dead letters built on top.
+The [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/) transport for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. Each service's queue is a stream read by a consumer group, with fan-out to subscribers, delayed retries and dead letters built on top. It runs on Redis 7.0 or later, or Valkey 7.2 or later, as a single primary.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-redis)](https://www.npmjs.com/package/@node-ts/bus-redis)
 
@@ -10,11 +10,11 @@ A [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/) tran
 
 Requires Node.js 24 or later.
 
-It runs on Redis 7.0 or later, or Valkey 7.2 or later, as a single primary.
-
 ```sh
-npm i @node-ts/bus-redis @node-ts/bus-core redis
+npm i @node-ts/bus-redis @node-ts/bus-core @node-ts/bus-messages redis
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself. [@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares the messages your services send. `redis` is the client it connects with.
 
 ## Usage
 

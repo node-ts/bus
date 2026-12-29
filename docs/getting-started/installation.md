@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install @node-ts/bus and start a bus that runs in memory.
+description: Install @node-ts/bus in a TypeScript project, and start a bus that handles events and commands in memory.
 ---
 
 # Installation

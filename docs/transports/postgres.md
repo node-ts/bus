@@ -1,5 +1,6 @@
 ---
 title: Postgres
+titleTemplate: ':title transport | @node-ts/bus'
 description: Run @node-ts/bus on the Postgres database you already have, with PostgresTransport from @node-ts/bus-postgres.
 ---
 

@@ -1,6 +1,6 @@
 ---
 title: Persistence
-description: Where workflow state is stored, and the persistence adapters maintained with the bus.
+description: Store sagas, delayed messages and the transactional outbox in Postgres or MongoDB, or in a database of your own.
 ---
 
 # Persistence

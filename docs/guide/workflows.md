@@ -1,6 +1,7 @@
 ---
 title: Workflows
-description: Coordinate long running business processes across messages and services, with state that's persisted between steps.
+titleTemplate: ':title and sagas | @node-ts/bus'
+description: "Write sagas, or process managers, in TypeScript: workflows that coordinate long processes across services, with state that's saved between steps."
 ---
 
 # Workflows

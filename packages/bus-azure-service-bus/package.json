@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-azure-service-bus",
-  "description": "An Azure Service Bus transport adapter for @node-ts/bus-core.",
+  "description": "Reliable events and sagas between TypeScript services on Azure Service Bus: the Azure transport for @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/transports/azure-service-bus",
   "version": "0.0.0",
   "license": "MIT",
@@ -58,15 +58,17 @@
     "@node-ts/bus-core": "^1.3.3"
   },
   "keywords": [
-    "esb",
     "azure",
-    "azure service bus",
-    "service bus",
-    "typescript",
-    "enterprise integration patterns",
-    "bus",
+    "azure-service-bus",
+    "service-bus",
+    "message-queue",
+    "pub-sub",
+    "event-driven",
+    "events",
     "messaging",
+    "message-bus",
+    "dead-letter-queue",
     "microservices",
-    "distributed systems"
+    "typescript"
   ]
 }

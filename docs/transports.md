@@ -1,6 +1,6 @@
 ---
 title: Transports
-description: The message brokers that @node-ts/bus can run on, and how to choose one.
+description: Run @node-ts/bus on RabbitMQ, Amazon SQS, Azure Service Bus, Redis or Postgres, and how to choose between them.
 ---
 
 # Transports
