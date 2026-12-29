@@ -365,6 +365,75 @@ describe('MongodbPersistence', () => {
     })
   })
 
+  describe.each([
+    ['characters that are stripped', '@acme/orders', 'acme/orders'],
+    ['case', 'acme-orders', 'Acme-Orders']
+  ])(
+    'when the names of two workflow states differ only in %s',
+    (_, firstName, secondName) => {
+      class FirstWorkflowState extends TestWorkflowState {
+        $name = firstName
+      }
+      class SecondWorkflowState extends TestWorkflowState {
+        $name = secondName
+      }
+
+      const databaseName = 'workflows_shared_collection'
+      const lookupValue = randomUUID()
+      const firstState = Object.assign(new FirstWorkflowState(), {
+        $workflowId: randomUUID(),
+        $status: WorkflowStatus.Running,
+        property1: lookupValue
+      })
+      let sharedSut: MongodbPersistence
+      let firstResults: TestWorkflowState[]
+      let secondResults: TestWorkflowState[]
+
+      beforeAll(async () => {
+        await client.db(databaseName).dropDatabase()
+        sharedSut = new MongodbPersistence({ ...configuration, databaseName })
+        sharedSut.prepare({
+          loggerFactory: () => Mock.ofType<Logger>().object
+        })
+        await sharedSut.provision({
+          workflows: [FirstWorkflowState, SecondWorkflowState].map(
+            workflowStateType => ({
+              workflowStateType,
+              lookupFields: ['property1']
+            })
+          ),
+          dryRun: false
+        })
+
+        await sharedSut.saveWorkflowState({ ...firstState })
+        const lookup = async (workflowStateType: typeof TestWorkflowState) =>
+          sharedSut.getWorkflowState({
+            workflowStateType,
+            field: 'property1',
+            value: lookupValue,
+            includeCompleted: false
+          })
+        firstResults = await lookup(FirstWorkflowState)
+        secondResults = await lookup(SecondWorkflowState)
+      })
+
+      afterAll(async () => {
+        await client.db(databaseName).dropDatabase()
+        await sharedSut.dispose()
+      })
+
+      it('should find the state of the workflow that saved it', () => {
+        expect(firstResults).toMatchObject([
+          { $name: firstName, $workflowId: firstState.$workflowId }
+        ])
+      })
+
+      it('should not find the state of the other workflow', () => {
+        expect(secondResults).toEqual([])
+      })
+    }
+  )
+
   describe('when several processes provision the same workflow at once', () => {
     const databaseName = 'workflows_concurrent'
     // Longer than the 63 byte identifier limit that truncates postgres index names
