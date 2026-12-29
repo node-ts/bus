@@ -21,7 +21,11 @@ const urlWith = (change: (url: URL) => void): string => {
 
 // Nothing listens on port 1
 const wrongPort = urlWith(url => (url.port = '1'))
-const wrongPassword = urlWith(url => (url.password = 'not-the-password'))
+// Not only a wrong password, since a server that trusts local connections, as in CI, doesn't ask for it
+const wrongUser = urlWith(url => {
+  url.username = 'no_such_user'
+  url.password = 'not-the-password'
+})
 const wrongDatabase = urlWith(url => (url.pathname = '/no_such_database'))
 
 const ADAPTERS = {
@@ -62,7 +66,8 @@ describe('PostgresConnectionFailed', () => {
 
       it.each([
         ['port', wrongPort, 'ECONNREFUSED'],
-        ['password', wrongPassword, '28P01'],
+        // 28P01 if the server asks for a password, or else 28000
+        ['user', wrongUser, expect.stringMatching(/^28/)],
         ['database', wrongDatabase, '3D000']
       ])(
         'should name itself and its setting for a wrong %s',
@@ -84,11 +89,12 @@ describe('PostgresConnectionFailed', () => {
       )
 
       it('should not repeat the password', async () => {
-        const { message, help } = (await failureOf(
-          wrongPassword,
+        const error = (await failureOf(
+          wrongUser,
           'initialize'
         )) as PostgresConnectionFailed
-        expect(message + help).not.toContain('not-the-password')
+        expect(error).toBeInstanceOf(PostgresConnectionFailed)
+        expect(error.message + error.help).not.toContain('not-the-password')
       })
     }
   )
