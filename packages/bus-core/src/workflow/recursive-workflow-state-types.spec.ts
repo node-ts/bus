@@ -174,16 +174,24 @@ const workflow = defineWorkflow(ListingState)
 `
 
 /**
- * Interfaces that each link to four of the others
+ * Interfaces that each link to some of the others
  * @param name What the interfaces' names start with
- * @param lastFields More fields for the last one
+ * @param options.fields More fields for each of them
+ * @param options.lastFields More fields for the last one
+ * @param options.count How many interfaces there are
+ * @param options.links How many others each links to
  */
-const linkedTypes = (name: string, lastFields = ''): string =>
-  Array.from({ length: 15 }, (_, i) => {
-    const links = [1, 2, 3, 4].map(
-      link => `link${link}?: ${name}${(i * 4 + link) % 15}`
+const linkedTypes = (
+  name: string,
+  { fields = '', lastFields = '', count = 15, links = 4 } = {}
+): string =>
+  Array.from({ length: count }, (_, i) => {
+    const linkFields = Array.from(
+      { length: links },
+      (_, link) => `link${link + 1}?: ${name}${(i * links + link + 1) % count}`
     )
-    return `interface ${name}${i} { ${links.join('; ')}; ${i === 14 ? lastFields : ''} }`
+    const members = [...linkFields, fields, i === count - 1 ? lastFields : '']
+    return `interface ${name}${i} { ${members.filter(Boolean).join('; ')} }`
   }).join('\n')
 
 // ts-jest fails the suite if the code outside compileExample doesn't compile
@@ -244,8 +252,8 @@ describe('Workflows with a recursive state', () => {
 
     it('should compile them for a state of many types that link to each other', () => {
       const example = `
-        ${linkedTypes('Linked')}
-        ${linkedTypes('LinkedDto')}
+        ${linkedTypes('Linked', { fields: 'name?: string' })}
+        ${linkedTypes('LinkedDto', { fields: 'name: string' })}
         class LinkedState extends WorkflowState { $name = 'linked'; id: string; linked?: Linked0 }
         declare const linkedDto: LinkedDto0
         defineWorkflow(LinkedState)
@@ -312,7 +320,7 @@ describe('Workflows with a recursive state', () => {
     it('should name the path in many types that link to each other', () => {
       const example = `
         ${linkedTypes('Linked')}
-        ${linkedTypes('LinkedDto', 'extra: string')}
+        ${linkedTypes('LinkedDto', { lastFields: 'extra: string' })}
         class LinkedState extends WorkflowState { $name = 'linked'; linked?: Linked0 }
         declare const linkedDto: LinkedDto0
         defineWorkflow(LinkedState).startedBy(ListingCreated, >>>() => ({ linked: linkedDto }))
@@ -321,6 +329,27 @@ describe('Workflows with a recursive state', () => {
         {
           text: expect.stringMatching(
             /'Fields that are not in the workflow state': "linked\.[^"]+\.extra"/
+          ),
+          isAtMarker: true
+        }
+      ])
+    })
+
+    it('should name the path deep inside spreads of a state of many linked types', () => {
+      const path = Array.from({ length: 7 }, () => 'link1')
+      const spread = (value: string, depth: number): string =>
+        depth === path.length
+          ? `{ ...${value}, typo: 1 }`
+          : `{ ...${value}, ${path[depth]}: ${spread(`${value}!.${path[depth]}`, depth + 1)} }`
+      const example = `
+        ${linkedTypes('Linked', { count: 40, links: 8 })}
+        class LinkedState extends WorkflowState { $name = 'linked'; linked?: Linked0 }
+        defineWorkflow(LinkedState).when(ListingCreated, >>>(_message, state) => ({ linked: ${spread('state.linked', 0)} }))
+      `
+      expect(compileExample(__dirname, `${DECLARATIONS}${example}`)).toEqual([
+        {
+          text: expect.stringContaining(
+            `'Fields that are not in the workflow state': "linked.${path.join('.')}.typo"; }`
           ),
           isAtMarker: true
         }

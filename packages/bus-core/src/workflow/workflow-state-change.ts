@@ -107,8 +107,7 @@ type NextLevel<TLevel> = TLevel extends [
   : never
 
 /**
- * The comparisons that could find something: a value of the same type as its target has no unknown fields. They lose
- * their paths, so that a union holds each once.
+ * The comparisons that could find something: a value of the same type as its target has no unknown fields
  */
 type Unsettled<TLevel> = TLevel extends [infer TValue, infer TTarget, string]
   ? // Written out, not as a type of its own, which would be compared by assignability rather than identity
@@ -116,7 +115,12 @@ type Unsettled<TLevel> = TLevel extends [infer TValue, infer TTarget, string]
       ? 1
       : 2
     ? never
-    : [TValue, TTarget, '']
+    : TLevel
+  : never
+
+/** The comparisons without their paths, so that a union holds each once */
+type WithoutPaths<TLevel> = TLevel extends [infer TValue, infer TTarget, string]
+  ? [TValue, TTarget, '']
   : never
 
 /**
@@ -131,12 +135,15 @@ type HasUnknownField<TLevel, TDepth extends unknown[] = []> = [TLevel] extends [
   : TDepth['length'] extends 20
     ? false
     : [UnknownFields<TLevel>] extends [never]
-      ? HasUnknownField<Unsettled<NextLevel<TLevel>>, [...TDepth, 0]>
+      ? HasUnknownField<
+          WithoutPaths<Unsettled<NextLevel<TLevel>>>,
+          [...TDepth, 0]
+        >
       : true
 
 /** The unknown fields at the first level that has any. It only ends if `HasUnknownField` found one. */
 type NearestUnknownFields<TLevel> = [UnknownFields<TLevel>] extends [never]
-  ? NearestUnknownFields<NextLevel<TLevel>>
+  ? NearestUnknownFields<Unsettled<NextLevel<TLevel>>>
   : UnknownFields<TLevel>
 
 /** The nearest unknown fields in each comparison of `TLevel` */
@@ -156,7 +163,7 @@ type NearestInEach<TLevel> = TLevel extends unknown
  * @example
  * type Extra = UnknownWorkflowStateFields<{ orderId: string; total: number }, OrderState> // 'total'
  */
-export type UnknownWorkflowStateFields<TValue, TTarget> =
+type UnknownWorkflowStateFields<TValue, TTarget> =
   // Not only a shortcut: errors would show a union written here by this type's name, without the paths
   HasUnknownField<Comparison<TValue, TTarget, ''>> extends true
     ? | UnknownFields<Comparison<TValue, TTarget, ''>>
