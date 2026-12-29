@@ -1,7 +1,7 @@
 {
   "name": "@node-ts/bus-sqs",
-  "description": "An AWS SQS transport adapter for @node-ts/bus-core.",
-  "homepage": "https://node-ts.github.io/bus/",
+  "description": "Reliable events and sagas between TypeScript services on Amazon SQS and SNS: the SQS transport for @node-ts/bus.",
+  "homepage": "https://node-ts.github.io/bus/transports/amazon-sqs",
   "version": "1.1.5",
   "license": "MIT",
   "engines": {
@@ -62,20 +62,21 @@
     "@node-ts/bus-core": "^1.0.15"
   },
   "keywords": [
-    "esb",
-    "SQS",
-    "typescript",
-    "enterprise integration patterns",
-    "bus",
+    "sqs",
+    "sns",
+    "aws",
+    "amazon-sqs",
+    "amazon-sns",
+    "message-queue",
+    "pub-sub",
+    "fan-out",
+    "event-driven",
+    "events",
     "messaging",
+    "message-bus",
+    "dead-letter-queue",
     "microservices",
-    "distributed systems",
-    "framework",
-    "enterprise framework",
-    "CQRS",
-    "ES",
-    "NServiceBus",
-    "Mule ESB"
+    "typescript"
   ],
   "gitHead": "265ea7e16c614971d4b01c3642682d6c93feb52f"
 }

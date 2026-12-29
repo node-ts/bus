@@ -1,7 +1,7 @@
 {
   "name": "@node-ts/bus-mongodb",
-  "description": "A Mongodb persistence adapter for workflow storage in @node-ts/bus-workflow.",
-  "homepage": "https://node-ts.github.io/bus/",
+  "description": "Sagas, delayed messages and a transactional outbox in MongoDB, for TypeScript services on @node-ts/bus.",
+  "homepage": "https://node-ts.github.io/bus/persistence/mongodb",
   "version": "1.1.2",
   "license": "MIT",
   "engines": {
@@ -60,20 +60,17 @@
     "@node-ts/bus-core": "^1.0.0-alpha.0"
   },
   "keywords": [
-    "esb",
     "mongodb",
-    "typescript",
-    "enterprise integration patterns",
-    "bus",
+    "saga",
+    "workflow",
+    "process-manager",
+    "outbox",
+    "transactional-outbox",
+    "inbox",
+    "event-driven",
     "messaging",
     "microservices",
-    "distributed systems",
-    "framework",
-    "enterprise framework",
-    "CQRS",
-    "ES",
-    "NServiceBus",
-    "Mule ESB"
+    "typescript"
   ],
   "gitHead": "265ea7e16c614971d4b01c3642682d6c93feb52f"
 }
