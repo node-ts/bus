@@ -181,12 +181,16 @@ type UnrestoredPaths<
  * @internal
  */
 export type UnrestoredFields<T, TPath extends string = ''> = T extends {
-  $version: { '~schema'?: true } // a number isn't assignable to this, which most messages stop at
+  $name: infer TName
+  $version: { '~schema'?: string } // a number isn't assignable to this, which most messages stop at
 }
   ? '~schema' extends keyof T['$version']
     ? string extends keyof T['$version'] // a $version typed any has every key
       ? UnrestoredByJson<T, TPath>
-      : never
+      : // Another name is of a message that copied the $version, and has no schema of its own
+        [TName] extends [NonNullable<T['$version']['~schema']>]
+        ? never
+        : UnrestoredByJson<T, TPath>
     : UnrestoredByJson<T, TPath>
   : UnrestoredByJson<T, TPath>
 

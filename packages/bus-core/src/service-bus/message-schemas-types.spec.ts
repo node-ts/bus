@@ -1,4 +1,5 @@
 import {
+  Command,
   defineCommand,
   defineEvent,
   messageAttributes,
@@ -391,6 +392,26 @@ describe('message schemas', () => {
     })
   })
 
+  describe('when a message without a schema has the $version of one that has', () => {
+    it('should still need message types for its Date', () => {
+      compiles(() => {
+        const Copied = defineCommand('test/copied')<Omit<PlaceOrder, '$name'>>()
+        class CopiedClass extends Command {
+          static readonly NAME = 'test/copied-class'
+          readonly $name = CopiedClass.NAME
+          readonly $version: PlaceOrder['$version'] = 0
+          placedAt: Date
+        }
+        Bus.configure()
+          // @ts-expect-error its own schema isn't applied, as it has none
+          .withHandler(handlerFor(Copied, ({ placedAt }) => placedAt.getTime()))
+        Bus.configure()
+          // @ts-expect-error the same
+          .withHandler(handlerFor(CopiedClass, ({ placedAt }) => placedAt))
+      })
+    })
+  })
+
   describe('when a schema can not be used for a message', () => {
     const compile = (schema: string) =>
       compileExample(
@@ -404,6 +425,7 @@ defineCommand('test/a')(>>>${schema})`
       )
     const NOT_JSON =
       "JSON can't carry these fields of the schema's input. Take a JSON type such as an ISO string, and transform it"
+    const NOT_FIELDS = "'A message is an object of fields'"
     const RESERVED =
       'Leave $name and $version out of the schema. The bus adds them'
 
@@ -416,10 +438,18 @@ defineCommand('test/a')(>>>${schema})`
         NOT_JSON,
         'lines[].at (Date)'
       ],
+      ['an array', 'z.array(z.string())', NOT_FIELDS],
+      ['a string', 'z.string()', NOT_FIELDS],
+      ['any', 'z.any()', NOT_FIELDS],
       [
-        'an array',
-        'z.array(z.string())',
-        'A message is an object of fields, not an array'
+        'a nullable object',
+        'z.object({ a: z.string() }).nullable()',
+        NOT_FIELDS
+      ],
+      [
+        'an output that is not an object',
+        'z.object({ a: z.string() }).transform(o => o.a)',
+        NOT_FIELDS
       ],
       ['$name', 'z.object({ $name: z.string() })', RESERVED],
       [

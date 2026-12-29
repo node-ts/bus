@@ -71,10 +71,12 @@ export interface MessageDefinition<
 }
 
 /**
- * The `$version` of a message that's declared with a schema: a number, which says in its type only that the schema
- * restores the message, so it doesn't need message types
+ * The `$version` of a message that's declared with a schema: a number, which says in its type only that the schema of
+ * that `$name` restores the message, so it doesn't need message types
  */
-export type SchemaVersion = number & { readonly '~schema'?: true }
+export type SchemaVersion<TName extends string = string> = number & {
+  readonly '~schema'?: TName
+}
 
 /**
  * A message declared with a schema, as its handlers get it: the output of the schema, plus its `$name` and `$version`
@@ -84,7 +86,7 @@ export type SchemaMessage<
   TOutput extends object
 > = TOutput & {
   readonly $name: TName
-  readonly $version: SchemaVersion
+  readonly $version: SchemaVersion<TName>
 }
 
 /**

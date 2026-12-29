@@ -31,22 +31,23 @@ export type CheckedSchema<TSchema extends StandardSchema<any, object>> =
     ? CheckedTypes<SchemaInput<TSchema>, SchemaOutput<TSchema>>
     : never
 
-type CheckedTypes<TInput, TOutput> = [TInput] extends [object]
-  ? [TInput] extends [readonly unknown[]]
-    ? { 'A message is an object of fields, not an array': never }
-    : [ReservedFields<TInput> | ReservedFields<TOutput>] extends [never]
-      ? [UnrestoredFields<TInput>] extends [never]
-        ? HasMethod<TOutput> extends true
-          ? {
-              "A schema's output must be a plain object, not a class instance": never
-            }
-          : unknown
-        : {
-            "JSON can't carry these fields of the schema's input. Take a JSON type such as an ISO string, and transform it": UnrestoredFields<TInput>
+type CheckedTypes<TInput, TOutput> = [
+  TInput,
+  TInput extends readonly unknown[] ? true : false
+] extends [object, false]
+  ? [ReservedFields<TInput> | ReservedFields<TOutput>] extends [never]
+    ? [UnrestoredFields<TInput>] extends [never]
+      ? HasMethod<TOutput> extends true
+        ? {
+            "A schema's output must be a plain object, not a class instance": never
           }
+        : unknown
       : {
-          'Leave $name and $version out of the schema. The bus adds them': never
+          "JSON can't carry these fields of the schema's input. Take a JSON type such as an ISO string, and transform it": UnrestoredFields<TInput>
         }
+    : {
+        'Leave $name and $version out of the schema. The bus adds them': never
+      }
   : { 'A message is an object of fields': never }
 
 /**
