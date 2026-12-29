@@ -269,7 +269,16 @@ jobs:
 
   created-apps:
     # What create-bus-app creates, from packed packages. It runs some of the
-    # apps with their own compose.yaml, so it needs a machine executor.
+    # apps with their own compose.yaml, so it needs a machine executor. Two
+    # jobs share the apps to run, so that every transport and persistence is
+    # run without making the slowest job slower.
+    parameters:
+      services:
+        description: The files in template/services that the apps use, separated by commas
+        type: string
+      args:
+        description: The arguments of check-created-apps.mjs, with the apps to run
+        type: string
     machine:
       image: ubuntu-2404:current
     resource_class: medium
@@ -278,7 +287,7 @@ jobs:
       - checkout
       - run:
           name: Pull the images of the apps that run
-          command: grep -h 'image:' packages/create-bus-app/template/services/compose.{rabbitmq,postgres,localstack,mongodb}.yaml | awk '{print $2}' | xargs -P 4 -n 1 docker pull --quiet
+          command: grep -h 'image:' packages/create-bus-app/template/services/compose.{<< parameters.services >>}.yaml | awk '{print $2}' | xargs -P 4 -n 1 docker pull --quiet
           background: true
       # Each step is a new shell, so those that need our Node.js switch to it
       - run:
@@ -294,8 +303,8 @@ jobs:
           # Every published package, since the check packs them all
           command: nvm use "$(cat .nvmrc)" && pnpm run build
       - run:
-          name: Create, compile and test every app, and run two of them
-          command: nvm use "$(cat .nvmrc)" && node tools/check-created-apps.mjs rabbitmq-postgres sqs-mongodb
+          name: Create, compile, test and run apps
+          command: nvm use "$(cat .nvmrc)" && node tools/check-created-apps.mjs << parameters.args >>
       - mark-passed
 
   docs:
@@ -415,10 +424,18 @@ workflows:
           name: test-valkey
           image: valkey/valkey:8
       - azure-service-bus
-      - created-apps
+      - created-apps:
+          # Also creates, compiles and tests the apps that no job runs
+          name: created-apps
+          services: rabbitmq,postgres,localstack,mongodb
+          args: rabbitmq-postgres sqs-mongodb
+      - created-apps:
+          name: created-apps-2
+          services: postgres,redis,mongodb
+          args: --only-run postgres-postgres redis-mongodb
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus created-apps
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus created-apps created-apps-2
           requires:
             - checks: terminal
             - test: terminal
@@ -430,6 +447,7 @@ workflows:
             - test-valkey: terminal
             - azure-service-bus: terminal
             - created-apps: terminal
+            - created-apps-2: terminal
       - deploy:
           requires:
             - build
