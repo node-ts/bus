@@ -25,7 +25,7 @@ import { NeedsGeneratedTypes } from './needs-generated-types'
  * ```
  */
 export function BusWorkflow(
-  options?: BusRegistrationOptions & { generatedTypes?: false }
+  options?: BusRegistrationOptions & { generatedTypes?: false | undefined }
 ): <TWorkflow extends ClassConstructor<Workflow<any>>>(
   target: TWorkflow & NeedsGeneratedTypes<UnrestoredWorkflow<TWorkflow>>
 ) => void

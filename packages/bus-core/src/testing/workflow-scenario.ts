@@ -1,4 +1,4 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
+import { Message, MessageAttributesInput } from '@node-ts/bus-messages'
 import { WorkflowState } from '../workflow'
 import { ScheduledMessage } from './scheduled-message'
 import { WorkflowScenarioResult } from './workflow-scenario-result'
@@ -65,7 +65,7 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
    */
   when(
     message: Message,
-    attributes?: Partial<MessageAttributes>
+    attributes?: MessageAttributesInput
   ): Promise<WorkflowScenarioResult<TWorkflowState>>
 
   /**

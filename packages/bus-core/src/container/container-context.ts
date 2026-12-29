@@ -23,5 +23,5 @@ export interface ContainerContext {
    * transport may hand out again on a retry, or which may be sent more than once, so a retry gets a fresh scope
    * instead of the state of the attempt that failed.
    */
-  transportMessage?: TransportMessage<unknown>
+  transportMessage?: TransportMessage<unknown> | undefined
 }

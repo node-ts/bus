@@ -21,7 +21,7 @@ export interface RabbitMqTransportConfiguration extends TransportConfiguration {
    * `connectionString`: bindings are listed through the one and removed through the other. Nothing else uses it.
    * @example http://rabbitmq:15672
    */
-  managementUrl?: string
+  managementUrl?: string | undefined
 
   /**
    * The type of the queues the transport declares. RabbitMQ can't change the type of a queue, so set it to `classic` to
@@ -29,14 +29,14 @@ export interface RabbitMqTransportConfiguration extends TransportConfiguration {
    * `classic`.
    * @default 'quorum'
    */
-  queueType?: RabbitMqQueueType
+  queueType?: RabbitMqQueueType | undefined
 
   /**
    * Whether messages are sent as persistent, so they survive a broker restart. Set it to `false` for messages that
    * are cheap to lose, since the broker doesn't have to write those to disk.
    * @default true
    */
-  persistentMessages?: boolean
+  persistentMessages?: boolean | undefined
 
   /**
    * How to reconnect when the connection or channel to RabbitMQ is lost. After reconnecting, the
@@ -44,5 +44,5 @@ export interface RabbitMqTransportConfiguration extends TransportConfiguration {
    * connection in `connect()` isn't retried and fails straight away if the broker can't be reached.
    * @default { enabled: true, initialDelay: 100, maxDelay: 30000, factor: 2, jitter: 0.2, maxRetries: Infinity }
    */
-  connectionRecovery?: RabbitMqConnectionRecoveryConfiguration
+  connectionRecovery?: RabbitMqConnectionRecoveryConfiguration | undefined
 }

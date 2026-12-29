@@ -13,5 +13,5 @@ export interface BusSqsLambdaReceiverConfiguration {
    *
    * @default false
    */
-  reportBatchItemFailures?: boolean
+  reportBatchItemFailures?: boolean | undefined
 }

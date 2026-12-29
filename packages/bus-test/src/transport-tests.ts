@@ -96,7 +96,7 @@ export interface TransportAttributeLimits {
    * The same for a reply, which a transport may send another way, with other limits
    * @default the `accepted` and `refused` above
    */
-  replies?: Pick<TransportAttributeLimits, 'accepted' | 'refused'>
+  replies?: Pick<TransportAttributeLimits, 'accepted' | 'refused'> | undefined
 }
 
 /**
@@ -109,14 +109,14 @@ export interface TransportTestOptions {
    * time it's read.
    * @default true
    */
-  parsesMessages?: boolean
+  parsesMessages?: boolean | undefined
   /**
    * Whether `initialize()` can tell that the service queue isn't subscribed to the topic of a message, when the topic
    * exists. Set it to false only if the broker has no way to ask, as with AMQP. The suite checks that a topic
    * that doesn't exist is found missing either way, unless the transport has no `provision()`.
    * @default true
    */
-  checksSubscriptions?: boolean
+  checksSubscriptions?: boolean | undefined
 }
 
 /**

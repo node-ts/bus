@@ -86,15 +86,15 @@ export type MessageAttributesInput<
   AttributesType extends MessageAttributeMap = MessageAttributeMap,
   StickyAttributesType extends MessageAttributeMap = MessageAttributeMap
 > = {
-  correlationId?: Uuid
-  messageId?: string
-  sentAt?: string
-  replyTo?: string
+  correlationId?: Uuid | undefined
+  messageId?: string | undefined
+  sentAt?: string | undefined
+  replyTo?: string | undefined
 } & ({} extends AttributesType
-  ? { attributes?: AttributesType }
+  ? { attributes?: AttributesType | undefined }
   : { attributes: AttributesType }) &
   ({} extends StickyAttributesType
-    ? { stickyAttributes?: StickyAttributesType }
+    ? { stickyAttributes?: StickyAttributesType | undefined }
     : { stickyAttributes: StickyAttributesType })
 
 /**

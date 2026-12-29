@@ -15,7 +15,7 @@ pnpm i
 pnpm build                 # tsc in every package, to dist/
 pnpm format                # CI runs `pnpm format:check`
 pnpm lint                  # after build
-pnpm check:packages        # after build: publint, attw, and ESM and CJS entries match
+pnpm check:packages        # after build: publint, attw, ESM and CJS entries match, and exactOptionalPropertyTypes
 pnpm check:bundles         # after build: esbuild bundles of the packages run, as ESM and CJS
 pnpm check:message-types   # after build: fails if a message-types.generated.ts is out of date
 pnpm check:created-apps    # after build: what create-bus-app creates compiles, and its tests pass

@@ -34,14 +34,14 @@ export interface RedisTransportConfiguration extends Omit<
    * @default {} (localhost:6379)
    * @example { url: process.env.REDIS_URL }
    */
-  connection?: RedisConnectionOptions
+  connection?: RedisConnectionOptions | undefined
 
   /**
    * What every key the transport uses starts with. Services that send each other messages must use the same prefix.
    * It can't contain `{` or `}`.
    * @default bus
    */
-  keyPrefix?: string
+  keyPrefix?: string | undefined
 
   /**
    * How long a message that's been received is left with its receiver while it's handled, in milliseconds. If it's
@@ -49,12 +49,12 @@ export interface RedisTransportConfiguration extends Omit<
    * over and it's handled again, counting a failed attempt. Set it longer than your slowest handler takes.
    * @default 30000
    */
-  visibilityTimeoutMs?: number
+  visibilityTimeoutMs?: number | undefined
 
   /**
    * How long dead-lettered messages are kept, in milliseconds. Older ones are trimmed, roughly, as new ones are
    * dead-lettered. `0` or `Infinity` keeps them until they're removed.
    * @default 1209600000 (14 days)
    */
-  deadLetterRetentionMs?: number
+  deadLetterRetentionMs?: number | undefined
 }

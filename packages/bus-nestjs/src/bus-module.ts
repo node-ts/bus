@@ -153,7 +153,7 @@ export class BusModule {
     const TWorkflows extends readonly WorkflowRegistration[]
   >(
     options: BusFeatureRegistrationOptions & {
-      generatedTypes?: false
+      generatedTypes?: false | undefined
     } & CheckedBusFeature<TMessages, TWorkflows>
   ): DynamicModule
   static forFeature(
@@ -195,7 +195,7 @@ export class BusModule {
     options: BusFeatureAsyncOptions<
       TDependencies,
       CheckedBusFeature<TMessages, TWorkflows>
-    > & { generatedTypes?: false }
+    > & { generatedTypes?: false | undefined }
   ): DynamicModule
   static forFeatureAsync<TDependencies extends unknown[]>(
     options: BusFeatureAsyncOptions<TDependencies> & { generatedTypes: true }

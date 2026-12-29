@@ -1,4 +1,4 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
+import { Message, MessageAttributesInput } from '@node-ts/bus-messages'
 import { BusSender } from './bus-sender'
 
 /**
@@ -66,7 +66,7 @@ export interface HandlerContext extends BusSender {
    */
   reply<TMessage extends Message>(
     message: TMessage,
-    messageAttributes?: Partial<MessageAttributes>
+    messageAttributes?: MessageAttributesInput
   ): Promise<void>
 
   /**
