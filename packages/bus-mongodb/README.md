@@ -14,7 +14,7 @@ Requires Node.js 24 or later.
 npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
-`mongodb` is only needed to pass your own `MongoClient`, or to use transactions. To stay on version 7, install `mongodb@7`. With pnpm, if you add it after `@node-ts/bus-mongodb`, run `pnpm dedupe`, so that both use one copy.
+`mongodb` is only needed to pass your own `MongoClient`, or to use transactions. This installs version 8. To share a client with TypeORM, install `mongodb@7` instead, and with Mongoose 9.13, `mongodb@~7.9.1`: with another copy of the driver than the persistence's, TypeScript refuses your `MongoClient`. A version before 7.9.1, pnpm and Yarn 1 can also [leave you with two copies](https://node-ts.github.io/bus/persistence/mongodb#installation).
 
 ## Usage
 
