@@ -9,7 +9,7 @@ A workflow's state tracks it as it progresses. It's stored in the configured [pe
 
 ## Defining the state
 
-The state is a class that extends `WorkflowState`, with a `$name` that's unique among your workflow states. Two workflows [can't share a state](/guide/workflows/creating-a-workflow#declaring-the-state):
+The state is a class that extends `WorkflowState`, with a `$name` that's unique among your workflow states. Start it with your application's name, such as `my-app/`: a name that the persistence uses for its own [tables](/persistence/postgres#tables) or [collections](/persistence/mongodb#collections), such as `inbox`, throws `WorkflowStateNameReserved`. Two workflows [can't share a state](/guide/workflows/creating-a-workflow#declaring-the-state):
 
 <<< @/snippets/workflows/fulfilment-workflow-state.ts
 
