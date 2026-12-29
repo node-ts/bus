@@ -43,7 +43,7 @@ Register the handlers with the bus configuration, then start the bus to begin ha
 
 A class handler is constructed for each message. Without a [container](/guide/dependency-injection) its constructor can't take arguments. Declare `handle` as a method, not as a property holding an arrow function: the bus reads it from the class without constructing it, and `withHandler()` throws `HandlerNotRecognized` for a class without one.
 
-The bus handles one message at a time. To handle more, pass a positive integer to `withConcurrency()`. Anything else throws `ConcurrencyInvalid`, such as the `NaN` that `Number()` returns for an environment variable that isn't set.
+The bus handles one message at a time. To handle more, pass a positive integer to `withConcurrency()`. Anything else throws `ConcurrencyInvalid`, such as the `NaN` that `Number()` returns for an environment variable that isn't set. See [Concurrency and instances](/guide/scaling-and-monitoring#concurrency-and-instances) for what to set it to.
 
 ## See also
 
