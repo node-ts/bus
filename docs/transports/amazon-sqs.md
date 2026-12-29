@@ -31,13 +31,15 @@ Configure an `SqsTransport` and pass it to the bus configuration:
 
 <<< @/snippets/amazon-sqs.ts#configure
 
-The transport uses the AWS SDK's default credentials, such as the role of an ECS task or an EC2 instance, or the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, and sends its requests to `awsRegion`, or without it, to the region in `AWS_REGION` or your AWS config file, even when `queueArn` names another. What the role needs is under [Deploy permissions](#deploy-permissions) and [Runtime permissions](#runtime-permissions). Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
+The transport uses the AWS SDK's default credentials, such as the role of an ECS task or an EC2 instance, or the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, and sends its requests to the region in `queueArn`, or else to `awsRegion`. What the role needs is under [Deploy permissions](#deploy-permissions) and [Runtime permissions](#runtime-permissions). Pass your own `SQSClient` and `SNSClient` from `@aws-sdk/client-sqs` and `@aws-sdk/client-sns` as the second and third constructor arguments to configure them. If they use another endpoint, see [Custom endpoints](#custom-endpoints).
+
+With a concurrency above 50, give an `SQSClient` you pass in a `requestHandler` whose `httpsAgent` has a higher `maxSockets` than the concurrency. Each waiting request for messages holds a connection, and the AWS SDK opens at most 50 by default, so deleting a handled message could wait until it's delivered again. The default client has no limit.
 
 ## Configuration
 
 Give each service its own `queueName` and `deadLetterQueueName`, [unique in the account and region](/guide/scaling-and-monitoring#naming-queues). Every service that leaves `deadLetterQueueName` out shares the queue `dlq`, which makes its messages hard to [replay](#replaying-dead-letters).
 
-Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAccountId` and `awsRegion` are also needed by a send-only bus.
+Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. A send-only bus needs `queueArn`, or `awsAccountId` and `awsRegion`.
 
 | Option                   | Default                                    | Description                                                                                                                                                                                                                                                                                     |
 | ------------------------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -56,8 +58,6 @@ Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAcco
 | `resolveTopicName`       | the `$name` with invalid characters as `-` | Maps a message's `$name` to its SNS topic name, for example to add an environment prefix.                                                                                                                                                                                                       |
 | `resolveTopicArn`        | `arn:aws:sns:<region>:<account>:<topic>`   | Maps a topic name to its ARN.                                                                                                                                                                                                                                                                   |
 | `verifyQueuePolicy`      | `false`                                    | Whether `initialize()` also checks the service queue has an access policy. Needs `sqs:GetQueueAttributes`.                                                                                                                                                                                      |
-
-Each of the workers set with `withConcurrency()` holds a connection while it waits for a message, and the AWS SDK opens at most 50 per client. With a higher concurrency, give your `SQSClient` a `requestHandler` whose `httpsAgent` has a `maxSockets` above it, or deleting a message can wait for a poll to end and the message is delivered again. The default client has no limit.
 
 ## Custom endpoints
 
