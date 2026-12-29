@@ -42,7 +42,8 @@ export default tseslint.config(
         project: [
           './tsconfig.eslint.json',
           './docs/tsconfig.json',
-          './docs/esm/tsconfig.json'
+          './docs/esm/tsconfig.json',
+          './docs/cjs/tsconfig.json'
         ],
         tsconfigRootDir: import.meta.dirname
       }
