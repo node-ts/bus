@@ -346,6 +346,39 @@ jobs:
           command: nvm use "$(cat .nvmrc)" && node tools/check-created-apps.mjs << parameters.args >>
       - mark-passed
 
+  examples:
+    # Follows the tutorial and the READMEs of the examples, with this branch's packages. They run containers of their
+    # own, so it needs a machine executor.
+    machine:
+      image: ubuntu-2404:current
+    resource_class: medium
+    working_directory: ~/repo
+    steps:
+      - checkout
+      - run:
+          name: Pull the images of the examples
+          command: |
+            { grep -h '^ *image:' examples/*/compose.yaml | awk '{print $2}'; echo node:24-slim; echo public.ecr.aws/lambda/nodejs:24; } \
+              | sort -u | xargs -P 5 -n 1 docker pull --quiet
+          background: true
+      # Each step is a new shell, so those that need our Node.js switch to it
+      - run:
+          name: Install Node.js and pnpm
+          command: |
+            nvm install "$(cat .nvmrc)"
+            npm install --global pnpm@12.10.0
+      - run:
+          name: Install dependencies
+          command: nvm use "$(cat .nvmrc)" && pnpm i
+      - run:
+          name: Build
+          # Every published package, since the check packs them all
+          command: nvm use "$(cat .nvmrc)" && pnpm run build
+      - run:
+          name: Follow the tutorial and run the examples
+          command: nvm use "$(cat .nvmrc)" && node tools/check-examples.mjs tutorial order-fulfilment sqs-lambda inversify
+      - mark-passed
+
   docs:
     <<: *defaults
     steps:
@@ -496,9 +529,10 @@ workflows:
           name: created-apps-2
           services: postgres,redis,mongodb
           args: --only-run postgres-postgres redis-mongodb
+      - examples
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-redis test-valkey azure-service-bus created-apps created-apps-2
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-redis test-valkey azure-service-bus created-apps created-apps-2 examples
           requires:
             - checks: terminal
             - test: terminal
@@ -512,6 +546,7 @@ workflows:
             - azure-service-bus: terminal
             - created-apps: terminal
             - created-apps-2: terminal
+            - examples: terminal
       - deploy:
           requires:
             - build
