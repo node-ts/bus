@@ -22,7 +22,11 @@ export enum WorkflowStatus {
  * its lifespan.
  */
 export abstract class WorkflowState {
-  private static readonly [WORKFLOW_STATE] = true
+  // Not a declared member, which would be in the published types: an exported class expression that extends this
+  // wouldn't compile with `declaration: true`, and the types of two versions of bus-core would be incompatible
+  static {
+    Object.defineProperty(this, WORKFLOW_STATE, { value: true })
+  }
 
   /**
    * Unique identifier of the workflow state

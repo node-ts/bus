@@ -213,3 +213,17 @@ describe('Message', () => {
     expect(compile(`${PLACE}${example}`, { declaration: true })).toEqual([])
   })
 })
+
+describe('WorkflowState', () => {
+  // Each compiles bus-core's source
+  jest.setTimeout(60_000)
+
+  it.each([
+    [
+      'a class expression that extends it to be exported',
+      "export const S = class extends WorkflowState { readonly $name = 's' }"
+    ]
+  ])('should allow %s', (_, example) => {
+    expect(compile(example, { declaration: true })).toEqual([])
+  })
+})
