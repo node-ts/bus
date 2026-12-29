@@ -17,7 +17,7 @@ Messages are sent as JSON, which has no Dates or classes. Read back naively, a m
 
 A bus doesn't need message types when its messages and workflow state only hold strings, numbers, booleans, and objects and arrays of them. Write dates as ISO strings and use plain object types, and there's nothing to generate. That also suits services in other languages that read the same messages. A message class still arrives as an instance of its class, with its methods.
 
-To use a `Date`, `Map`, `Set`, `bigint` or class instance in a message, pass the bus [generated message types](#generated-message-types), which say how to restore it.
+To use a `Date`, `Map`, `Set`, `bigint` or class instance in a message, pass the bus [generated message types](#generated-message-types), which say how to restore it. Or [declare the message with a schema](/guide/messages/schemas) that transforms an ISO string to a `Date`, which needs no message types.
 
 The compiler tells you which you have. `withHandler()`, `withCustomHandler()` and `withWorkflow()` don't compile for a message or workflow state with a field that JSON can't restore, on a bus without message types. For a message with a `Date` field called `chargedAt`, the error includes:
 

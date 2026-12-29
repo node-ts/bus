@@ -54,7 +54,8 @@ const guide: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Events', link: '/guide/messages/events' },
       { text: 'Commands', link: '/guide/messages/commands' },
-      { text: 'System messages', link: '/guide/messages/system-messages' }
+      { text: 'System messages', link: '/guide/messages/system-messages' },
+      { text: 'Message schemas', link: '/guide/messages/schemas' }
     ]
   },
   {

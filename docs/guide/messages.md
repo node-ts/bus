@@ -44,6 +44,10 @@ A message that's only data can be declared with `defineCommand` or `defineEvent`
 
 Messages declared this way are plain objects, both when they're created and when they're received, so they have no prototype, `instanceof` or methods. Both styles can be mixed, and look the same on the wire.
 
+### With a schema
+
+`defineCommand` and `defineEvent` also take a schema from Zod, Valibot, ArkType or another library that implements Standard Schema. The bus then checks the message when it's created and when it's received. See [Message schemas](/guide/messages/schemas).
+
 ::: warning Constructors aren't run on receipt
 A received message is created from its class' prototype, and its fields are copied onto it. Don't rely on constructor logic or field initializers in message classes: a field missing from the payload stays `undefined`.
 :::

@@ -16,7 +16,7 @@ Retrying helps when messages fail because of race conditions, a service being un
 Once the incoming middleware and every handler of a message have finished, the bus settles the message on the transport exactly once:
 
 - When everything succeeded, the message is deleted.
-- When a handler or middleware called `failMessage()`, the message goes to the dead letter queue, even if something then threw. The policy isn't asked.
+- When a handler or middleware called `failMessage()`, the message goes to the dead letter queue, even if something then threw. The policy isn't asked. The same goes for a message that doesn't match its [schema](/guide/messages/schemas#when-a-message-doesn-t-match), which no handler gets.
 - When something threw, or `returnMessage()` was called, the policy decides. `retry(delay)` returns the message to the queue, to be handled again after `delay` milliseconds. `deadLetter()` moves it to the dead letter queue.
 
 The bus, not the transport, counts the attempts and decides when a message is out of them, so every transport behaves the same. Each retry goes back through the queue, even with a delay of 0, so other messages are handled in the meantime.
