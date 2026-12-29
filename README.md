@@ -8,6 +8,14 @@ Additionally, the library provides message workflows, or sagas, to help develope
 
 Requires Node.js 24 or later.
 
+## Getting started
+
+```sh
+npm create @node-ts/bus-app
+```
+
+This creates a service on the transport and persistence you choose, ready to run. To add the bus to an application instead, start with [Installation](https://node-ts.github.io/bus/getting-started/installation).
+
 ## Further info
 
 **[Documentation](https://node-ts.github.io/bus)** · [Upgrading to 2.0](https://node-ts.github.io/bus/upgrading/v2)
@@ -17,6 +25,7 @@ Requires Node.js 24 or later.
 - [@node-ts/bus-core](https://github.com/node-ts/bus/tree/master/packages/bus-core) - The bus: sending and receiving messages, handlers, workflows and retries, with an in-memory transport and persistence
 - [@node-ts/bus-messages](https://github.com/node-ts/bus/tree/master/packages/bus-messages) - The base types of commands, events and their attributes, used to declare your own messages
 - [@node-ts/bus-cli](https://github.com/node-ts/bus/tree/master/packages/bus-cli) - Command line tools, including `bus generate-message-types`, which lets the bus restore Dates and class instances in messages
+- [@node-ts/create-bus-app](https://github.com/node-ts/bus/tree/master/packages/create-bus-app) - `npm create @node-ts/bus-app`, which creates a service on the transport and persistence you choose
 - [@node-ts/bus-rabbitmq](https://github.com/node-ts/bus/tree/master/packages/bus-rabbitmq) - A RabbitMQ transport
 - [@node-ts/bus-azure-service-bus](https://github.com/node-ts/bus/tree/master/packages/bus-azure-service-bus) - An Azure Service Bus transport
 - [@node-ts/bus-sqs](https://github.com/node-ts/bus/tree/master/packages/bus-sqs) - An Amazon SQS transport

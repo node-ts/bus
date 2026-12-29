@@ -1,0 +1,12 @@
+services:
+  redis:
+    image: redis:8
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    ports:
+      - '127.0.0.1:6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      timeout: 5s
+      retries: 30
