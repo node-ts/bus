@@ -18,6 +18,10 @@ commands:
         description: The pnpm arguments that build the packages the job needs
         type: string
         default: run build
+      mongodb:
+        description: The version of the mongodb driver to use instead of the lockfile's
+        type: string
+        default: ''
     steps:
       - checkout
       - run:
@@ -27,6 +31,17 @@ commands:
       - run:
           name: Install dependencies
           command: pnpm i
+      - when:
+          condition: << parameters.mongodb >>
+          steps:
+            - run:
+                name: Use version << parameters.mongodb >> of the mongodb driver
+                # An override, so bus-mongodb and the docs get the same copy
+                command: |
+                  sed -i 's/^overrides:$/overrides:\n  mongodb: << parameters.mongodb >>/' pnpm-workspace.yaml
+                  pnpm i --no-frozen-lockfile
+                  cd packages/bus-mongodb
+                  node -e "const { version } = require('mongodb/package.json'); console.log(version); process.exit(version === '<< parameters.mongodb >>' ? 0 : 1)"
       - run:
           name: Build
           command: pnpm << parameters.build >>
@@ -181,6 +196,18 @@ jobs:
       - mark-passed
 
   test-databases:
+    # Runs once with the lockfile's mongodb driver, which is 8, and runs
+    # bus-mongodb's again with the oldest 7 it supports
+    parameters:
+      mongodb:
+        type: string
+        default: ''
+      build:
+        type: string
+        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' run build
+      packages:
+        type: string
+        default: bus-postgres|bus-mongodb
     working_directory: ~/repo
     docker:
       - image: node:24.11.1
@@ -196,14 +223,22 @@ jobs:
     resource_class: medium
     steps:
       - setup:
-          build: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' run build
+          build: << parameters.build >>
+          mongodb: << parameters.mongodb >>
       - wait-for-ports:
           ports: 5432 27017
       - run:
           name: Initiate the replica set
           command: node .circleci/init-mongo-replica-set.mjs
       - integration-test:
-          packages: bus-postgres|bus-mongodb
+          packages: << parameters.packages >>
+      - when:
+          condition: << parameters.mongodb >>
+          steps:
+            - run:
+                # The docs job does this with the lockfile's version
+                name: Type check an application's own client with this driver
+                command: pnpm run docs:typecheck
       - mark-passed
 
   test-redis:
@@ -376,7 +411,13 @@ workflows:
           name: test-rabbitmq-3
           image: rabbitmq:3.13-management
       - test-sqs
-      - test-databases
+      - test-databases:
+          name: test-databases
+      - test-databases:
+          name: test-mongodb-7
+          mongodb: 7.9.1
+          build: run build
+          packages: bus-mongodb
       - test-redis:
           name: test-redis
           image: redis:8
@@ -386,7 +427,7 @@ workflows:
       - azure-service-bus
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-redis test-valkey azure-service-bus
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-redis test-valkey azure-service-bus
           requires:
             - checks: terminal
             - test: terminal
@@ -394,6 +435,7 @@ workflows:
             - test-rabbitmq-3: terminal
             - test-sqs: terminal
             - test-databases: terminal
+            - test-mongodb-7: terminal
             - test-redis: terminal
             - test-valkey: terminal
             - azure-service-bus: terminal
