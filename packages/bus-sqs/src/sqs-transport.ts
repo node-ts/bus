@@ -144,18 +144,22 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqs?: SQSClient,
     sns?: SNSClient
   ) {
-    this.sqs = this.pendingRequests.through(
-      sqs ||
-        new SQSClient({
-          region: sqsConfiguration.awsRegion,
-          // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
-          // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
-          useQueueUrlAsEndpoint: false
-        })
-    )
-    this.sns = this.pendingRequests.through(
-      sns || new SNSClient({ region: sqsConfiguration.awsRegion })
-    )
+    const { queueArn, awsRegion } = sqsConfiguration
+    // The names of the queue and topics use the ARN's region too, and AWS refuses requests signed for another
+    const region = queueArn ? parse(queueArn).region : awsRegion
+    if (!sqs) {
+      sqs = new SQSClient({
+        region,
+        // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
+        // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
+        useQueueUrlAsEndpoint: false
+      })
+    }
+    if (!sns) {
+      sns = new SNSClient({ region })
+    }
+    this.sqs = this.pendingRequests.through(sqs)
+    this.sns = this.pendingRequests.through(sns)
     this.names = new SqsResourceNames(sqsConfiguration)
   }
 

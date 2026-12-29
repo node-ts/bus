@@ -2338,6 +2338,25 @@ describe('sqs-transport', () => {
       })
     })
 
+    describe('and the transport only sends, with a queueArn and another awsRegion', () => {
+      let plan: ProvisioningPlan
+
+      beforeAll(async () => {
+        ;({ plan } = await provisionTransport(
+          { awsRegion: 'eu-west-1' },
+          undefined,
+          { sendOnly: true }
+        ))
+      })
+
+      it("should use topics in the ARN's region", () => {
+        expect(plan.resources.map(({ name }) => name)).toEqual([
+          topicArn,
+          sentTopicArn
+        ])
+      })
+    })
+
     describe('and the bus is a scheduler', () => {
       let plan: ProvisioningPlan
 

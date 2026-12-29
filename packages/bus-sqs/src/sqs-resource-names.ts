@@ -30,7 +30,8 @@ export class SqsResourceNames {
 
   /**
    * Resolves the names from the configuration. The account, region and name in a `queueArn` are written back to the
-   * configuration, where the transport reads its own account and region from.
+   * configuration, where the transport reads its own account and region from. They replace any others given there, also
+   * for a transport that only sends, so that every service with the same configuration uses the same topics.
    * @param sendOnly whether the transport only sends, so it has no queues
    * @throws AssertionError if a transport that receives has neither `queueArn`, nor `awsAccountId`, `awsRegion` and
    * `queueName`
@@ -40,6 +41,13 @@ export class SqsResourceNames {
       this.configuration.resolveTopicName ?? defaultResolveTopicName
     this.resolveTopicArn =
       this.configuration.resolveTopicArn ?? defaultResolveTopicArn
+
+    if (this.configuration.queueArn) {
+      const { accountId, region, resource } = parse(this.configuration.queueArn)
+      this.configuration.awsAccountId = accountId
+      this.configuration.awsRegion = region
+      this.configuration.queueName = resource
+    }
 
     if (!sendOnly) {
       if (
@@ -56,21 +64,13 @@ export class SqsResourceNames {
         })
       }
 
-      if (this.configuration.queueArn) {
-        const { accountId, region, resource } = parse(
-          this.configuration.queueArn
-        )
-        this.configuration.awsAccountId = accountId
-        this.configuration.awsRegion = region
-        this.configuration.queueName = resource
-        this.queueArn = this.configuration.queueArn
-      } else {
-        this.queueArn = resolveQueueArn(
+      this.queueArn =
+        this.configuration.queueArn ||
+        resolveQueueArn(
           this.configuration.awsAccountId!,
           this.configuration.awsRegion!,
           this.configuration.queueName!
         )
-      }
 
       this.queueName = this.configuration.queueName!
       this.queueUrl = resolveQueueUrl(this.configuration, this.queueName)
