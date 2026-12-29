@@ -1,6 +1,6 @@
 # @node-ts/bus-opentelemetry
 
-[OpenTelemetry](https://opentelemetry.io/) tracing and metrics for [@node-ts/bus](https://node-ts.github.io/bus), as bus middleware. It traces each message from the service that sends it to every handler that handles it, over any transport, and records the messaging metrics.
+[OpenTelemetry](https://opentelemetry.io/) tracing and metrics for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. It traces each message from the service that sends it to every handler that handles it, over any transport, and records the messaging metrics.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-opentelemetry)](https://www.npmjs.com/package/@node-ts/bus-opentelemetry)
 
@@ -13,6 +13,8 @@ Requires Node.js 24 or later.
 ```sh
 npm i @node-ts/bus-opentelemetry @opentelemetry/api @node-ts/bus-core
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself, and `@opentelemetry/api`. The traces and metrics go to the OpenTelemetry SDK that your application sets up.
 
 ## Usage
 

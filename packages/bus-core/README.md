@@ -1,6 +1,6 @@
 # @node-ts/bus-core
 
-The core of [@node-ts/bus](https://node-ts.github.io/bus): the bus, message handlers, workflows and retries, with an in-memory transport and persistence for development and tests.
+The core of [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. It has the bus, message handlers, sagas (called workflows here), retries and delayed messages, with an in-memory transport and persistence for development and tests.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-core)](https://www.npmjs.com/package/@node-ts/bus-core)
 
@@ -14,43 +14,54 @@ Requires Node.js 24 or later.
 npm i @node-ts/bus-core @node-ts/bus-messages
 ```
 
+[@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares your messages. That's all you need to run in memory. For a new service on a broker and database, run `npm create @node-ts/bus-app` instead.
+
 ## Usage
 
-Declare a message:
+This saga ships an order once it's paid for, or cancels it if it isn't paid for in time:
 
-<!-- <<< @/snippets/messages/reserve-room.ts -->
+<!-- <<< @/snippets/order-saga.ts -->
 
 ```ts
-import { Command, Event } from '@node-ts/bus-messages'
+import { Bus, defineWorkflow, WorkflowState } from '@node-ts/bus-core'
+import { defineCommand, defineEvent } from '@node-ts/bus-messages'
 
-export class ReserveRoom extends Command {
-  static readonly NAME = 'reservations/reserve-room'
-  readonly $name = ReserveRoom.NAME
-  $version = 0
+const OrderPlaced = defineEvent('shop/order-placed')<{ id: string }>()
+const OrderPaid = defineEvent('shop/order-paid')<{ id: string }>()
+const PaymentOverdue = defineCommand('shop/payment-overdue')<{ id: string }>()
 
-  constructor(
-    readonly roomId: string,
-    readonly bookingId: string
-  ) {
-    super()
-  }
+class OrderState extends WorkflowState {
+  static readonly NAME = 'shop/order-state'
+  readonly $name = OrderState.NAME
+  id!: string
 }
 
-export class RoomReserved extends Event {
-  static readonly NAME = 'reservations/room-reserved'
-  readonly $name = RoomReserved.NAME
-  $version = 0
+const orderSaga = defineWorkflow(OrderState)
+  .startedBy(OrderPlaced, async ({ id }, _order, ctx) => {
+    // The timeout: 5 seconds here, but it could be 30 days
+    await ctx.send(PaymentOverdue({ id }), { deliverAfter: 5_000 })
+    return { id } // Saved for the next step. If this throws, nothing is sent
+  })
+  .when(OrderPaid, { lookup: e => e.id, mapsTo: 'id' }, (_e, order, ctx) => {
+    console.log(`Shipping ${order.id}`)
+    return ctx.complete()
+  })
+  .when(PaymentOverdue, (_command, order, ctx) => {
+    console.log(`Cancelling ${order.id}, which wasn't paid for in time`)
+    return ctx.complete()
+  })
 
-  constructor(
-    readonly roomId: string,
-    readonly bookingId: string
-  ) {
-    super()
-  }
-}
+const bus = Bus.configure().withWorkflow(orderSaga).build()
+await bus.initialize()
+await bus.start()
+await bus.publish(OrderPlaced({ id: 'order-1' }))
+await bus.publish(OrderPlaced({ id: 'order-2' }))
+await bus.publish(OrderPaid({ id: 'order-1' }))
 ```
 
-Handle it with a function. The handler's context sends and publishes through the bus that received the message:
+Save it as `order.mts` and run it with `node order.mts`. It ships `order-1`, and cancels `order-2` after 5 seconds.
+
+Not every message needs a saga. A handler is a function for one type of message:
 
 <!-- <<< @/snippets/handlers/reserve-room-handler.ts -->
 
@@ -69,38 +80,18 @@ export const reserveRoomHandler = handlerFor(
 )
 ```
 
-Configure the bus with the handler, start it, and send the command:
-
-<!-- <<< @/snippets/handling-messages.ts -->
-
-```ts
-import { Bus } from '@node-ts/bus-core'
-import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
-import { ReserveRoom } from './messages/reserve-room.js'
-
-const bus = Bus.configure().withHandler(reserveRoomHandler).build()
-
-await bus.initialize()
-// Start the bus to begin handling messages
-await bus.start()
-
-await bus.send(
-  new ReserveRoom(
-    '63a65cf0-d239-4b83-96da-f33f013db23a',
-    '12b85a56-e929-47a8-9ac3-e87739d5d215'
-  )
-)
-```
-
-The example uses top-level `await`, so it runs as an ES module. In CommonJS, wrap it in an `async` function.
+Register it with `Bus.configure().withHandler(reserveRoomHandler)`. [Handling messages](https://node-ts.github.io/bus/getting-started/handling-messages) has the files it imports, and a test of it.
 
 Messages travel as JSON. To use Dates, Maps, Sets, bigints or classes in them, [generate message types](https://node-ts.github.io/bus/guide/serializers), which restore them with no decorators. A handler for a message that needs them doesn't compile until the bus has them, and the error names the fields.
 
-The in-memory transport and persistence lose everything when the process stops. In production, use a transport, [@node-ts/bus-rabbitmq](https://www.npmjs.com/package/@node-ts/bus-rabbitmq) or [@node-ts/bus-sqs](https://www.npmjs.com/package/@node-ts/bus-sqs), and for workflows a persistence, [@node-ts/bus-postgres](https://www.npmjs.com/package/@node-ts/bus-postgres) or [@node-ts/bus-mongodb](https://www.npmjs.com/package/@node-ts/bus-mongodb).
+The in-memory transport and persistence lose everything when the process stops. In production, add:
+
+- **a transport**, which carries the messages: [@node-ts/bus-rabbitmq](https://www.npmjs.com/package/@node-ts/bus-rabbitmq), [@node-ts/bus-sqs](https://www.npmjs.com/package/@node-ts/bus-sqs), [@node-ts/bus-azure-service-bus](https://www.npmjs.com/package/@node-ts/bus-azure-service-bus), [@node-ts/bus-redis](https://www.npmjs.com/package/@node-ts/bus-redis) or [@node-ts/bus-postgres](https://www.npmjs.com/package/@node-ts/bus-postgres)
+- **a persistence**, which stores sagas, delayed messages and the outbox: [@node-ts/bus-postgres](https://www.npmjs.com/package/@node-ts/bus-postgres) or [@node-ts/bus-mongodb](https://www.npmjs.com/package/@node-ts/bus-mongodb)
 
 ## Learn more
 
-- [Handling messages](https://node-ts.github.io/bus/getting-started/handling-messages), including testing handlers
-- [Workflows](https://node-ts.github.io/bus/guide/workflows)
+- [Messages](https://node-ts.github.io/bus/guide/messages), declared as classes or without
+- [Workflows](https://node-ts.github.io/bus/guide/workflows), their [timeouts](https://node-ts.github.io/bus/guide/workflows/timeouts), and the [transactional outbox](https://node-ts.github.io/bus/guide/outbox)
 - [Serializers](https://node-ts.github.io/bus/guide/serializers), for how messages are restored
 - [Transports](https://node-ts.github.io/bus/transports) and [persistence](https://node-ts.github.io/bus/persistence)
