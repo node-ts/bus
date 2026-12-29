@@ -12,7 +12,7 @@ The others are `bus-mongodb`, `bus-redis`, `bus-sqs`, `bus-sqs-lambda` and `bus-
 
 ## Upgrading a running service
 
-**First, search your workflow states for `get $name`.** 1.x doesn't save a `$name` that's a getter, and 2.0 looks for it, so messages for the workflows that are running would be dropped. If you have such a state, [fill in its name](#states-with-a-name-getter) before you upgrade, whether or not 2.0 starts with the getter.
+**First, search your workflow states for `get $name`.** 2.0 refuses to start with a `$name` getter, with `WorkflowStateNameNotField`. A field in its place isn't enough: 1.x didn't save the name, so messages for the workflows that are running would be dropped. If you have such a state, [fill in its name](#states-with-a-name-getter) before you upgrade.
 
 1.x and 2.0 can run side by side, so you can upgrade a service with a rolling deployment, and roll it back the same way. This is what can and can't share a queue and a store during one:
 
@@ -51,7 +51,7 @@ In a state with `get $name() { return 'my-app/order-state' }`, replace the gette
 - **On MongoDB**, add it to `GETTER_NAMES` in the [conversion script](#node-ts-bus-mongodb).
 - **On Postgres**, before you upgrade:
   1. **Deploy the field on 1.x**, and stop every instance that has the getter. Don't run both for long: one with the getter can fail to read what one with the field saved, and retries the message.
-  2. **Fill in the rows** of each such state. Its table is the `$name` in lower case, with only the letters, digits, `_`, `.` and `-`, such as `my-apporder-state`. The schema is your persistence's `schemaName`:
+  2. **Fill in the rows** of each such state. Its table is the `$name` in lower case, with only the letters, digits, `_`, `.` and `-`, such as `my-apporder-state`. The schema is your persistence's `schemaName`. Save this in a file, run it with `psql "<connection string>" -f <file>`, and repeat until it prints `UPDATE 0`. Don't pass it to `psql -c "…"`, where your shell replaces `$name`:
 
      ```sql
      update "<schema>"."<table>" set data = data || '{"$name": "my-app/order-state"}'
@@ -268,16 +268,17 @@ const names = new Map(
 )
 const savedBy1x = {
   'data.__version': { $exists: true },
-  'data.%24version': null
+  'data.%24version': null,
+  $expr: { $eq: ['$version', '$data.__version'] }
 }
-const convert = (collection, { _id, data }) => {
+const convert = (collection, { _id, version, data }) => {
   data.__name ??= names.get(collection.getName())
   const encoded = Object.entries(data).map(([key, value]) => [
     encodeKey(fields.get(key) ?? key),
     encode(value)
   ])
   const update = { $set: { data: Object.fromEntries(encoded) } }
-  return { updateOne: { filter: { _id, ...savedBy1x }, update } }
+  return { updateOne: { filter: { _id, version, ...savedBy1x }, update } }
 }
 
 // The indexes 1.x made have the names that 2.0 uses, on other fields
@@ -339,8 +340,15 @@ for (const collection of collections) {
   }
   const left = collection.countDocuments({ 'data.%24version': null })
   print(`${collection.getName()}: converted ${converted}, ${left} left`)
-  if (left) throw new Error('1.x did not save the documents that are left')
+  if (left) {
+    throw new Error('1.x is still running, or did not save what is left')
+  }
   oldIndexes(collection).forEach(({ name }) => collection.dropIndex(name))
+}
+if (collections.some(collection => collection.findOne(savedBy1x))) {
+  throw new Error(
+    'A 1.x instance is still running. Stop it, and run this again'
+  )
 }
 ```
 
@@ -348,7 +356,7 @@ for (const collection of collections) {
 
 - **A field to add to `FIELDS`**, because its name has `__` in it, or a `$`. 1.x saved `total$` and `total__` under the same key, so only your code can tell which it is. Add the name as it's in your workflow state, such as `'total$'`. Fields of nested objects aren't affected.
 - **A `$name` to add to `GETTER_NAMES`**, because the state declares it as a [getter](#states-with-a-name-getter).
-- **Documents that are left**, which something other than 1.x saved in a workflow collection. Move them elsewhere.
+- **A 1.x instance is still running**, or documents are left. Stop every 1.x instance and run it again. Documents that are still left were saved in a workflow collection by something other than 1.x: move them elsewhere.
 
 It stores dates as 2.0 does, as ISO strings, so they need [generated message types](#node-ts-bus-class-serializer) to be read as `Date`s.
 

@@ -58,7 +58,7 @@ run('npx tsc')
 run('node dist/reserve-room-handler.test.js')
 
 console.log('$ node dist/index.js')
-const { stdout, status, signal } = spawnSync('node', ['dist/index.js'], {
+const { error, stdout, status, signal } = spawnSync('node', ['dist/index.js'], {
   cwd: directory,
   stdio: ['ignore', 'pipe', 'inherit'],
   encoding: 'utf8',
@@ -69,6 +69,11 @@ const { stdout, status, signal } = spawnSync('node', ['dist/index.js'], {
 console.log(stdout)
 if (!/^Reserved room \S+ for booking \S+$/m.test(stdout)) {
   throw new Error('The command was not handled')
+}
+if (error?.code !== 'ETIMEDOUT') {
+  throw new Error(
+    `It should run until Ctrl+C, but ended with ${signal ?? status}`
+  )
 }
 if (status !== 0 && signal !== 'SIGINT') {
   throw new Error(`Ctrl+C should end the process, not ${signal ?? status}`)
