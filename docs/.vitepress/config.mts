@@ -98,7 +98,8 @@ const guide: DefaultTheme.SidebarItem[] = [
         text: 'Long running processes',
         link: '/guide/long-running-processes'
       },
-      { text: 'Several buses', link: '/guide/multiple-buses' }
+      { text: 'Several buses', link: '/guide/multiple-buses' },
+      { text: 'Bundling', link: '/guide/bundling' }
     ]
   },
   {

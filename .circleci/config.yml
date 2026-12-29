@@ -88,6 +88,9 @@ jobs:
           name: Check packages
           command: pnpm run check:packages
       - run:
+          name: Check bundles
+          command: pnpm run check:bundles
+      - run:
           name: Check generated message types
           command: pnpm run check:message-types
       - run:
