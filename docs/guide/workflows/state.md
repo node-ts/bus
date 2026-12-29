@@ -9,7 +9,7 @@ A workflow's state tracks it as it progresses. It's stored in the configured [pe
 
 ## Defining the state
 
-The state is a class that extends `WorkflowState`, with a `$name` that's unique among your workflow states:
+The state is a class that extends `WorkflowState`, with a `$name` that's unique among your workflow states. Two workflows [can't share a state](/guide/workflows/creating-a-workflow#declaring-the-state):
 
 <<< @/snippets/workflows/fulfilment-workflow-state.ts
 

@@ -455,6 +455,8 @@ export class BusConfiguration {
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @throws WorkflowNotRecognized if a workflow is neither a class that extends `Workflow` nor declared with
    * `defineWorkflow`
+   * @throws WorkflowNameAlreadyRegistered if a workflow is registered twice, or the states of two declared with
+   * `defineWorkflow` have the same `$name`. If one of them is a class, `provision()` or `initialize()` throws it.
    * @example
    * Bus.configure().withWorkflow(OrderWorkflow, defineWorkflow(ShippingState).startedBy(OrderPaid, ...))
    */

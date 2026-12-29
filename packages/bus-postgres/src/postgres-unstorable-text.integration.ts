@@ -187,7 +187,8 @@ describe('PostgresPersistence', () => {
     beforeAll(async () => {
       const message = OrderTaken({ orderId: `recognisable${NUL}` })
       for (const send of [
-        async () => bus.publish(message, { deliverAfter: 1 }),
+        // Long enough to still be due later when the bus checks, or it would be sent straight away
+        async () => bus.publish(message, { deliverAfter: 60_000 }),
         async () => bus.transaction(async ctx => ctx.publish(message))
       ]) {
         try {

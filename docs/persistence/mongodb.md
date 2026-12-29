@@ -55,7 +55,7 @@ To share a client with the rest of your application, pass your `MongoClient` as 
 
 ## Collections
 
-Each workflow state has a collection, named after its `$name` with invalid characters removed, with an `{ id, version }` index and an index on each field that messages look it up by.
+Each workflow state has a collection, named after its `$name` with invalid characters removed and lowercased, with an `{ id, version }` index and an index on each field that messages look it up by.
 
 An `outgoingmessages` collection, indexed on the kind of each message and when it's next available, since [replies are claimed separately](/guide/delayed-delivery#replies-that-can-t-be-delivered), holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent.
 
