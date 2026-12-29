@@ -43,6 +43,13 @@ import {
 } from './postgres-sql'
 import { PostgresTransportConfiguration } from './postgres-transport-configuration'
 import { PostgresTransportMessage } from './postgres-transport-message'
+import {
+  DEAD_LETTERS_TABLE_NAME,
+  MESSAGES_INDEX_NAME,
+  MESSAGES_TABLE_NAME,
+  QUEUES_TABLE_NAME,
+  SUBSCRIPTIONS_TABLE_NAME
+} from './postgres-transport-tables'
 
 /**
  * How long a received message is hidden from other receivers while it's handled, unless `visibilityTimeoutMs` is set
@@ -65,31 +72,6 @@ const POLL_JITTER = 0.5
  * The longest timer Node.js supports. It runs a longer one straight away.
  */
 const MAX_TIMER_MS: Milliseconds = 2 ** 31 - 1
-
-/**
- * The table that holds the messages of every queue until they're handled
- */
-const MESSAGES_TABLE_NAME = 'transport_messages'
-
-/**
- * The index messages are received by: the next visible message of a queue
- */
-const MESSAGES_INDEX_NAME = `${MESSAGES_TABLE_NAME}_queue_visible_at_idx`
-
-/**
- * The table of queues that are received from, which replies are sent to
- */
-const QUEUES_TABLE_NAME = 'transport_queues'
-
-/**
- * The table of which queues receive each message name
- */
-const SUBSCRIPTIONS_TABLE_NAME = 'transport_subscriptions'
-
-/**
- * The table that dead-lettered messages are moved to
- */
-const DEAD_LETTERS_TABLE_NAME = 'transport_dead_letters'
 
 /**
  * Starts the name of the channel a queue's notifications are sent on, which ends with a hash of the schema and queue,

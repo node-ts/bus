@@ -15,6 +15,7 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
+  WorkflowStateNameReserved,
   WorkflowStateQuery,
   WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
@@ -36,8 +37,10 @@ import {
   logIdleConnectionErrors,
   Queryable,
   queryStoredData,
+  relationNames,
   RUNTIME_ROLE
 } from './postgres-sql'
+import { TRANSPORT_RELATION_NAMES } from './postgres-transport-tables'
 
 /**
  * The name of the field that stores workflow state as JSON in the database row.
@@ -94,6 +97,19 @@ const INBOX_TABLE_NAME = 'inbox'
  * The index on `processed_at` of the inbox table, which old records are removed by
  */
 const INBOX_INDEX_NAME = `${INBOX_TABLE_NAME}_processed_at_idx`
+
+/**
+ * The names a workflow state's table can't have, with the class that uses each. Those of the transport are reserved
+ * whether or not it shares the schema: neither knows about the other, and the persistence is provisioned first, so it
+ * can't tell from the database that the transport is about to use a name.
+ */
+const RESERVED_NAMES = new Map([
+  ...relationNames(
+    [OUTGOING_MESSAGES_TABLE_NAME, INBOX_TABLE_NAME],
+    [...OUTGOING_MESSAGES_INDEXES.map(({ name }) => name), INBOX_INDEX_NAME]
+  ).map(name => [name, 'PostgresPersistence'] as const),
+  ...TRANSPORT_RELATION_NAMES.map(name => [name, 'PostgresTransport'] as const)
+])
 
 /**
  * A row of the outgoing messages table, as `pg` parses it
@@ -346,11 +362,16 @@ export class PostgresPersistence implements Persistence {
    * indexes, and the table and indexes of each workflow exist, by looking their names up with `to_regclass`. It creates nothing.
    * @param options the workflows of the bus, and whether to check their tables exist
    * @throws InvalidSchemaName if `schemaName` is empty
+   * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
    * @throws ResourcesNotProvisioned if the schema, a table or an index doesn't exist
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing postgres persistence...')
     assertValidSchemaName(this.configuration.schemaName)
+    assertStateNamesNotReserved(
+      options.workflows,
+      this.configuration.schemaName
+    )
     if (options.verifyResources) {
       const missingResources = await this.findMissingResources(
         options.workflows
@@ -377,12 +398,14 @@ export class PostgresPersistence implements Persistence {
    * @param options the workflows of the bus, and whether it's a dry run
    * @returns the schema, tables and indexes, and the grants the persistence needs at runtime
    * @throws InvalidSchemaName if `schemaName` is empty
+   * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
    */
   async provision(
     options: PersistenceProvisionOptions
   ): Promise<ProvisioningPlan> {
     const { schemaName } = this.configuration
     assertValidSchemaName(schemaName)
+    assertStateNamesNotReserved(options.workflows, schemaName)
     const workflowTables = options.workflows.map(workflow => ({
       table: resolveWorkflowTable(
         new workflow.workflowStateType().$name,
@@ -1059,6 +1082,24 @@ const resolveLegacyIndexMatches = (
         )
         .join('\n')}
   )`
+}
+
+/**
+ * Throws if the table of a workflow state would have a name that the persistence or the transport uses
+ * @throws WorkflowStateNameReserved
+ */
+const assertStateNamesNotReserved = (
+  workflows: PersistedWorkflow[],
+  schemaName: string
+): void => {
+  for (const { workflowStateType } of workflows) {
+    const { $name } = new workflowStateType()
+    const { tableName, qualifiedName } = resolveWorkflowTable($name, schemaName)
+    const reservedFor = RESERVED_NAMES.get(tableName)
+    if (reservedFor) {
+      throw new WorkflowStateNameReserved($name, qualifiedName, reservedFor)
+    }
+  }
 }
 
 /**
