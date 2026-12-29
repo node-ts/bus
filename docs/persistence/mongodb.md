@@ -5,7 +5,7 @@ description: Store workflow state, delayed messages and the transactional outbox
 
 # MongoDB
 
-`@node-ts/bus-mongodb` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MongoDB](https://www.mongodb.com/), using version 7 of the `mongodb` driver, 7.9.1 or later (MongoDB server 4.2 or later). It supports the [transactional outbox](/guide/outbox) on a replica set. This page covers installing, configuring and provisioning it, and its transactions.
+`@node-ts/bus-mongodb` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MongoDB](https://www.mongodb.com/), using version 7 (7.9.1 or later) or 8 of the `mongodb` driver (MongoDB server 4.4 or later). It supports the [transactional outbox](/guide/outbox) on a replica set. This page covers installing, configuring and provisioning it, and its transactions.
 
 <PackageBadge pkg="bus-mongodb" />
 
@@ -14,20 +14,29 @@ description: Store workflow state, delayed messages and the transactional outbox
 ::: code-group
 
 ```sh [npm]
-npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
+npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
 ```sh [pnpm]
-pnpm add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
+pnpm add @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
 ```sh [yarn]
-yarn add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
+yarn add @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
 :::
 
-`mongodb` is only needed to pass your own `MongoClient`, or to use [transactions](#transactions). Install version 7: `npm i mongodb` installs 8, which isn't supported yet. The persistence then still uses its own copy of 7, and TypeScript refuses a `MongoClient` or `ClientSession` of the other version.
+`mongodb` is only needed to pass your own `MongoClient`, or to use [transactions](#transactions). The persistence and your application need to share one copy of the driver: otherwise TypeScript refuses your `MongoClient` and `ClientSession`. The commands above install version 8. To share a client with a library that needs version 7, install the version it uses instead:
+
+- TypeORM: `npm i mongodb@7`.
+- Mongoose: `npm i mongodb@~7.9.1`, since Mongoose 9.13 only accepts 7.9. `mongodb@7` installs a later version, next to Mongoose's own copy. Earlier versions of Mongoose need an older driver than the persistence does, so upgrade it first.
+
+`npm ls mongodb` lists the copies you have. You also get two:
+
+- if your application has a version before 7.9.1, until you upgrade it,
+- with pnpm, if you add `mongodb@7` after `@node-ts/bus-mongodb`, until you run `pnpm dedupe`, or
+- with Yarn 1 and version 7, until you set the same version of `mongodb` in the `resolutions` of your `package.json`.
 
 Create a `MongodbPersistence` and pass it to the bus configuration:
 
@@ -92,8 +101,6 @@ MongoDB aborts a transaction, and nothing the message's handlers saved or sent i
 The commit then throws `TransactionRolledBack` with the reason `aborted-by-database`, and the message is retried by the [recoverability policy](/guide/recoverability). An error from an operation itself, such as a write conflict, fails the handler and the message is retried the same way. A conflict over workflow state is a `WorkflowStateVersionConflict`, as it is without a transaction.
 
 The [inbox](/guide/outbox#the-inbox) waits for the other transaction instead of failing: a copy of a message that's being handled starts its transaction again, every few milliseconds, until the first copy's transaction ends, holding one of the bus' concurrency slots while it waits.
-
-MongoDB 4.2 can't create a collection inside a transaction, so create the collections your handlers write to before the service starts. MongoDB 4.4 and later create them on the first write.
 
 To unit test such a handler, put `mongoTestSession(session)` on a fake context, and check the handler passed that session to a fake collection:
 

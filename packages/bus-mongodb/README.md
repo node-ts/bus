@@ -1,6 +1,6 @@
 # @node-ts/bus-mongodb
 
-A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://node-ts.github.io/bus), which stores the state of workflows between messages. It supports the transactional outbox on a replica set. It uses version 7 of the `mongodb` driver, 7.9.1 or later (MongoDB server 4.2 or later).
+A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://node-ts.github.io/bus), which stores the state of workflows between messages. It supports the transactional outbox on a replica set. It uses version 7 (7.9.1 or later) or 8 of the `mongodb` driver (MongoDB server 4.4 or later).
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-mongodb)](https://www.npmjs.com/package/@node-ts/bus-mongodb)
 
@@ -11,10 +11,10 @@ A [MongoDB](https://www.mongodb.com/) persistence for [@node-ts/bus](https://nod
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
+npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
-`mongodb` is only needed to pass your own `MongoClient`, or to use transactions. Install version 7: `npm i mongodb` installs 8, which isn't supported yet, and TypeScript refuses its `MongoClient`.
+`mongodb` is only needed to pass your own `MongoClient`, or to use transactions. This installs version 8. To share a client with TypeORM, install `mongodb@7` instead, and with Mongoose 9.13, `mongodb@~7.9.1`: with another copy of the driver than the persistence's, TypeScript refuses your `MongoClient`. A version before 7.9.1, pnpm and Yarn 1 can also [leave you with two copies](https://node-ts.github.io/bus/persistence/mongodb#installation).
 
 ## Usage
 
@@ -60,7 +60,7 @@ The example uses top-level `await`, so it runs as an ES module. In CommonJS, wra
 | `connection`   |         | The connection string: a single server, a replica set, or a `mongodb+srv` connection. |
 | `databaseName` |         | The database of the workflow collections.                                             |
 
-To share a client with the rest of your application, pass your `MongoClient`, from `mongodb` 7 (7.9.1 or later), as the second constructor argument.
+To share a client with the rest of your application, pass your `MongoClient` as the second constructor argument.
 
 ## Learn more
 

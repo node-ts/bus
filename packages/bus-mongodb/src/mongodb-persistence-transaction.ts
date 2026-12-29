@@ -7,12 +7,8 @@ import {
   TransactionRollbackReason,
   TransactionRolledBack
 } from '@node-ts/bus-core'
-import {
-  ClientSession,
-  MongoError,
-  MongoErrorLabel,
-  TransactionOptions
-} from 'mongodb'
+import { ClientSession, MongoErrorLabel, TransactionOptions } from 'mongodb'
+import { hasDriverErrorCode, hasDriverErrorLabel } from './driver-error'
 
 /**
  * What a transaction does in its session, other than ending it
@@ -75,8 +71,7 @@ const DUPLICATE_KEY_CODE = 11000
  * a failover, so it can only be run again from the start
  */
 const isTransientTransactionError = (error: unknown): boolean =>
-  error instanceof MongoError &&
-  error.hasErrorLabel(MongoErrorLabel.TransientTransactionError)
+  hasDriverErrorLabel(error, MongoErrorLabel.TransientTransactionError)
 
 /**
  * A transaction of `MongodbPersistence`, in a `ClientSession` of its client. Handlers use the session through
@@ -245,7 +240,7 @@ export class MongodbPersistenceTransaction implements PersistenceTransaction {
       } catch (error) {
         const isConflict =
           isTransientTransactionError(error) ||
-          (error instanceof MongoError && error.code === DUPLICATE_KEY_CODE)
+          hasDriverErrorCode(error, DUPLICATE_KEY_CODE)
         if (
           !isConflict ||
           !this.isActive ||
@@ -281,9 +276,10 @@ export class MongodbPersistenceTransaction implements PersistenceTransaction {
         return
       } catch (error) {
         const isUnknown =
-          error instanceof MongoError &&
-          error.hasErrorLabel(MongoErrorLabel.UnknownTransactionCommitResult) &&
-          error.code !== MAX_TIME_MS_EXPIRED_CODE
+          hasDriverErrorLabel(
+            error,
+            MongoErrorLabel.UnknownTransactionCommitResult
+          ) && !hasDriverErrorCode(error, MAX_TIME_MS_EXPIRED_CODE)
         if (!isUnknown || Date.now() >= deadline) {
           throw error
         }
