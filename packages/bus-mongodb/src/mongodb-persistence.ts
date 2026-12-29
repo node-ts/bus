@@ -16,6 +16,7 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
+  WorkflowStateNameReserved,
   WorkflowStateQuery,
   WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
@@ -140,19 +141,22 @@ export class MongodbPersistence implements Persistence {
    * nothing. When the bus is configured with `withOutbox()`, it also checks the deployment can run transactions.
    * @param options the workflows of the bus, whether to check their collections exist, and whether the bus has an
    * outbox
+   * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    * @throws ReplicaSetRequired if the bus is configured with `withOutbox()` and the server is standalone
    * @throws ResourcesNotProvisioned if a collection or an index doesn't exist
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing mongodb persistence...')
+    const collections = resolveCollections(
+      options.workflows,
+      this.configuration.databaseName
+    )
     await this.connect()
     if (options.outbox) {
       await this.assertTransactionsSupported()
     }
     if (options.verifyResources) {
-      const missingResources = await this.findMissingResources(
-        resolveCollections(options.workflows)
-      )
+      const missingResources = await this.findMissingResources(collections)
       if (missingResources.length) {
         throw new ResourcesNotProvisioned(
           'MongodbPersistence',
@@ -174,12 +178,13 @@ export class MongodbPersistence implements Persistence {
    * It needs the `createCollection`, `createIndex` and `listCollections` actions on the database.
    * @param options the workflows of the bus, and whether it's a dry run
    * @returns the collections and indexes, and the privileges the persistence needs at runtime
+   * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    */
   async provision(
     options: PersistenceProvisionOptions
   ): Promise<ProvisioningPlan> {
     const { databaseName } = this.configuration
-    const collections = resolveCollections(options.workflows)
+    const collections = resolveCollections(options.workflows, databaseName)
     const plan: ProvisioningPlan = {
       adapter: 'MongodbPersistence',
       resources: collections.flatMap(({ name, stores, indexes }) => [
@@ -818,9 +823,11 @@ const removeOperations = (error: unknown): void => {
 /**
  * Resolves the collections the persistence stores documents in, with their indexes: one for outgoing messages, one for
  * the inbox, and one for each workflow state
+ * @throws WorkflowStateNameReserved if a workflow state's collection is one of the others
  */
 function resolveCollections(
-  workflows: PersistedWorkflow[]
+  workflows: PersistedWorkflow[],
+  databaseName: string
 ): MongodbCollection[] {
   const collections = new Map<string, MongodbCollection>()
   collections.set(OUTGOING_MESSAGES_COLLECTION_NAME, {
@@ -856,8 +863,18 @@ function resolveCollections(
     ]
   })
   for (const { workflowStateType, lookupFields } of workflows) {
-    const name = resolveQualifiedTableName(new workflowStateType().$name)
-    const collection: MongodbCollection = collections.get(name) ?? {
+    const { $name } = new workflowStateType()
+    const name = resolveQualifiedTableName($name)
+    const existing = collections.get(name)
+    // States whose names collide share a collection, but the bus' own can't hold workflow state
+    if (existing && existing.stores !== 'workflow state') {
+      throw new WorkflowStateNameReserved(
+        $name,
+        `${databaseName}.${name}`,
+        'MongodbPersistence'
+      )
+    }
+    const collection: MongodbCollection = existing ?? {
       name,
       stores: 'workflow state',
       indexes: [

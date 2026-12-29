@@ -280,6 +280,18 @@ describe('BusInstance signals', () => {
       }
     )
 
+    describe('and the bus is started before Node.js has passed it on', () => {
+      beforeAll(async () => {
+        sut = new ServiceProcess(script, 'signalled as it starts')
+        end = await sut.end()
+      })
+
+      it('should close its connections and let the process end', () => {
+        expect(sut.output).toEqual(['start() resolved', 'bus disposed'])
+        expect(end).toEqual(0)
+      })
+    })
+
     it.each([
       ['connecting', 'bus connecting'],
       ['disposed', 'ready'],
