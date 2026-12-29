@@ -13,7 +13,8 @@ export interface MessageHandlingFailure {
   readonly error: unknown
 
   /**
-   * The message that failed
+   * The message that failed, as it was received. If it's declared with a schema, its handlers got the schema's output
+   * instead.
    */
   readonly message: Message
 

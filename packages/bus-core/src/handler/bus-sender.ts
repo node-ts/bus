@@ -30,6 +30,7 @@ export interface BusSender {
    * store messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws ReceivedMessageNotSendable if it's a message with a schema, as a handler received it
    * @throws MessageNotSendable if the transport's broker would refuse the message, and it's sent outside a handler and
    * the work of a `transaction()`
    * @example
@@ -53,6 +54,7 @@ export interface BusSender {
    * store messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws ReceivedMessageNotSendable if it's a message with a schema, as a handler received it
    * @throws MessageNotSendable if the transport's broker would refuse the message, and it's sent outside a handler and
    * the work of a `transaction()`
    * @example

@@ -13,6 +13,7 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { SendOptions } from '../outgoing-message'
 import { MessageSender } from '../outgoing-message/message-sender'
 import { MessageSettler } from '../recoverability/message-settler'
+import { applyMessageSchema } from '../serialization/apply-message-schema'
 import { BusDependencies } from '../service-bus/bus-dependencies'
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
@@ -90,6 +91,7 @@ export class HandlerDispatcher {
    * Calls every handler of a message at once, in an outbox they share, unless the inbox shows this endpoint already
    * handled it
    * @throws HandlerNotRegistered if the message has no handler
+   * @throws ReceivedMessageSchemaMismatch if the message doesn't match its schema
    * @throws HandlerDispatchRejected if any handler failed, or the transport refused a message one sent
    * @throws the persistence's or transport's error if the outbox can't be committed or flushed
    */
@@ -103,6 +105,17 @@ export class HandlerDispatcher {
     )
     if (handlers.length === 0) {
       throw new HandlerNotRegistered(message.$name)
+    }
+    let handledMessage: Message
+    try {
+      handledMessage = applyMessageSchema(
+        this.dependencies.handlerRegistry.getMessageSchema(message.$name),
+        message
+      )
+    } catch (error) {
+      // Dead-letters it without asking the recoverability policy, since retrying can't fix it
+      await this.messageSettler.failMessage()
+      throw error
     }
 
     // The handlers share one outbox, so a handler that fails drops what the others sent too, rather than leaving it
@@ -124,7 +137,11 @@ export class HandlerDispatcher {
         }
         const handlerResults = await Promise.allSettled(
           handlers.map(async handler =>
-            this.dispatchMessageToHandler(transportMessage, handler)
+            this.dispatchMessageToHandler(
+              transportMessage,
+              handledMessage,
+              handler
+            )
           )
         )
         const reasons = handlerResults
@@ -228,12 +245,14 @@ export class HandlerDispatcher {
   /**
    * Calls one handler for a message, wrapped in the handler middleware, inside the outbox the message's handlers
    * share
+   * @param message the message the handler gets, which is the output of its schema if it has one
    */
   private async dispatchMessageToHandler(
     transportMessage: TransportMessage<unknown>,
+    message: Message,
     handler: HandlerDefinition
   ): Promise<void> {
-    const { domainMessage: message, attributes } = transportMessage
+    const { attributes } = transportMessage
     const context = this.createHandlerContext(transportMessage)
     const invocationContext: HandlerInvocationContext = Object.freeze({
       ...context,
@@ -250,7 +269,7 @@ export class HandlerDispatcher {
       async () =>
         this.middlewarePipeline.runHandler(invocationContext, async () =>
           this.dependencies.workInProgress.runUserCode(async () =>
-            this.invokeHandler(transportMessage, handler, context)
+            this.invokeHandler(transportMessage, message, handler, context)
           )
         )
     )
@@ -261,14 +280,16 @@ export class HandlerDispatcher {
    * it is.
    * @param transportMessage the delivery being handled, which the container is given so it can scope what it
    * resolves to that delivery
+   * @param message the message the handler gets
    * @throws ClassHandlerNotResolved if a class handler can't be resolved or constructed
    */
   private async invokeHandler(
     transportMessage: TransportMessage<unknown>,
+    message: Message,
     handler: HandlerDefinition,
     context: HandlerContext
   ): Promise<void> {
-    const { domainMessage: message, attributes } = transportMessage
+    const { attributes } = transportMessage
     const { container } = this.dependencies
     if (!isClassHandler(handler)) {
       const fnHandler = handler as FunctionHandler<Message>

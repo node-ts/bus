@@ -21,7 +21,7 @@ Everything is worked out from the bus' configuration: its transport, persistence
 | [Postgres](/persistence/postgres#provisioning)                  | The schema, a table per workflow state with indexes on its lookups, and the outgoing messages table                                  |
 | [MongoDB](/persistence/mongodb#provisioning)                    | A collection per workflow state with indexes on its lookups, and the outgoing messages collection                                    |
 
-A topic or exchange is provisioned for every message the bus handles, and every message in the [message types](/guide/serializers/message-types) passed to `withMessageTypes()`, other than workflow state. That way a service that sends a message doesn't depend on the service that handles it being deployed first. The in-memory queue and persistence have nothing to provision.
+A topic or exchange is provisioned for every message the bus handles, and every message in the [message types](/guide/serializers/message-types) passed to `withMessageTypes()`, other than workflow state. That includes messages with a [schema](/guide/messages/schemas#using-it-with-the-rest-of-the-bus), which have an entry too. That way a service that sends a message doesn't depend on the service that handles it being deployed first. The in-memory queue and persistence have nothing to provision.
 
 The bus can't see which other messages your handlers send, so on a transport with a topic or exchange per message (SQS, RabbitMQ and Azure Service Bus), **list what the bus sends with `withSentMessages()`**, unless it's in its message types:
 

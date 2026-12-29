@@ -73,7 +73,7 @@ Formatters and linters are free to change the generated file. `--check` compares
 These are included when they're declared and exported in an entry file, so messages and workflow state are both picked up:
 
 - non-abstract classes with a `$name`
-- messages declared with `defineCommand` or `defineEvent`, as a named or default export, which are restored as plain objects
+- messages declared with `defineCommand` or `defineEvent`, as a named or default export, which are restored as plain objects. One with a [schema](/guide/messages/schemas) gets an entry without fields, since its schema restores them.
 - interfaces and type aliases with a string literal `$name`, such as a message from another system that's handled with `withCustomHandler`. One that only describes a message declared another way, such as `type PlaceOrder = MessageOf<typeof PlaceOrder>`, isn't read twice.
 
 Classes and types they use are included wherever they're declared in the project. Re-exports, such as an `index.ts`, don't add anything.

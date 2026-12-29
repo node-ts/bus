@@ -14,7 +14,7 @@ export interface WorkflowScenarioResult<
   TWorkflowState extends WorkflowState
 > extends RecordedMessages {
   /**
-   * The message that was delivered
+   * The message that was delivered, as it was passed to `when()` or sent, before any schema was applied
    */
   readonly message: Message
 

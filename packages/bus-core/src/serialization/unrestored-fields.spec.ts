@@ -1,6 +1,10 @@
-import { Command, defineEvent, MessageOf } from '@node-ts/bus-messages'
+import {
+  Command,
+  defineEvent,
+  MessageOf,
+  UnrestoredFields
+} from '@node-ts/bus-messages'
 import { WorkflowState } from '../workflow'
-import { UnrestoredFields } from './unrestored-fields'
 
 type Equal<A, B> =
   (<G>() => G extends A ? 1 : 2) extends <G>() => G extends B ? 1 : 2

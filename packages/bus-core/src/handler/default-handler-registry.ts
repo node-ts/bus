@@ -1,8 +1,17 @@
-import { Message, MessageDeclaration } from '@node-ts/bus-messages'
+import {
+  Message,
+  MessageDeclaration,
+  messageSchemaOf,
+  StandardSchema
+} from '@node-ts/bus-messages'
 import { LoggerFactory } from '../logger'
 import { ClassConstructor } from '../util'
 import { createFirstSeenTracker } from '../util/create-first-seen-tracker'
-import { HandlerAlreadyRegistered, HandlerNotRegistered } from './error'
+import {
+  HandlerAlreadyRegistered,
+  HandlerNotRegistered,
+  MessageSchemaConflict
+} from './error'
 import { getMessageName } from './get-message-name'
 import {
   Handler,
@@ -54,6 +63,10 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
         messageType,
         handlers: []
       }
+    } else if (
+      this.getMessageSchema(messageName) !== messageSchemaOf(messageType)
+    ) {
+      throw new MessageSchemaConflict(messageName)
     }
 
     const handlerNameAlreadyRegistered = this.registry[
@@ -116,6 +129,13 @@ export class DefaultHandlerRegistry implements HandlerRegistry {
     return (messageType.prototype === undefined
       ? Object
       : messageType) as unknown as ClassConstructor<T>
+  }
+
+  getMessageSchema(
+    messageName: string
+  ): StandardSchema<any, object> | undefined {
+    const registered = this.registry[messageName]
+    return registered && messageSchemaOf(registered.messageType)
   }
 
   getExternallyManagedTopicIdentifiers(): string[] {

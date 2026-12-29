@@ -518,6 +518,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws ReceivedMessageNotSendable if it's a message with a schema, as a handler received it
    * @throws MessageNotSendable if the transport's broker would refuse the event, in which case nothing is stored or
    * sent. In a handler, or the work of a `transaction()`, it doesn't reject. The message being handled, or the
    * `transaction()`, fails with the error instead, once the work has finished.
@@ -553,6 +554,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * messages to send later
    * @throws InvalidDeliveryOptions if `deliverAfter` or `deliverAt` isn't a usable time, or both are given
    * @throws MessageNameMismatch if the static `NAME` of the message's class isn't its `$name`
+   * @throws ReceivedMessageNotSendable if it's a message with a schema, as a handler received it
    * @throws MessageNotSendable if the transport's broker would refuse the command, in which case nothing is stored or
    * sent. In a handler, or the work of a `transaction()`, it doesn't reject. The message being handled, or the
    * `transaction()`, fails with the error instead, once the work has finished.

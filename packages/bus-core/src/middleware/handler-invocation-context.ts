@@ -1,3 +1,4 @@
+import { Message } from '@node-ts/bus-messages'
 import { IncomingContext } from './incoming-context'
 
 /**
@@ -11,6 +12,12 @@ import { IncomingContext } from './incoming-context'
  * }
  */
 export interface HandlerInvocationContext extends IncomingContext {
+  /**
+   * The message the handler gets. If it's declared with a schema, that's the schema's output, and
+   * `transportMessage.domainMessage` is the message as it was received.
+   */
+  readonly message: Message
+
   /**
    * The name of the handler: the class name of a class handler, the name of a workflow, or the name of a function
    * handler. A function handler without a name, such as an inline arrow function, is `'anonymous'`.
