@@ -10,6 +10,7 @@ import {
   HandlerDispatchRejected,
   HandlerRegistry
 } from '../../handler'
+import { getMessageName } from '../../handler/get-message-name'
 import { Logger } from '../../logger'
 import { MessageHandlingContext } from '../../message-handling-context'
 import { MessageLifecycleContext } from '../../message-lifecycle-context'
@@ -114,7 +115,12 @@ type WorkflowHandlerInvoker = (
  */
 interface WorkflowHandlers {
   workflowName: string
+  /**
+   * Names the workflow in an error (see `describeWorkflow`)
+   */
+  description: string
   workflowStateType: ClassConstructor<WorkflowState>
+  workflowStateName: string
   startedBy: Map<MessageDeclaration<Message>, WorkflowHandlerInvoker>
   when: Map<
     MessageDeclaration<Message>,
@@ -133,10 +139,33 @@ const describeType = (value: unknown): string =>
     ? (value?.constructor?.name ?? 'object')
     : typeof value
 
+/**
+ * Names a workflow for a log or an error
+ */
 const workflowNameOf = (workflow: RegisteredWorkflow): string =>
   isFunctionWorkflow(workflow)
     ? workflow.name
-    : workflow.prototype.constructor.name
+    : workflow.prototype.constructor.name || 'a class with no name'
+
+/**
+ * Describes a workflow for an error, with the messages it handles, which a minifier keeps the names of
+ * @example describeWorkflow('OrderWorkflow', [OrderPlaced], [CardCharged]) =>
+ *   'OrderWorkflow (started by my-app/order-placed, handles my-app/card-charged)'
+ */
+const describeWorkflow = (
+  name: string,
+  startedBy: Iterable<MessageDeclaration<Message>>,
+  when: Iterable<MessageDeclaration<Message>>
+): string => {
+  const messages = [
+    ...Array.from(
+      startedBy,
+      message => `started by ${getMessageName(message)}`
+    ),
+    ...Array.from(when, message => `handles ${getMessageName(message)}`)
+  ]
+  return `${name} (${messages.join(', ') || 'handles no messages'})`
+}
 
 /**
  * The central workflow registry that holds all workflows managed by the application. This includes
@@ -148,7 +177,10 @@ const workflowNameOf = (workflow: RegisteredWorkflow): string =>
 export class WorkflowRegistry {
   private workflowRegistry: RegisteredWorkflow[] = []
   private classWorkflows: ClassConstructor<Workflow<WorkflowState>>[] = []
-  private workflowStateNames: string[] = []
+  /**
+   * The description of the workflow that uses each state, by the state's `$name`
+   */
+  private workflowsByStateName = new Map<string, string>()
   private persistedWorkflows: PersistedWorkflow[] = []
   private isInitialized = false
   private isInitializing = false
@@ -195,8 +227,8 @@ export class WorkflowRegistry {
    * @param workflowToRegister a class that extends `Workflow`, or a workflow declared with `defineWorkflow`
    * @throws WorkflowNotRecognized if it's neither
    * @throws WorkflowRegisteredAfterInitialization if workflows have already been initialized
-   * @throws WorkflowNameAlreadyRegistered if the class, or a `defineWorkflow` workflow with the same name, is already
-   * registered
+   * @throws WorkflowNameAlreadyRegistered if it's already registered, or it's declared with `defineWorkflow` and its
+   * state has the same `$name` as another's. Only `initialize()` knows the state of a class workflow.
    */
   register(workflowToRegister: WorkflowToRegister): void {
     if (
@@ -212,16 +244,21 @@ export class WorkflowRegistry {
     }
 
     // Classes aren't compared by name, since a minifier can give several the same one
-    const isRegistered = this.workflowRegistry.some(
-      registered =>
-        registered === workflow ||
-        (isFunctionWorkflow(registered) &&
-          isFunctionWorkflow(workflow) &&
-          registered.name === workflow.name)
-    )
-
-    if (isRegistered) {
+    if (this.workflowRegistry.includes(workflow)) {
       throw new WorkflowNameAlreadyRegistered(workflowName)
+    }
+    if (isFunctionWorkflow(workflow)) {
+      const sameState = this.workflowRegistry
+        .filter(isFunctionWorkflow)
+        .find(({ name }) => name === workflow.name)
+      if (sameState) {
+        throw new WorkflowNameAlreadyRegistered(
+          workflow.name,
+          [sameState, workflow].map(
+            shared => this.getFunctionWorkflowHandlers(shared).description
+          )
+        )
+      }
     }
 
     this.workflowRegistry.push(workflow)
@@ -236,6 +273,8 @@ export class WorkflowRegistry {
    * `getPersistedWorkflows()`), which the bus passes to its persistence to provision and initialize.
    *
    * This should be called once, before the bus provisions or initializes.
+   * @throws WorkflowNameAlreadyRegistered if the states of two workflows have the same `$name`, whichever way each was
+   * declared
    */
   async initialize(
     handlerRegistry: HandlerRegistry,
@@ -266,9 +305,15 @@ export class WorkflowRegistry {
         ? this.getFunctionWorkflowHandlers(workflow)
         : this.getClassWorkflowHandlers(workflow, container)
 
-      this.workflowStateNames.push(
-        new workflowHandlers.workflowStateType().$name
-      )
+      const { workflowStateName, description } = workflowHandlers
+      const sameState = this.workflowsByStateName.get(workflowStateName)
+      if (sameState !== undefined) {
+        throw new WorkflowNameAlreadyRegistered(workflowStateName, [
+          sameState,
+          description
+        ])
+      }
+      this.workflowsByStateName.set(workflowStateName, description)
 
       this.registerFnStartedBy(workflowHandlers, handlerRegistry)
       this.registerFnHandles(workflowHandlers, handlerRegistry)
@@ -323,7 +368,7 @@ export class WorkflowRegistry {
    * @returns the workflow state names
    */
   getWorkflowStateNames(): string[] {
-    return [...this.workflowStateNames]
+    return [...this.workflowsByStateName.keys()]
   }
 
   /**
@@ -335,7 +380,8 @@ export class WorkflowRegistry {
     WorkflowCtor: ClassConstructor<Workflow<WorkflowState>>,
     container: ContainerAdapter | undefined
   ): WorkflowHandlers {
-    const { mapper, workflowStateType } = configureClassWorkflow(WorkflowCtor)
+    const { mapper, workflowStateType, workflowStateName } =
+      configureClassWorkflow(WorkflowCtor)
 
     const invokerFor =
       (
@@ -373,7 +419,13 @@ export class WorkflowRegistry {
 
     return {
       workflowName: WorkflowCtor.name,
+      description: describeWorkflow(
+        workflowNameOf(WorkflowCtor),
+        mapper.onStartedBy.keys(),
+        mapper.onWhen.keys()
+      ),
       workflowStateType,
+      workflowStateName,
       startedBy: new Map(
         Array.from(mapper.onStartedBy, ([messageType, options]) => [
           messageType,
@@ -429,7 +481,13 @@ export class WorkflowRegistry {
 
     return {
       workflowName: workflow.name,
+      description: describeWorkflow(
+        `defineWorkflow(${workflow.workflowStateType.name || 'a class with no name'})`,
+        workflow.startedByHandlers.map(({ messageType }) => messageType),
+        workflow.whenHandlers.map(({ messageType }) => messageType)
+      ),
       workflowStateType: workflow.workflowStateType,
+      workflowStateName: workflow.name,
       startedBy: new Map(
         workflow.startedByHandlers.map(handler => [
           handler.messageType,

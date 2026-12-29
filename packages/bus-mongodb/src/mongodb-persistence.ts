@@ -451,7 +451,9 @@ export class MongodbPersistence implements Persistence {
     const tableName = resolveQualifiedTableName(workflowStateName)
     const collection = this.database.collection(tableName)
     const findObject: Filter<Document> = {
-      [resolveWorkflowStateFieldPath(field)]: { $eq: value }
+      [resolveWorkflowStateFieldPath(field)]: { $eq: value },
+      // States whose $names only differ in case or removed characters share a collection
+      [resolveWorkflowStateFieldPath('$name')]: { $eq: workflowStateName }
     }
     if (!includeCompleted) {
       findObject[resolveWorkflowStateFieldPath('$status')] = 'running'
