@@ -7,6 +7,18 @@ description: Give handlers their dependencies with closures, or resolve class ha
 
 Handlers need dependencies such as repositories and API clients. This page covers the two ways to give them those: closures, which need nothing extra, and an adapter to an IoC container, for class handlers and workflows.
 
+## Choosing a style
+
+Every feature of the bus works in each of these styles, and one bus can mix them:
+
+| Style                            | Handlers are                       | Dependencies come from                             | Choose it when                                                            |
+| -------------------------------- | ---------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------- |
+| [Functions](#with-closures)      | `handlerFor` and `defineWorkflow`  | The arguments of a function that makes the handler | You have no container. It's the least code, and the default in these docs |
+| [A container](#with-a-container) | Classes                            | Your container, through `withContainer()`          | Your application already uses one, such as inversify, tsyringe or awilix  |
+| [NestJS](/guide/nestjs)          | Providers, as classes or functions | Nest's container                                   | Your application is a NestJS one                                          |
+
+Don't add a container just for the bus. To see each run, look at the [tutorial](/tutorial) for functions, [`examples/inversify`](https://github.com/node-ts/bus/tree/master/examples/inversify) for a container, and the [NestJS](/guide/nestjs) page.
+
 ## With closures
 
 A function handler gets its dependencies from the scope it's declared in. To swap them in tests, declare the handler in a function that takes them:
