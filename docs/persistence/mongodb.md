@@ -5,7 +5,7 @@ description: Store workflow state, delayed messages and the transactional outbox
 
 # MongoDB
 
-`@node-ts/bus-mongodb` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MongoDB](https://www.mongodb.com/), using version 7 of the `mongodb` driver, 7.9.1 or later (MongoDB server 4.2 or later). It supports the [transactional outbox](/guide/outbox) on a replica set. This page covers installing, configuring and provisioning it, and its transactions.
+`@node-ts/bus-mongodb` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MongoDB](https://www.mongodb.com/), using version 7 (7.9.1 or later) or 8 of the `mongodb` driver (MongoDB server 4.4 or later). It supports the [transactional outbox](/guide/outbox) on a replica set. This page covers installing, configuring and provisioning it, and its transactions.
 
 <PackageBadge pkg="bus-mongodb" />
 
@@ -14,20 +14,20 @@ description: Store workflow state, delayed messages and the transactional outbox
 ::: code-group
 
 ```sh [npm]
-npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
+npm i @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
 ```sh [pnpm]
-pnpm add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
+pnpm add @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
 ```sh [yarn]
-yarn add @node-ts/bus-mongodb @node-ts/bus-core mongodb@7
+yarn add @node-ts/bus-mongodb @node-ts/bus-core mongodb
 ```
 
 :::
 
-`mongodb` is only needed to pass your own `MongoClient`, or to use [transactions](#transactions). Install version 7: `npm i mongodb` installs 8, which isn't supported yet. The persistence then still uses its own copy of 7, and TypeScript refuses a `MongoClient` or `ClientSession` of the other version.
+`mongodb` is only needed to pass your own `MongoClient`, or to use [transactions](#transactions). To stay on version 7, install `mongodb@7`. With pnpm, if you add it after `@node-ts/bus-mongodb`, run `pnpm dedupe`: otherwise the persistence keeps its own copy of 8, and TypeScript refuses your `MongoClient` and `ClientSession`.
 
 Create a `MongodbPersistence` and pass it to the bus configuration:
 
