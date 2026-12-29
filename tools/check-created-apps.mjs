@@ -23,7 +23,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -86,9 +86,19 @@ const packPackages = () => {
 const startRegistry = async packages => {
   // Docker builds install from the URLs in package-lock.json, so it has to be
   // an address that they can reach too
-  const host =
-    networkInterfaces().docker0?.find(({ family }) => family === 'IPv4')
-      ?.address ?? '127.0.0.1'
+  const host = toRun.length
+    ? execFileSync(
+        'docker',
+        [
+          'network',
+          'inspect',
+          'bridge',
+          '--format',
+          '{{(index .IPAM.Config 0).Gateway}}'
+        ],
+        { encoding: 'utf8' }
+      ).trim()
+    : '127.0.0.1'
   let url = ''
   const server = createServer((request, response) => {
     const path = decodeURIComponent(request.url.slice(1))
