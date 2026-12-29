@@ -9,12 +9,12 @@ export interface SqsTransportConfiguration extends Omit<
   'queueName'
 > {
   /**
-   * The AWS Account Id of the account where the queues and topics are
+   * The AWS Account Id of the account where the queues and topics are. Ignored when `queueArn` is given.
    */
   awsAccountId?: string
 
   /**
-   * The AWS region of the queues and topics
+   * The AWS region of the queues and topics. Ignored when `queueArn` is given.
    */
   awsRegion?: string
 
@@ -38,7 +38,8 @@ export interface SqsTransportConfiguration extends Omit<
   messageRetentionPeriod?: number
 
   /**
-   * The AWS ARN for the target SQS Queue
+   * The AWS ARN for the target SQS Queue. Its account, region and name are used instead of `awsAccountId`, `awsRegion`
+   * and `queueName`.
    */
   queueArn?: string
 
