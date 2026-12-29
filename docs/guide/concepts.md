@@ -38,7 +38,7 @@ The queues and topics belong to a message broker, such as RabbitMQ or Amazon SQS
 
 ## At-least-once delivery
 
-A message is deleted from its queue once its handler has finished. If the handler throws, the message is [retried](/guide/recoverability) after a delay, and moved to a dead letter queue if it keeps failing. If the process crashes, the message is still in the queue, and another instance gets it.
+A message is deleted from its queue once its handler has finished. If the handler throws, the message is [retried](/guide/recoverability) after a delay, and moved to a **dead letter queue**, where failed messages are kept for someone to look at, if it keeps failing. If the process crashes, the message is still in the queue, and another instance gets it.
 
 So a message in a queue isn't lost, but it can be handled **more than once**. Say shipping books the courier, and crashes before the message is deleted. The queue can't know that the work was done, so it delivers `ShipItem` again, and the customer is sent two items.
 

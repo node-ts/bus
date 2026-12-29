@@ -30,7 +30,7 @@ Two differences come up often:
 
 ## BullMQ
 
-**What it is.** A library for background jobs and message queues, on Redis or PostgreSQL. You add jobs to a queue, and workers process them. It has retries, delays, priorities, rate limits, schedules, and flows, where a parent job waits for its children. It has packages for several languages, and delivers jobs at least once.
+**What it is.** A job queue for Node.js and several other languages, which keeps its jobs in Redis or PostgreSQL. Workers take jobs from a queue and run them, at least once. A job can be retried, delayed, prioritised, rate limited or run on a schedule, and a flow makes a parent job wait for its children.
 
 **Choose BullMQ when** your work is jobs: sending emails, resizing images, calling a slow API. Its priorities, rate limits and cron schedules have no equivalent here. It's also the better choice when workers in other languages share the queues.
 
@@ -40,7 +40,7 @@ Sources: [What is BullMQ](https://docs.bullmq.io/), [introduction](https://docs.
 
 ## pg-boss
 
-**What it is.** A job queue for Node.js on PostgreSQL. A job can be created in your own database transaction, with adapters for Drizzle, Knex, Kysely and Prisma, and a transactional worker commits what its handler writes together with the job's completion. It has cron schedules, priorities, dead letter queues, dependencies between jobs, publish and subscribe, and a web dashboard.
+**What it is.** A job queue for Node.js on PostgreSQL. A job can be created in your own database transaction, with adapters for Drizzle, Knex, Kysely and Prisma, and a transactional worker commits what its handler writes together with the job's completion. It has cron schedules, priorities, rate limiting, dead letter queues, dependencies between jobs, publish and subscribe, and a web dashboard.
 
 **Choose pg-boss when** you have Postgres and want jobs that commit with your data. Its transactional workers do something this library's [Postgres transport](/transports/postgres#the-transactional-outbox) doesn't: that transport isn't part of the handler's transaction, so it needs the [outbox and inbox](/guide/outbox) for a similar result. Its schedules and dashboard have no equivalent here either.
 
@@ -57,11 +57,11 @@ NestJS is an application framework, and four of its packages overlap with this l
 - **`@nestjs/microservices`** connects Nest applications over a transporter, such as TCP, Redis, NATS, RabbitMQ, Kafka or gRPC, with request-response and event messages.
 - **`@nestjs/cqrs`** has command, query and event buses inside one process. Its sagas turn events into commands, and run in memory.
 - **`@nestjs/outbox`** saves messages in the transaction that saves your data, in PostgreSQL or MySQL, and publishes them after it commits, with retries, dead letters and an inbox for consumers.
-- **`@nestjs/workflows`** runs a process as one async method whose steps are recorded in PostgreSQL or MySQL. It has timers, signals, compensation and schedules, and no workflow server.
+- **`@nestjs/workflows`** lets you write a long process as a single method. It saves each step's result in PostgreSQL or MySQL, so the process carries on after a restart. It has timers, signals, compensation and schedules, and no workflow server.
 
 **Choose the Nest packages when** your services are all Nest applications and you want Nest's own conventions throughout. They're the better choice for request-response between services, for Kafka, NATS or gRPC, for an outbox that takes your ORM's transaction or runs on MySQL, and for a process that reads best as one method.
 
-**Choose `@node-ts/bus` when** some services don't use Nest, or you use Amazon SQS or Azure Service Bus. Retries, dead letters, workflows and the outbox come as one library that works the same on every transport. Nest's RabbitMQ transporter doesn't use acknowledgements unless you turn them on, and its tutorial adds retries and dead letters in the application's code.
+**Choose `@node-ts/bus` when** some services don't use Nest, or you use Amazon SQS or Azure Service Bus. Retries, dead letters, workflows and the outbox come as one library that works the same on every transport. Nest's RabbitMQ transporter doesn't use acknowledgements unless you turn them on. Another option then dead-letters a message whose handler fails unexpectedly, but retrying it is up to your code.
 
 Sources: [microservices](https://docs.nestjs.com/microservices/basics), [RabbitMQ](https://docs.nestjs.com/microservices/rabbitmq) and its [tutorial](https://docs.nestjs.com/tutorials/microservices-rabbitmq), [CQRS](https://docs.nestjs.com/recipes/cqrs), [outbox](https://docs.nestjs.com/reliability/outbox), [durable workflows](https://docs.nestjs.com/reliability/workflows).
 
@@ -77,13 +77,13 @@ Sources: [Temporal](https://docs.temporal.io/), [workflows and replay](https://d
 
 ## Inngest
 
-**What it is.** A platform for durable functions, which start from an event, a schedule or a webhook. The functions run on your own compute, usually behind an HTTP endpoint that Inngest calls. Inngest saves the result of each step, retries the ones that fail, and shows each run in a dashboard. It's hosted, and can be self-hosted. It has SDKs for TypeScript, Python and Go.
+**What it is.** A platform for durable functions, which start from an event, a schedule or a webhook. One event can start several functions, in different apps. The functions run on your own compute, usually behind an HTTP endpoint that Inngest calls. Inngest saves the result of each step, retries the ones that fail, and shows each run in a dashboard. It's hosted, and can be self-hosted. It has SDKs for TypeScript, Python and Go.
 
 **Choose Inngest when** you deploy to serverless hosts, or don't want to run a queue at all. It's also the better choice when you need its flow control, such as throttling, debouncing and concurrency limits per customer, or want to look at runs and replay failed ones in bulk from a dashboard.
 
 **Choose `@node-ts/bus` when** messages should stay on a broker you already run, without another server or hosted service between your services.
 
-Sources: [Inngest](https://www.inngest.com/docs), [durable workflows](https://www.inngest.com/docs/durable-execution/durable-workflows), [serving functions](https://www.inngest.com/docs/learn/serving-inngest-functions), [flow control](https://www.inngest.com/docs/durable-execution/flow-control), [bulk replay](https://www.inngest.com/docs/platform-and-operations/replay-runs-in-bulk), [self-hosting](https://www.inngest.com/docs/self-hosting).
+Sources: [Inngest](https://www.inngest.com/docs), [durable workflows](https://www.inngest.com/docs/durable-execution/durable-workflows), [serving functions](https://www.inngest.com/docs/learn/serving-inngest-functions), [fan-out](https://www.inngest.com/docs/durable-execution/guides-and-advanced/patterns/fan-out), [flow control](https://www.inngest.com/docs/durable-execution/flow-control), [bulk replay](https://www.inngest.com/docs/platform-and-operations/replay-runs-in-bulk), [self-hosting](https://www.inngest.com/docs/self-hosting).
 
 ## DBOS
 
@@ -97,13 +97,13 @@ Sources: [DBOS](https://docs.dbos.dev/), [architecture](https://docs.dbos.dev/ar
 
 ## Moleculer
 
-**What it is.** A microservices framework for Node.js. Services call each other's actions and wait for the result, over a transporter such as NATS, Redis, Kafka or TCP. It has service discovery, load balancing, circuit breakers, caching, metrics and tracing. Its built-in events are fire-and-forget. A separate module, `@moleculer/channels`, sends durable messages with retries and dead letters, over Redis, RabbitMQ, NATS JetStream or Kafka.
+**What it is.** A microservices framework for Node.js. Services call each other's actions and wait for the result, over a transporter such as NATS, Redis, Kafka or TCP. It has service discovery, load balancing, circuit breakers, caching, metrics and tracing. Its built-in events are fire-and-forget. A separate module, `@moleculer/channels`, sends durable messages with retries and dead letters, over Redis, RabbitMQ, NATS JetStream or Kafka. Another, [`@moleculer/workflows`](https://github.com/moleculerjs/workflows), adds durable workflows on Redis. Its README calls it a work in progress.
 
 **Choose Moleculer when** services mostly ask each other questions and need the answer now. Calls, discovery, load balancing and circuit breakers have no equivalent here. It's also a framework for the whole service, where this is only its messaging.
 
 **Choose `@node-ts/bus` when** most of what passes between services is work that mustn't be lost and doesn't need an answer straight away, and you want workflows with saved state and an outbox.
 
-Sources: [What is Moleculer](https://moleculer.services/docs/0.15/), [actions](https://moleculer.services/docs/0.15/actions), [events](https://moleculer.services/docs/0.15/events), [fault tolerance](https://moleculer.services/docs/0.15/fault-tolerance), [`@moleculer/channels`](https://github.com/moleculerjs/moleculer-channels).
+Sources: [What is Moleculer](https://moleculer.services/docs/0.15/), [actions](https://moleculer.services/docs/0.15/actions), [events](https://moleculer.services/docs/0.15/events), [fault tolerance](https://moleculer.services/docs/0.15/fault-tolerance), [`@moleculer/channels`](https://github.com/moleculerjs/moleculer-channels), [`@moleculer/workflows`](https://github.com/moleculerjs/workflows).
 
 ## What this library doesn't do
 

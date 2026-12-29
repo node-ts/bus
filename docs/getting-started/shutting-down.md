@@ -2,8 +2,8 @@
 title: Shutting down cleanly
 description: Let the bus finish the messages it's handling before your application exits.
 next:
-  text: Messages
-  link: /guide/messages
+  text: Concepts
+  link: /guide/concepts
 ---
 
 # Shutting down cleanly
