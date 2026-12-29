@@ -50,6 +50,7 @@ A received message is created from its class' prototype, and its fields are copi
 
 ## See also
 
+- [Concepts](/guide/concepts), for how messages, queues and workflows fit together
 - [Message attributes](/guide/message-attributes), for metadata that travels with a message
 - [Serializers](/guide/serializers), for how Dates and classes in messages are restored
 - [`defineCommand`](/api/bus-messages/functions/defineCommand) and [`Command`](/api/bus-messages/classes/Command) in the API reference

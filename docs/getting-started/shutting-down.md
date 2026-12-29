@@ -2,8 +2,8 @@
 title: Shutting down cleanly
 description: Let the bus finish the messages it's handling before your application exits.
 next:
-  text: Messages
-  link: /guide/messages
+  text: Concepts
+  link: /guide/concepts
 ---
 
 # Shutting down cleanly
@@ -23,7 +23,7 @@ A container needs [an init process](#in-a-container) for a signal to end the pro
 ### In a container
 
 - **Start it with `node dist/index.js`** rather than `npm start`. On images based on Debian, such as `node:24`, npm doesn't pass the `SIGTERM` of `docker stop` or Kubernetes on to your application, so it ends without finishing its messages.
-- **Run it with an init process**: `docker run --init`, `init: true` in Docker Compose, `initProcessEnabled` on Amazon ECS, or `shareProcessNamespace: true` in a Kubernetes pod. Without one, your application is process 1 of the container, and Linux ignores a signal that process 1 doesn't listen for.
+- **Run it with an init process**: `docker run --init`, `init: true` in Docker Compose, `initProcessEnabled` on Amazon ECS, or `shareProcessNamespace: true` in a Kubernetes pod. Without one, your application is process 1 of the container, and Linux ignores a signal that process 1 doesn't listen for. One that arrives while your application is still loading is lost, and it then runs until it's killed.
 - **Give it 30 seconds to end.** Docker kills a container 10 seconds after the signal, and the bus can need longer. On [Amazon SQS](/transports/amazon-sqs#shutting-down) that happens even when no handler is running. Use `docker run --stop-timeout 30`, or `stop_grace_period: 30s` in Docker Compose. Kubernetes and Amazon ECS give 30 seconds by default.
 
 As process 1, a second signal does nothing, so a handler that never finishes keeps the container running until it's killed. Nor does a signal end a process that only sends, unless your application listens for it. The first signal still disposes a bus that handles messages. If it's still connecting, it's disposed once it has connected, or after 25 seconds.

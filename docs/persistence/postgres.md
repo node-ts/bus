@@ -57,6 +57,8 @@ Postgres can't store a NUL character or half of a surrogate pair. A message with
 
 An `inbox` table in the schema records the messages each endpoint has handled with `withOutbox()`, keyed by endpoint and message id, so the [inbox](/guide/outbox#the-inbox) skips a copy of one, with an index on when each was recorded, which old records are removed by after 7 days. It's provisioned whether or not the bus uses `withOutbox()`, so turning the outbox on later needs no new resources.
 
+A workflow state can't be stored under the name of one of these tables, of the [Postgres transport](/transports/postgres#tables)'s, or of their indexes. `provision()` and `initialize()` throw `WorkflowStateNameReserved` for one, whichever transport the bus uses.
+
 ## Transactions
 
 With [`withOutbox()`](/guide/outbox), each message is handled in a transaction on a client checked out of the pool, which it holds until the transaction is committed or rolled back. Give the pool's `max` more connections than the bus' concurrency, and don't query the pool from handlers, which can deadlock once every connection is held. A copy of a message that's being handled, waiting on the [inbox](/guide/outbox#the-inbox) for the first copy's transaction to end, holds a connection and one of the bus' concurrency slots while it waits.

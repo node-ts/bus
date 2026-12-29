@@ -95,6 +95,14 @@ An integration test that runs a bus over an `InMemoryQueue` can wait for it to f
 
 Messages sent with `deliverAfter` or `deliverAt` wait in the persistence, not the queue, so `idle()` doesn't wait for them. It only resolves once the bus is started, since nothing is handled before then. If the queue is disposed while messages are left in it, `idle()` rejects with `InMemoryQueueDisposed` rather than never settling.
 
+### Dead-lettered messages
+
+`queue.deadLetterQueue` lists the messages that were dead-lettered, each with its [failure metadata](/guide/recoverability#failure-metadata), so a test can check that a message ends up there. `idle()` waits for retries, so give the bus a policy without delays:
+
+<<< @/snippets/testing.ts#dead-letters
+
+The in-memory queue drops a message that the bus has no handler for when it's sent, where a broker's queue would keep it, so it doesn't show up here.
+
 ## See also
 
 - [Handling messages](/getting-started/handling-messages)

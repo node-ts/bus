@@ -23,5 +23,6 @@ Transports are interchangeable: messages, handlers and workflows are written the
 
 ## See also
 
+- [Do I need a broker?](/guide/concepts#do-i-need-a-broker), for choosing between Postgres and a broker
 - [Persistence](/persistence), for storing workflow state
 - [`Transport`](/api/bus-core/interfaces/Transport) in the API reference

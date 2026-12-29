@@ -57,11 +57,17 @@ export class InterruptSignals {
    * Listens for the next signal, if it isn't already
    */
   listen(): void {
-    this.removeListeners()
-    // Before the application's, since one added with once() is gone by the time the next listener is called
-    this.listeners.forEach(([signal, listener]) =>
+    this.stopIgnoringRepeats()
+    this.listeners.forEach(([signal, listener]) => {
+      const isListening = process.listeners(signal).includes(listener)
+      // Before the application's, since one added with once() is gone by the time the next listener is called
       process.prependListener(signal, listener)
-    )
+      if (isListening) {
+        // Removes the earlier one, and only now: without any listener, Node.js drops a signal that has arrived but that it
+        // hasn't called listeners for yet, and the process would run on as if it was never sent (#465)
+        process.off(signal, listener)
+      }
+    })
   }
 
   /**
@@ -100,9 +106,13 @@ export class InterruptSignals {
     process.nextTick(() => this.onInterrupt(signal, applicationListens))
   }
 
-  private removeListeners(): void {
+  private stopIgnoringRepeats(): void {
     clearTimeout(this.ignoringRepeats)
     this.ignoringRepeats = undefined
+  }
+
+  private removeListeners(): void {
+    this.stopIgnoringRepeats()
     this.listeners.forEach(([signal, listener]) =>
       process.off(signal, listener)
     )

@@ -38,6 +38,17 @@ const gettingStarted: DefaultTheme.SidebarItem[] = [
 
 const guide: DefaultTheme.SidebarItem[] = [
   {
+    text: 'Introduction',
+    items: [
+      { text: 'Concepts', link: '/guide/concepts' },
+      { text: 'Comparison', link: '/guide/comparison' },
+      {
+        text: 'Coming from NServiceBus or MassTransit',
+        link: '/guide/nservicebus-masstransit'
+      }
+    ]
+  },
+  {
     text: 'Messages',
     link: '/guide/messages',
     items: [
@@ -88,6 +99,10 @@ const guide: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Provisioning', link: '/guide/provisioning' },
       { text: 'Recoverability', link: '/guide/recoverability' },
+      {
+        text: 'Scaling and monitoring',
+        link: '/guide/scaling-and-monitoring'
+      },
       { text: 'Middleware', link: '/guide/middleware' },
       { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
       { text: 'Transactional outbox', link: '/guide/outbox' },

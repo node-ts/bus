@@ -2,6 +2,146 @@
 
 Every `@node-ts/bus` package is released as 2.0.0. The adapters peer on `@node-ts/bus-core` `^2.0.0`, so upgrade all the `@node-ts/bus-*` packages you use together. Each package's `CHANGELOG.md` has the full list of changes.
 
+**Name every `@node-ts` package the service uses in one command, each with `@2`.** Without it, npm keeps 1.x, and one at a time, npm refuses the adapters. For example, with Postgres and RabbitMQ:
+
+```sh
+npm i @node-ts/bus-core@2 @node-ts/bus-messages@2 @node-ts/bus-postgres@2 @node-ts/bus-rabbitmq@2
+```
+
+The others are `bus-mongodb`, `bus-redis`, `bus-sqs`, `bus-sqs-lambda` and `bus-test`. [`bus-class-serializer`](#class-serializer) has no 2.0.
+
+## Upgrading a running service
+
+**First, search your workflow states for these four things.** Fix each one before you start 2.0, or workflows that are running can be lost:
+
+- **`get $name`.** 1.x didn't save the name of a state that declares it as a getter. [Fill it in](#states-with-a-name-getter).
+- **Two workflows that share a state**, with the same class in `withState()` or two classes with the same `$name`. [Let what they started finish on 1.x](#workflows-that-share-a-state).
+- **A `$name` that the bus uses itself**, such as `inbox`. [Rename it](#states-with-a-reserved-name), with every 1.x instance stopped.
+- **A `$name` that you once changed only in case**, or only in characters other than letters, digits, `_`, `.` and `-`. [Update what was saved under the old one](#states-that-were-renamed-in-place).
+
+2.0 refuses to start with any of the first three. `bus provision <module> --dry-run`, on the branch that upgrades the service, throws the same error for the first one it finds, and changes nothing. **Nothing reports the last one**: 2.0 drops the messages for those workflows.
+
+Then 1.x and 2.0 can run side by side, so you can upgrade a service with a rolling deployment, and roll it back the same way. This is what can and can't share a queue and a store during one:
+
+| The service uses                   | 1.x and 2.0 side by side                                                                                                                                                                                                   |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RabbitMQ                           | Yes, with [`queueType: 'classic'`](#rabbitmq). If your virtual host's default queue type is quorum, no: [move to a new queue](https://node-ts.github.io/bus/transports/rabbitmq#moving-to-a-new-queue)                     |
+| Amazon SQS                         | Yes                                                                                                                                                                                                                        |
+| Workflows on Postgres              | Yes, once you've fixed the states above. For one with a [reserved name](#states-with-a-reserved-name), every 1.x instance has to stop first, and stay stopped. A workflow can start on one version and finish on the other |
+| **Workflows on MongoDB**           | **No. [Stop every 1.x instance first](#mongodb)**, or the workflows that are running never finish                                                                                                                          |
+| `MongodbPersistence`, no workflows | Yes                                                                                                                                                                                                                        |
+| `@node-ts/bus-redis`               | No. [Drain the old queues first](#redis)                                                                                                                                                                                   |
+
+Services on 1.x and 2.0 can also send each other messages, so upgrade them in any order. First update to the last 1.x release, `@node-ts/bus-core` 1.3.3, which this was tested with. Then, for each service:
+
+1. **Find leftover subscriptions**, to messages the service no longer handles, and [remove them](#core). 1.x deletes those messages, and 2.0 dead-letters them.
+2. **Change only what the upgrade needs.** Follow the sections below, and keep the names of queues, dead letter queues, schemas and databases. Leave these for a later deployment, once no instance runs 1.x and you won't roll back:
+   - **New messages.** An instance on 1.x deletes a message it has no handler for.
+   - **`withOutbox()`, `deliverAfter`, `deliverAt` and `ctx.reply()`.** 1.x never sends the messages that 2.0 has stored, doesn't record in the inbox what it handles, and gives its requests no return address.
+   - **New fields that hold a `bigint`**, or a Map or Set if the service didn't use `ClassSerializer`, which 1.x can't restore. Lookups by a `Date` too, which 1.x never finds on Postgres.
+   - **Boolean attributes on Amazon SQS**, which 1.x reads as the strings `'true'` and `'false'`.
+3. **Run `bus provision`** with the new version, while 1.x runs. It adds what 2.0 needs, and 1.x carries on. Don't take the service's create permissions away yet: 1.x needs them each time it starts.
+4. **Start instances on 2.0, then stop those on 1.x.** Instances on 1.x can restart or scale meanwhile.
+5. **On Amazon SQS, run `bus provision` again** once no instance runs 1.x. Each time one starts, it sets the queue's `maxReceiveCount` and other attributes back to its own.
+
+While both versions run:
+
+- A message that keeps failing can be handled more often than your limit before it's dead-lettered. On RabbitMQ each version counts its own attempts, so one with a limit of 10 was handled up to 22 times, and up to 30 with a rollback. Amazon SQS keeps one count for both, and there it was up to 13 times.
+- Only messages that 2.0 dead-letters have failure metadata.
+
+**To roll back**, start instances on 1.x, then stop those on 2.0. If you changed or renamed a workflow state for the upgrade, the 1.x version you go back to needs the same change: one without it doesn't find those workflows. With that, there's nothing to undo in the broker or in Postgres, and RabbitMQ returns the messages that wait in 2.0's retry queues to the service queue by itself. If the service already uses what step 2 leaves for later, first wait until the `outgoing_messages` table is empty. MongoDB with workflows is [different](#rolling-back-on-mongodb).
+
+### States with a `$name` getter
+
+2.0 throws `WorkflowStateNameNotField` for a state with `get $name() { return 'my-app/order-state' }`. Replace the getter with a field: `$name = 'my-app/order-state'`. That isn't enough for the workflows that are running, since 1.x didn't save their name, so fill it in too:
+
+- **On MongoDB**, add it to `GETTER_NAMES` in the [conversion script](#mongodb).
+- **On Postgres**, before you upgrade:
+  1. **Deploy the field on 1.x**, and stop every instance that has the getter. Don't run both for long: one with the getter can fail to read what one with the field saved, and retries the message.
+  2. **Fill in the rows** of each such state. Its table is the `$name` in lower case, with only the letters, digits, `_`, `.` and `-`, such as `my-apporder-state`. The schema is your persistence's `schemaName`. Save this in a file, run it with `psql "<connection string>" -f <file>`, and repeat until it prints `UPDATE 0`. Don't pass it to `psql -c "…"`, where your shell replaces `$name`:
+
+     ```sql
+     update "<schema>"."<table>" set data = data || '{"$name": "my-app/order-state"}'
+     where not data ? '$name';
+     ```
+
+### Workflows that share a state
+
+Two workflows can't share a state class, or have states with the same `$name`. In 1.x each found and changed the other's instances, and 2.0 throws `WorkflowNameAlreadyRegistered`, naming both workflows and the `$name`.
+
+- If the workflows are steps of one process, combine them into one workflow with the same state. A workflow can have several `startedBy`, and running instances carry on.
+- Otherwise, give each a state class with a new `$name`. **Don't move or rename what's saved under the old one:** nothing in it says which workflow started an instance. Let those instances finish on 1.x instead:
+  1. Give each of the workflows its new state. Also register a copy of each, under another class name, that keeps the old state class and has no `startedBy`. The copies finish the running instances, and new ones use the new states.
+  2. Stop every instance of the service, then start this version, still on 1.x. The messages wait in the queue. In a rolling deployment, an instance without the new states would drop messages for them.
+  3. Wait until no instance is running under the old `$name`, or under no name if it was a getter. States whose names differ only in case or in removed characters are listed too, and can keep running. In Postgres:
+
+     ```sql
+     select data->>'$name' as name, count(*) from "<schema>"."<old table>"
+     where data->>'$status' = 'running' group by 1;
+     ```
+
+     In MongoDB, with `mongosh`:
+
+     ```js
+     db.getCollection('<old collection>').aggregate([
+       { $match: { 'data.__status': 'running' } },
+       { $sortByCount: '$data.__name' }
+     ])
+     ```
+
+  4. Remove the copies, and upgrade to 2.0. If an instance never finishes, first decide what to do about it, since 2.0 won't handle its messages. On MongoDB, the instances of the new states have to be [converted](#mongodb), like any other.
+
+### States with a reserved name
+
+A workflow state can't be stored under the name of one of the bus' own tables or collections, in any case or with characters that are removed, such as `/Inbox`. 2.0 throws `WorkflowStateNameReserved` for these:
+
+- **On Postgres**, `inbox`, `outgoing_messages`, `transport_messages`, `transport_queues`, `transport_subscriptions` and `transport_dead_letters`, and the names of their indexes, whichever transport the bus uses.
+- **On MongoDB**, `inbox` and `outgoingmessages`.
+
+Such a state worked in 1.x. Give it another `$name`, such as `my-app/inbox`. **This can't be done in a rolling deployment: stop every 1.x instance first.** They have to stay stopped: one with the old `$name` that's restarted recreates the old table or collection and saves new workflows there, which 2.0 doesn't find.
+
+**On MongoDB**, let the state's running workflows finish on 1.x before you stop it. Then follow [the steps for MongoDB](#mongodb), and drop the state's collection before you convert the others:
+
+```js
+db.getCollection('<old collection>').drop()
+```
+
+Otherwise `bus provision` can fail with `E11000 duplicate key error`. If `bus provision` has already run, a 1.x instance with the old `$name` drops the indexes it made on that collection.
+
+**On Postgres**, you can keep the state's workflows. If its `$name` is a getter, [fill that in](#states-with-a-name-getter) first. Then, with every instance stopped, rename the table before you run `bus provision`. The new table is the new `$name` in lower case, with only its letters, digits, `_`, `.` and `-`, such as `my-appinbox`.
+
+Run this in an interactive `psql` session, not with `psql -c "…"`, where your shell replaces `$name`. `<old name>` and `<new name>` are the state's `$name` before and after, and `<old table>` and `<new table>` their tables:
+
+```sql
+begin;
+alter table "<schema>"."<old table>" rename to "<new table>";
+select data->>'$name', count(*) from "<schema>"."<new table>" group by 1;
+update "<schema>"."<new table>" set data = jsonb_set(data, '{$name}', '"<new name>"') where data->>'$name' = '<old name>';
+```
+
+If the `update` reports as many rows as the `select` counted for `<old name>`, type `commit;`, and otherwise `rollback;`. If the `select` lists more than one name, such as `Inbox` and `/inbox`, those states shared the table: before you commit, run the `update` for each, with new names that share a table too, such as `my-app/Inbox` and `my-app:inbox`.
+
+Then run `bus provision` and start 2.0. If a 1.x instance with the old `$name` was started first, `bus provision` fails for `inbox` with `column "processed_at" does not exist`. If it's started later, it can't save workflows.
+
+### States that were renamed in place
+
+If you changed a state's `$name` only in case, or only in characters that are removed, such as `Acme/Order` to `acme/order`, it kept its table or collection. 1.x still finds the workflows that were saved under the old `$name`, and 2.0 doesn't.
+
+- **On Postgres**, run this in an interactive `psql` session before you start 2.0, and repeat it until it prints `UPDATE 0`:
+
+  ```sql
+  update "<schema>"."<table>" set data = jsonb_set(data, '{$name}', '"<new name>"') where data->>'$name' = '<old name>';
+  ```
+
+- **On MongoDB**, run this in `mongosh` after you've [converted the state](#mongodb):
+
+  ```js
+  db.getCollection('<collection>').updateMany(
+    { 'data.%24name': '<old name>' },
+    { $set: { 'data.%24name': '<new name>' } }
+  )
+  ```
+
 ## All packages
 
 - **Node.js 24 or later is required.** Every package declares `engines.node >=24` and is compiled for ES2024.
@@ -13,6 +153,8 @@ Every `@node-ts/bus` package is released as 2.0.0. The adapters peer on `@node-t
   - A topic or exchange is now provisioned for every message in the bus' message types, not only those it handles or has sent, so services can be deployed in any order.
   - **Tell the bus what it sends**, with `withSentMessages(OrderPlaced)`, or by passing the message types of what it sends to `withMessageTypes()`. It matters most for a send-only bus. Publishing no longer creates a topic or exchange the first time a message is sent, so without them a send-only service's topics aren't provisioned and its sends fail.
 - **ES modules get their own entry point.** `import` loads an ES module entry and `require` loads the CommonJS build. You don't need to change anything, and named imports like `import { Command } from '@node-ts/bus-messages'` work from ES modules. The ES module entry re-exports the CommonJS build, so code that mixes `import` and `require` still gets one copy of each class.
+
+<a id="class-serializer"></a>
 
 ## @node-ts/bus-class-serializer
 
@@ -44,15 +186,17 @@ Every `@node-ts/bus` package is released as 2.0.0. The adapters peer on `@node-t
 
 4. Remove `.withSerializer(new ClassSerializer())`. The default serializer uses the message types the bus was given. If the service uses several message libraries, generate the types in each and pass them all to `withMessageTypes()`.
 
-The wire format doesn't change: Dates are ISO strings, Maps are objects and Sets are arrays, as with class-transformer, so messages already in your queues and workflow state already persisted are read the same way. Fields that class-transformer silently left as strings because they had no `@Type` are now restored too.
+The wire format doesn't change: Dates are ISO strings, Maps are objects and Sets are arrays, as with class-transformer, so messages already in your queues, and workflow state already persisted in Postgres, are read the same way. Fields that class-transformer silently left as strings because they had no `@Type` are now restored too.
 
-With `@node-ts/bus-mongodb`, Dates in workflow state are now saved as ISO strings rather than BSON dates, as they already were without `ClassSerializer`. State saved with BSON dates is still read back as `Date`s.
+With `@node-ts/bus-mongodb`, Dates in workflow state are now saved as ISO strings rather than BSON dates, as they already were without `ClassSerializer`. Workflow state on MongoDB has to be [converted](#mongodb) before 2.0 can read it.
 
-Two things behave differently:
+Three things behave differently:
 
 - **Constructors aren't run.** class-transformer called the constructor with no arguments, so field initializers filled in fields missing from the payload. Restored objects are now created from the class' prototype, so those fields stay `undefined`. Don't rely on constructor logic or defaults in messages.
 - **Unsupported field types fail generation** instead of failing silently at runtime: functions, unions of types that are restored differently such as `Date | string`, generic classes, fields typed as an abstract class, classes that aren't exported, and so on. The generator lists each one.
 - **Values are restored as their declared class**, as with `@Type` without a discriminator: a `CardPayment` in a field declared as `Payment` comes back as a `Payment`.
+
+<a id="core"></a>
 
 ## @node-ts/bus-core
 
@@ -107,29 +251,8 @@ Two things behave differently:
   `WorkflowHandler`'s parameters are now required, `completeWorkflow()` and `discardWorkflow()` return `WorkflowStateChange<TState>`, and `WorkflowMapper`'s `onStartedBy` and `onWhen` store handler names as `string` (`OnWhenHandler` no longer takes type arguments).
 
 - **Class workflows are only created to handle a message.** When the bus provisions or initializes, it reads `configureWorkflow()` from an instance created from the class' prototype, without running its constructor, instead of first resolving the workflow from the container, or constructing it. A `configureWorkflow()` that uses the workflow's fields or injected dependencies now finds them `undefined`, and if it throws or passes the mapper an undefined message, handler name or lookup, `provision()` or `initialize()` throws `WorkflowConfigurationFailed` naming the workflow. A `configureWorkflow` declared as an arrow function property must become a method. Map messages with only the mapper and values that don't come from the instance, and use dependencies in the handler methods. A workflow the container can't resolve now fails each message it handles with `WorkflowHandlerFailed`, as a class handler does, rather than failing `initialize()`. `testWorkflow()` reads `configureWorkflow()` the same way, so its `createWorkflow` is only called for each message.
-- **Two workflows can't share a state, or have states with the same `$name`.** 1.x accepted them, unless the classes had the same name too, and each then found and changed the other's instances. `initialize()` and `provision()` now throw `WorkflowNameAlreadyRegistered`, naming both workflows and the `$name`. To find out before you deploy, look for state classes with the same `$name` and for workflows that pass the same class to `withState()`, or run `bus provision <module> --dry-run`, which throws it too and creates nothing.
-  - If the workflows are steps of one process, combine them into one workflow with the same state. A workflow can have several `startedBy`, and running instances carry on.
-  - Otherwise, give each a state class with a new `$name`. **Don't move or rename what's saved under the old one:** nothing in it says which workflow started an instance. Let those instances finish on 1.x instead:
-    1. Give each of the workflows its new state. Also register a copy of each, under another class name, that keeps the old state class and has no `startedBy`. The copies finish the running instances, and new ones use the new states.
-    2. Stop every instance of the service, then start this version, still on 1.x. The messages wait in the queue. In a rolling deployment, an instance without the new states would drop messages for them.
-    3. Wait until no instance is running under the old `$name`, or under no name if it was a getter. States whose names differ only in case or in removed characters are listed too, and can keep running. In Postgres:
-
-       ```sql
-       select data->>'$name' as name, count(*) from "<schema>"."<old table>"
-       where data->>'$status' = 'running' group by 1;
-       ```
-
-       In MongoDB, with `mongosh`:
-
-       ```js
-       db.getCollection('<old collection>').aggregate([
-         { $match: { 'data.__status': 'running' } },
-         { $sortByCount: '$data.__name' }
-       ])
-       ```
-
-    4. Remove the copies, and upgrade to 2.0. If an instance never finishes, first decide what to do about it, since 2.0 won't handle its messages. In MongoDB, 2.0 doesn't find instances of the new states either: see `@node-ts/bus-mongodb` below.
-
+- **Two workflows can't share a state, or have states with the same `$name`.** 1.x accepted them, unless the classes had the same name too, and each then found and changed the other's instances. `initialize()` and `provision()` now throw `WorkflowNameAlreadyRegistered`, naming both workflows and the `$name`. Before you upgrade, [let the workflows that are running finish on 1.x](#workflows-that-share-a-state).
+- **The `$name` of a workflow state must be a field**, not a getter, which isn't saved with the state. `defineWorkflow()`, `initialize()` and `provision()` throw `WorkflowStateNameNotField`. Before you upgrade, [fill in the names 1.x didn't save](#states-with-a-name-getter).
 - **`Transport` has a required `endpointName`**, the name of the queue the bus receives from. A custom transport must add it, such as `get endpointName() { return this.configuration.queueName }`. `InMemoryQueue` takes an optional `endpointName`, `in-memory` by default.
 - **Every message the bus sends has a `messageId` and a `sentAt`** in its `MessageAttributes`: a new UUID and an ISO 8601 timestamp, unless you pass your own to `send` or `publish`. Unlike `correlationId`, they aren't copied from the message being handled. A custom transport must carry them with the message and keep them across retries and in the dead letter queue (see [Custom transports](https://node-ts.github.io/bus/transports/custom)). Tests that compare a handler's attributes with `toEqual` may need `toMatchObject` or `expect.objectContaining`.
 - **Retry strategies are replaced by a recoverability policy.** `withRetryStrategy()`, `RetryStrategy`, `DefaultRetryStrategy` and `CoreDependencies.retryStrategy` are removed. The bus now decides both the delay and when a message is out of attempts, with the policy passed to `withRecoverability()`: a function of the failure that returns `retry(delay)` or `deadLetter()` (see [Recoverability](https://node-ts.github.io/bus/guide/recoverability)). The default, `defaultRecoverability()`, makes 10 attempts with the same exponential delays as `DefaultRetryStrategy`, so a bus that didn't configure retries behaves as before.
@@ -190,17 +313,163 @@ Two things behave differently:
 - **`bus provision <module>`** is new: it creates what the bus a module exports needs, at deploy time (see above).
 - **`bus generate-message-types`** is new: it writes the message types that `withMessageTypes()` takes, for messages and workflow state with fields JSON can't restore. It prints a warning for each declaration with a `$name` that it skips, saying why, and fails for a message class whose static `NAME` isn't its `$name`.
 
+<a id="mongodb"></a>
+
 ## @node-ts/bus-mongodb
 
+**A service with workflows can't run 1.x and 2.0 side by side.** They store the keys of workflow state differently (1.x has `__status` where 2.0 has `%24status`), so neither finds the other's workflows. An instance that gets a message for one logs that there's no such workflow and deletes the message, **so the workflow never finishes**. Upgrade it in this order. Services without workflows aren't affected, and [upgrade like any other](#upgrading-a-running-service).
+
+1. **Stop every 1.x instance**, and make sure none can start again. Messages wait in the queue meanwhile.
+2. **Back up the workflow collections**, which you need to roll back. There's one per workflow state: its `$name` in lower case, with only the letters, digits, `_`, `.` and `-`, so `my-app/order-state` is in `my-apporder-state`. `mongosh "<connection string>" --eval "db.getCollectionNames()"` lists them. For each, run:
+
+   ```sh
+   mongodump --uri "<connection string>" --collection "<collection>" --out backup
+   ```
+
+   **Check that each prints `done dumping`, with the number of documents.** For a collection that doesn't exist, it saves nothing and still exits without an error.
+
+3. **Convert the workflow state and drop the old indexes** with the script below. Before it, drop the collection of a state with a [reserved name](#states-with-a-reserved-name). After it, update the states that were [renamed in place](#states-that-were-renamed-in-place). **Never run it, or drop the indexes yourself, while a 1.x instance runs.** `bus provision` refuses to run while those indexes exist, and that's the only thing that stops the two versions from running together.
+4. **Run `bus provision`** with the new version.
+5. **Start 2.0.**
+
+In these commands, `<connection string>` has your persistence's `databaseName` before any options: `mongodb://localhost:27017/<database>?replicaSet=rs0`. If the user was created in the `admin` database, add `authSource=admin` to the options. The user needs the `readWrite` role on the database.
+
+If every workflow can finish on 1.x before you stop it, there's nothing left to convert, but run the script all the same, since it drops the indexes. Save it as `convert-workflows.js`, and run it with `mongosh "<connection string>" convert-workflows.js`:
+
+```js
+// The fields of your workflow states whose name has a `$` or `__` in it
+const FIELDS = ['$workflowId', '$name', '$status', '$version']
+// The `$name` of each state that declares it as a getter
+const GETTER_NAMES = []
+
+const ESCAPES = { '%': '%25', $: '%24', '.': '%2E' }
+const encodeKey = key => key.replace(/[%$.]/g, char => ESCAPES[char])
+const encode = value => {
+  if (Array.isArray(value)) return value.map(encode)
+  if (value instanceof Date) return value.toISOString()
+  if (!value || typeof value !== 'object' || value._bsontype) return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [encodeKey(key), encode(item)])
+  )
+}
+
+// By what 1.x saved them as: the key of a field, and the collection of a state
+const fields = new Map(FIELDS.map(name => [name.replace('$', '__'), name]))
+const names = new Map(
+  GETTER_NAMES.map(name => [name.replace(/[^\w.-]/g, '').toLowerCase(), name])
+)
+const savedBy1x = {
+  'data.__version': { $exists: true },
+  'data.%24version': null,
+  $expr: { $eq: ['$version', '$data.__version'] }
+}
+const convert = (collection, { _id, version, data }) => {
+  data.__name ??= names.get(collection.getName())
+  const encoded = Object.entries(data).map(([key, value]) => [
+    encodeKey(fields.get(key) ?? key),
+    encode(value)
+  ])
+  const update = { $set: { data: Object.fromEntries(encoded) } }
+  return { updateOne: { filter: { _id, version, ...savedBy1x }, update } }
+}
+
+// The indexes 1.x made have the names that 2.0 uses, on other fields
+const oldIndexes = collection =>
+  collection.getIndexes().filter(({ name, key }) => {
+    const paths = Object.keys(key)
+    return (
+      name.endsWith('_idx"') &&
+      (paths.join() === '_id,version' || paths[0].startsWith("data.'"))
+    )
+  })
+const collections = db
+  .getCollectionInfos({ type: 'collection' })
+  .filter(({ name }) => !name.startsWith('system.'))
+  .map(({ name }) => db.getCollection(name))
+  .filter(
+    collection =>
+      oldIndexes(collection).length ||
+      collection.findOne(savedBy1x) ||
+      collection.findOne({ 'data.%24version': { $exists: true } })
+  )
+print(`Workflow collections in ${db.getName()}: ${collections.length}`)
+
+const problems = collections.length ? [] : ['Is this the right database?']
+if (fields.size < FIELDS.length || names.size < GETTER_NAMES.length) {
+  problems.push('1.x saved two entries of FIELDS or GETTER_NAMES as the same')
+}
+for (const collection of collections) {
+  const name = collection.getName()
+  const keys = collection.aggregate([
+    { $match: savedBy1x },
+    { $project: { field: { $objectToArray: '$data' } } },
+    { $unwind: '$field' },
+    { $group: { _id: '$field.k' } }
+  ])
+  keys.forEach(({ _id: key }) => {
+    if (key.includes('__') && !fields.has(key)) {
+      problems.push(`${name}: add the field that 1.x saved as ${key} to FIELDS`)
+    }
+  })
+  const unnamed = collection.findOne({ ...savedBy1x, 'data.__name': null })
+  if (unnamed && !names.has(name)) {
+    problems.push(`${name}: add the $name of its state to GETTER_NAMES`)
+  }
+}
+if (problems.length) {
+  throw new Error(`Nothing was changed.\n${problems.join('\n')}`)
+}
+
+for (const collection of collections) {
+  let converted = 0
+  const found = collection.find(savedBy1x)
+  while (found.hasNext()) {
+    const updates = []
+    while (updates.length < 100 && found.hasNext()) {
+      updates.push(convert(collection, found.next()))
+    }
+    converted += collection.bulkWrite(updates).modifiedCount
+  }
+  const left = collection.countDocuments({ 'data.%24version': null })
+  print(`${collection.getName()}: converted ${converted}, ${left} left`)
+  if (left) {
+    throw new Error('1.x is still running, or did not save what is left')
+  }
+  oldIndexes(collection).forEach(({ name }) => collection.dropIndex(name))
+}
+if (collections.some(collection => collection.findOne(savedBy1x))) {
+  throw new Error(
+    'A 1.x instance is still running. Stop it, and run this again'
+  )
+}
+```
+
+**Only go on if it exits without an error.** It prints the database, and what it converted in each workflow collection. 100,000 small workflows took about 10 seconds. If it was interrupted, run it again: it skips what it has converted. If it stops with an error, it says why:
+
+- **A field to add to `FIELDS`**, because its name has `__` in it, or a `$`. 1.x saved `total$` and `total__` under the same key, so only your code can tell which it is. Add the name as it's in your workflow state, such as `'total$'`. Fields of nested objects aren't affected.
+- **A `$name` to add to `GETTER_NAMES`**, because the state declares it as a [getter](#states-with-a-name-getter).
+- **A 1.x instance is still running**, or documents are left. Stop every 1.x instance and run it again. Documents that are still left were saved in a workflow collection by something other than 1.x: move them elsewhere.
+
+It stores dates as 2.0 does, as ISO strings, so they need [generated message types](#class-serializer) to be read as `Date`s.
+
+### Rolling back on MongoDB
+
+1.x can't read what 2.0 saves, and there's no script to convert it back. Either:
+
+- **Let the workflows finish on 2.0 first.** Stop what starts new ones, wait until none is running, then stop every 2.0 instance and start 1.x. Nothing is lost.
+- **Restore the backup.** Stop every 2.0 instance, run `mongorestore --uri "<connection string>" --drop --collection "<collection>" "backup/<database>/<collection>.bson"` for each collection, check that it prints how many documents it restored, and start 1.x. **What the workflows did on 2.0 is lost**: those that started on it are gone, and the others go back to where they were. The messages 2.0 handled for them aren't delivered again, so a workflow that was waiting for one never finishes.
+
+### What else changes
+
 - **State that was saved elsewhere since it was read throws `WorkflowStateVersionConflict`**, which `@node-ts/bus-core` exports, instead of `WorkflowStateNotFound`. The message is retried as before.
-- **The `mongodb` driver is now version 7 or 8** (MongoDB server 4.4 or later). `MongodbPersistence` takes a `MongoClient` from `mongodb` 7.9.1 or later, so upgrade your own copy of the driver, with `npm i mongodb`.
-- **Workflow state keys use a new encoding, and existing data isn't migrated.** Keys are now percent-encoded (`%` → `%25`, `$` → `%24`, `.` → `%2E`) instead of using the old `__` scheme. Workflow state saved by 1.x isn't found by 2.0. Before you upgrade, let running workflows finish, or migrate their documents yourself. Drop any existing index on the old key paths, or provisioning fails with an index conflict.
+- **The `mongodb` driver is now version 7 or 8** (MongoDB server 4.4 or later). `MongodbPersistence` takes a `MongoClient` from `mongodb` 7.9.1 or later, so upgrade your own copy of the driver, with `npm i mongodb`. If you share a client with Mongoose or TypeORM, [install the version they use](https://node-ts.github.io/bus/persistence/mongodb#installation).
+- **Workflow state keys use a new encoding** at every depth: `%` is stored as `%25`, `$` as `%24` and `.` as `%2E`, instead of the old `__` scheme.
 - **Collections and indexes are created by `bus provision`, not `initialize()`.** The service now needs only `find`, `insert`, `update` and `listIndexes` on its collections (and `remove` on `outgoingmessages` and `inbox`), and `listCollections` on the database.
 - **An `inbox` collection is provisioned**, which records the messages each endpoint has handled with `withOutbox()`, so a copy of one is skipped. It has a unique index on `{ endpoint, messageId }` and a TTL index that removes records after 7 days. `initialize()` checks it exists, like the other collections, so run `bus provision` before starting a service on this version.
 - **`withOutbox()` is supported, on a replica set or a sharded cluster.** On a standalone server, a bus configured with it throws `ReplicaSetRequired` from `initialize()`.
 - **A workflow lookup no longer matches a field that holds an array.** A `mapsTo` field with an array used to match when the array contained the value, and now matches nothing. Map to a field that holds a single value instead. The compiler reports such a mapping, unless it's annotated or cast.
-
-- **Workflow state lookups also match the state's `$name`.** States whose names differ only in case or in removed characters, such as `@acme/orders` and `acme/orders`, share a collection, and could read each other's state. Collection names don't change.
+- **Workflow state lookups also match the state's `$name`.** States whose names differ only in case or in removed characters, such as `@acme/orders` and `acme/orders`, share a collection, and could read each other's state. Collection names don't change. Documents saved under an earlier `$name` that had the same collection are no longer found: [update them](#states-that-were-renamed-in-place).
+- **A workflow state can't be named `inbox` or `outgoingmessages`**, in any case, which are the bus' own collections. `provision()` and `initialize()` throw `WorkflowStateNameReserved`. [Rename it](#states-with-a-reserved-name) before you upgrade.
 
 ## @node-ts/bus-postgres
 
@@ -212,13 +481,16 @@ Two things behave differently:
 
 - **Index names longer than 63 bytes are shortened with a hash**, so they no longer truncate to the same name. Nothing is dropped or renamed: names that fit are unchanged, and an index 1.x created under its truncated name is reused. If 1.x skipped an index because its truncated name collided with another, provisioning creates it. That `CREATE INDEX` blocks writes to the table while it builds, so on a large table you may want to create it yourself first with `CREATE INDEX CONCURRENTLY`, using the name and definition that `bus provision --dry-run --json` lists.
 
-- **Workflow state lookups also match the state's `$name`.** Workflow states whose table names collide (the same first 63 bytes once invalid characters are stripped, or names that differ only in stripped characters) shared a table and could read each other's state. Table names don't change. If you changed a state's `$name` in a way that kept its table, for example only its case, rows saved under the old `$name` are no longer found: update them with `update "<schema>"."<table>" set data = jsonb_set(data, '{$name}', '"<new name>"') where data->>'$name' = '<old name>'`.
+- **Workflow state lookups also match the state's `$name`.** Workflow states whose table names collide (the same first 63 bytes once invalid characters are stripped, or names that differ only in stripped characters) shared a table and could read each other's state. Table names don't change. Rows saved under an earlier `$name` that had the same table are no longer found: [update them](#states-that-were-renamed-in-place).
+
+- **A workflow state can't have the name of one of the bus' own tables or indexes**, such as `inbox`. `provision()` and `initialize()` throw `WorkflowStateNameReserved`. [Rename it](#states-with-a-reserved-name) before you upgrade.
 
 ## @node-ts/bus-sqs
 
 - **`autoProvision` is removed.** Queues, topics, subscriptions and the queue policy are created by `bus provision`, or at startup with `withAutoProvision()`, never by default. Remove `autoProvision: false`. If you relied on the default, see "A bus creates nothing when it starts" above. The queue policy is only set by provisioning, and a publish no longer creates its topic unless the bus is configured with `withAutoProvision()`.
 - **`initialize()` checks what the bus receives through**: the queues (`sqs:GetQueueUrl`) and the subscription to each handled topic (`sns:ListSubscriptionsByTopic`), as it did with `autoProvision: false`, but no longer calls `sns:GetTopicAttributes`. A send-only bus checks nothing. Custom handler topics (`topicIdentifier`) are no longer created, only subscribed to, and a refusal to read their subscriptions is logged rather than failing startup.
 - **A message that can't be parsed goes straight to the dead letter queue.** It used to be made visible again until the queue's redrive policy moved it, which re-read it on every poll.
+- **The default `SNSClient` uses the region in `queueArn`**, not `awsRegion` or `AWS_REGION`. If `resolveTopicArn` names topics in another region, pass an `SNSClient` for that region as the third constructor argument, or sends to them fail with `Invalid parameter: TopicArn`.
 - **A message without an SNS envelope is moved to the dead letter queue instead of deleted.** This applies to anything sent straight to the queue, such as an S3 notification, or delivered with raw message delivery on. Its `bus-failure` attribute has a `SnsEnvelopeMissing` error. If something regularly sends such messages to a service's queue, they now build up in the dead letter queue, so stop it, or expect alarms on that queue.
 - **`messageRetentionPeriod` must be at least 60.** An explicit `0` used to be silently replaced with 14 days. Now it's passed to SQS, which rejects it (the minimum is 60 seconds). The same applies to `waitTimeSeconds: 0` and `visibilityTimeout: 0`, which now take effect.
 - Messages carry `messageId` and `sentAt` as two more top-level SNS message attributes, next to `correlationId`, and the return address as `replyTo`. `replyTo` is a reserved header name, so outgoing middleware that set it now throws `TransportHeaderReserved`.
@@ -230,6 +502,8 @@ Two things behave differently:
 - **The default SQS client uses the endpoint your environment sets for every request.** Requests for a queue used to go to the public AWS endpoint even with `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_SQS`, `AWS_USE_FIPS_ENDPOINT` or `AWS_USE_DUALSTACK_ENDPOINT` set. If a service sets one, check that its network and IAM policies allow that endpoint. An `SQSClient` you pass in sends its requests where it did before.
 - `SqsTransport.queueUrl` and `deadLetterQueueUrl` can only be read, and their type is `string | undefined`. They're set once the bus is initialized or provisioned, and stay `undefined` if it only sends.
 - `SqsTransport` takes `SQSClient`/`SNSClient` from `@aws-sdk/client-sqs`/`client-sns` 3.1142.0 or a later 3.x release. Upgrade your own copies if you pass clients in.
+
+<a id="rabbitmq"></a>
 
 ## @node-ts/bus-rabbitmq
 
@@ -254,6 +528,8 @@ Two things behave differently:
 - **Copies of retried and dead-lettered messages are always persistent**, and no longer have the `userId` and `expiration` properties of the original.
 - **A message that can't be dead-lettered waits in a retry queue and is tried again every 30 seconds**, such as when the dead letter queue is missing or full. It used to be lost. The error log names the queue. Check that every service's dead letter queue exists, and that no service queue has `x-overflow` set to `reject-publish`, since RabbitMQ drops a waiting message if the service queue is full when it comes back. Until every instance of a service is upgraded, the older ones handle such a message again.
 - `amqplib` is now version 2.2. It ships its own types, so remove `@types/amqplib`. `heartbeat=0` in a connection string now disables heartbeats.
+
+<a id="redis"></a>
 
 ## @node-ts/bus-redis
 

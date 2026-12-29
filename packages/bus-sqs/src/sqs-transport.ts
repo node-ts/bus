@@ -67,9 +67,21 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 export * from './sqs-message-attributes'
 
 /**
- * The largest visibility timeout SQS accepts. Retry delays above this are capped to it.
+ * The longest SQS can hide a message for, counted from when it received the request that fetched the message. Retry delays are cut to end within it.
  */
 export const MAX_SQS_VISIBILITY_TIMEOUT_SECONDS: Seconds = 43200
+/**
+ * Kept free at the end of that limit. SQS counts from when it receives the receive request, which a long poll can hold
+ * for up to 20 seconds before the transport has the answer and starts its clock, and it gets the change of the message's
+ * visibility after it's sent, which can be retried
+ */
+const VISIBILITY_TIMEOUT_MARGIN_SECONDS: Seconds = 30
+/**
+ * How long ago a message that this transport didn't receive is taken to have been received. Lambda can wait 5 minutes
+ * to fill a batch, and then runs for up to 90 (on Lambda Managed Instances), and its events don't say when the message
+ * was received.
+ */
+const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
@@ -116,11 +128,20 @@ export class SqsTransport implements Transport<SQSMessage> {
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
   /**
+   * The clients the transport created for its own region, which it destroys when it's disposed
+   */
+  private readonly ownClients: (SQSClient | SNSClient)[] = []
+  /**
    * Whether the bus provisioned at startup, so topics of messages that weren't provisioned are created as they're
    * sent
    */
   private autoProvision = false
   private isDisposed = false
+  /**
+   * When each message was received, on the clock of `performance.now()`, which never jumps. It's kept off the message,
+   * which is handed to users.
+   */
+  private readonly receivedAt = new WeakMap<SQSMessage, Milliseconds>()
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -137,6 +158,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param sqsConfiguration Settings to use when resolving queues and topics
    * @param sqs A preconfigured SQS service to use instead of the default. Unless it sets `endpoint` or
    * `useQueueUrlAsEndpoint: false`, the SDK sends requests for a queue to AWS even when `AWS_ENDPOINT_URL` is set.
+   * With a concurrency above 50, set the `maxSockets` of its `requestHandler` higher than that.
    * @param sns A preconfigured SNS service to use instead of the default
    */
   constructor(
@@ -144,18 +166,30 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqs?: SQSClient,
     sns?: SNSClient
   ) {
-    this.sqs = this.pendingRequests.through(
-      sqs ||
-        new SQSClient({
-          region: sqsConfiguration.awsRegion,
-          // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
-          // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
-          useQueueUrlAsEndpoint: false
-        })
-    )
-    this.sns = this.pendingRequests.through(
-      sns || new SNSClient({ region: sqsConfiguration.awsRegion })
-    )
+    const { queueArn, awsRegion } = sqsConfiguration
+    // The names of the queue and topics use the ARN's region too, and AWS refuses requests signed for another
+    const region = queueArn ? parse(queueArn).region : awsRegion
+    if (!sqs) {
+      sqs = new SQSClient({
+        region,
+        // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
+        // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
+        useQueueUrlAsEndpoint: false,
+        // Every worker that waits for a message holds a connection. With the SDK's limit of 50, more workers than that
+        // would have deletes wait for a poll to end. There are only as many as the bus' concurrency and its replies need.
+        requestHandler: {
+          httpAgent: { maxSockets: Infinity },
+          httpsAgent: { maxSockets: Infinity }
+        }
+      })
+      this.ownClients.push(sqs)
+    }
+    if (!sns) {
+      sns = new SNSClient({ region })
+      this.ownClients.push(sns)
+    }
+    this.sqs = this.pendingRequests.through(sqs)
+    this.sns = this.pendingRequests.through(sns)
     this.names = new SqsResourceNames(sqsConfiguration)
   }
 
@@ -206,8 +240,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Waits for the requests in progress, then destroys the clients the transport created to send replies to queues in other
-   * regions
+   * Waits for the requests in progress, then destroys the clients the transport created. Those it was given are left as
+   * they are.
    * @param options once its signal is aborted, the requests in progress are too, on any client
    */
   async dispose(options?: DisposeOptions): Promise<void> {
@@ -219,6 +253,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     )
     this.regionalClients.forEach(({ client }) => client.destroy())
     this.regionalClients.clear()
+    this.ownClients.forEach(client => client.destroy())
   }
 
   prepare(coreDependencies: CoreDependencies): void {
@@ -655,6 +690,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     })
 
     const result = await this.sqs.send(command)
+    const receivedAt = performance.now()
 
     if (!result.Messages || result.Messages.length === 0) {
       return undefined
@@ -675,6 +711,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
 
     const sqsMessage = result.Messages[0]
+    this.receivedAt.set(sqsMessage, receivedAt)
     this.logger.debug('Received message from SQS', {
       sqsMessageId: sqsMessage.MessageId
     })
@@ -737,8 +774,10 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Makes a message visible again after `delay`, by changing its visibility timeout. SQS counts each receive, which
    * is how `failedAttempts` goes up.
    * @param message the message to return
-   * @param delay how long until it can be received again, in milliseconds. It's rounded to whole seconds and capped
-   * at 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`).
+   * @param delay how long until it can be received again, in milliseconds. It's rounded to whole seconds, and cut to
+   * end within 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`) of when the message was received, less 30 seconds. A
+   * message this transport didn't receive, such as one from a Lambda event, is taken to have been received 95 minutes
+   * ago.
    */
   async returnMessage(
     message: TransportMessage<SQSMessage>,
@@ -886,12 +925,24 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqsMessage: SQSMessage,
     delay: Milliseconds
   ): Promise<void> {
+    // SQS refuses a timeout that would end over 12 hours after the receive request, rather than cutting it
+    const receivedAt = this.receivedAt.get(sqsMessage)
+    const age =
+      receivedAt === undefined
+        ? UNKNOWN_RECEIVE_AGE_SECONDS
+        : (performance.now() - receivedAt) / MILLISECONDS_IN_SECONDS
+    const secondsLeft = Math.floor(
+      MAX_SQS_VISIBILITY_TIMEOUT_SECONDS -
+        VISIBILITY_TIMEOUT_MARGIN_SECONDS -
+        age
+    )
+
     const command = new ChangeMessageVisibilityCommand({
       QueueUrl: this.queueUrl,
       ReceiptHandle: sqsMessage.ReceiptHandle!,
-      VisibilityTimeout: Math.min(
-        Math.max(Math.round(delay / MILLISECONDS_IN_SECONDS), 0),
-        MAX_SQS_VISIBILITY_TIMEOUT_SECONDS
+      VisibilityTimeout: Math.max(
+        Math.min(Math.round(delay / MILLISECONDS_IN_SECONDS), secondsLeft),
+        0
       )
     })
 
