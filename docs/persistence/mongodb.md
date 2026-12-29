@@ -1,6 +1,7 @@
 ---
 title: MongoDB
-description: Store workflow state, delayed messages and the transactional outbox in MongoDB with @node-ts/bus-mongodb.
+titleTemplate: ':title persistence | @node-ts/bus'
+description: Store sagas, delayed messages and the transactional outbox in MongoDB with @node-ts/bus-mongodb.
 ---
 
 # MongoDB

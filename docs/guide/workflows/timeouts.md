@@ -1,6 +1,7 @@
 ---
 title: Timeouts
-description: Time out a step of a workflow by sending it a delayed message, which it handles like any other message.
+titleTemplate: ':title in sagas | @node-ts/bus'
+description: Time out a step of a saga by sending it a delayed message, which it handles like any other message.
 ---
 
 # Timeouts

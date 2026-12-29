@@ -1,6 +1,7 @@
 ---
 title: RabbitMQ
-description: Run @node-ts/bus on RabbitMQ with @node-ts/bus-rabbitmq.
+titleTemplate: ':title transport | @node-ts/bus'
+description: Send events and commands between TypeScript services on RabbitMQ, with retries and dead letters, using @node-ts/bus-rabbitmq.
 ---
 
 # RabbitMQ

@@ -1,6 +1,6 @@
 ---
 title: Messages
-description: Commands, events and system messages, and how to declare them as classes or plain definitions.
+description: Commands, events and system messages, and how to declare them in TypeScript as classes or plain definitions.
 ---
 
 # Messages
