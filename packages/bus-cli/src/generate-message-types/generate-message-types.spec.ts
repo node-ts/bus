@@ -226,6 +226,49 @@ describe('generateMessageTypes', () => {
     })
   })
 
+  describe('when messages are declared with a schema', () => {
+    const SCHEMAS = 'fixture-schemas/src/schema-messages'
+    let sut: GeneratedMessageTypes
+
+    beforeAll(() => {
+      sut = generateMessageTypes({ cwd: fixture('schemas') })
+    })
+
+    it('should give each an entry without fields, so the bus still provisions it', () => {
+      expect(sut.content).toContain(`  messages: {
+    'fixture/archive-order': '${SCHEMAS}#ArchiveOrder',
+    'fixture/order-audited': '${SCHEMAS}#OrderAudited',
+    'fixture/order-paid': '${SCHEMAS}#OrderPaidEvent',
+    'fixture/pay-order': '${SCHEMAS}#PayOrder'
+  },`)
+      expect(sut.content).toContain(`    '${SCHEMAS}#PayOrder': {
+      fields: {}
+    }`)
+      expect(sut.content).toContain(`    '${SCHEMAS}#OrderPaidEvent': {
+      fields: {}
+    }`)
+    })
+
+    it('should restore one inside a message without a schema', () => {
+      expect(sut.content).toContain(`    '${SCHEMAS}#ArchiveOrder.order.paid': {
+      fields: {
+        at: 'Date'
+      }
+    }`)
+      expect(sut.content).toContain(`    '${SCHEMAS}#OrderAudited.paid': {
+      fields: {
+        at: 'Date'
+      }
+    }`)
+    })
+
+    it('should not warn about another alias of its message', () => {
+      expect(
+        sut.warnings.filter(warning => warning.includes('is also used by'))
+      ).toEqual([])
+    })
+  })
+
   describe('when one library declares the same name in several modules', () => {
     let sut: GeneratedMessageTypes
 

@@ -26,6 +26,8 @@ interface ReadMessage {
 interface Definition {
   nameProperty: TS.Symbol
   messageType: TS.Type
+  /** Whether the bus applies a schema to its messages */
+  hasSchema: boolean
 }
 
 /**
@@ -325,7 +327,12 @@ export class MessageTypeReader {
     this.addMessage(
       nameType.value,
       { symbol, type: definition.messageType, typeOnly: false },
-      () => this.objectMessageKey(symbol, definition.messageType)
+      () =>
+        this.objectMessageKey(
+          symbol,
+          definition.messageType,
+          definition.hasSchema
+        )
     )
   }
 
@@ -357,6 +364,10 @@ export class MessageTypeReader {
       if (existing.symbol === symbol || existing.type === type) {
         return
       }
+      // The same alias, of a message whose definition creates its schema's input, and whose type is the output
+      if (this.hasSchema(type) && !existing.typeOnly) {
+        return
+      }
       if (existing.typeOnly) {
         this.problems.push(
           `${where}: its $name "${name}" is also used by ${this.describeLocation(existing.symbol)}`
@@ -375,7 +386,7 @@ export class MessageTypeReader {
       return
     }
     this.addMessage(name, { symbol, type, typeOnly: true }, () =>
-      this.objectMessageKey(symbol, type)
+      this.objectMessageKey(symbol, type, this.hasSchema(type))
     )
   }
 
@@ -404,9 +415,15 @@ export class MessageTypeReader {
 
   /**
    * The key of a message without a class: a definition, interface or type alias. Unlike other object
-   * types, it gets an entry even when none of its fields need restoring, so the bus knows it has its message types.
+   * types, it gets an entry even when none of its fields need restoring, so the bus knows it has its message types, and
+   * provisions its topic.
+   * @param isSchema whether the message is declared with a schema
    */
-  private objectMessageKey(symbol: TS.Symbol, type: TS.Type): string {
+  private objectMessageKey(
+    symbol: TS.Symbol,
+    type: TS.Type,
+    isSchema: boolean
+  ): string {
     // Already read as a field of another message
     const known = this.describedObjects.get(type)
     if (typeof known === 'object' && 'type' in known) {
@@ -414,11 +431,31 @@ export class MessageTypeReader {
     }
     const sourceFile = symbol.declarations![0].getSourceFile()
     const key = this.uniqueKey(this.declarationKey(symbol, sourceFile))
-    this.describedObjects.set(type, { type: key })
     const typeModel: TypeModel = { key, fields: [] }
     this.types.set(key, typeModel)
+    if (isSchema) {
+      // The bus gives the schema the message as it was sent. Inside another message its fields do need restoring, so
+      // that doesn't use this entry.
+      return key
+    }
+    this.describedObjects.set(type, { type: key })
     typeModel.fields = this.fieldsOf(type, symbol.getName(), key)
     return key
+  }
+
+  /**
+   * Whether a type is that of a message declared with a schema, as its handlers get it: `MessageOf` types its
+   * `$version` as a `SchemaVersion`
+   */
+  private hasSchema(messageType: TS.Type): boolean {
+    const version = this.checker.getPropertyOfType(messageType, '$version')
+    return (
+      !!version &&
+      !!this.checker.getPropertyOfType(
+        this.checker.getTypeOfSymbol(version),
+        '~schema'
+      )
+    )
   }
 
   /**
@@ -436,9 +473,20 @@ export class MessageTypeReader {
       return undefined
     }
     const messageType = signatures[0].getReturnType()
-    return this.checker.getPropertyOfType(messageType, '$name')
-      ? { nameProperty, messageType }
-      : undefined
+    if (!this.checker.getPropertyOfType(messageType, '$name')) {
+      return undefined
+    }
+    const schemaMarker = this.checker.getPropertyOfType(type, '~schema')
+    return {
+      nameProperty,
+      messageType,
+      hasSchema:
+        !!schemaMarker &&
+        !(
+          this.checker.getTypeOfSymbol(schemaMarker).flags &
+          this.ts.TypeFlags.Undefined
+        )
+    }
   }
 
   /**
