@@ -22,10 +22,10 @@ import {
 import {
   AnyBulkWriteOperation,
   ClientSession,
-  CreateIndexesOptions,
   Db,
   Document,
   Filter,
+  IndexDescription,
   MongoBulkWriteError,
   MongoClient,
   MongoError
@@ -59,7 +59,7 @@ const INBOX_COLLECTION_NAME = 'inbox'
 interface MongodbIndex {
   name: string
   keys: { [field: string]: 1 }
-  options?: Pick<CreateIndexesOptions, 'unique' | 'expireAfterSeconds'>
+  options?: Pick<IndexDescription, 'unique' | 'expireAfterSeconds'>
 }
 
 /**
