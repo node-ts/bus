@@ -13,6 +13,8 @@ description: Handle Amazon SQS messages in AWS Lambda with @node-ts/bus-sqs-lamb
 
 It's used with the [Amazon SQS](/transports/amazon-sqs) transport, which sends and publishes messages. Create the queue, topics and subscriptions at deploy time with [`bus provision`](/guide/provisioning), and give the function's role the transport's [runtime permissions](/transports/amazon-sqs#runtime-permissions).
 
+For Lambda to read the queue, the role also needs AWS's managed policy `AWSLambdaSQSQueueExecutionRole`. Set the transport's `visibilityTimeout` for the function too: Lambda refuses a queue whose visibility timeout is shorter than the function's own timeout, and [AWS recommends](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) six times as long. The default is 30 seconds.
+
 ::: code-group
 
 ```sh [npm]
