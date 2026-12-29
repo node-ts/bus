@@ -184,6 +184,10 @@ const follow = async (pages, cwd, env) => {
   let lastCommand = ''
   let lastOutput = ''
 
+  // It can fail too, until there's something to show
+  const runLagging = () =>
+    run('bash', ['-ec', lastCommand], options).catch(error => error.message)
+
   const steps = {
     writeFile({ source, lines, path }) {
       const content = movePorts(
@@ -208,6 +212,10 @@ const follow = async (pages, cwd, env) => {
       const isErrorShown =
         next?.language === 'text' && !next.terminal && /Error/.test(next.code)
       lastCommand = movePorts(code)
+      if (LAGS_BEHIND.test(lastCommand)) {
+        lastOutput = await runLagging()
+        return
+      }
       lastOutput = await run('bash', ['-ec', lastCommand], options).then(
         output => {
           if (isErrorShown) {
@@ -236,13 +244,13 @@ const follow = async (pages, cwd, env) => {
         await terminals.get(terminal).waitFor(code)
         return
       }
-      const deadline = Date.now() + 15_000
+      const deadline = Date.now() + 60_000
       while (findOutput(code, lastOutput) === undefined) {
         if (!LAGS_BEHIND.test(lastCommand) || Date.now() > deadline) {
           throw new Error(`Expected:\n${code}\nIt printed:\n${lastOutput}`)
         }
         await sleep(1_000)
-        lastOutput = await run('bash', ['-ec', lastCommand], options)
+        lastOutput = await runLagging()
       }
     },
     async stopTerminals({ stopped }) {
@@ -337,23 +345,38 @@ const copyExample = (name, directory) => {
 
 const workDir = mkdtempSync(join(tmpdir(), 'examples-'))
 const registry = await startRegistry({ reachableFromDocker: true })
+
+const check = async name => {
+  const directory = join(workDir, name)
+  mkdirSync(directory)
+  const project = process.env.COMPOSE_PROJECT_NAME ?? 'examples'
+  const env = { ...registry.env, COMPOSE_PROJECT_NAME: `${project}-${name}` }
+  if (name === 'tutorial') {
+    await follow(TUTORIAL, directory, env)
+    assertSameFiles(directory, join(EXAMPLES, 'order-fulfilment'))
+    return
+  }
+  copyExample(name, directory)
+  // Images install from the URLs in it, which would be npm's without it
+  await run('npm', ['install', '--package-lock-only'], { cwd: directory, env })
+  await follow([join(EXAMPLES, name, 'README.md')], directory, env)
+}
+
 try {
-  for (const name of positionals) {
-    console.log(name)
-    const directory = join(workDir, name)
-    mkdirSync(directory)
-    if (name === 'tutorial') {
-      await follow(TUTORIAL, directory, registry.env)
-      assertSameFiles(directory, join(EXAMPLES, 'order-fulfilment'))
-    } else {
-      copyExample(name, directory)
-      // Images install from the URLs in it, which would be npm's without it
-      await run('npm', ['install', '--package-lock-only'], {
-        cwd: directory,
-        env: registry.env
-      })
-      await follow([join(EXAMPLES, name, 'README.md')], directory, registry.env)
+  // At the same time, except for the tutorial and the example that it builds, which use the same ports
+  const isShop = name => ['tutorial', 'order-fulfilment'].includes(name)
+  const checkShop = async () => {
+    for (const name of positionals.filter(isShop)) {
+      await check(name)
     }
+  }
+  const results = await Promise.allSettled([
+    checkShop(),
+    ...positionals.filter(name => !isShop(name)).map(check)
+  ])
+  const failures = results.flatMap(({ reason }) => reason ?? [])
+  if (failures.length) {
+    throw new AggregateError(failures, `${failures.length} failed`)
   }
 } finally {
   registry.close()

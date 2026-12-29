@@ -30,7 +30,7 @@ npm run send
 Asked for room-1 for booking-…
 ```
 
-A few seconds later, it's in the function's log:
+A few seconds later, it's in the function's log. Until then the command prints nothing, or that the log group doesn't exist, so run it again:
 
 ```sh
 docker compose exec localstack awslocal logs filter-log-events --region ${AWS_REGION:-us-east-1} \
