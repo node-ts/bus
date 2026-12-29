@@ -1,0 +1,16 @@
+{
+  "name": "sales",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --build",
+    "dev": "npm run build && node dist/index.js",
+    "test": "npm run build && node --test \"dist/**/*.test.js\""
+  },
+  "dependencies": {
+    "@node-ts/bus-core": "^2.0.0",
+    "@node-ts/bus-messages": "^2.0.0",
+    "@shop/messages": "^1.0.0"
+  }
+}

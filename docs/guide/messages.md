@@ -31,7 +31,7 @@ Both are `readonly` so that each message's name is part of its type. TypeScript 
 Handlers are subscribed to `NAME`, and messages are sent under their `$name`, so a message whose class has a different `NAME` would never reach its handlers. Sending, publishing or replying with one throws `MessageNameMismatch`. If a handler sent it, the message being handled goes to the [dead letter queue](/guide/recoverability#the-default-policy).
 
 ::: tip
-Declare your messages in a package of their own that the services which send and receive them share. Generate their message types in that package, and export them from its entry, so every service can pass them to its bus.
+Declare your messages in a package of their own that the services which send and receive them share. [Splitting a system into services](/guide/splitting-a-system#where-the-messages-live) covers who owns which, and how to change them. Generate their message types in that package, and export them from its entry, so every service can pass them to its bus.
 :::
 
 ### Without a class

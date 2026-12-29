@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="360" viewBox="0 0 860 360" role="img" aria-labelledby="order-fulfilment-title">
+  <title id="order-fulfilment-title">Sales handles PlaceOrder and publishes OrderPlaced, which Shipping handles. Shipping sends RequestPayment and RefundPayment to Billing. Billing publishes PaymentReceived, which Shipping and Sales handle. Shipping publishes OrderShipped or OrderCancelled, which Sales handles.</title>
+  <defs>
+    <marker id="of-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#475569" />
+    </marker>
+    <style>
+      .service { fill: #f0fdfa; stroke: #0d9488; stroke-width: 2; }
+      .name { font: 600 16px Inter, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .detail { font: 400 12.5px Inter, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #475569; }
+      .message { font: 600 13px 'JetBrains Mono', Menlo, Consolas, monospace; fill: #0f766e; }
+      .flow { fill: none; stroke: #475569; stroke-width: 2; }
+      .event { stroke-dasharray: 7 5; }
+    </style>
+  </defs>
+  <rect width="860" height="360" rx="16" fill="#ffffff" />
+
+  <text class="message" x="125" y="44" text-anchor="middle">PlaceOrder</text>
+  <path class="flow" d="M125 54V86" marker-end="url(#of-arrow)" />
+
+  <rect class="service" x="40" y="90" width="170" height="76" rx="10" />
+  <text class="name" x="125" y="123" text-anchor="middle">Sales</text>
+  <text class="detail" x="125" y="146" text-anchor="middle">takes the order</text>
+
+  <rect class="service" x="345" y="90" width="170" height="76" rx="10" />
+  <text class="name" x="430" y="123" text-anchor="middle">Shipping</text>
+  <text class="detail" x="430" y="146" text-anchor="middle">follows it, and ships it</text>
+
+  <rect class="service" x="650" y="90" width="170" height="76" rx="10" />
+  <text class="name" x="735" y="123" text-anchor="middle">Billing</text>
+  <text class="detail" x="735" y="146" text-anchor="middle">charges and refunds</text>
+
+  <path class="flow event" d="M210 112H341" marker-end="url(#of-arrow)" />
+  <text class="message" x="277" y="100" text-anchor="middle">OrderPlaced</text>
+  <path class="flow event" d="M345 146H214" marker-end="url(#of-arrow)" />
+  <text class="message" x="277" y="168" text-anchor="middle">OrderShipped</text>
+  <text class="message" x="277" y="186" text-anchor="middle">OrderCancelled</text>
+
+  <path class="flow" d="M515 112H646" marker-end="url(#of-arrow)" />
+  <text class="message" x="582" y="82" text-anchor="middle">RequestPayment</text>
+  <text class="message" x="582" y="100" text-anchor="middle">RefundPayment</text>
+
+  <path class="flow event" d="M735 166V236H430V170" marker-end="url(#of-arrow)" />
+  <path class="flow event" d="M430 236H125V170" marker-end="url(#of-arrow)" />
+  <text class="message" x="582" y="260" text-anchor="middle">PaymentReceived</text>
+
+  <path class="flow" d="M250 318H300" marker-end="url(#of-arrow)" />
+  <text class="detail" x="310" y="322">a command, to one service</text>
+  <path class="flow event" d="M500 318H550" marker-end="url(#of-arrow)" />
+  <text class="detail" x="560" y="322">an event, to any that handle it</text>
+</svg>
