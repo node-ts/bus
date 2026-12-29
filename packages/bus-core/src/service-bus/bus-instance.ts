@@ -360,6 +360,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    *
    * If it rejects, such as when the broker can't be reached, it can be called again.
    * @throws InvalidOperation if the bus has already been initialized, or has been disposed
+   * @throws WorkflowNameAlreadyRegistered if the states of two workflows have the same `$name`
    * @throws MessageTypesMissing if `withMessageTypes()` was called and the bus receives messages, but a handled message
    * or a workflow state has no entry in the message types passed to it
    * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
@@ -434,6 +435,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @returns what each transport or persistence that provisions anything provisions, and the permissions it needs
    * at runtime
    * @throws InvalidOperation if the bus has been disposed
+   * @throws WorkflowNameAlreadyRegistered if the states of two workflows have the same `$name`
    * @throws the transport's or persistence's own error if it can't create something, such as when a permission
    * is missing
    * @example

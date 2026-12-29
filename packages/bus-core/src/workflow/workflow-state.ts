@@ -45,8 +45,8 @@ export abstract class WorkflowState {
   $status: WorkflowStatus
 
   /**
-   * A unique name for the workflow state. This should be formatted in a namespace style,
-   * ie: 'company/application/workflow-name'
+   * A unique name for the workflow state, which it's stored and found by, so two workflows can't share one. This should
+   * be formatted in a namespace style, ie: 'company/application/workflow-name'
    * eg: readonly $name = 'node-ts/bus-core/my-workflow'
    */
   abstract readonly $name: string
