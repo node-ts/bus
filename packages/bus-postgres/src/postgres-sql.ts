@@ -76,6 +76,19 @@ export const qualifyName = (schemaName: string, name: string): string =>
   `${escapeIdentifier(schemaName)}.${escapeIdentifier(name)}`
 
 /**
+ * The names that tables with these indexes take in their schema. Tables and indexes share one set of names there, and
+ * Postgres names the index of each table's primary key itself.
+ * @example relationNames(['inbox'], ['inbox_idx']) => ['inbox', 'inbox_pkey', 'inbox_idx']
+ */
+export const relationNames = (
+  tables: string[],
+  indexes: string[]
+): string[] => [
+  ...tables.flatMap(table => [table, `${table}_pkey`]),
+  ...indexes
+]
+
+/**
  * Whether an error is postgres reporting that a table doesn't exist
  */
 export const isUndefinedTableError = (error: unknown): boolean =>
