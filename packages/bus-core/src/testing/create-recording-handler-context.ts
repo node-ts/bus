@@ -2,6 +2,7 @@ import { Message, MessageDeclaration } from '@node-ts/bus-messages'
 import { DelayedReplyNotSupported, ReturnAddressMissing } from '../error'
 import { assertDeliveryOptions } from '../outgoing-message/assert-delivery-options'
 import { assertMessageName } from '../outgoing-message/assert-message-name'
+import { assertNotReceived } from '../outgoing-message/assert-not-received'
 import { HandlerContextOverrides } from './handler-context-overrides'
 import { RecordedMessages } from './recorded-messages'
 import type { RecordingHandlerContext } from './recording-handler-context'
@@ -72,11 +73,13 @@ export const createRecordingHandlerContext = (
     send: async (command, options = {}) => {
       assertDeliveryOptions(command, options)
       assertMessageName(command)
+      assertNotReceived(command)
       recorder.sent.push({ message: command, options })
     },
     publish: async (event, options = {}) => {
       assertDeliveryOptions(event, options)
       assertMessageName(event)
+      assertNotReceived(event)
       recorder.published.push({ message: event, options })
     },
     reply: async (message, messageAttributes = {}) => {
@@ -91,6 +94,7 @@ export const createRecordingHandlerContext = (
         throw new ReturnAddressMissing(requestName, message.$name)
       }
       assertMessageName(message)
+      assertNotReceived(message)
       recorder.replied.push({
         message,
         options: messageAttributes,

@@ -2,6 +2,17 @@ import { applySchema, Message, StandardSchema } from '@node-ts/bus-messages'
 import { ReceivedMessageSchemaMismatch } from './error'
 
 /**
+ * Marks the output of a schema, so the bus can refuse to send it. It isn't enumerable, so it isn't copied or compared.
+ */
+const SCHEMA_APPLIED = Symbol('schema applied')
+
+/**
+ * Whether a message is what `applyMessageSchema()` returned for one with a schema. A copy of it isn't recognised.
+ */
+export const isSchemaOutput = (message: Message): boolean =>
+  Object.hasOwn(message, SCHEMA_APPLIED)
+
+/**
  * Applies the schema a received message is declared with. It isn't exported from the package: the bus and the test
  * helpers share it.
  * @param schema the schema, or `undefined` for a message without one, which is returned as it is
@@ -20,5 +31,7 @@ export const applyMessageSchema = (
   if ('mismatch' in applied) {
     throw new ReceivedMessageSchemaMismatch(message.$name, applied.mismatch)
   }
-  return applied.output as Message
+  return Object.defineProperty(applied.output, SCHEMA_APPLIED, {
+    value: true
+  }) as Message
 }

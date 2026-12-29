@@ -106,7 +106,17 @@ export class HandlerDispatcher {
     if (handlers.length === 0) {
       throw new HandlerNotRegistered(message.$name)
     }
-    const handledMessage = await this.applySchema(message)
+    let handledMessage: Message
+    try {
+      handledMessage = applyMessageSchema(
+        this.dependencies.handlerRegistry.getMessageSchema(message.$name),
+        message
+      )
+    } catch (error) {
+      // Dead-letters it without asking the recoverability policy, since retrying can't fix it
+      await this.messageSettler.failMessage()
+      throw error
+    }
 
     // The handlers share one outbox, so a handler that fails drops what the others sent too, rather than leaving it
     // to be sent again when the message is retried
@@ -165,25 +175,6 @@ export class HandlerDispatcher {
       ...describeMessage(transportMessage),
       numHandlers: handlers.length
     })
-  }
-
-  /**
-   * Applies the schema a message is declared with, once for all its handlers. An invalid message is dead-lettered
-   * without asking the recoverability policy, as with `failMessage()`, since retrying can't fix it.
-   * @param message the message as it was received, which stays as it is
-   * @returns the message its handlers get
-   * @throws ReceivedMessageSchemaMismatch if it doesn't match
-   */
-  private async applySchema(message: Message): Promise<Message> {
-    try {
-      return applyMessageSchema(
-        this.dependencies.handlerRegistry.getMessageSchema(message.$name),
-        message
-      )
-    } catch (error) {
-      await this.messageSettler.failMessage()
-      throw error
-    }
   }
 
   /**

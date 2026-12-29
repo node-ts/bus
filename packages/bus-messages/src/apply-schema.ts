@@ -1,11 +1,11 @@
 import { StandardSchema, StandardSchemaIssue } from './standard-schema'
 
 /**
- * How a message doesn't match its schema, without any of its values
+ * How a message doesn't match its schema, without any of its values or keys
  */
 export interface SchemaMismatch {
   /**
-   * What's wrong, which ends the error's message, such as `2 issues, in orderId and lines`
+   * What's wrong, which ends the error's message, such as `2 issues`
    */
   readonly reason: string
 
@@ -13,60 +13,37 @@ export interface SchemaMismatch {
    * How many issues the schema found, or 0 if it threw or returned a promise
    */
   readonly issueCount: number
-
-  /**
-   * The fields of the message that the issues are in, up to 10
-   */
-  readonly fields: readonly string[]
-}
-
-const MAX_FIELDS = 10
-
-/** Other keys can be data, such as an email address in a record, which mustn't be logged */
-const PLAIN_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/
-
-/**
- * The message's own fields that issues are in. The rest of an issue isn't used: its text can quote the value, and its
- * path can have the keys of a record.
- */
-const fieldsOf = (issues: ReadonlyArray<StandardSchemaIssue>): string[] => {
-  const fields = new Set<string>()
-  for (const { path } of issues) {
-    const segment = path?.[0]
-    const field = typeof segment === 'object' ? segment.key : segment
-    if (typeof field === 'string' && PLAIN_IDENTIFIER.test(field)) {
-      fields.add(field)
-    }
-    if (fields.size === MAX_FIELDS) {
-      break
-    }
-  }
-  return [...fields]
-}
-
-const listOf = (names: string[]): string =>
-  names.length > 1
-    ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`
-    : names.join()
-
-const mismatchOf = (
-  issues: ReadonlyArray<StandardSchemaIssue>
-): SchemaMismatch => {
-  const fields = fieldsOf(issues)
-  const count = `${issues.length} issue${issues.length === 1 ? '' : 's'}`
-  return {
-    reason: fields.length ? `${count}, in ${listOf(fields)}` : count,
-    issueCount: issues.length,
-    fields
-  }
 }
 
 const unusable = (reason: string): { mismatch: SchemaMismatch } => ({
-  mismatch: { reason, issueCount: 0, fields: [] }
+  mismatch: { reason, issueCount: 0 }
 })
 
 const isPromise = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as PromiseLike<unknown> | undefined)?.then === 'function'
+
+const ignore = (): void => undefined
+
+/**
+ * Runs a schema, and handles the rejection of every promise that's created meanwhile. An async check or transform makes
+ * one that the library may drop: Zod runs a schema again once it turns out to be async, and Valibot and ArkType leave
+ * the promise of an async transform in the output. If it rejected, that would end the process, and the sender of a
+ * message can choose values that make it.
+ */
+const validate = (schema: StandardSchema<any, object>, fields: object) => {
+  const promises: Promise<unknown>[] = []
+  // Not imported, so that an application can also be bundled for a browser with its message definitions
+  const stop = globalThis.process
+    ?.getBuiltinModule?.('node:v8')
+    .promiseHooks.onInit(promise => void promises.push(promise)) as
+    (() => void) | undefined
+  try {
+    return schema['~standard'].validate(fields) as unknown
+  } finally {
+    stop?.()
+    promises.forEach(promise => void promise.then(undefined, ignore))
+  }
+}
 
 /**
  * Runs a message's schema on its fields. The schema never sees `$name` and `$version`, since a strict one would reject
@@ -82,10 +59,9 @@ export const applySchema = (
 ): { output: object } | { mismatch: SchemaMismatch } => {
   const { $name, $version, ...fields } = message as Record<string, unknown>
   try {
-    const result: unknown = schema['~standard'].validate(fields)
+    const result = validate(schema, fields)
     if (isPromise(result)) {
-      // Zod also returns one that rejects when a transform throws. Unhandled, that would end the process.
-      result.then(undefined, () => undefined)
+      // Zod also returns one when a transform throws
       return unusable(
         "its schema returned a promise, so it's async or one of its transforms threw"
       )
@@ -95,19 +71,20 @@ export const applySchema = (
       value?: unknown
     }
     if (issues) {
-      return { mismatch: mismatchOf(issues) }
+      // Only their number: their text can quote the value, and their paths can have keys that the sender chose
+      const { length } = issues
+      return {
+        mismatch: {
+          reason: `${length} issue${length === 1 ? '' : 's'}`,
+          issueCount: length
+        }
+      }
     }
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
       return unusable("its schema's output isn't an object")
     }
-    return {
-      // A new object, since the schema can freeze its output
-      output: {
-        ...value,
-        ...('$name' in message ? { $name } : {}),
-        ...('$version' in message ? { $version } : {})
-      }
-    }
+    // A new object, since the schema can freeze its output
+    return { output: { ...value, $name, $version } }
   } catch {
     // The error isn't kept, since its text can quote the value
     return unusable('its schema threw')

@@ -159,34 +159,17 @@ describe('defineCommand', () => {
     const issue = (...path: PropertyKey[]) => ({ message: 'Secret', path })
 
     it.each<[string, (value: unknown) => unknown, string]>([
+      ['an issue', () => ({ issues: [issue('secret')] }), '1 issue'],
       [
-        'issues in one field',
-        () => ({ issues: [issue('lines', 0, 'secret'), issue('lines', 1)] }),
-        '2 issues, in lines'
-      ],
-      [
-        'issues in several fields',
-        () => ({
-          issues: [
-            issue('a'),
-            { message: 'Secret', path: [{ key: 'b' }] },
-            issue('c')
-          ]
-        }),
-        '3 issues, in a, b and c'
-      ],
-      [
-        'issues in no field, or one that may be data',
+        'several issues',
         () => ({
           issues: [
             { message: 'Secret' },
-            issue(),
-            issue(0),
-            issue(Symbol('secret')),
-            issue('secret@example.com')
+            issue('lines', 0, 'secret'),
+            { message: 'Secret', path: [{ key: 'secret' }] }
           ]
         }),
-        '5 issues'
+        '3 issues'
       ],
       [
         'an error',

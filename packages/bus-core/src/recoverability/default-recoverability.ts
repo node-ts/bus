@@ -1,5 +1,6 @@
 import { DelayedReplyNotSupported, ReturnAddressMissing } from '../error'
 import { MessageNameMismatch } from '../handler/error'
+import { ReceivedMessageNotSendable } from '../outgoing-message/error'
 import {
   EndpointNotFound,
   ReturnAddressInvalid,
@@ -44,8 +45,8 @@ const DEFAULT_MAX_ATTEMPTS = 10
  * Errors that `defaultRecoverability()` always dead-letters on the first failure, because handling the message
  * again can never succeed and would only repeat the handler's side effects: a delayed reply, a reply to a message
  * with no return address, a reply on a transport that can't send one, a reply to a return address with no queue, a
- * reply to a return address the transport doesn't send to, and sending a message whose class has a static `NAME` that
- * isn't its `$name`.
+ * reply to a return address the transport doesn't send to, sending a message whose class has a static `NAME` that isn't
+ * its `$name`, and sending a message with a schema as it was received.
  */
 export const ALWAYS_UNRECOVERABLE: readonly ErrorType[] = [
   DelayedReplyNotSupported,
@@ -53,7 +54,8 @@ export const ALWAYS_UNRECOVERABLE: readonly ErrorType[] = [
   TransportReplyNotSupported,
   EndpointNotFound,
   ReturnAddressInvalid,
-  MessageNameMismatch
+  MessageNameMismatch,
+  ReceivedMessageNotSendable
 ]
 
 /**

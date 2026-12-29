@@ -14,14 +14,17 @@ import { inspect } from 'node:util'
 import { z } from 'zod'
 import {
   Handler,
+  HandlerContext,
   HandlerDispatchRejected,
   handlerFor,
   MessageSchemaConflict
 } from '../handler'
 import { RequestedSettlement } from '../middleware'
+import { ReceivedMessageNotSendable } from '../outgoing-message'
 import {
   causedBy,
   deadLetter,
+  defaultRecoverability,
   FAILURE_HEADER,
   MessageHandlingFailure,
   RecoverabilityPolicy,
@@ -97,6 +100,8 @@ const configureBus = (
     .withTransport(queue)
     .withRecoverability(retryTwice)
 
+const neverSettles = (): void => undefined
+
 const catchError = (action: () => unknown): unknown => {
   try {
     action()
@@ -158,7 +163,7 @@ describe('BusInstance message schemas', () => {
           await bus.send(unchecked(Order, fields))
           errors.push(catchError(() => Order(fields)))
         }
-        const unknownKey = { orderId: 'order-1', [`${secret}@example.com`]: 1 }
+        const unknownKey = { orderId: 'order-1', [secret]: 1 }
         await bus.send(unchecked(Strict, unknownKey))
         errors.push(catchError(() => Strict(unknownKey)))
         await bus.send(unchecked(Throwing, { amount: secret }))
@@ -193,18 +198,19 @@ describe('BusInstance message schemas', () => {
         expect(policyCalls).toEqual(0)
       })
 
-      it('should say which fields are wrong', () => {
-        const [value, choice, date, recordKey, unknownKey, transform] =
-          queue.deadLetterQueue.map(failureTextOf)
-        const text = `${Order.NAME} doesn't match its schema: 1 issue, in`
-        expect(value).toContain(`${text} quantity`)
-        expect(choice).toContain(`${text} kind`)
-        expect(date).toContain(`${text} placedAt`)
-        expect(recordKey).toContain(`${text} counts`)
-        expect(unknownKey).toContain(
-          `${Strict.NAME} doesn't match its schema: 1 issue`
+      it('should say how many issues there are', () => {
+        const failures = queue.deadLetterQueue.map(failureTextOf)
+        failures
+          .slice(0, 4)
+          .forEach(failure =>
+            expect(failure).toContain(
+              `"${Order.NAME} doesn't match its schema: 1 issue"`
+            )
+          )
+        expect(failures[4]).toContain(
+          `"${Strict.NAME} doesn't match its schema: 1 issue"`
         )
-        expect(transform).toContain(
+        expect(failures[5]).toContain(
           `${Throwing.NAME} doesn't match its schema: its schema`
         )
       })
@@ -215,14 +221,13 @@ describe('BusInstance message schemas', () => {
           expect(error).toBeInstanceOf(MessageSchemaMismatch)
         )
         expect(errors[0]).toMatchObject({
-          message: `${Order.NAME} doesn't match its schema: 1 issue, in quantity`,
+          message: `${Order.NAME} doesn't match its schema: 1 issue`,
           messageName: Order.NAME,
-          issueCount: 1,
-          fields: ['quantity']
+          issueCount: 1
         })
       })
 
-      it('should not put values in failures, logs or errors', () => {
+      it('should not put values, or keys the sender chose, in failures, logs or errors', () => {
         queue.deadLetterQueue.forEach(message =>
           expect(failureTextOf(message)).not.toContain(secret)
         )
@@ -283,6 +288,137 @@ describe('BusInstance message schemas', () => {
     })
   })
 
+  describe.each(SCHEMA_LIBRARIES)(
+    'when a check or transform of $library rejects',
+    ({ library, rejecting }) => {
+      const events = new EventEmitter()
+      const Now = defineCommand(`@node-ts/bus-core/rejects-${library}`)(
+        rejecting(async () => {
+          throw new Error('Rejected')
+        })
+      )
+      const Later = defineCommand(`@node-ts/bus-core/rejects-late-${library}`)(
+        rejecting(async () => {
+          await once(events, 'reject')
+          throw new Error('Rejected later')
+        })
+      )
+
+      beforeAll(async () => {
+        const queue = new JsonInMemoryQueue()
+        const bus = await startBus(
+          configureBus(queue).withHandler(
+            handlerFor(Now, () => undefined),
+            handlerFor(Later, () => undefined)
+          )
+        )
+        for (const Rejecting of [Now, Later]) {
+          catchError(() => Rejecting({ id: '1' }))
+          await bus.send(unchecked(Rejecting, { id: '1' }))
+        }
+        await queue.idle()
+        await bus.dispose()
+        events.emit('reject')
+        await new Promise(setImmediate)
+      })
+      afterAll(() => unhandledRejections.splice(0))
+
+      it('should not leave a rejection unhandled, which would end the process', () => {
+        expect(unhandledRejections).toEqual([])
+      })
+    }
+  )
+
+  describe("when a schema's output has a then method", () => {
+    const Thenable = defineCommand('@node-ts/bus-core/thenable')(
+      z
+        .object({ id: z.string() })
+        .transform(({ id }) => ({ id, nested: 1, then: neverSettles }))
+        // Its type would be taken for a class instance
+        .transform((output): { id: string } => output)
+    )
+    const received: string[] = []
+
+    beforeAll(async () => {
+      const queue = new JsonInMemoryQueue()
+      const events = new EventEmitter()
+      const bus = await startBus(
+        configureBus(queue).withHandler(
+          handlerFor(Thenable, ({ id }) => {
+            received.push(id)
+            events.emit('received')
+          })
+        )
+      )
+      const handled = once(events, 'received', {
+        signal: AbortSignal.timeout(2_000)
+      })
+      await bus.send(Thenable({ id: '1' }))
+      await handled
+      await bus.dispose()
+    })
+
+    it('should still give it to the handlers', () => {
+      expect(received).toEqual(['1'])
+    })
+  })
+
+  describe('when a handler sends the message it received', () => {
+    const Plain = defineCommand('@node-ts/bus-core/schema-plain')<{
+      attempt: number
+    }>()
+    const sends: Record<
+      string,
+      (order: MessageOf<typeof PlaceOrder>, ctx: HandlerContext) => unknown
+    > = {
+      send: async (order, ctx) => ctx.send(order, { deliverAfter: 1 }),
+      publish: async (order, ctx) => ctx.publish(order),
+      reply: async (order, ctx) => ctx.reply(order)
+    }
+    const queue = new JsonInMemoryQueue()
+    const attempts: number[] = []
+    const handled: string[] = []
+
+    beforeAll(async () => {
+      const bus = await startBus(
+        configureBus(queue)
+          .withRecoverability(defaultRecoverability())
+          .withHandler(
+            handlerFor(PlaceOrder, async (order, _, ctx) => {
+              handled.push(order.orderId)
+              await sends[order.orderId](order, ctx)
+            }),
+            handlerFor(Plain, async (plain, _, ctx) => {
+              attempts.push(plain.attempt)
+              if (plain.attempt === 1) {
+                plain.attempt++
+                await ctx.send(plain)
+              }
+            })
+          )
+      )
+      for (const orderId of Object.keys(sends)) {
+        await bus.send(PlaceOrder(orderData({ orderId })))
+      }
+      await bus.send(Plain({ attempt: 1 }))
+      await queue.idle()
+      await bus.dispose()
+    })
+
+    it('should refuse it with the message and the fix, and not retry', () => {
+      expect(handled).toEqual(['send', 'publish', 'reply'])
+      expect(queue.deadLetterQueue).toHaveLength(3)
+      queue.deadLetterQueue.map(failureTextOf).forEach(failure => {
+        expect(failure).toContain(ReceivedMessageNotSendable.name)
+        expect(failure).toContain(PlaceOrder.NAME)
+      })
+    })
+
+    it('should send one without a schema', () => {
+      expect(attempts).toEqual([1, 2])
+    })
+  })
+
   describe('when an invalid message has middleware, an inbox and several handlers', () => {
     const queue = new JsonInMemoryQueue()
     const calls: string[] = []
@@ -338,30 +474,8 @@ describe('BusInstance message schemas', () => {
       expect(incoming[1]).toMatchObject({
         messageName: PlaceOrder.NAME,
         issueCount: 5,
-        fields: ['orderId', 'quantity', 'doubled', 'counts', 'placedAt'],
         help: expect.stringContaining('dead letter')
       })
-    })
-  })
-
-  describe('when a message has many invalid fields', () => {
-    const names = Array.from({ length: 30 }, (_, index) => `field${index}`)
-    const longName = 'x'.repeat(10_000)
-    const Many = defineCommand('@node-ts/bus-core/many-fields')(
-      z.object(
-        Object.fromEntries([longName, ...names].map(name => [name, z.string()]))
-      )
-    )
-    let sut: MessageSchemaMismatch
-
-    beforeAll(() => {
-      sut = catchError(() => Many({})) as MessageSchemaMismatch
-    })
-
-    it('should count them all, but name only the first', () => {
-      expect(sut.issueCount).toEqual(31)
-      expect(sut.fields).toEqual(names.slice(0, 10))
-      expect(sut.message.length).toBeLessThan(300)
     })
   })
 

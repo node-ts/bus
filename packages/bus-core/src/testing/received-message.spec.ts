@@ -4,7 +4,9 @@ import {
   MessageSchemaMismatch
 } from '@node-ts/bus-messages'
 import { z } from 'zod'
+import { ReceivedMessageNotSendable } from '../outgoing-message'
 import { receivedMessage } from './received-message'
+import { handlerContext } from './recording-handler-context'
 
 const PlaceOrder = defineCommand('test/place-order', { version: 2 })(
   z.object({
@@ -43,6 +45,17 @@ describe('receivedMessage', () => {
         $version: 0
       })
     })
+  })
+
+  describe('when a handler sends the message on', () => {
+    it.each(['send', 'publish', 'reply'] as const)(
+      'should reject %s(), as the bus does',
+      async method => {
+        await expect(
+          handlerContext()[method](receivedMessage(Ping))
+        ).rejects.toBeInstanceOf(ReceivedMessageNotSendable)
+      }
+    )
   })
 
   describe("when the fields don't match the schema", () => {
