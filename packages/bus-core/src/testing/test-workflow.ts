@@ -1,7 +1,6 @@
 import {
   Message,
   MessageAttributes,
-  MessageDeclaration,
   messageSchemaOf,
   StandardSchema
 } from '@node-ts/bus-messages'
@@ -68,27 +67,22 @@ interface ThrownSettlement {
 interface ScenarioWorkflow<TWorkflowState extends WorkflowState> {
   name: string
   workflowStateType: ClassConstructor<TWorkflowState>
-  startedBy: Map<string, ScenarioHandler<TWorkflowState>>
+  startedBy: Map<
+    string,
+    {
+      handle: ScenarioHandler<TWorkflowState>
+      schema: StandardSchema<any, object> | undefined
+    }
+  >
   when: Map<
     string,
     {
       handle: ScenarioHandler<TWorkflowState>
+      schema: StandardSchema<any, object> | undefined
       mapping: MessageWorkflowMapping | undefined
     }
   >
-  /** The schemas of the messages that have one, by message name */
-  schemas: Map<string, StandardSchema<any, object> | undefined>
 }
-
-const readSchemas = (
-  messageTypes: MessageDeclaration<any>[]
-): ScenarioWorkflow<WorkflowState>['schemas'] =>
-  new Map(
-    messageTypes.map(messageType => [
-      messageType.NAME,
-      messageSchemaOf(messageType)
-    ])
-  )
 
 /**
  * A scheduled message, with the attributes it's delivered with
@@ -127,19 +121,21 @@ const readFunctionWorkflow = <TWorkflowState extends WorkflowState>(
     startedBy: new Map(
       workflow.startedByHandlers.map(handler => [
         handler.messageType.NAME,
-        handlerOf(handler)
+        {
+          handle: handlerOf(handler),
+          schema: messageSchemaOf(handler.messageType)
+        }
       ])
     ),
     when: new Map(
       workflow.whenHandlers.map(handler => [
         handler.messageType.NAME,
-        { handle: handlerOf(handler), mapping: handler.customLookup }
+        {
+          handle: handlerOf(handler),
+          schema: messageSchemaOf(handler.messageType),
+          mapping: handler.customLookup
+        }
       ])
-    ),
-    schemas: readSchemas(
-      [...workflow.startedByHandlers, ...workflow.whenHandlers].map(
-        ({ messageType }) => messageType
-      )
     )
   }
 }
@@ -200,7 +196,10 @@ const readClassWorkflow = <TWorkflowState extends WorkflowState>(
     startedBy: new Map(
       Array.from(mapper.onStartedBy, ([messageType, { workflowHandler }]) => [
         messageType.NAME,
-        handlerOf(workflowHandler)
+        {
+          handle: handlerOf(workflowHandler),
+          schema: messageSchemaOf(messageType)
+        }
       ])
     ),
     when: new Map(
@@ -208,14 +207,14 @@ const readClassWorkflow = <TWorkflowState extends WorkflowState>(
         mapper.onWhen,
         ([messageType, { workflowHandler, customLookup }]) => [
           messageType.NAME,
-          { handle: handlerOf(workflowHandler), mapping: customLookup }
+          {
+            handle: handlerOf(workflowHandler),
+            schema: messageSchemaOf(messageType),
+            mapping: customLookup
+          }
         ]
       )
-    ),
-    schemas: readSchemas([
-      ...mapper.onStartedBy.keys(),
-      ...mapper.onWhen.keys()
-    ])
+    )
   }
 }
 
@@ -439,26 +438,24 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
     attributes: MessageAttributes,
     thrownSettlement: ThrownSettlement = { messageFailed: false }
   ): Promise<WorkflowScenarioResult<TWorkflowState>> => {
+    const startedBy = scenarioWorkflow.startedBy.get(message.$name)
+    const when = scenarioWorkflow.when.get(message.$name)
     let handledMessage: Message
     try {
-      handledMessage = applyMessageSchema(
-        scenarioWorkflow.schemas.get(message.$name),
-        message
-      )
+      handledMessage = applyMessageSchema((startedBy ?? when)?.schema, message)
     } catch (error) {
       // The bus dead-letters it at once
       thrownSettlement.messageFailed = true
       throw error
     }
 
-    const startedBy = scenarioWorkflow.startedBy.get(message.$name)
     if (startedBy) {
       const workflowState = new workflowStateType()
       workflowState.$version = 0
       workflowState.$status = WorkflowStatus.Running
       workflowState.$workflowId = randomUUID()
       return run(
-        startedBy,
+        startedBy.handle,
         message,
         handledMessage,
         workflowState,
@@ -467,7 +464,6 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
       )
     }
 
-    const when = scenarioWorkflow.when.get(message.$name)
     if (!when) {
       throw new MessageNotHandledByWorkflow(
         scenarioWorkflow.name,
