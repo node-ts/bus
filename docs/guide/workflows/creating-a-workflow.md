@@ -13,6 +13,8 @@ The state is a class that extends `WorkflowState`. Give it a `static readonly NA
 
 <<< @/snippets/workflows/fulfilment-workflow-state.ts
 
+Every workflow needs a state class of its own. Two that share one, or whose states have the same `$name`, would find and change each other's instances, so the bus throws `WorkflowNameAlreadyRegistered`, naming both: from `withWorkflow()` if both are declared with `defineWorkflow`, and otherwise from `provision()` or `initialize()`. To give several states the same fields, declare the fields in an abstract class that each state extends.
+
 ## Declaring the workflow
 
 With functions, `defineWorkflow(State)` returns a workflow that `startedBy` and `when` add handlers to. As a class, extend `Workflow` and map messages to its methods by name in `configureWorkflow`.

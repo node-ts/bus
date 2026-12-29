@@ -107,6 +107,18 @@ Two things behave differently:
   `WorkflowHandler`'s parameters are now required, `completeWorkflow()` and `discardWorkflow()` return `WorkflowStateChange<TState>`, and `WorkflowMapper`'s `onStartedBy` and `onWhen` store handler names as `string` (`OnWhenHandler` no longer takes type arguments).
 
 - **Class workflows are only created to handle a message.** When the bus provisions or initializes, it reads `configureWorkflow()` from an instance created from the class' prototype, without running its constructor, instead of first resolving the workflow from the container, or constructing it. A `configureWorkflow()` that uses the workflow's fields or injected dependencies now finds them `undefined`, and if it throws or passes the mapper an undefined message, handler name or lookup, `provision()` or `initialize()` throws `WorkflowConfigurationFailed` naming the workflow. A `configureWorkflow` declared as an arrow function property must become a method. Map messages with only the mapper and values that don't come from the instance, and use dependencies in the handler methods. A workflow the container can't resolve now fails each message it handles with `WorkflowHandlerFailed`, as a class handler does, rather than failing `initialize()`. `testWorkflow()` reads `configureWorkflow()` the same way, so its `createWorkflow` is only called for each message.
+- **Two workflows can't share a state, or have states with the same `$name`.** 1.x accepted them, unless the classes had the same name too, and each then found and changed the other's instances. `initialize()` and `provision()` now throw `WorkflowNameAlreadyRegistered`, naming both workflows and the `$name`. To find out before you deploy, look for state classes with the same `$name` and for workflows that pass the same class to `withState()`, or run `bus provision <module> --dry-run`, which throws it too and creates nothing.
+  - If the workflows are steps of one process, combine them into one workflow with the same state. A workflow can have several `startedBy`, and running instances carry on.
+  - Otherwise, give one of them a state class with a new `$name`. Instances already saved under the old name now all belong to the other workflow, so first stop starting new ones and let those that are running finish. If you can't wait, stop the service, provision the new state, and move that workflow's rows. Nothing stored says which workflow started an instance, so pick them by a field that only that workflow sets. In Postgres:
+
+    ```sql
+    with moved as (
+      delete from "<schema>"."<old table>" where data ? '<field>' returning id, version, data
+    )
+    insert into "<schema>"."<new table>" (id, version, data)
+    select id, version, jsonb_set(data, '{$name}', '"<new name>"') from moved;
+    ```
+
 - **`Transport` has a required `endpointName`**, the name of the queue the bus receives from. A custom transport must add it, such as `get endpointName() { return this.configuration.queueName }`. `InMemoryQueue` takes an optional `endpointName`, `in-memory` by default.
 - **Every message the bus sends has a `messageId` and a `sentAt`** in its `MessageAttributes`: a new UUID and an ISO 8601 timestamp, unless you pass your own to `send` or `publish`. Unlike `correlationId`, they aren't copied from the message being handled. A custom transport must carry them with the message and keep them across retries and in the dead letter queue (see [Custom transports](https://node-ts.github.io/bus/transports/custom)). Tests that compare a handler's attributes with `toEqual` may need `toMatchObject` or `expect.objectContaining`.
 - **Retry strategies are replaced by a recoverability policy.** `withRetryStrategy()`, `RetryStrategy`, `DefaultRetryStrategy` and `CoreDependencies.retryStrategy` are removed. The bus now decides both the delay and when a message is out of attempts, with the policy passed to `withRecoverability()`: a function of the failure that returns `retry(delay)` or `deadLetter()` (see [Recoverability](https://node-ts.github.io/bus/guide/recoverability)). The default, `defaultRecoverability()`, makes 10 attempts with the same exponential delays as `DefaultRetryStrategy`, so a bus that didn't configure retries behaves as before.
@@ -176,6 +188,8 @@ Two things behave differently:
 - **An `inbox` collection is provisioned**, which records the messages each endpoint has handled with `withOutbox()`, so a copy of one is skipped. It has a unique index on `{ endpoint, messageId }` and a TTL index that removes records after 7 days. `initialize()` checks it exists, like the other collections, so run `bus provision` before starting a service on this version.
 - **`withOutbox()` is supported, on a replica set or a sharded cluster.** On a standalone server, a bus configured with it throws `ReplicaSetRequired` from `initialize()`.
 - **A workflow lookup no longer matches a field that holds an array.** A `mapsTo` field with an array used to match when the array contained the value, and now matches nothing. Map to a field that holds a single value instead. The compiler reports such a mapping, unless it's annotated or cast.
+
+- **Workflow state lookups also match the state's `$name`.** States whose names differ only in case or in removed characters, such as `@acme/orders` and `acme/orders`, share a collection, and could read each other's state. Collection names don't change.
 
 ## @node-ts/bus-postgres
 
