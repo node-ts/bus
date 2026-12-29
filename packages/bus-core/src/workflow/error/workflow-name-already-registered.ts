@@ -1,21 +1,20 @@
 /**
- * Thrown when two workflows with the same name are registered with the bus: the class name of a class workflow, or
- * the `$name` of the state of a workflow declared with `defineWorkflow`
+ * Thrown when a workflow class is registered with the bus twice, or two workflows declared with `defineWorkflow` whose
+ * states have the same `$name`
  */
 export class WorkflowNameAlreadyRegistered extends Error {
   readonly help: string
 
   /**
-   * @param workflowName The name shared by both workflows
+   * @param workflowName The name of the class, or the `$name` of the state
    */
   constructor(readonly workflowName: string) {
     super(
       `Attempted to register two workflows with the same name (${workflowName})`
     )
     this.help =
-      `Workflows are identified by their class name, or by the $name of their state when declared with` +
-      ` defineWorkflow. Register ${workflowName} only once, or rename one of the workflow classes or states so` +
-      ` each name is unique.`
+      `Register ${workflowName} only once. Workflows declared with defineWorkflow are identified by the $name of` +
+      ` their state, so if they're two different ones, rename one of the states.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

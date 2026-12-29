@@ -1,6 +1,4 @@
 import { MessageAttributes } from '@node-ts/bus-messages'
-import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
 import {
   OutgoingContext,
   OutgoingMessageDropped,
@@ -11,6 +9,7 @@ import {
 } from '../middleware'
 import { OutgoingMessage } from '../outgoing-message'
 import { Serializer } from '../serialization'
+import { AsyncLocalStorage, randomUUID } from '../util/node-builtins'
 import { UnitOfWorkScope } from './unit-of-work-context'
 
 /**

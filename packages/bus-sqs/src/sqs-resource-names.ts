@@ -1,5 +1,4 @@
 import { parse } from '@aws-sdk/util-arn-parser'
-import { AssertionError } from 'assert'
 import {
   resolveTopicArn as defaultResolveTopicArn,
   resolveTopicName as defaultResolveTopicName,
@@ -9,6 +8,9 @@ import {
   resolveQueueUrl
 } from './queue-resolvers'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
+
+// Not imported, since that compiles to a require(), which esbuild can't bundle for an ES module Lambda function
+const { AssertionError } = process.getBuiltinModule('node:assert')
 
 /**
  * The names, ARNs and URLs of the transport's queues and topics. None are set until `resolve()` has run, and those of

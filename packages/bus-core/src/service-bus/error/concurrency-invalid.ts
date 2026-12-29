@@ -1,4 +1,4 @@
-import { inspect } from 'node:util'
+import { inspect } from '../../util/node-builtins'
 
 /**
  * Thrown when `withConcurrency()` is given anything but a positive integer. With `NaN`, such as from an environment
