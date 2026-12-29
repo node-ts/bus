@@ -56,25 +56,25 @@ The default clients use `AWS_ENDPOINT_URL` when it's set, such as to LocalStack.
 
 ## Configuration
 
-Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. `awsAccountId` and `awsRegion` are also needed by a send-only bus.
+Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. A send-only bus needs `queueArn`, or `awsAccountId` and `awsRegion`.
 
-| Option                   | Default                                    | Description                                                                                                                        |
-| ------------------------ | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `awsAccountId`           |                                            | The account of the queues and topics.                                                                                              |
-| `awsRegion`              |                                            | The region of the queues and topics.                                                                                               |
-| `queueName`              |                                            | The queue that receives this service's messages.                                                                                   |
-| `queueArn`               |                                            | The ARN of the service queue, instead of `queueName`. The account, region and name are read from it.                               |
-| `deadLetterQueueName`    | `dlq`                                      | The name of the dead letter queue.                                                                                                 |
-| `deadLetterQueueArn`     |                                            | The ARN of an existing dead letter queue. Takes precedence over `deadLetterQueueName`.                                             |
-| `maxReceiveCount`        | `15`                                       | How many receives before SQS's redrive policy moves a message to the dead letter queue. Keep it above the bus' `maxAttempts`.      |
-| `visibilityTimeout`      | `30`                                       | The service queue's visibility timeout in seconds (0 to 43200), which is how long a handler has before the message is redelivered. |
-| `maxMessageSize`         | `262144` (256 KiB)                         | The most bytes a message can have, with its attributes. Raise it with the topics' `MaximumMessageSize`.                            |
-| `waitTimeSeconds`        | `10`                                       | The long polling wait when receiving. `0` turns on short polling. Longer waits make shutdown slower.                               |
-| `messageRetentionPeriod` | `1209600` (14 days)                        | How long the dead letter queue keeps messages, in seconds.                                                                         |
-| `queuePolicy`            | allows SNS topics in the same account      | The access policy `bus provision` sets on the service queue. It's never set at runtime.                                            |
-| `resolveTopicName`       | the `$name` with invalid characters as `-` | Maps a message's `$name` to its SNS topic name, for example to add an environment prefix.                                          |
-| `resolveTopicArn`        | `arn:aws:sns:<region>:<account>:<topic>`   | Maps a topic name to its ARN.                                                                                                      |
-| `verifyQueuePolicy`      | `false`                                    | Whether `initialize()` also checks the service queue has an access policy. Needs `sqs:GetQueueAttributes`.                         |
+| Option                   | Default                                    | Description                                                                                                                               |
+| ------------------------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `awsAccountId`           |                                            | The account of the queues and topics.                                                                                                     |
+| `awsRegion`              |                                            | The region of the queues and topics.                                                                                                      |
+| `queueName`              |                                            | The queue that receives this service's messages.                                                                                          |
+| `queueArn`               |                                            | The ARN of the service queue, instead of `queueName`. The account, region and name are read from it, even if other options give them too. |
+| `deadLetterQueueName`    | `dlq`                                      | The name of the dead letter queue.                                                                                                        |
+| `deadLetterQueueArn`     |                                            | The ARN of an existing dead letter queue. Takes precedence over `deadLetterQueueName`.                                                    |
+| `maxReceiveCount`        | `15`                                       | How many receives before SQS's redrive policy moves a message to the dead letter queue. Keep it above the bus' `maxAttempts`.             |
+| `visibilityTimeout`      | `30`                                       | The service queue's visibility timeout in seconds (0 to 43200), which is how long a handler has before the message is redelivered.        |
+| `maxMessageSize`         | `262144` (256 KiB)                         | The most bytes a message can have, with its attributes. Raise it with the topics' `MaximumMessageSize`.                                   |
+| `waitTimeSeconds`        | `10`                                       | The long polling wait when receiving. `0` turns on short polling. Longer waits make shutdown slower.                                      |
+| `messageRetentionPeriod` | `1209600` (14 days)                        | How long the dead letter queue keeps messages, in seconds.                                                                                |
+| `queuePolicy`            | allows SNS topics in the same account      | The access policy `bus provision` sets on the service queue. It's never set at runtime.                                                   |
+| `resolveTopicName`       | the `$name` with invalid characters as `-` | Maps a message's `$name` to its SNS topic name, for example to add an environment prefix.                                                 |
+| `resolveTopicArn`        | `arn:aws:sns:<region>:<account>:<topic>`   | Maps a topic name to its ARN.                                                                                                             |
+| `verifyQueuePolicy`      | `false`                                    | Whether `initialize()` also checks the service queue has an access policy. Needs `sqs:GetQueueAttributes`.                                |
 
 The transport creates nothing when the service starts: `initialize()` checks the queues, topics and subscriptions exist. Create them at deploy time with `bus provision` from [@node-ts/bus-cli](https://www.npmjs.com/package/@node-ts/bus-cli), or yourself, such as with CDK, CloudFormation or Terraform.
 

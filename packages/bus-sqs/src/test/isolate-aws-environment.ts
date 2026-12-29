@@ -1,8 +1,9 @@
 /**
- * The variables that change which credentials or endpoint the AWS SDK uses. The SDK ignores the access key variables
- * when `AWS_PROFILE` is set, and may call AWS to get the profile's credentials.
+ * The variables that change which region, credentials or endpoint the AWS SDK uses. The SDK ignores the access key
+ * variables when `AWS_PROFILE` is set, and may call AWS to get the profile's credentials.
  */
 const AWS_VARIABLES = [
+  'AWS_REGION',
   'AWS_PROFILE',
   'AWS_ACCESS_KEY_ID',
   'AWS_SECRET_ACCESS_KEY',
@@ -19,10 +20,12 @@ const AWS_VARIABLES = [
  * Replaces the AWS settings in the environment with dummy credentials and an endpoint, so clients created without
  * settings of their own don't depend on the developer's
  * @param endpointUrl the `AWS_ENDPOINT_URL` to set, or `undefined` for none
+ * @param region the `AWS_REGION` to set, or `undefined` for none
  * @returns a function that restores the environment
  */
 export const isolateAwsEnvironment = (
-  endpointUrl: string | undefined
+  endpointUrl: string | undefined,
+  region?: string
 ): (() => void) => {
   const previous = AWS_VARIABLES.map(name => [name, process.env[name]] as const)
   AWS_VARIABLES.forEach(name => delete process.env[name])
@@ -30,6 +33,9 @@ export const isolateAwsEnvironment = (
   process.env.AWS_SECRET_ACCESS_KEY = 'dummy_access_key'
   if (endpointUrl !== undefined) {
     process.env.AWS_ENDPOINT_URL = endpointUrl
+  }
+  if (region !== undefined) {
+    process.env.AWS_REGION = region
   }
   return () =>
     previous.forEach(([name, value]) => {
