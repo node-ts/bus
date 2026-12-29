@@ -2,7 +2,7 @@
   "name": "@node-ts/bus-postgres",
   "description": "Sagas, a transactional outbox and message queues in PostgreSQL, for TypeScript services on @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/persistence/postgres",
-  "version": "1.1.2",
+  "version": "2.0.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"
@@ -58,7 +58,7 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@node-ts/bus-core": "^1.0.0-alpha.0"
+    "@node-ts/bus-core": "^2.0.0"
   },
   "keywords": [
     "postgres",
