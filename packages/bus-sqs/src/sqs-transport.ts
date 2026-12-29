@@ -67,9 +67,21 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 export * from './sqs-message-attributes'
 
 /**
- * The largest visibility timeout SQS accepts. Retry delays above this are capped to it.
+ * The longest SQS can hide a message for, counted from when it received the request that fetched the message. Retry delays are cut to end within it.
  */
 export const MAX_SQS_VISIBILITY_TIMEOUT_SECONDS: Seconds = 43200
+/**
+ * Kept free at the end of that limit. SQS counts from when it receives the receive request, which a long poll can hold
+ * for up to 20 seconds before the transport has the answer and starts its clock, and it gets the change of the message's
+ * visibility after it's sent, which can be retried
+ */
+const VISIBILITY_TIMEOUT_MARGIN_SECONDS: Seconds = 30
+/**
+ * How long ago a message that this transport didn't receive is taken to have been received. Lambda can wait 5 minutes
+ * to fill a batch, and then runs for up to 90 (on Lambda Managed Instances), and its events don't say when the message
+ * was received.
+ */
+const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
@@ -125,6 +137,11 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   private autoProvision = false
   private isDisposed = false
+  /**
+   * When each message was received, on the clock of `performance.now()`, which never jumps. It's kept off the message,
+   * which is handed to users.
+   */
+  private readonly receivedAt = new WeakMap<SQSMessage, Milliseconds>()
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -673,6 +690,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     })
 
     const result = await this.sqs.send(command)
+    const receivedAt = performance.now()
 
     if (!result.Messages || result.Messages.length === 0) {
       return undefined
@@ -693,6 +711,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
 
     const sqsMessage = result.Messages[0]
+    this.receivedAt.set(sqsMessage, receivedAt)
     this.logger.debug('Received message from SQS', {
       sqsMessageId: sqsMessage.MessageId
     })
@@ -755,8 +774,10 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Makes a message visible again after `delay`, by changing its visibility timeout. SQS counts each receive, which
    * is how `failedAttempts` goes up.
    * @param message the message to return
-   * @param delay how long until it can be received again, in milliseconds. It's rounded to whole seconds and capped
-   * at 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`).
+   * @param delay how long until it can be received again, in milliseconds. It's rounded to whole seconds, and cut to
+   * end within 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`) of when the message was received, less 30 seconds. A
+   * message this transport didn't receive, such as one from a Lambda event, is taken to have been received 95 minutes
+   * ago.
    */
   async returnMessage(
     message: TransportMessage<SQSMessage>,
@@ -904,12 +925,24 @@ export class SqsTransport implements Transport<SQSMessage> {
     sqsMessage: SQSMessage,
     delay: Milliseconds
   ): Promise<void> {
+    // SQS refuses a timeout that would end over 12 hours after the receive request, rather than cutting it
+    const receivedAt = this.receivedAt.get(sqsMessage)
+    const age =
+      receivedAt === undefined
+        ? UNKNOWN_RECEIVE_AGE_SECONDS
+        : (performance.now() - receivedAt) / MILLISECONDS_IN_SECONDS
+    const secondsLeft = Math.floor(
+      MAX_SQS_VISIBILITY_TIMEOUT_SECONDS -
+        VISIBILITY_TIMEOUT_MARGIN_SECONDS -
+        age
+    )
+
     const command = new ChangeMessageVisibilityCommand({
       QueueUrl: this.queueUrl,
       ReceiptHandle: sqsMessage.ReceiptHandle!,
-      VisibilityTimeout: Math.min(
-        Math.max(Math.round(delay / MILLISECONDS_IN_SECONDS), 0),
-        MAX_SQS_VISIBILITY_TIMEOUT_SECONDS
+      VisibilityTimeout: Math.max(
+        Math.min(Math.round(delay / MILLISECONDS_IN_SECONDS), secondsLeft),
+        0
       )
     })
 
