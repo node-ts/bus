@@ -3,7 +3,6 @@ import {
   MessageAttributes,
   MessageDeclaration
 } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
 import { ContainerAdapter } from '../../container'
 import {
   FunctionHandler,
@@ -22,6 +21,7 @@ import { UnrestoredValueWarning } from '../../serialization/unrestored-value-war
 import { BusDependencies } from '../../service-bus/bus-dependencies'
 import { TransportMessage } from '../../transport'
 import { ClassConstructor } from '../../util'
+import { randomUUID } from '../../util/node-builtins'
 import { applyWorkflowStateChange } from '../apply-workflow-state-change'
 import { configureClassWorkflow } from '../configure-class-workflow'
 import { FunctionWorkflow } from '../define-workflow'
@@ -195,7 +195,8 @@ export class WorkflowRegistry {
    * @param workflowToRegister a class that extends `Workflow`, or a workflow declared with `defineWorkflow`
    * @throws WorkflowNotRecognized if it's neither
    * @throws WorkflowRegisteredAfterInitialization if workflows have already been initialized
-   * @throws WorkflowNameAlreadyRegistered if a workflow with the same name is already registered
+   * @throws WorkflowNameAlreadyRegistered if the class, or a `defineWorkflow` workflow with the same name, is already
+   * registered
    */
   register(workflowToRegister: WorkflowToRegister): void {
     if (
@@ -210,11 +211,16 @@ export class WorkflowRegistry {
       throw new WorkflowRegisteredAfterInitialization(workflowName)
     }
 
-    const duplicateWorkflowName = this.workflowRegistry.some(
-      r => workflowNameOf(r) === workflowName
+    // Classes aren't compared by name, since a minifier can give several the same one
+    const isRegistered = this.workflowRegistry.some(
+      registered =>
+        registered === workflow ||
+        (isFunctionWorkflow(registered) &&
+          isFunctionWorkflow(workflow) &&
+          registered.name === workflow.name)
     )
 
-    if (duplicateWorkflowName) {
+    if (isRegistered) {
       throw new WorkflowNameAlreadyRegistered(workflowName)
     }
 

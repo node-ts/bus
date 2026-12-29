@@ -8,38 +8,12 @@ import {
   TransportInitializationOptions,
   TransportProvisionOptions
 } from '../transport'
+import { isWorkflowStateClass } from '../workflow/is-workflow-state-class'
 import { Persistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry'
-import { WorkflowState } from '../workflow/workflow-state'
 import { PruneIncomplete, PruneRefused } from './error'
 import { ProvisioningPlan, ProvisionOptions } from './provisioning-plan'
 import { PruneOptions, PruningPlan } from './pruning-plan'
-
-/**
- * Whether the class of a message type is a workflow state, which is stored rather than sent. A class that extends
- * the `WorkflowState` of another copy of @node-ts/bus-core isn't an `instanceof` this one, so the names of its base
- * classes are checked too.
- */
-const isWorkflowStateClass = (
-  messageTypeClass: (new (...args: any[]) => object) | undefined
-): boolean => {
-  if (!messageTypeClass) {
-    return false
-  }
-  if (messageTypeClass.prototype instanceof WorkflowState) {
-    return true
-  }
-  for (
-    let base: unknown = Object.getPrototypeOf(messageTypeClass);
-    typeof base === 'function';
-    base = Object.getPrototypeOf(base)
-  ) {
-    if ((base as { name?: string }).name === WorkflowState.name) {
-      return true
-    }
-  }
-  return false
-}
 
 /**
  * How a bus is configured, as far as what it needs on its transport and persistence goes

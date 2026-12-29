@@ -1,7 +1,7 @@
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
 import { HandlerContext } from '../handler'
 import { ClassConstructor } from '../util'
+import { randomUUID } from '../util/node-builtins'
 import {
   FunctionWorkflow,
   MessageWorkflowMapping,

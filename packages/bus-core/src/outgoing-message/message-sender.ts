@@ -4,7 +4,6 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { randomUUID } from 'node:crypto'
 import {
   DelayedReplyNotSupported,
   ReplyOutsideHandlingContext,
@@ -34,6 +33,7 @@ import {
 } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { isInstanceOf } from '../util/error-text'
+import { randomUUID } from '../util/node-builtins'
 import { assertMessageName } from './assert-message-name'
 import { DelayedDelivery } from './delayed-delivery'
 import { SendOptions } from './send-options'

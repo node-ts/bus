@@ -1,4 +1,4 @@
-import { defineCommand, MessageTypes } from '@node-ts/bus-messages'
+import { defineCommand, Event, MessageTypes } from '@node-ts/bus-messages'
 import { It, Mock } from 'typemoq'
 import {
   handlerFor,
@@ -48,14 +48,29 @@ class UnconfigurableWorkflow extends Workflow<TestWorkflowState> {
 }
 
 /**
- * A workflow state class from another copy of @node-ts/bus-core, which isn't an `instanceof` this one's
+ * A workflow state class from another copy of @node-ts/bus-core, which isn't an `instanceof` this one's. Its base class
+ * has no name, as when that copy is minified.
  */
 const OtherCopyWorkflowState = (() => {
-  abstract class WorkflowState {
-    abstract readonly $name: string
-  }
-  return class OtherCopyWorkflowState extends WorkflowState {
+  let otherCopy!: typeof import('../workflow')
+  jest.isolateModules(() => {
+    otherCopy = jest.requireActual<typeof import('../workflow')>('../workflow')
+  })
+  Object.defineProperty(otherCopy.WorkflowState, 'name', { value: '' })
+  return class extends otherCopy.WorkflowState {
     $name = 'other-copy-workflow-state'
+  }
+})()
+
+/**
+ * An event whose base class has the same name as the bus' `WorkflowState`, as a minifier can give any class
+ */
+const SameNameEvent = (() => {
+  abstract class WorkflowState extends Event {}
+  return class extends WorkflowState {
+    static readonly NAME = '@node-ts/bus-core/same-name-event'
+    readonly $name = '@node-ts/bus-core/same-name-event'
+    $version = 0
   }
 })()
 
@@ -362,11 +377,13 @@ describe('BusInstance provisioning', () => {
     const sendOnlyMessageTypes: MessageTypes = {
       messages: {
         ...messageTypesFor(TestEvent).messages,
+        [SameNameEvent.NAME]: 'same-name-event',
         [TestWorkflowState.NAME]: 'workflow-state',
         'other-copy-workflow-state': 'other-copy-workflow-state'
       },
       types: {
         ...messageTypesFor(TestEvent).types,
+        'same-name-event': { class: SameNameEvent, fields: {} },
         'workflow-state': { class: TestWorkflowState, fields: {} },
         'other-copy-workflow-state': {
           class: OtherCopyWorkflowState,
@@ -391,7 +408,7 @@ describe('BusInstance provisioning', () => {
     it('should provision a topic for each message type, but not workflow state, from any copy of bus-core', () => {
       expect(transport.provisionOptions).toMatchObject({
         sendOnly: true,
-        messageNames: [TestEvent.NAME],
+        messageNames: [TestEvent.NAME, SameNameEvent.NAME],
         sendsAnyMessage: false
       })
     })

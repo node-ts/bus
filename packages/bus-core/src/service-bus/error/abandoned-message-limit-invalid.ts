@@ -1,4 +1,4 @@
-import { inspect } from 'node:util'
+import { inspect } from '../../util/node-builtins'
 
 /**
  * Thrown when `withAbandonedMessageLimit()` is given anything but a whole number of 1 or more, or `Infinity`

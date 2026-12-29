@@ -1,4 +1,4 @@
-import { inspect } from 'node:util'
+import { inspect } from '../util/node-builtins'
 
 /**
  * Describes what `isRegistered()` threw. `String()` throws for some values, such as an object with no prototype.
