@@ -27,13 +27,15 @@ export class UnrestoredValueWarning {
   }
 
   /**
-   * Checks a message this bus is sending. One it doesn't handle is ignored, since its receiver may have message types.
+   * Checks a message this bus is sending. One it doesn't handle is ignored, since its receiver may have message types,
+   * and so is one with a schema, which may take a `Date` and the string JSON makes of it.
    */
   checkSentMessage(message: Message): void {
     const { $name } = message
     if (
       !this.shouldCheck($name) ||
-      !this.dependencies.handlerRegistry.getMessageConstructor($name)
+      !this.dependencies.handlerRegistry.getMessageConstructor($name) ||
+      this.dependencies.handlerRegistry.getMessageSchema($name)
     ) {
       return
     }

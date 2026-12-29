@@ -1,5 +1,6 @@
 export * from './error'
 export * from './handler-context-overrides'
+export * from './received-message'
 export * from './recorded-message'
 export * from './recorded-messages'
 export * from './recorded-reply'

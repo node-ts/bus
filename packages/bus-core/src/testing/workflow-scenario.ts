@@ -52,10 +52,12 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
    * The message's return address (`replyTo`) is `TEST_RETURN_ADDRESS` unless `attributes` set one, so replies are
    * recorded with it as their `destination`. Pass `replyTo: undefined` to test a message without one, whose replies
    * throw `ReturnAddressMissing`. On a bus, the message fails with it once its handlers finish.
-   * @param message the message to deliver
+   * @param message the message to deliver, as it's sent. A message with a schema is created by its definition, and its
+   * handler gets the schema's output.
    * @param attributes the attributes it arrived with. `attributes` and `stickyAttributes` default to `{}`.
    * @returns what the handler did, and the state after it
    * @throws MessageNotHandledByWorkflow if the workflow isn't started by and doesn't handle the message
+   * @throws ReceivedMessageSchemaMismatch if the message doesn't match its schema, when the bus would dead-letter it
    * @throws the error the handler throws, after which nothing is saved, as on a bus that retries the message. That
    * includes `InvalidDeliveryOptions`, `DelayedReplyNotSupported` and `ReturnAddressMissing` from its context.
    * @example

@@ -22,7 +22,9 @@ import { RequestedSettlement } from './requested-settlement'
  */
 export interface IncomingContext extends HandlerContext {
   /**
-   * The message being handled, as it was deserialized from the transport
+   * The message being handled, as it was deserialized from the transport. If it's declared with a schema, that's
+   * applied after the incoming middleware, and `next()` rejects with `ReceivedMessageSchemaMismatch` if the message
+   * doesn't match it.
    */
   readonly message: Message
 
