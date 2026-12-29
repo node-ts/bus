@@ -1,8 +1,8 @@
 {
   "name": "@node-ts/bus-cli",
-  "version": "0.0.0",
-  "description": "Command line tools for @node-ts/bus, including the message type generator.",
-  "homepage": "https://node-ts.github.io/bus/",
+  "version": "2.0.0",
+  "description": "Command line for @node-ts/bus: creates its queues, topics and tables at deploy time, and generates message types.",
+  "homepage": "https://node-ts.github.io/bus/guide/provisioning",
   "license": "MIT",
   "engines": {
     "node": ">=24"
@@ -59,11 +59,12 @@
   },
   "keywords": [
     "cli",
-    "code generation",
+    "provisioning",
+    "code-generation",
     "serialization",
-    "esb",
-    "bus",
+    "message-queue",
     "messaging",
+    "event-driven",
     "typescript"
   ]
 }

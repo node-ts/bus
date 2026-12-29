@@ -1,8 +1,8 @@
 {
   "name": "@node-ts/bus-rabbitmq",
-  "description": "A RabbitMQ transport adapter for @node-ts/bus-core.",
-  "homepage": "https://node-ts.github.io/bus/",
-  "version": "1.1.2",
+  "description": "Reliable events and sagas between TypeScript services on RabbitMQ: the RabbitMQ transport for @node-ts/bus.",
+  "homepage": "https://node-ts.github.io/bus/transports/rabbitmq",
+  "version": "2.0.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"
@@ -57,23 +57,21 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@node-ts/bus-core": "^1.0.0-alpha.0"
+    "@node-ts/bus-core": "^2.0.0"
   },
   "keywords": [
-    "esb",
     "rabbitmq",
-    "typescript",
-    "enterprise integration patterns",
-    "bus",
+    "amqp",
+    "message-queue",
+    "pub-sub",
+    "event-driven",
+    "events",
     "messaging",
+    "message-bus",
+    "retry",
+    "dead-letter-queue",
     "microservices",
-    "distributed systems",
-    "framework",
-    "enterprise framework",
-    "CQRS",
-    "ES",
-    "NServiceBus",
-    "Mule ESB"
+    "typescript"
   ],
   "gitHead": "265ea7e16c614971d4b01c3642682d6c93feb52f"
 }

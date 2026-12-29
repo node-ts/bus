@@ -1,6 +1,6 @@
 # @node-ts/bus-rabbitmq
 
-A [RabbitMQ](https://www.rabbitmq.com/) transport for [@node-ts/bus](https://node-ts.github.io/bus). It declares the exchanges and queues your handlers need, and retries failed messages after the delay the bus' recoverability policy chooses, with no broker plugins. It runs on RabbitMQ 3.13 and 4.x.
+The [RabbitMQ](https://www.rabbitmq.com/) transport for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. It declares the exchanges and queues your handlers need, and retries failed messages after a delay, with no broker plugins. It runs on RabbitMQ 3.13 and 4.x.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-rabbitmq)](https://www.npmjs.com/package/@node-ts/bus-rabbitmq)
 
@@ -11,8 +11,10 @@ A [RabbitMQ](https://www.rabbitmq.com/) transport for [@node-ts/bus](https://nod
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-rabbitmq @node-ts/bus-core
+npm i @node-ts/bus-rabbitmq @node-ts/bus-core @node-ts/bus-messages
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself. [@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares the messages your services send.
 
 ## Usage
 

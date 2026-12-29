@@ -1,4 +1,4 @@
-import { Message, MessageAttributes } from '@node-ts/bus-messages'
+import { Message, MessageAttributesInput } from '@node-ts/bus-messages'
 
 /**
  * A message that a handler replied with through a fake context from `handlerContext()`, `workflowContext()` or
@@ -19,7 +19,7 @@ export interface RecordedReply<TMessage extends Message = Message> {
   /**
    * The attributes it was replied with, or `{}` when none were given
    */
-  readonly options: Partial<MessageAttributes>
+  readonly options: MessageAttributesInput
 
   /**
    * The return address (`replyTo` attribute) of the message being handled, which the reply is sent to

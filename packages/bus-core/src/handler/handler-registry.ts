@@ -35,7 +35,7 @@ export interface CustomResolver<MessageType = any> {
    * If provided, will attempt to subscribe the queue to this topic.
    * If not provided, assumes that the queue will be subscribed to the topic manually.
    */
-  topicIdentifier?: string
+  topicIdentifier?: string | undefined
 }
 
 /**

@@ -1,6 +1,6 @@
 # @node-ts/bus-postgres
 
-A [PostgreSQL](https://www.postgresql.org/) persistence for [@node-ts/bus](https://node-ts.github.io/bus), which stores the state of workflows between messages, and a transport that keeps the bus' queues in Postgres, so a service needs no message broker.
+The [PostgreSQL](https://www.postgresql.org/) persistence and transport for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. The persistence stores sagas, delayed messages and the transactional outbox. The transport keeps the queues in Postgres too, so a service needs no message broker.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-postgres)](https://www.npmjs.com/package/@node-ts/bus-postgres)
 
@@ -11,8 +11,10 @@ A [PostgreSQL](https://www.postgresql.org/) persistence for [@node-ts/bus](https
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-postgres @node-ts/bus-core
+npm i @node-ts/bus-postgres @node-ts/bus-core @node-ts/bus-messages
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself. [@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares the messages your services send.
 
 ## Usage
 

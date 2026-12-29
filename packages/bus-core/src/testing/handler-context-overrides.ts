@@ -11,5 +11,5 @@ export interface HandlerContextOverrides extends Partial<HandlerContext> {
    * `ReturnAddressMissing`. On a bus, the message fails with it once its handlers finish.
    * @default TEST_RETURN_ADDRESS
    */
-  readonly replyTo?: string
+  readonly replyTo?: string | undefined
 }

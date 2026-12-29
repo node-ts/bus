@@ -1,6 +1,6 @@
 # @node-ts/bus-sqs
 
-An [Amazon SQS](https://aws.amazon.com/sqs/) transport for [@node-ts/bus](https://node-ts.github.io/bus). It publishes each message to an SNS topic, and subscribes your service queue to the topics of the messages it handles. `bus provision` creates the topics, queues and subscriptions at deploy time, or you can manage them yourself.
+The [Amazon SQS](https://aws.amazon.com/sqs/) transport for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. It publishes each message to an SNS topic, and subscribes each service's queue to the topics of the messages it handles. `bus provision` creates the topics, queues and subscriptions at deploy time, or you can manage them yourself.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-sqs)](https://www.npmjs.com/package/@node-ts/bus-sqs)
 
@@ -11,8 +11,10 @@ An [Amazon SQS](https://aws.amazon.com/sqs/) transport for [@node-ts/bus](https:
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-sqs @node-ts/bus-core
+npm i @node-ts/bus-sqs @node-ts/bus-core @node-ts/bus-messages
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself. [@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares the messages your services send.
 
 ## Usage
 

@@ -1,7 +1,7 @@
 {
   "name": "@node-ts/bus-redis",
-  "version": "0.0.0",
-  "description": "A Redis Streams transport adapter for @node-ts/bus-core.",
+  "version": "2.0.0",
+  "description": "Reliable events and sagas between TypeScript services on Redis or Valkey: the Redis Streams transport for @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/transports/redis",
   "license": "MIT",
   "engines": {
@@ -55,21 +55,22 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@node-ts/bus-core": "^1.3.3",
+    "@node-ts/bus-core": "^2.0.0",
     "redis": "^6.0.0"
   },
   "keywords": [
-    "esb",
     "redis",
+    "redis-streams",
     "valkey",
-    "redis streams",
-    "queue",
-    "transport",
-    "typescript",
-    "enterprise integration patterns",
-    "bus",
+    "message-queue",
+    "pub-sub",
+    "event-driven",
+    "events",
     "messaging",
+    "message-bus",
+    "retry",
+    "dead-letter-queue",
     "microservices",
-    "distributed systems"
+    "typescript"
   ]
 }

@@ -2,7 +2,7 @@ import {
   Command,
   Event,
   Message,
-  MessageAttributes
+  MessageAttributesInput
 } from '@node-ts/bus-messages'
 import { ClassHandlerNotResolved } from '../error'
 import { Logger } from '../logger'
@@ -234,7 +234,7 @@ export class HandlerDispatcher {
       ) => this.messageSender.publish(event, options),
       reply: async <TMessage extends Message>(
         message: TMessage,
-        messageAttributes?: Partial<MessageAttributes>
+        messageAttributes?: MessageAttributesInput
       ) =>
         this.messageSender.reply(transportMessage, message, messageAttributes),
       failMessage: async () => this.messageSettler.failMessage(),

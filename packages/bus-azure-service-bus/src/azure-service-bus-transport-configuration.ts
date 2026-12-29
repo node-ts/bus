@@ -19,26 +19,26 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
    * dead letters to it, so it's shared by every service that uses the same name.
    * @default dead-letter
    */
-  deadLetterQueueName?: string
+  deadLetterQueueName?: string | undefined
 
   /**
    * A connection string for the namespace, with a shared access policy that has the rights the transport needs: Send
    * and Listen at runtime, and Manage to provision.
    * @example Endpoint=sb://my-namespace.servicebus.windows.net/;SharedAccessKeyName=orders;SharedAccessKey=...
    */
-  connectionString?: string
+  connectionString?: string | undefined
 
   /**
    * The host name of the namespace, used with `credential` instead of a connection string
    * @example my-namespace.servicebus.windows.net
    */
-  fullyQualifiedNamespace?: string
+  fullyQualifiedNamespace?: string | undefined
 
   /**
    * A Microsoft Entra ID credential for `fullyQualifiedNamespace`, such as `new DefaultAzureCredential()` from
    * `@azure/identity`, whose identity has the Service Bus roles in the provisioning plan's runtime permissions
    */
-  credential?: TokenCredential
+  credential?: TokenCredential | undefined
 
   /**
    * How long a received message stays locked to this service before Service Bus delivers it again, as an ISO 8601
@@ -47,14 +47,14 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
    * delivered again. `provision()` sets it on the service queue.
    * @default PT1M
    */
-  lockDuration?: string
+  lockDuration?: string | undefined
 
   /**
    * How long the transport keeps renewing the lock of a message it has received, in milliseconds. A handler that runs
    * longer than this loses the lock, and the message is delivered again. `0` turns renewal off.
    * @default 300000 (5 minutes)
    */
-  maxAutoLockRenewalDurationInMs?: number
+  maxAutoLockRenewalDurationInMs?: number | undefined
 
   /**
    * How many times Service Bus delivers a message from the service queue before it dead-letters it itself. The bus'
@@ -65,7 +65,7 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
    * letter queue without failure metadata. `provision()` sets it on the service queue.
    * @default 10
    */
-  maxDeliveryCount?: number
+  maxDeliveryCount?: number | undefined
 
   /**
    * Maps a message name to the name of its topic. The default replaces each character Service Bus doesn't allow in
@@ -75,7 +75,7 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
    * @example
    * resolveTopicName: messageName => `production.${resolveTopicName(messageName)}`
    */
-  resolveTopicName?: (messageName: string) => string
+  resolveTopicName?: ((messageName: string) => string) | undefined
 
   /**
    * Whether `initialize()` also checks, with the administration client, that the dead letter queue and the
@@ -84,5 +84,5 @@ export interface AzureServiceBusTransportConfiguration extends TransportConfigur
    * checked, with a peek that only needs Listen.
    * @default false
    */
-  verifySubscriptions?: boolean
+  verifySubscriptions?: boolean | undefined
 }

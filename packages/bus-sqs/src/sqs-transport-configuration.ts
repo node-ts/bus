@@ -11,43 +11,43 @@ export interface SqsTransportConfiguration extends Omit<
   /**
    * The AWS Account Id of the account where the queues and topics are. Ignored when `queueArn` is given.
    */
-  awsAccountId?: string
+  awsAccountId?: string | undefined
 
   /**
    * The AWS region of the queues and topics. Ignored when `queueArn` is given.
    */
-  awsRegion?: string
+  awsRegion?: string | undefined
 
   /**
    * The name of the dead letter queue to fail messages to. Ignored when `deadLetterQueueArn` is given.
    * @default dlq
    * @example order-booking-service-dlq
    */
-  deadLetterQueueName?: string
+  deadLetterQueueName?: string | undefined
 
   /**
    * An optional AWS ARN of the dead letter queue to fail messages to
    * @default undefined
    */
-  deadLetterQueueArn?: string
+  deadLetterQueueArn?: string | undefined
 
   /**
    * The number of seconds to retain messages in the dead letter queue
    * @default 1209600 (14 days)
    */
-  messageRetentionPeriod?: number
+  messageRetentionPeriod?: number | undefined
 
   /**
    * The AWS ARN for the target SQS Queue. Its account, region and name are used instead of `awsAccountId`, `awsRegion`
    * and `queueName`.
    */
-  queueArn?: string
+  queueArn?: string | undefined
 
   /**
    * The name of the queue that receives incoming messages
    * @example order-booking-service
    */
-  queueName?: string
+  queueName?: string | undefined
 
   /**
    * The access policy `provision()` sets on the service queue. It's never set at runtime.
@@ -76,7 +76,7 @@ export interface SqsTransportConfiguration extends Omit<
    *   ]
    * }
    */
-  queuePolicy?: string
+  queuePolicy?: string | undefined
 
   /**
    * Whether `initialize()` also checks that the service queue has an access policy, with `GetQueueAttributes`. SNS
@@ -85,13 +85,13 @@ export interface SqsTransportConfiguration extends Omit<
    * `sqs:GetQueueAttributes` on its queues.
    * @default false
    */
-  verifyQueuePolicy?: boolean
+  verifyQueuePolicy?: boolean | undefined
 
   /**
    * The visibility timeout for the queue, in seconds. Valid values: An integer from 0 to 43,200 (12 hours)
    * @default 30
    */
-  visibilityTimeout?: number
+  visibilityTimeout?: number | undefined
 
   /**
    * The number of times a message is received from the service queue before SQS moves it to the dead letter queue
@@ -100,7 +100,7 @@ export interface SqsTransportConfiguration extends Omit<
    * failure metadata. Keep it above the policy's `maxAttempts`, or SQS dead-letters messages before the bus does.
    * @default 15
    */
-  maxReceiveCount?: number
+  maxReceiveCount?: number | undefined
 
   /**
    * The most bytes a message sent or published can have: its body, and the name, type and value of each of its
@@ -110,7 +110,7 @@ export interface SqsTransportConfiguration extends Omit<
    * always have 1 MiB.
    * @default 262144 (256 KiB)
    */
-  maxMessageSize?: number
+  maxMessageSize?: number | undefined
 
   /**
    * The wait time on sqs.receiveMessage, setting it to 0 will essentially turn it to short polling.
@@ -119,7 +119,7 @@ export interface SqsTransportConfiguration extends Omit<
    *
    * @default 10
    */
-  waitTimeSeconds?: number
+  waitTimeSeconds?: number | undefined
 
   /**
    * A resolver function that maps a message name to an SNS topic.
@@ -128,7 +128,7 @@ export interface SqsTransportConfiguration extends Omit<
    * @example
    *  resolveTopicName (messageName: string) => `production-${messageName}`
    */
-  resolveTopicName?: typeof defaultResolveTopicName
+  resolveTopicName?: typeof defaultResolveTopicName | undefined
 
   /**
    * A resolver function that maps an SNS topic name to an SNS topic arn
@@ -137,5 +137,5 @@ export interface SqsTransportConfiguration extends Omit<
    *  resolveTopicArn (awsAccountId: string, awsRegion: string, topicName: string) =>
    *   `arn:aws:sns:${awsRegion}:${awsAccountId}:${topicName}`
    */
-  resolveTopicArn?: typeof defaultResolveTopicArn
+  resolveTopicArn?: typeof defaultResolveTopicArn | undefined
 }

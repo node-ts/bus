@@ -1,6 +1,6 @@
 ---
 title: Handling messages
-description: Declare a message, handle it with a function, send it, and test the handler.
+description: Declare a message in TypeScript, handle it with a plain function, send it, and test the handler without a broker.
 ---
 
 # Handling messages

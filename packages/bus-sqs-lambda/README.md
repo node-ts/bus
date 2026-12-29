@@ -1,6 +1,6 @@
 # @node-ts/bus-sqs-lambda
 
-An AWS Lambda receiver for [@node-ts/bus](https://node-ts.github.io/bus). A Lambda function that's triggered by an SQS queue passes each batch of messages to the bus, instead of the bus polling the queue itself. It's used with the [@node-ts/bus-sqs](https://www.npmjs.com/package/@node-ts/bus-sqs) transport.
+The AWS Lambda receiver for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. A Lambda function that's triggered by an SQS queue passes each batch of messages to the bus, instead of the bus polling the queue itself.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-sqs-lambda)](https://www.npmjs.com/package/@node-ts/bus-sqs-lambda)
 
@@ -11,9 +11,11 @@ An AWS Lambda receiver for [@node-ts/bus](https://node-ts.github.io/bus). A Lamb
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-sqs-lambda @node-ts/bus-sqs @node-ts/bus-core
+npm i @node-ts/bus-sqs-lambda @node-ts/bus-sqs @node-ts/bus-core @node-ts/bus-messages
 npm i -D @types/aws-lambda
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself, and [@node-ts/bus-sqs](https://www.npmjs.com/package/@node-ts/bus-sqs), its SQS transport. [@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares the messages your services send.
 
 ## Usage
 

@@ -1,6 +1,7 @@
 ---
 title: Amazon SQS
-description: Run @node-ts/bus on Amazon SQS and SNS with @node-ts/bus-sqs.
+titleTemplate: ':title transport | @node-ts/bus'
+description: Send events and commands between TypeScript services on Amazon SQS and SNS, with retries and dead letters, using @node-ts/bus-sqs.
 ---
 
 # Amazon SQS

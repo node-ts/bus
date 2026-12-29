@@ -18,12 +18,12 @@ export interface TransportConnectionTestOptions {
    * Whether `connect()` goes on trying while the broker can't be reached, rather than reject
    * @default false
    */
-  keepsConnecting?: boolean
+  keepsConnecting?: boolean | undefined
   /**
    * Whether the transport reports `abandonedDeliveries` and implements `setAside()`
    * @default false
    */
-  countsAbandonedDeliveries?: boolean
+  countsAbandonedDeliveries?: boolean | undefined
 }
 
 /**

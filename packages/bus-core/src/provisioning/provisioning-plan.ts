@@ -76,5 +76,5 @@ export interface ProvisionOptions {
    * Works out the plan without connecting to anything or changing anything
    * @default false
    */
-  dryRun?: boolean
+  dryRun?: boolean | undefined
 }

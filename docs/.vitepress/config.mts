@@ -11,7 +11,7 @@ const SITE_URL = `${ORIGIN}/bus`
 const REPOSITORY_URL = 'https://github.com/node-ts/bus'
 const TITLE = '@node-ts/bus'
 const DESCRIPTION =
-  'A TypeScript service bus for message-driven Node.js applications: handlers, workflows, retries and pluggable transports.'
+  'Reliable events and sagas between TypeScript services, on the broker and database you already run.'
 
 /**
  * The API reference sidebar that typedoc writes next to the generated pages. It only exists once `docs:api` has run,
@@ -232,6 +232,10 @@ export default defineConfig({
     const count = writeRedirectStubs(siteConfig.outDir, SITE_URL)
     console.log(`Wrote redirect stubs for ${count} old paths`)
   },
+  // The whole title, with the page's titleTemplate, which is only known once the page is rendered
+  transformHead: ({ title }) => [
+    ['meta', { property: 'og:title', content: title }]
+  ],
   transformPageData(pageData) {
     // Generated pages have no source to edit
     if (pageData.relativePath.startsWith('api/')) {
@@ -243,7 +247,6 @@ export default defineConfig({
     pageData.frontmatter.head.push(
       ['link', { rel: 'canonical', href: canonical }],
       ['meta', { property: 'og:url', content: canonical }],
-      ['meta', { property: 'og:title', content: pageData.title || TITLE }],
       [
         'meta',
         {

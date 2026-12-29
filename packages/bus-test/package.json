@@ -1,8 +1,8 @@
 {
   "name": "@node-ts/bus-test",
-  "version": "0.0.24",
-  "description": "The shared conformance test suite for @node-ts/bus transport adapters.",
-  "homepage": "https://node-ts.github.io/bus/",
+  "version": "2.0.0",
+  "description": "Conformance test suites for the transport and persistence adapters of @node-ts/bus.",
+  "homepage": "https://node-ts.github.io/bus/transports/custom",
   "license": "MIT",
   "engines": {
     "node": ">=24"
@@ -59,12 +59,23 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@node-ts/bus-core": "^1.0.15",
+    "@node-ts/bus-core": "^2.0.0",
     "jest": ">=29"
   },
   "peerDependenciesMeta": {
     "jest": {
       "optional": true
     }
-  }
+  },
+  "keywords": [
+    "testing",
+    "test-suite",
+    "conformance",
+    "jest",
+    "messaging",
+    "message-queue",
+    "transport",
+    "persistence",
+    "typescript"
+  ]
 }

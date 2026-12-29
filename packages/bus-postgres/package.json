@@ -1,8 +1,8 @@
 {
   "name": "@node-ts/bus-postgres",
-  "description": "A Postgres persistence and transport adapter for @node-ts/bus-core.",
-  "homepage": "https://node-ts.github.io/bus/",
-  "version": "1.1.2",
+  "description": "Sagas, a transactional outbox and message queues in PostgreSQL, for TypeScript services on @node-ts/bus.",
+  "homepage": "https://node-ts.github.io/bus/persistence/postgres",
+  "version": "2.0.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"
@@ -58,25 +58,22 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@node-ts/bus-core": "^1.0.0-alpha.0"
+    "@node-ts/bus-core": "^2.0.0"
   },
   "keywords": [
-    "esb",
     "postgres",
-    "queue",
-    "transport",
-    "typescript",
-    "enterprise integration patterns",
-    "bus",
+    "postgresql",
+    "saga",
+    "workflow",
+    "process-manager",
+    "outbox",
+    "transactional-outbox",
+    "inbox",
+    "message-queue",
+    "event-driven",
     "messaging",
     "microservices",
-    "distributed systems",
-    "framework",
-    "enterprise framework",
-    "CQRS",
-    "ES",
-    "NServiceBus",
-    "Mule ESB"
+    "typescript"
   ],
   "gitHead": "265ea7e16c614971d4b01c3642682d6c93feb52f"
 }

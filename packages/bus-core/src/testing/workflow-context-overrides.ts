@@ -15,5 +15,5 @@ export interface WorkflowContextOverrides<
    * `ReturnAddressMissing`. On a bus, the message fails with it once its handlers finish.
    * @default the `replyTo` of `attributes`, or `TEST_RETURN_ADDRESS`
    */
-  readonly replyTo?: string
+  readonly replyTo?: string | undefined
 }

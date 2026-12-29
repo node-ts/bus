@@ -18,13 +18,13 @@ export interface BusFeatureRegistrationOptions {
    * The name of the bus to register the handlers and workflows with, as given to `BusModule.forRoot({ name })`
    * @default 'default'
    */
-  bus?: string
+  bus?: string | undefined
   /**
    * Set when the bus is given generated message types (`withMessageTypes()`) for these handlers and workflows, so fields that JSON can't restore,
    * such as Dates, are allowed. The bus then fails to start without message types for everything it handles.
    * @default false
    */
-  generatedTypes?: boolean
+  generatedTypes?: boolean | undefined
 }
 
 /**
@@ -40,7 +40,7 @@ export interface BusFeatureAsyncOptions<
    * The providers to pass to `useFactory`, in order, from the modules in `imports`. They must be singletons, since
    * the factory runs once.
    */
-  inject?: (InjectionToken | OptionalFactoryDependency)[]
+  inject?: (InjectionToken | OptionalFactoryDependency)[] | undefined
   /**
    * Declares the handlers and workflows, usually with `handlerFor()` and `defineWorkflow()` closing over the
    * injected providers

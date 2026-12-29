@@ -1,13 +1,13 @@
 ---
 layout: home
 title: '@node-ts/bus'
-titleTemplate: Message-driven Node.js applications in TypeScript
-description: A TypeScript service bus for Node.js. Send commands, publish events, handle them with plain functions and coordinate long running processes with workflows, over RabbitMQ or Amazon SQS.
+titleTemplate: Reliable events and sagas for TypeScript services
+description: 'Reliable events and sagas between TypeScript services, on the broker and database you already run: RabbitMQ, SQS, Azure, Redis, Postgres or MongoDB.'
 
 hero:
   name: '@node-ts/bus'
-  text: Message-driven Node.js, in TypeScript
-  tagline: Send commands, publish events and run workflows over RabbitMQ or Amazon SQS. Failed messages are retried, nothing is lost, and your handlers stay plain functions.
+  text: Reliable events and sagas between TypeScript services
+  tagline: On the broker and database you already run. Failed messages are retried, long processes pick up where they left off, and your handlers stay plain functions.
   image:
     src: /logo.svg
     alt: ''
@@ -27,19 +27,39 @@ features:
     details: Declare a handler with handlerFor and send or publish through its context. Test it by calling it, with no bus or mocking framework.
     link: /getting-started/handling-messages
     linkText: Handling messages
-  - title: Workflows that survive restarts
-    details: Coordinate long running processes with defineWorkflow or a class. State is persisted after each step, so any instance can carry on.
+  - title: Sagas that survive restarts
+    details: Coordinate long processes, and time out the steps that never happen. State is saved in your database after each step, so any instance can carry on.
     link: /guide/workflows
     linkText: Workflows
   - title: Retries and dead letters
-    details: A failed message goes back on the queue after a backoff, and to a dead letter queue with why it failed once it's out of attempts. Messages sent by a failed handler are dropped.
+    details: A failed message goes back on the queue after a backoff, and to a dead letter queue with why it failed once it's out of attempts.
     link: /guide/recoverability
     linkText: Recoverability
+  - title: Transactional outbox
+    details: With withOutbox(), your data, the saga's state and the messages a handler sends are saved in one transaction in Postgres or a MongoDB replica set, or not at all.
+    link: /guide/outbox
+    linkText: Transactional outbox
+  - title: Delayed messages
+    details: Send a message now to arrive in minutes or months, on any broker. It's kept in your database until it's due.
+    link: /guide/delayed-delivery
+    linkText: Delayed delivery
   - title: If it compiles, it works
     details: Message names, workflow handlers, state fields and attributes are type checked. A Date or class in a message that JSON would lose is an error, until generated message types restore it.
     link: /guide/serializers
     linkText: Serializers
 ---
+
+<div class="home-section">
+
+## A saga in one file
+
+This saga, or [workflow](/guide/workflows), ships an order once it's paid for, or cancels it if it isn't paid for in time. Save it as `order.mts`, run `npm i @node-ts/bus-core @node-ts/bus-messages`, and start it with `node order.mts`. It runs in memory, so there's nothing else to set up. It ships `order-1`, and cancels `order-2` after 5 seconds. It first warns that the timeouts are only in memory, and it keeps running, as a service does, until you press Ctrl+C.
+
+<<< @/snippets/order-saga.ts
+
+For a service on a message broker, such as RabbitMQ or Amazon SQS, and a database, run [`npm create @node-ts/bus-app`](/getting-started/create-app).
+
+</div>
 
 <div class="home-section">
 
@@ -71,9 +91,11 @@ Write messages and handlers once, and pick a transport for the queues and a pers
   <Card title="RabbitMQ" tag="@node-ts/bus-rabbitmq" link="/transports/rabbitmq">Exchanges and queues declared for you, with retry queues that follow your recoverability policy.</Card>
   <Card title="Amazon SQS" tag="@node-ts/bus-sqs" link="/transports/amazon-sqs">SNS topics fanned out to SQS queues, created and subscribed for you, or managed by your own infrastructure code.</Card>
   <Card title="Azure Service Bus" tag="@node-ts/bus-azure-service-bus" link="/transports/azure-service-bus">A topic per message, forwarded into each service's queue, with scheduled retries and native dead-lettering.</Card>
+  <Card title="Redis" tag="@node-ts/bus-redis" link="/transports/redis">A Redis Stream for each service's queue, on Redis or Valkey, with retries and dead letters built on top.</Card>
   <Card title="SQS and Lambda" tag="@node-ts/bus-sqs-lambda" link="/transports/sqs-lambda">Handle SQS batches in AWS Lambda, with partial batch failures.</Card>
-  <Card title="Postgres" tag="@node-ts/bus-postgres" link="/persistence/postgres">Workflow state in a jsonb table per workflow, with indexes for its lookups.</Card>
-  <Card title="MongoDB" tag="@node-ts/bus-mongodb" link="/persistence/mongodb">Workflow state in a collection per workflow, with optimistic concurrency.</Card>
+  <Card title="Postgres queues" tag="@node-ts/bus-postgres" link="/transports/postgres">Queues in the Postgres database you already have, with no broker to run.</Card>
+  <Card title="Postgres" tag="@node-ts/bus-postgres" link="/persistence/postgres">Workflow state and the outbox in your database.</Card>
+  <Card title="MongoDB" tag="@node-ts/bus-mongodb" link="/persistence/mongodb">Workflow state in a collection per workflow, and the outbox on a replica set.</Card>
   <Card title="Your own" link="/transports/custom">Implement the Transport or Persistence interface, and check it with the bus-test conformance suite.</Card>
 </FeatureGrid>
 

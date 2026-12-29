@@ -1,4 +1,4 @@
-import { MessageAttributes } from '@node-ts/bus-messages'
+import { MessageAttributesInput } from '@node-ts/bus-messages'
 
 /**
  * Sends the message once a number of milliseconds have passed
@@ -7,8 +7,8 @@ export interface DeliverAfter {
   /**
    * How many milliseconds from now to send the message. It's stored in the bus' persistence until then.
    */
-  deliverAfter?: number
-  deliverAt?: never
+  deliverAfter?: number | undefined
+  deliverAt?: undefined
 }
 
 /**
@@ -19,8 +19,8 @@ export interface DeliverAt {
    * When to send the message. It's stored in the bus' persistence until then, and a time that has already passed
    * sends it straight away.
    */
-  deliverAt?: Date
-  deliverAfter?: never
+  deliverAt?: Date | undefined
+  deliverAfter?: undefined
 }
 
 /**
@@ -42,4 +42,4 @@ export type DeliveryOptions = DeliverAfter | DeliverAt
  * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
  * await ctx.publish(new ReminderDue(userId), { deliverAt: new Date('2030-01-01T09:00:00Z') })
  */
-export type SendOptions = Partial<MessageAttributes> & DeliveryOptions
+export type SendOptions = MessageAttributesInput & DeliveryOptions

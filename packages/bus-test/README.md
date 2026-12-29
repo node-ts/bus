@@ -1,6 +1,6 @@
 # @node-ts/bus-test
 
-The conformance test suites for [@node-ts/bus](https://node-ts.github.io/bus) adapters. Run them against your transport or persistence to check it sends, publishes, retries, dead-letters and restores messages and workflow state the way `@node-ts/bus-core` expects.
+The conformance test suites for adapters of [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. Run them against your own transport or persistence, to check it sends, publishes, retries, dead-letters and restores messages and workflow state the way `@node-ts/bus-core` expects.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-test)](https://www.npmjs.com/package/@node-ts/bus-test)
 

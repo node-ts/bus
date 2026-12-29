@@ -25,7 +25,7 @@ export interface BusModuleOptions {
    * `BusModule.forFeature({ bus: name })`, when the application has several
    * @default 'default'
    */
-  name?: string
+  name?: string | undefined
   /**
    * Configures the bus. It's given a configuration with Nest's logger and no interrupt signals, so Nest's
    * shutdown hooks stop the bus, and returns it with the bus' transport, persistence, message types and anything
@@ -41,7 +41,7 @@ export interface BusModuleOptions {
    * When `BusModule` initializes and starts the bus
    * @default 'auto'
    */
-  lifecycle?: BusLifecycle
+  lifecycle?: BusLifecycle | undefined
 }
 
 /**
@@ -55,11 +55,11 @@ export interface BusModuleAsyncOptions<
    * `BusModule.forFeature({ bus: name })`, when the application has several
    * @default 'default'
    */
-  name?: string
+  name?: string | undefined
   /**
    * The providers to pass to `useFactory`, after the configuration, in order
    */
-  inject?: (InjectionToken | OptionalFactoryDependency)[]
+  inject?: (InjectionToken | OptionalFactoryDependency)[] | undefined
   /**
    * Configures the bus. It's given a configuration with Nest's logger and no interrupt signals, so Nest's
    * shutdown hooks stop the bus, then the providers in `inject`, and returns the configuration with the bus'
@@ -78,5 +78,5 @@ export interface BusModuleAsyncOptions<
    * When `BusModule` initializes and starts the bus
    * @default 'auto'
    */
-  lifecycle?: BusLifecycle
+  lifecycle?: BusLifecycle | undefined
 }

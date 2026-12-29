@@ -31,7 +31,7 @@ export interface BusMiddleware {
    * `next()`, hands the message to the recoverability policy to retry or dead-letter; catching it without rethrowing
    * marks the message handled.
    */
-  incoming?: Middleware<IncomingContext>
+  incoming?: Middleware<IncomingContext> | undefined
 
   /**
    * Wraps each call of a handler or workflow handler, inside the outbox the message's handlers share. For a workflow,
@@ -41,7 +41,7 @@ export interface BusMiddleware {
    * Not calling `next()` skips that handler, which counts as succeeded. A throw fails the message, as when a handler
    * throws: what every handler sent and saved is dropped, and the recoverability policy retries or dead-letters it.
    */
-  handler?: Middleware<HandlerInvocationContext>
+  handler?: Middleware<HandlerInvocationContext> | undefined
 
   /**
    * Wraps each `send()` and `publish()`. It runs when they're called, before the message is buffered in a handler's
@@ -49,7 +49,7 @@ export interface BusMiddleware {
    *
    * Not calling `next()` drops the message. A throw rejects the `send()` or `publish()`, and nothing is buffered.
    */
-  outgoing?: Middleware<OutgoingContext>
+  outgoing?: Middleware<OutgoingContext> | undefined
 }
 
 /**

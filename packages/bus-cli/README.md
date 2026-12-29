@@ -1,6 +1,6 @@
 # @node-ts/bus-cli
 
-The `bus` command line for [@node-ts/bus](https://node-ts.github.io/bus). Its `bus generate-message-types` command generates the message types that let the bus restore Dates, Maps, Sets, bigints and class instances at any depth of your messages, with no decorators or `reflect-metadata`, `bus provision` creates the queues, topics, tables and indexes a bus needs at deploy time, and `bus prune` removes the subscriptions and bindings it no longer needs.
+The `bus` command line for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. `bus provision` creates the queues, topics, tables and indexes a bus needs at deploy time, `bus prune` removes the subscriptions it no longer needs, and `bus generate-message-types` lets it restore Dates, Maps, Sets, bigints and class instances in your messages, with no decorators.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-cli)](https://www.npmjs.com/package/@node-ts/bus-cli)
 

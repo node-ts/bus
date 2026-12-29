@@ -2,7 +2,8 @@ import {
   Command,
   Event,
   Message,
-  MessageAttributes
+  MessageAttributes,
+  MessageAttributesInput
 } from '@node-ts/bus-messages'
 import {
   DelayedReplyNotSupported,
@@ -147,7 +148,7 @@ export class MessageSender {
   async reply(
     request: TransportMessage<unknown>,
     message: Message,
-    messageAttributes: Partial<MessageAttributes> = {}
+    messageAttributes: MessageAttributesInput = {}
   ): Promise<void> {
     if (!this.isHandlingInCurrentContext(request)) {
       throw new ReplyOutsideHandlingContext(message.$name)
@@ -382,7 +383,7 @@ export class MessageSender {
    * current handling context, which a workflow handler gives its own workflow id.
    */
   private prepareTransportOptions(
-    clientOptions: Partial<MessageAttributes>,
+    clientOptions: MessageAttributesInput,
     inherited: MessageAttributes | undefined = this.messageHandlingContext.get()
       ?.attributes
   ): MessageAttributes {

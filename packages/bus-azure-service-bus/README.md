@@ -1,6 +1,6 @@
 # @node-ts/bus-azure-service-bus
 
-An [Azure Service Bus](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-messaging-overview) transport for [@node-ts/bus](https://node-ts.github.io/bus). It sends each message to a topic of its own, forwards the ones a service handles into its queue, and retries failed messages after the delay the bus' recoverability policy chooses.
+The [Azure Service Bus](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-messaging-overview) transport for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. It sends each message to a topic of its own, forwards the ones a service handles into its queue, and retries failed messages after a delay.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-azure-service-bus)](https://www.npmjs.com/package/@node-ts/bus-azure-service-bus)
 
@@ -11,8 +11,10 @@ An [Azure Service Bus](https://learn.microsoft.com/azure/service-bus-messaging/s
 Requires Node.js 24 or later.
 
 ```sh
-npm i @node-ts/bus-azure-service-bus @node-ts/bus-core
+npm i @node-ts/bus-azure-service-bus @node-ts/bus-core @node-ts/bus-messages
 ```
+
+It needs [@node-ts/bus-core](https://www.npmjs.com/package/@node-ts/bus-core), which is the bus itself. [@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares the messages your services send.
 
 ## Usage
 

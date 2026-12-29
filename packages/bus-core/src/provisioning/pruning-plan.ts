@@ -59,14 +59,14 @@ export interface PruneOptions {
    * Removes what's found. Without it, `prune()` only reports what it would remove.
    * @default false
    */
-  apply?: boolean
+  apply?: boolean | undefined
 
   /**
    * Only these resources may be removed: what an earlier `prune()` without `apply` returned, once someone has
    * approved it. What the transport finds now that isn't in it is left as it is, and what's in it that the transport
    * no longer finds is reported in `notFound`. Without it, everything found is removed.
    */
-  only?: ProvisionedResource[]
+  only?: ProvisionedResource[] | undefined
 
   /**
    * Prunes a bus that handles no message through a topic or exchange, which removes every subscription or binding of
@@ -74,7 +74,7 @@ export interface PruneOptions {
    * registered than a service that stopped handling everything.
    * @default false
    */
-  allowEmpty?: boolean
+  allowEmpty?: boolean | undefined
 
   /**
    * Prunes a bus with a custom handler that has no `topicIdentifier`. Without it, such a bus is refused, since the
@@ -83,7 +83,7 @@ export interface PruneOptions {
    * messages another system sends to it, so there's no subscription or binding to keep.
    * @default false
    */
-  allowCustomHandlersWithoutTopic?: boolean
+  allowCustomHandlersWithoutTopic?: boolean | undefined
 
   /**
    * Topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, such as one
@@ -94,7 +94,7 @@ export interface PruneOptions {
    * @default []
    * @example ['partner-events']
    */
-  keep?: string[]
+  keep?: string[] | undefined
 
   /**
    * Prunes even though a subscription or binding the bus needs is missing or can't be checked. Without it, nothing is
@@ -102,5 +102,5 @@ export interface PruneOptions {
    * environment's settings, whose live subscriptions would all look orphaned, or one that hasn't been provisioned.
    * @default false
    */
-  allowMissing?: boolean
+  allowMissing?: boolean | undefined
 }

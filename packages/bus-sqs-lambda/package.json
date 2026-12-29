@@ -1,8 +1,8 @@
 {
   "name": "@node-ts/bus-sqs-lambda",
-  "description": "A retrieval mechanism that receives messages from SQS-subscribed lambda.",
-  "homepage": "https://node-ts.github.io/bus/",
-  "version": "1.0.1",
+  "description": "Handle @node-ts/bus events and sagas in AWS Lambda functions triggered by Amazon SQS, retrying only the messages that fail.",
+  "homepage": "https://node-ts.github.io/bus/transports/sqs-lambda",
+  "version": "2.0.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"
@@ -60,24 +60,19 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@node-ts/bus-core": "^1.0.15"
+    "@node-ts/bus-core": "^2.0.0"
   },
   "keywords": [
-    "esb",
-    "SQS",
-    "typescript",
-    "enterprise integration patterns",
-    "bus",
+    "aws-lambda",
+    "lambda",
+    "serverless",
+    "sqs",
+    "aws",
+    "amazon-sqs",
+    "event-driven",
+    "events",
     "messaging",
-    "microservices",
-    "distributed systems",
-    "framework",
-    "enterprise framework",
-    "CQRS",
-    "ES",
-    "NServiceBus",
-    "Mule ESB",
-    "Serverless",
-    "Lambda"
+    "message-queue",
+    "typescript"
   ]
 }
