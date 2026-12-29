@@ -2,7 +2,7 @@
 layout: home
 title: '@node-ts/bus'
 titleTemplate: Reliable events and sagas for TypeScript services
-description: 'Reliable events and sagas between TypeScript services, on the broker and database you already run: RabbitMQ, Amazon SQS, Azure Service Bus, Redis, Postgres or MongoDB.'
+description: 'Reliable events and sagas between TypeScript services, on the broker and database you already run: RabbitMQ, SQS, Azure, Redis, Postgres or MongoDB.'
 
 hero:
   name: '@node-ts/bus'
@@ -36,7 +36,7 @@ features:
     link: /guide/recoverability
     linkText: Recoverability
   - title: Transactional outbox
-    details: Your data, the saga's state and the messages a handler sends are saved in one transaction in Postgres or MongoDB, or not at all.
+    details: With withOutbox(), your data, the saga's state and the messages a handler sends are saved in one transaction in Postgres or a MongoDB replica set, or not at all.
     link: /guide/outbox
     linkText: Transactional outbox
   - title: Delayed messages
@@ -53,11 +53,11 @@ features:
 
 ## A saga in one file
 
-This saga, or [workflow](/guide/workflows), ships an order once it's paid for, or cancels it if it isn't paid for in time. Save it as `order.mts`, run `npm i @node-ts/bus-core @node-ts/bus-messages`, and start it with `node order.mts`. It runs in memory, so there's nothing else to set up.
+This saga, or [workflow](/guide/workflows), ships an order once it's paid for, or cancels it if it isn't paid for in time. Save it as `order.mts`, run `npm i @node-ts/bus-core @node-ts/bus-messages`, and start it with `node order.mts`. It runs in memory, so there's nothing else to set up. It ships `order-1`, and cancels `order-2` after 5 seconds. It first warns that the timeouts are only in memory, and it keeps running, as a service does, until you press Ctrl+C.
 
 <<< @/snippets/order-saga.ts
 
-For a service on your broker and database, run [`npm create @node-ts/bus-app`](/getting-started/create-app).
+For a service on a message broker, such as RabbitMQ or Amazon SQS, and a database, run [`npm create @node-ts/bus-app`](/getting-started/create-app).
 
 </div>
 

@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-sqs-lambda",
-  "description": "Handle events and sagas from Amazon SQS in AWS Lambda, with @node-ts/bus and partial batch failures.",
+  "description": "Handle @node-ts/bus events and sagas in AWS Lambda functions triggered by Amazon SQS, retrying only the messages that fail.",
   "homepage": "https://node-ts.github.io/bus/transports/sqs-lambda",
   "version": "1.0.1",
   "license": "MIT",

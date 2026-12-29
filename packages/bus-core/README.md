@@ -14,7 +14,7 @@ Requires Node.js 24 or later.
 npm i @node-ts/bus-core @node-ts/bus-messages
 ```
 
-[@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares your messages. That's all you need to run in memory. For a new service on a broker and database, run `npm create @node-ts/bus-app` instead.
+[@node-ts/bus-messages](https://www.npmjs.com/package/@node-ts/bus-messages) declares your messages. That's all you need to run in memory. For a new service on a message broker, such as RabbitMQ or Amazon SQS, and a database, run `npm create @node-ts/bus-app` instead.
 
 ## Usage
 
@@ -42,10 +42,12 @@ const orderSaga = defineWorkflow(OrderState)
     await ctx.send(PaymentOverdue({ id }), { deliverAfter: 5_000 })
     return { id } // Saved for the next step. If this throws, nothing is sent
   })
+  // `lookup` reads the order's id from the event; `mapsTo` is the field it matches
   .when(OrderPaid, { lookup: e => e.id, mapsTo: 'id' }, (_e, order, ctx) => {
     console.log(`Shipping ${order.id}`)
     return ctx.complete()
   })
+  // Needs no lookup: it comes back to the order that sent it
   .when(PaymentOverdue, (_command, order, ctx) => {
     console.log(`Cancelling ${order.id}, which wasn't paid for in time`)
     return ctx.complete()
@@ -59,7 +61,7 @@ await bus.publish(OrderPlaced({ id: 'order-2' }))
 await bus.publish(OrderPaid({ id: 'order-1' }))
 ```
 
-Save it as `order.mts` and run it with `node order.mts`. It ships `order-1`, and cancels `order-2` after 5 seconds.
+Save it as `order.mts` and run it with `node order.mts`. It ships `order-1`, and cancels `order-2` after 5 seconds. It first warns that the timeouts are only in memory, and it keeps running, as a service does, until you press Ctrl+C.
 
 Not every message needs a saga. A handler is a function for one type of message:
 
@@ -95,3 +97,5 @@ The in-memory transport and persistence lose everything when the process stops. 
 - [Workflows](https://node-ts.github.io/bus/guide/workflows), their [timeouts](https://node-ts.github.io/bus/guide/workflows/timeouts), and the [transactional outbox](https://node-ts.github.io/bus/guide/outbox)
 - [Serializers](https://node-ts.github.io/bus/guide/serializers), for how messages are restored
 - [Transports](https://node-ts.github.io/bus/transports) and [persistence](https://node-ts.github.io/bus/persistence)
+
+@node-ts/bus is an independent open source project. It isn't affiliated with, endorsed by or sponsored by the owners of the products named here or in its packages' keywords, whose names are trademarks of their respective owners.

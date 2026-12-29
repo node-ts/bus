@@ -43,6 +43,8 @@ A timeout can't be cancelled. It arrives whether or not the step it guards has h
 
 A message that matches no instance at all, completed or running, is ignored too, but the bus logs a warning, since it may have been sent to the wrong service or mapped by the wrong field. The warning names the message, the workflow, the state field it's mapped to and the value it looked up.
 
+Messages can also arrive out of order. One that's handled before the workflow has started is ignored in this way, so the workflow still sees that step as not done when its timeout arrives.
+
 ::: warning Discarding a workflow that sent a timeout
 A start handler that [discards](/guide/workflows/state#discarding-state) the workflow saves no state, but the messages it sent are still sent. A timeout it sent finds no instance when it arrives, so the bus logs a warning. Send the timeout only on the path that starts the workflow.
 :::
