@@ -122,7 +122,7 @@ export interface TransportPruneOptions {
    * Report and remove only what's both in it and still found now, matched on what identifies it on the broker (such
    * as a subscription's ARN), and report each one in it that isn't found now in `notFound`.
    */
-  only?: ProvisionedResource[]
+  only?: ProvisionedResource[] | undefined
 
   /**
    * The topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, by the
@@ -164,14 +164,14 @@ export interface Transport<TransportMessageType = {}> {
    * @default endpointName
    * @example https://sqs.us-east-1.amazonaws.com/123456789012/order-booking-service
    */
-  readonly returnAddress?: string
+  readonly returnAddress?: string | undefined
 
   /**
    * Whether each message goes through a topic or exchange of its own, which must exist before it's sent. `provision()`
    * then warns when the bus doesn't know which messages it sends.
    * @default false
    */
-  readonly hasMessageTopics?: boolean
+  readonly hasMessageTopics?: boolean | undefined
 
   /**
    * Publishes an event to the underlying transport. This is generally done to a topic or some other

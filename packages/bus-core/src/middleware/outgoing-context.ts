@@ -38,7 +38,7 @@ export interface OutgoingSendContext {
    * When the message is due, if it's sent with `deliverAfter` or `deliverAt` for a time that's still to come. It's
    * then stored and sent once it's due, rather than sent straight away. `undefined` for a message sent now.
    */
-  readonly dueAt?: Date
+  readonly dueAt?: Date | undefined
 
   /**
    * Settles once the message has been handed to the transport, or won't be. Inside a handler, that's when the outbox
@@ -104,7 +104,7 @@ export interface OutgoingPublishContext {
    * When the message is due, if it's sent with `deliverAfter` or `deliverAt` for a time that's still to come. It's
    * then stored and sent once it's due, rather than sent straight away. `undefined` for a message sent now.
    */
-  readonly dueAt?: Date
+  readonly dueAt?: Date | undefined
 
   /**
    * Settles once the message has been handed to the transport, or won't be. Inside a handler, that's when the outbox

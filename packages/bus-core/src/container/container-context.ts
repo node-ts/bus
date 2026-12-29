@@ -9,12 +9,12 @@ export interface ContainerContext {
   /**
    * The message being handled
    */
-  message?: Message
+  message?: Message | undefined
 
   /**
    * The attributes of the message being handled
    */
-  messageAttributes?: MessageAttributes
+  messageAttributes?: MessageAttributes | undefined
 
   /**
    * The delivery of the message being handled, as it was read from the transport or given to a `Receiver`. It's a
@@ -23,5 +23,5 @@ export interface ContainerContext {
    * transport may hand out again on a retry, or which may be sent more than once, so a retry gets a fresh scope
    * instead of the state of the attempt that failed.
    */
-  transportMessage?: TransportMessage<unknown>
+  transportMessage?: TransportMessage<unknown> | undefined
 }

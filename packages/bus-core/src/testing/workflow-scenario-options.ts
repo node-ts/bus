@@ -14,18 +14,18 @@ export interface WorkflowScenarioOptions<TWorkflowState extends WorkflowState> {
    * {}` whose `Base` takes dependencies. Give such a class `createWorkflow` too.
    * @default the workflow class constructed with no arguments, as on a bus without a container
    */
-  createWorkflow?: () => Workflow<TWorkflowState>
+  createWorkflow?: (() => Workflow<TWorkflowState>) | undefined
 
   /**
    * Members of the context that every handler is called with, such as a fake for a field that a persistence adds.
    * The `correlationId` is the delivered message's unless it's given here. Replacing a function stops it from being
    * recorded.
    */
-  context?: Partial<HandlerContext>
+  context?: Partial<HandlerContext> | undefined
 
   /**
    * The time the scenario's clock starts at. `advanceTime()` moves it on, and `deliverAt` is compared with it.
    * @default the current time
    */
-  now?: Date
+  now?: Date | undefined
 }

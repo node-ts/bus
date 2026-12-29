@@ -24,7 +24,7 @@ export interface ProvisionedResource {
    * The settings the adapter creates the resource with, such as a queue's attributes, or what a binding or
    * subscription connects
    */
-  properties?: { [property: string]: JsonValue }
+  properties?: { [property: string]: JsonValue } | undefined
 }
 
 /**
@@ -65,7 +65,7 @@ export interface ProvisioningPlan {
    * The least the adapter needs at runtime, including the read-only calls `initialize()` makes to check its
    * resources exist
    */
-  runtimePermissions?: RuntimePermissions
+  runtimePermissions?: RuntimePermissions | undefined
 }
 
 /**
@@ -76,5 +76,5 @@ export interface ProvisionOptions {
    * Works out the plan without connecting to anything or changing anything
    * @default false
    */
-  dryRun?: boolean
+  dryRun?: boolean | undefined
 }

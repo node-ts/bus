@@ -35,7 +35,7 @@ export interface PostgresTransportConfiguration extends Omit<
    * Set it longer than your slowest handler takes, or a message still being handled is received a second time.
    * @default 30000
    */
-  visibilityTimeoutMs?: number
+  visibilityTimeoutMs?: number | undefined
 
   /**
    * How often, in milliseconds, the transport checks its queue for messages when it isn't notified of one, such as
@@ -43,7 +43,7 @@ export interface PostgresTransportConfiguration extends Omit<
    * that instances sharing a queue all get a turn at a message that's retried.
    * @default 1000
    */
-  pollIntervalMs?: number
+  pollIntervalMs?: number | undefined
 
   /**
    * Whether to listen for a notification that a message was sent to the queue, so it's received straight away
@@ -51,5 +51,5 @@ export interface PostgresTransportConfiguration extends Omit<
    * through a pooler that doesn't support `LISTEN`, such as PgBouncer in transaction mode.
    * @default true
    */
-  listen?: boolean
+  listen?: boolean | undefined
 }

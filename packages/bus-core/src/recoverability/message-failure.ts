@@ -16,7 +16,7 @@ export interface MessageFailureError {
   /**
    * The error's stack trace, truncated to 4,000 characters
    */
-  readonly stack?: string
+  readonly stack?: string | undefined
 }
 
 /**

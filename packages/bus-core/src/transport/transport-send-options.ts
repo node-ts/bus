@@ -14,7 +14,7 @@ export interface TransportSendOptions {
    * Native headers to send with the message, as set by outgoing middleware. A transport throws
    * `TransportHeaderReserved` for a name it uses itself.
    */
-  headers?: TransportHeaders
+  headers?: TransportHeaders | undefined
 
   /**
    * How long the bus waits for this send, in milliseconds. It's only set for a message the bus has stored, which it
@@ -26,5 +26,5 @@ export interface TransportSendOptions {
    *
    * When it isn't set, nothing else will send the message, so wait for as long as it takes.
    */
-  timeoutMs?: Milliseconds
+  timeoutMs?: Milliseconds | undefined
 }

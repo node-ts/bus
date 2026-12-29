@@ -8,26 +8,26 @@ export interface ExponentialBackoffOptions {
    * The delay after the first failure. Each failure after that multiplies it by `factor`.
    * @default 5
    */
-  initialDelay?: Milliseconds
+  initialDelay?: Milliseconds | undefined
 
   /**
    * What the delay is multiplied by after each failure
    * @default 5
    */
-  factor?: number
+  factor?: number | undefined
 
   /**
    * The longest delay
    * @default 9_000_000 (2.5 hours)
    */
-  maxDelay?: Milliseconds
+  maxDelay?: Milliseconds | undefined
 
   /**
    * How much each delay is randomly varied by, as a fraction of it, so that messages that failed together aren't
    * all retried at the same moment
    * @default 0.1
    */
-  jitter?: number
+  jitter?: number | undefined
 }
 
 /**

@@ -9,5 +9,5 @@ export interface InMemoryQueueConfiguration {
    * a process and something needs to tell them apart.
    * @default in-memory
    */
-  endpointName?: string
+  endpointName?: string | undefined
 }

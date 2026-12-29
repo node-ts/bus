@@ -22,7 +22,7 @@ export interface MessageAttributes<
    * This value is sticky, in that any messages that are sent as a result
    * of receiving one message will be sent out with this same correlationId.
    */
-  correlationId?: Uuid
+  correlationId?: Uuid | undefined
 
   /**
    * A unique id for this message. The bus generates one for every message it sends, unless the caller passes
@@ -32,7 +32,7 @@ export interface MessageAttributes<
    * This is optional because messages from outside the bus, such as system messages, may not have one.
    * @example 7d2c3f4e-8a9b-4c1d-9e2f-0a1b2c3d4e5f
    */
-  messageId?: string
+  messageId?: string | undefined
 
   /**
    * When the message was sent, as an ISO 8601 timestamp. The bus sets it on every message it sends, unless the
@@ -42,7 +42,7 @@ export interface MessageAttributes<
    * This is optional because messages from outside the bus, such as system messages, may not have one.
    * @example 2026-10-03T09:30:00.000Z
    */
-  sentAt?: string
+  sentAt?: string | undefined
 
   /**
    * The return address of the message: the name of the endpoint (the queue) that sent it, where `ctx.reply()` sends
@@ -53,7 +53,7 @@ export interface MessageAttributes<
    * This is optional because messages from a send-only bus, a scheduler, or from outside the bus, may not have one.
    * @example order-booking-service
    */
-  replyTo?: string
+  replyTo?: string | undefined
 
   /**
    * Additional metadata that will be sent alongside the message payload.
@@ -86,15 +86,15 @@ export type MessageAttributesInput<
   AttributesType extends MessageAttributeMap = MessageAttributeMap,
   StickyAttributesType extends MessageAttributeMap = MessageAttributeMap
 > = {
-  correlationId?: Uuid
-  messageId?: string
-  sentAt?: string
-  replyTo?: string
+  correlationId?: Uuid | undefined
+  messageId?: string | undefined
+  sentAt?: string | undefined
+  replyTo?: string | undefined
 } & ({} extends AttributesType
-  ? { attributes?: AttributesType }
+  ? { attributes?: AttributesType | undefined }
   : { attributes: AttributesType }) &
   ({} extends StickyAttributesType
-    ? { stickyAttributes?: StickyAttributesType }
+    ? { stickyAttributes?: StickyAttributesType | undefined }
     : { stickyAttributes: StickyAttributesType })
 
 /**

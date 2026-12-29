@@ -75,7 +75,7 @@ export interface PersistenceInitializationOptions {
    * checks it can run them here, so the bus fails at startup rather than on its first message.
    * @default false
    */
-  outbox?: boolean
+  outbox?: boolean | undefined
 }
 
 export interface PersistenceProvisionOptions {
@@ -185,7 +185,7 @@ export interface Persistence {
    * this is `false`, since messages scheduled with `deliverAfter` or `deliverAt` are lost on restart.
    * @default undefined, which is treated as durable
    */
-  readonly durable?: boolean
+  readonly durable?: boolean | undefined
 
   /**
    * If provided, stores messages for the bus to send later, such as those sent with `deliverAfter` or

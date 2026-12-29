@@ -7,8 +7,8 @@ export interface DeliverAfter {
   /**
    * How many milliseconds from now to send the message. It's stored in the bus' persistence until then.
    */
-  deliverAfter?: number
-  deliverAt?: never
+  deliverAfter?: number | undefined
+  deliverAt?: undefined
 }
 
 /**
@@ -19,8 +19,8 @@ export interface DeliverAt {
    * When to send the message. It's stored in the bus' persistence until then, and a time that has already passed
    * sends it straight away.
    */
-  deliverAt?: Date
-  deliverAfter?: never
+  deliverAt?: Date | undefined
+  deliverAfter?: undefined
 }
 
 /**

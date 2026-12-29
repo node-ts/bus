@@ -8,5 +8,5 @@ export interface DelayedDeliveryOptions {
    * send, such as a dedicated scheduler. Send-only buses and buses with a receiver never send scheduled messages.
    * @default true
    */
-  dispatch?: boolean
+  dispatch?: boolean | undefined
 }
