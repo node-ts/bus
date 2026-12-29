@@ -66,7 +66,7 @@ A workflow state can't be stored in either of these collections. `provision()` a
 Keys in the state are percent-encoded when stored (`$` as `%24`, `.` as `%2E` and `%` as `%25`), since MongoDB doesn't allow them in field names, and decoded when read.
 
 ::: warning Upgrading from 1.x
-1.x encoded keys differently, and its workflow state isn't migrated, so 2.0 doesn't find it. Let running workflows finish before you upgrade, or migrate their documents yourself, as described in [Upgrading to 2.0](/upgrading/v2#node-ts-bus-mongodb).
+1.x encoded keys differently, so neither version finds the other's workflow state. **Stop every 1.x instance of a service with workflows before you upgrade it**, and convert its state with the script in [Upgrading to 2.0](/upgrading/v2#node-ts-bus-mongodb).
 :::
 
 ## Transactions
