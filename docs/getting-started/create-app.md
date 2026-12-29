@@ -51,7 +51,7 @@ description: Create a TypeScript service on a broker and a database with npm cre
 docker compose up --build
 ```
 
-This runs everything in containers: the broker and database, a container that provisions, and then the service. Run `npm install` before it, since the image is built from `package-lock.json`. `npm run send` works here too. `docker compose down --volumes` removes the containers and what's in them.
+This runs everything in containers: the broker and database, a container that provisions, and then the service. Run `npm install` before it, since the image is built from `package-lock.json`. `npm run send` works here too. `docker compose down --volumes` removes the containers and what's in them. Docker Compose doesn't read `.env.local`, so what's only there doesn't reach the containers.
 
 ## Settings
 

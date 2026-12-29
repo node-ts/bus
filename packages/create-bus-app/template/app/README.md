@@ -1,6 +1,6 @@
 # my-service
 
-A service on [@node-ts/bus](https://node-ts.github.io/bus), with {{transport}} as its transport and {{persistence}} as its persistence. It reserves hotel rooms, until you replace that with your own messages.
+A service on [@node-ts/bus](https://node-ts.github.io/bus), with {{transport}} as its transport and {{persistence}} as its persistence. It reserves hotel rooms, until you replace that with your own messages. When you do, change or delete `send-sample.ts` too, which `npm run send` runs.
 
 ## Run it
 
@@ -26,7 +26,7 @@ It reserves the room, and releases it 10 seconds later, since nobody paid. Press
 - **To see what the bus does**, run `DEBUG='@node-ts/*' npm run dev`.
 - **If a port is taken**, change it in both `compose.yaml` and `.env`.
 
-`npm test` runs the tests, without Docker. `docker compose up --build` runs everything in containers instead, the service included, and `npm run send` works with that too. `docker compose down --volumes` removes them and their data.
+`npm test` runs the tests, without Docker. `docker compose up --build` runs everything in containers instead, the service included, and `npm run send` works with that too. `docker compose down --volumes` removes them and their data. Docker Compose doesn't read `.env.local`, so what's only there doesn't reach the containers.
 
 With pnpm or yarn, change the `Dockerfile` to copy its lockfile instead of `package-lock.json`, and install with it instead of `npm ci`.
 
