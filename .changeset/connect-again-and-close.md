@@ -21,6 +21,6 @@ A bus can connect again after a failure, be started while it's stopping, and be 
 **Breaking:**
 
 - `Transport.dispose()` and `Persistence.dispose()` are passed `{ signal }`. Once it's aborted, which can be while other calls are in progress, they must destroy their connections.
-- If `start()` rejects, the bus is stopped, so call `start()` again without calling `stop()` first, which now throws `InvalidBusState`.
+- If `start()` rejects, the bus is stopped, so call `start()` again. `stop()` isn't needed first.
 - Every lifecycle method throws `InvalidOperation` after `dispose()`, and an `initialize()` in progress rejects with it.
 - `dispose()` closes the persistence even if closing the transport fails, and then rejects.
