@@ -33,6 +33,7 @@ What a handler returns is type checked against the state:
 - A handler with an annotated type, such as `WorkflowHandlerFunction<ItemShipped, FulfilmentWorkflowState>` or a return type of `WorkflowHandlerResult<FulfilmentWorkflowState>`, is only checked against its annotation, which TypeScript doesn't check for extra fields. Leave the annotation off to have its fields checked.
 - Fields typed `unknown`, `object` or `Record<string, unknown>` take any nested object, and a handler that returns `any`, such as `JSON.parse(...)`, isn't checked.
 - Returning a copy of the state, such as `{ ...state, status }`, is fine.
+- A state can hold types that refer to themselves, such as a category with a `parent` category. A misspelt field inside one is reported by its path, such as `category.parent.nmae`. Fields more than 20 levels deep aren't checked. If dozens of types link to each other and the misspelt field is many levels in, the compiler can fail with `Type instantiation is excessively deep and possibly infinite` (TS2589) instead of naming it.
 
 Nothing checks for fields that aren't in the state at runtime: a state class' fields only exist at runtime once they're set, so the bus can't tell which fields a state has.
 
