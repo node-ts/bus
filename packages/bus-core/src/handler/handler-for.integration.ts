@@ -160,6 +160,39 @@ describe('handlerFor', () => {
     })
   })
 
+  describe('when handling a message with a class that has no name, as a minifier can leave it', () => {
+    const queue = new InMemoryQueue()
+    const orderIds: string[] = []
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(queue)
+        .withHandler(
+          class {
+            messageType = TestDefinedEvent
+
+            handle({ orderId }: TestDefinedEvent): void {
+              orderIds.push(orderId)
+            }
+          }
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await bus.publish(TestDefinedEvent({ orderId: 'a' }))
+      await queue.idle()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should construct it and call its handle method', () => {
+      expect(orderIds).toEqual(['a'])
+    })
+  })
+
   describe('when handling a message with attributes typed by handlerFor', () => {
     const queue = new InMemoryQueue()
     const tenantIds: string[] = []

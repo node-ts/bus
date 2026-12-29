@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { AsyncLocalStorage } from '../util/node-builtins'
 import { Persistence } from '../workflow/persistence'
 
 /**

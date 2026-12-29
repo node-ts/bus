@@ -193,14 +193,6 @@ describe('BusConfiguration', () => {
         'handlerFor(Message, placeOrder)'
       ],
       [
-        'a class with no name',
-        class extends BaseHandler {
-          messageType = TestCommand
-        },
-        'has no name',
-        'Give the class a name'
-      ],
-      [
         'an object that handlerFor() did not return',
         { message: TestCommand },
         'neither a function nor a handler class',

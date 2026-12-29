@@ -1,5 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { TransportMessage } from '../transport'
+import { AsyncLocalStorage } from '../util/node-builtins'
 
 type Context = TransportMessage<unknown> & { isInHandlerContext?: boolean }
 

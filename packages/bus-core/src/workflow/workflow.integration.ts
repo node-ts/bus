@@ -1,5 +1,4 @@
 import { Message } from '@node-ts/bus-messages'
-import debug from 'debug'
 import { EventEmitter, once } from 'node:events'
 import { It, Mock } from 'typemoq'
 import { DebugLogger, Logger } from '../logger'
@@ -355,7 +354,7 @@ describe('Workflow', () => {
       let meta: FailureLog
 
       beforeAll(async () => {
-        debug.disable()
+        delete process.env.DEBUG
         const consoleOutput = Mock.ofType<Pick<Console, 'warn' | 'error'>>()
         consoleOutput
           .setup(c => c.error(It.isAnyString(), It.isAny()))

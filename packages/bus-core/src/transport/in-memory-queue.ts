@@ -4,7 +4,6 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
-import { EventEmitter } from 'events'
 import { Logger } from '../logger'
 import {
   FAILURE_HEADER,
@@ -12,6 +11,7 @@ import {
   toFailureHeader
 } from '../recoverability'
 import { CoreDependencies, Milliseconds } from '../util'
+import { EventEmitter } from '../util/node-builtins'
 import {
   DEFAULT_IN_MEMORY_ENDPOINT_NAME,
   DefaultInMemoryQueueConfiguration
