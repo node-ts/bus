@@ -183,7 +183,15 @@ Transports also add it to messages they dead-letter themselves because they can'
 
 ## Replaying dead-lettered messages
 
-Once the cause is fixed, move the messages back to the service queue with the broker's own tools: a [dead letter queue redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) on Amazon SQS, a [shovel](/transports/rabbitmq#replaying-dead-letters) on RabbitMQ, the [redrive script](/transports/redis#retries-and-dead-letters) on Redis, or a tool such as Service Bus Explorer in the Azure portal. The RabbitMQ and Azure Service Bus transports reset the attempt count of dead-lettered messages, so a replayed message gets all its attempts again.
+Once the cause is fixed, move the messages back to the service queue with the broker's own tools: a [redrive](/transports/amazon-sqs#replaying-dead-letters) on Amazon SQS, a [shovel](/transports/rabbitmq#replaying-dead-letters) on RabbitMQ, the [redrive script](/transports/redis#retries-and-dead-letters) on Redis, a [query](/transports/postgres#retries-and-dead-letters) on Postgres, or a tool such as Service Bus Explorer in the Azure portal. The RabbitMQ and Azure Service Bus transports reset the attempt count of dead-lettered messages, so a replayed message gets all its attempts again.
+
+Before you replay a message:
+
+- **Read its [failure](#failure-metadata)**, and deploy the fix first, or it fails again.
+- **Check that it's still wanted.** An old command may no longer make sense. Delete a message you don't want instead.
+- **Check what its handlers did before they failed.** What they wrote to your own database is kept unless it was in the [outbox](/guide/outbox)'s transaction, so handlers that aren't [idempotent](/guide/message-attributes/message-id) do it again.
+
+Don't leave messages there for long: Amazon SQS and Redis delete dead letters after 14 days by default. Those that SQS dead-letters itself on a standard queue expire 14 days after they were sent, not after they were dead-lettered.
 
 ## Receivers
 
@@ -195,5 +203,6 @@ The SQS transport still [provisions](/guide/provisioning) its queue with a redri
 
 ## See also
 
+- [Scaling and monitoring](/guide/scaling-and-monitoring#what-to-alert-on), to be told about dead letters
 - [Middleware](/guide/middleware#logging-failures), to log failures, and to [audit handled messages](/guide/middleware#auditing-handled-messages)
 - [`defaultRecoverability`](/api/bus-core/functions/defaultRecoverability), [`RecoverabilityPolicy`](/api/bus-core/type-aliases/RecoverabilityPolicy) and [`MessageFailure`](/api/bus-core/interfaces/MessageFailure) in the API reference

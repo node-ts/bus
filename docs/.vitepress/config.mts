@@ -99,6 +99,10 @@ const guide: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Provisioning', link: '/guide/provisioning' },
       { text: 'Recoverability', link: '/guide/recoverability' },
+      {
+        text: 'Scaling and monitoring',
+        link: '/guide/scaling-and-monitoring'
+      },
       { text: 'Middleware', link: '/guide/middleware' },
       { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
       { text: 'Transactional outbox', link: '/guide/outbox' },

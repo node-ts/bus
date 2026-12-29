@@ -105,6 +105,15 @@ Pass `{ keepsConnecting: true }` as the third argument if `connect()` keeps tryi
 To contribute your transport to **@node-ts/bus**, add it as `packages/bus-<broker>` in [the repository](https://github.com/node-ts/bus) and open a pull request. [CONTRIBUTING.md](https://github.com/node-ts/bus/blob/master/CONTRIBUTING.md) covers the conventions it follows.
 :::
 
+## Custom receivers
+
+A host that reads the queue itself, as AWS Lambda does, passes messages to the bus through a [`Receiver`](/api/bus-core/interfaces/Receiver) instead of having the bus poll the transport. [`BusSqsLambdaReceiver`](/transports/sqs-lambda) is one. For another host, implement its methods, pass it to `withReceiver()`, and call `bus.receive()` with what the host gives you, after `initialize()`. Don't call `start()`.
+
+- `receive(received, serializer)` turns it into one or more transport messages. Set their `raw` to what the bus' transport puts there, since the bus still retries and dead-letters them through that transport. To fail only a message that can't be read, return it with a `readError` rather than throwing.
+- `toReceiveResult(failures, batch)`, optionally, returns what `bus.receive()` resolves with, such as a list of the messages for the host to deliver again. Without it, `bus.receive()` rejects as soon as one message fails.
+
+The bus doesn't delete the messages that succeed, since the host does. If the host is about to deliver the whole batch again, delete them first with `batch.deleteMessages(batch.handled)`.
+
 ## See also
 
 - [Custom persistence](/persistence/custom)
