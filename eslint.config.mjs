@@ -12,7 +12,9 @@ export default tseslint.config(
       '**/coverage/**',
       'docs/api/**',
       'docs/.vitepress/cache/**',
-      '.claude/worktrees/**'
+      '.claude/worktrees/**',
+      // Type checked against the packed packages by tools/check-packages.mjs
+      'tools/types/**'
     ]
   },
   eslint.configs.recommended,

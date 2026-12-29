@@ -9,14 +9,29 @@
 // A published package with no `exports`, such as a command line like
 // create-bus-app, is packed and checked with publint only.
 //
+// It unpacks the packages with an `exports` map and type checks
+// tools/types/exact-optional.ts against them, an application with `strict` and
+// `exactOptionalPropertyTypes`, without `skipLibCheck`. Errors in the
+// declarations of other people's packages are ignored.
+//
 // It also checks that create-bus-app is on the newest major of the packages it
 // puts in new services. Changesets doesn't release a package for its
 // devDependencies, so without a changeset of its own it stays behind.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const ROOT = join(import.meta.dirname, '..')
@@ -25,6 +40,8 @@ const BIN = join(ROOT, 'node_modules', '.bin')
 
 const require = createRequire(import.meta.url)
 const packDir = mkdtempSync(join(tmpdir(), 'node-ts-bus-pack-'))
+// An application that installed the packages
+const appDir = mkdtempSync(join(tmpdir(), 'node-ts-bus-app-'))
 const failures = []
 
 const run = (command, args, cwd) =>
@@ -55,6 +72,86 @@ const checkTarball = (name, dir, tools) => {
       run(join(BIN, tool), args, dir)
     } catch (error) {
       failures.push(`${name}: ${tool} failed\n${error.stdout}${error.stderr}`)
+    }
+  }
+  return tarballPath
+}
+
+// Links a dependency of a package in the repo to where `from` would have it installed
+const link = (dependency, packageDir, from) => {
+  const source = join(packageDir, 'node_modules', dependency)
+  const target = join(from, 'node_modules', dependency)
+  if (existsSync(source) && !existsSync(target)) {
+    mkdirSync(dirname(target), { recursive: true })
+    symlinkSync(source, target, 'dir')
+  }
+}
+
+// Installs a packed package in the application, with the repo's copies of the other packages it needs
+const install = (manifest, packageDir, tarballPath) => {
+  const installDir = join(appDir, 'node_modules', manifest.name)
+  mkdirSync(installDir, { recursive: true })
+  run('tar', ['-xzf', tarballPath, '-C', installDir, '--strip-components=1'])
+  const dependencies = Object.keys({
+    ...manifest.dependencies,
+    ...manifest.peerDependencies,
+    ...manifest.devDependencies
+  }).filter(dependency => !dependency.startsWith('@node-ts/'))
+  for (const dependency of dependencies) {
+    link(dependency, packageDir, installDir)
+  }
+}
+
+const checkExactOptional = () => {
+  // What the application installs itself
+  for (const dependency of [
+    '@types/node',
+    '@types/jest',
+    '@types/aws-lambda',
+    '@types/pg',
+    '@aws-sdk/client-sns',
+    '@aws-sdk/client-sqs',
+    '@azure/service-bus',
+    'mongodb',
+    'pg'
+  ]) {
+    link(dependency, join(ROOT, 'docs'), appDir)
+  }
+  cpSync(
+    join(ROOT, 'tools', 'types', 'exact-optional.ts'),
+    join(appDir, 'app.ts')
+  )
+  writeFileSync(
+    join(appDir, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        exactOptionalPropertyTypes: true,
+        skipLibCheck: false,
+        noEmit: true,
+        module: 'node20',
+        target: 'es2024',
+        types: ['node', 'jest']
+      },
+      files: ['app.ts']
+    })
+  )
+  try {
+    run(join(BIN, 'tsc'), ['--pretty', 'false'], appDir)
+  } catch (error) {
+    // Lines that are indented continue the error above them
+    const errors = error.stdout.split(/\n(?=\S)/)
+    const ours = errors.filter(
+      line => !/^\S*node_modules\/(?!@node-ts\/)/.test(line)
+    )
+    console.log(
+      errors
+        .filter(line => !ours.includes(line))
+        .map(line => line.slice(0, 400))
+        .join('\n')
+    )
+    if (ours.length) {
+      failures.push(`exactOptionalPropertyTypes:\n${ours.join('\n')}`)
     }
   }
 }
@@ -91,14 +188,18 @@ try {
     }
     if (manifest.exports) {
       await checkEsmMatchesCjs(manifest.name, dir)
-      checkTarball(manifest.name, dir, ['publint', 'attw'])
+      const tarball = checkTarball(manifest.name, dir, ['publint', 'attw'])
+      install(manifest, dir, tarball)
     } else {
       checkTarball(manifest.name, dir, ['publint'])
     }
     console.log(`Checked ${manifest.name}`)
   }
+  checkExactOptional()
+  console.log('Checked an application with exactOptionalPropertyTypes')
 } finally {
   rmSync(packDir, { recursive: true, force: true })
+  rmSync(appDir, { recursive: true, force: true })
 }
 
 if (failures.length) {
