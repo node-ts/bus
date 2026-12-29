@@ -116,6 +116,10 @@ export class SqsTransport implements Transport<SQSMessage> {
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
   /**
+   * The clients the transport created for its own region, which it destroys when it's disposed
+   */
+  private readonly ownClients: (SQSClient | SNSClient)[] = []
+  /**
    * Whether the bus provisioned at startup, so topics of messages that weren't provisioned are created as they're
    * sent
    */
@@ -137,6 +141,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @param sqsConfiguration Settings to use when resolving queues and topics
    * @param sqs A preconfigured SQS service to use instead of the default. Unless it sets `endpoint` or
    * `useQueueUrlAsEndpoint: false`, the SDK sends requests for a queue to AWS even when `AWS_ENDPOINT_URL` is set.
+   * With a concurrency above 50, set the `maxSockets` of its `requestHandler` higher than that.
    * @param sns A preconfigured SNS service to use instead of the default
    */
   constructor(
@@ -152,11 +157,19 @@ export class SqsTransport implements Transport<SQSMessage> {
         region,
         // The transport builds AWS queue URLs itself. By default the SDK sends requests to the URL's host, even when
         // the environment sets another endpoint, such as LocalStack or a VPC endpoint.
-        useQueueUrlAsEndpoint: false
+        useQueueUrlAsEndpoint: false,
+        // Every worker that waits for a message holds a connection. With the SDK's limit of 50, more workers than that
+        // would have deletes wait for a poll to end. There are only as many as the bus' concurrency and its replies need.
+        requestHandler: {
+          httpAgent: { maxSockets: Infinity },
+          httpsAgent: { maxSockets: Infinity }
+        }
       })
+      this.ownClients.push(sqs)
     }
     if (!sns) {
       sns = new SNSClient({ region })
+      this.ownClients.push(sns)
     }
     this.sqs = this.pendingRequests.through(sqs)
     this.sns = this.pendingRequests.through(sns)
@@ -210,8 +223,8 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Waits for the requests in progress, then destroys the clients the transport created to send replies to queues in other
-   * regions
+   * Waits for the requests in progress, then destroys the clients the transport created. Those it was given are left as
+   * they are.
    * @param options once its signal is aborted, the requests in progress are too, on any client
    */
   async dispose(options?: DisposeOptions): Promise<void> {
@@ -223,6 +236,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     )
     this.regionalClients.forEach(({ client }) => client.destroy())
     this.regionalClients.clear()
+    this.ownClients.forEach(client => client.destroy())
   }
 
   prepare(coreDependencies: CoreDependencies): void {

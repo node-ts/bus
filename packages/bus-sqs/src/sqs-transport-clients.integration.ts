@@ -1,6 +1,12 @@
 import { SNSClient } from '@aws-sdk/client-sns'
 import { DeleteQueueCommand, SQSClient } from '@aws-sdk/client-sqs'
-import { Bus, BusInstance, handlerFor, Logger } from '@node-ts/bus-core'
+import {
+  Bus,
+  BusInstance,
+  handlerFor,
+  Logger,
+  TransportMessage
+} from '@node-ts/bus-core'
 import { MessageAttributes } from '@node-ts/bus-messages'
 import { EventEmitter, once } from 'node:events'
 import { Mock } from 'typemoq'
@@ -152,6 +158,81 @@ describe('SqsTransport', () => {
           `https://sqs.${QUEUE_REGION}.amazonaws.com/${ACCOUNT_ID}/${queueName}`
         )
       })
+    })
+  })
+
+  describe('when more workers wait for a message than an AWS client has connections by default', () => {
+    const CONCURRENCY = 60
+    const WAIT_TIME_SECONDS = 4
+    const events = new EventEmitter()
+
+    /**
+     * Emits once every worker waits for a message, and with how long it took to delete each one
+     */
+    class ObservedSqsTransport extends SqsTransport {
+      private reads = 0
+
+      async readNextMessage() {
+        const message = super.readNextMessage()
+        if (++this.reads === CONCURRENCY) {
+          events.emit('all-reading')
+        }
+        return message
+      }
+
+      async deleteMessage(message: TransportMessage<never>): Promise<void> {
+        const startedAt = performance.now()
+        await super.deleteMessage(message)
+        events.emit('deleted', performance.now() - startedAt)
+      }
+    }
+
+    const queueName = 'integration-bus-sqs-clients-connections'
+    let restoreEnvironment: () => void
+    let bus: BusInstance
+    let slowestDeleteMs = 0
+
+    beforeAll(async () => {
+      restoreEnvironment = isolateAwsEnvironment(LOCALSTACK_ENDPOINT)
+      bus = Bus.configure()
+        .withMessageTypes(messageTypes)
+        .withTransport(
+          new ObservedSqsTransport({
+            awsAccountId: ACCOUNT_ID,
+            awsRegion: QUEUE_REGION,
+            queueName,
+            deadLetterQueueName: `${queueName}-dead-letter`,
+            waitTimeSeconds: WAIT_TIME_SECONDS
+          })
+        )
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withAutoProvision()
+        .withConcurrency(CONCURRENCY)
+        .withHandler(handlerFor(AttributeRoundTripCommand, () => undefined))
+        .build()
+      await bus.initialize()
+
+      const allReading = once(events, 'all-reading')
+      await bus.start()
+      await allReading
+
+      // One can be lucky, when a poll ends just as it's deleted
+      for (let i = 0; i < 5; i++) {
+        const deletion = once(events, 'deleted')
+        await bus.send(new AttributeRoundTripCommand())
+        const [deletedAfterMs] = (await deletion) as [number]
+        slowestDeleteMs = Math.max(slowestDeleteMs, deletedAfterMs)
+      }
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      restoreEnvironment()
+      await deleteQueues(queueName)
+    })
+
+    it('should delete handled messages without waiting for them', () => {
+      expect(slowestDeleteMs).toBeLessThan((WAIT_TIME_SECONDS * 1000) / 4)
     })
   })
 })
