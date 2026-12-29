@@ -121,6 +121,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 
 - Class workflows and `defineWorkflow(State)` become the same `WorkflowHandlers` in the registry. Give both styles any new feature.
 - State is stored under its `$name`, so two workflows can't share one (`WorkflowNameAlreadyRegistered`, #457). They only kept apart while no lookup or inherited `workflowId` matched the other's instance, which nothing can check. A class workflow's state is only known once `configureWorkflow` is read, so `WorkflowRegistry.initialize()` refuses it. Class names may be minified, so errors describe a workflow by its messages too.
+- A state's `$name` must be a field (`getWorkflowStateName`), since copying and saving the state only keep fields. Without a saved `$name`, Postgres and MongoDB don't find the instance and its messages are dropped, so it's refused before connecting.
 - `configureWorkflow` is called on `Object.create(prototype)`, so nothing is constructed or resolved at startup (#354). Fields are `undefined` there. The workflow is only resolved to handle a message.
 - `testWorkflow()` shares `applyWorkflowStateChange` with the registry, so tests merge state as the bus does. It keeps `$workflowId`, `$version` and `$name` whatever a handler returns.
 - Without a custom lookup, `when` matches the `workflowId` sticky attribute, which every message sent or published from a workflow handler carries, so replies find their instance.

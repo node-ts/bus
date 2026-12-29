@@ -48,6 +48,8 @@ export abstract class WorkflowState {
    * A unique name for the workflow state, which it's stored and found by, so two workflows can't share one. This should
    * be formatted in a namespace style, ie: 'company/application/workflow-name'
    * eg: readonly $name = 'node-ts/bus-core/my-workflow'
+   *
+   * Declare it as a field, as above, not as a getter: only fields are saved with the state.
    */
   abstract readonly $name: string
 }
