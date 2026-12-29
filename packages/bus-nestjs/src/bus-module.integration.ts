@@ -35,6 +35,8 @@ import {
 import { getBusToken } from './get-bus-token'
 import { InjectBus } from './inject-bus'
 import {
+  BillingFactoryHandler,
+  BillingFactoryWorkflow,
   BillingHandler,
   ChargeAttempt,
   ChargeAttemptHandler,
@@ -44,6 +46,8 @@ import {
   DECLINED_ONCE,
   FirstScopedHandler,
   FulfilmentWorkflow,
+  InjectedScopeFactoryHandler,
+  InjectedScopeFactoryWorkflow,
   MessageScope,
   OrderPlaced,
   OrderPlacedHandler,
@@ -51,6 +55,8 @@ import {
   Recorder,
   RecordingLogger,
   RequestScopedWorkflow,
+  ScopedFactoryHandler,
+  ScopedFactoryWorkflow,
   SecondScopedHandler,
   SendInvoice,
   SendInvoiceHandler,
@@ -198,6 +204,276 @@ describe('BusModule', () => {
     it('should give each message a request scope of its own', () => {
       const [first, second] = recorder.by(FirstScopedHandler.name)
       expect(first.detail).not.toBe(second.detail)
+    })
+  })
+
+  describe.each([
+    ['request-scoped', Scope.REQUEST],
+    ['transient', Scope.TRANSIENT]
+  ])(
+    'when decorated classes are provided by %s factories under their class tokens',
+    (_scopeName, scope) => {
+      const queue = new ProvisionedQueue()
+      let app: TestingModule
+      let recorder: Recorder
+
+      beforeAll(async () => {
+        app = await startApp({
+          imports: [
+            recorderModule(),
+            BusModule.forRoot({
+              configure: configuration =>
+                configuration
+                  .withTransport(queue)
+                  .withMessageTypes(messageTypes)
+            })
+          ],
+          providers: [
+            {
+              provide: ScopedFactoryHandler,
+              scope,
+              inject: [Recorder],
+              useFactory: (injected: Recorder) =>
+                new ScopedFactoryHandler(injected)
+            },
+            {
+              provide: ScopedFactoryWorkflow,
+              scope,
+              inject: [Recorder],
+              useFactory: (injected: Recorder) =>
+                new ScopedFactoryWorkflow(injected)
+            }
+          ]
+        })
+        recorder = app.get(Recorder)
+        const bus = app.get(BusInstance)
+        await bus.publish(new OrderPlaced('order-1'))
+        await bus.publish(new OrderPlaced('order-2'))
+        await queue.idle()
+      })
+
+      afterAll(async () => app.close())
+
+      it('should handle messages with the decorated handler', () => {
+        expect(
+          recorder
+            .by(ScopedFactoryHandler.name)
+            .map(({ message }) => (message as OrderPlaced).orderId)
+        ).toEqual(['order-1', 'order-2'])
+      })
+
+      it('should start workflows with the decorated workflow', () => {
+        expect(
+          recorder
+            .by(ScopedFactoryWorkflow.name)
+            .map(({ message }) => (message as OrderPlaced).orderId)
+        ).toEqual(['order-1', 'order-2'])
+      })
+
+      it('should create a handler and workflow instance for each delivery', () => {
+        const handlerInstances = recorder
+          .by(ScopedFactoryHandler.name)
+          .map(({ detail }) => detail)
+        expect(handlerInstances).toHaveLength(2)
+        expect(handlerInstances[0]).not.toBe(handlerInstances[1])
+        const workflowInstances = recorder
+          .by(ScopedFactoryWorkflow.name)
+          .map(({ detail }) => detail)
+        expect(workflowInstances).toHaveLength(2)
+        expect(workflowInstances[0]).not.toBe(workflowInstances[1])
+      })
+    }
+  )
+
+  describe('when a default-scope factory provider injects a request-scoped provider', () => {
+    const queue = new InMemoryQueue()
+    let app: TestingModule
+    let recorder: Recorder
+
+    const scopeFor = (by: string, orderId: string): unknown => {
+      const [recording] = recorder
+        .by(by)
+        .filter(({ message }) => (message as OrderPlaced).orderId === orderId)
+      return recording?.detail
+    }
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration.withTransport(queue).withMessageTypes(messageTypes)
+          })
+        ],
+        providers: [
+          MessageScope,
+          {
+            provide: InjectedScopeFactoryHandler,
+            inject: [Recorder, MessageScope],
+            useFactory: (injected: Recorder, scope: MessageScope) =>
+              new InjectedScopeFactoryHandler(injected, scope)
+          },
+          {
+            provide: InjectedScopeFactoryWorkflow,
+            inject: [Recorder, MessageScope],
+            useFactory: (injected: Recorder, scope: MessageScope) =>
+              new InjectedScopeFactoryWorkflow(injected, scope)
+          }
+        ]
+      })
+      recorder = app.get(Recorder)
+      const bus = app.get(BusInstance)
+      await bus.publish(new OrderPlaced('order-1'))
+      await bus.publish(new OrderPlaced('order-2'))
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should handle messages with the decorated handler', () => {
+      expect(
+        recorder
+          .by(InjectedScopeFactoryHandler.name)
+          .map(({ message }) => (message as OrderPlaced).orderId)
+      ).toEqual(['order-1', 'order-2'])
+    })
+
+    it('should start workflows with the decorated workflow', () => {
+      expect(
+        recorder
+          .by(InjectedScopeFactoryWorkflow.name)
+          .map(({ message }) => (message as OrderPlaced).orderId)
+      ).toEqual(['order-1', 'order-2'])
+    })
+
+    it('should give the handler and workflow of a delivery the same request scope, and each delivery its own', () => {
+      for (const orderId of ['order-1', 'order-2']) {
+        const handlerScope = scopeFor(
+          InjectedScopeFactoryHandler.name,
+          orderId
+        ) as MessageScope
+        const workflowScope = scopeFor(
+          InjectedScopeFactoryWorkflow.name,
+          orderId
+        )
+        expect(handlerScope).toBeInstanceOf(MessageScope)
+        expect(workflowScope).toBe(handlerScope)
+        expect(handlerScope.request.message).toMatchObject({ orderId })
+      }
+      expect(scopeFor(InjectedScopeFactoryHandler.name, 'order-1')).not.toBe(
+        scopeFor(InjectedScopeFactoryHandler.name, 'order-2')
+      )
+    })
+  })
+
+  describe('when a decorated class is found by both metadata and token lookups', () => {
+    const queue = new InMemoryQueue()
+    let app: TestingModule
+    let recorder: Recorder
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration.withTransport(queue).withMessageTypes(messageTypes)
+          })
+        ],
+        providers: [
+          {
+            provide: ScopedFactoryHandler,
+            inject: [Recorder],
+            useFactory: (injected: Recorder) =>
+              new ScopedFactoryHandler(injected)
+          },
+          {
+            provide: ScopedFactoryWorkflow,
+            inject: [Recorder],
+            useFactory: (injected: Recorder) =>
+              new ScopedFactoryWorkflow(injected)
+          }
+        ]
+      })
+      recorder = app.get(Recorder)
+      await app.get(BusInstance).publish(new OrderPlaced('order-1'))
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should handle the message once with the decorated handler', () => {
+      expect(recorder.by(ScopedFactoryHandler.name)).toHaveLength(1)
+    })
+
+    it('should start the workflow once', () => {
+      expect(recorder.by(ScopedFactoryWorkflow.name)).toHaveLength(1)
+    })
+  })
+
+  describe('when factory-provided decorated classes target a named bus', () => {
+    const defaultQueue = new InMemoryQueue()
+    const billingQueue = new InMemoryQueue()
+    let app: TestingModule
+    let recorder: Recorder
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(defaultQueue)
+                .withMessageTypes(messageTypes)
+          }),
+          BusModule.forRoot({
+            name: 'billing',
+            configure: configuration =>
+              configuration
+                .withTransport(billingQueue)
+                .withMessageTypes(messageTypes)
+          })
+        ],
+        providers: [
+          {
+            provide: BillingFactoryHandler,
+            scope: Scope.REQUEST,
+            inject: [Recorder],
+            useFactory: (injected: Recorder) =>
+              new BillingFactoryHandler(injected)
+          },
+          {
+            provide: BillingFactoryWorkflow,
+            scope: Scope.REQUEST,
+            inject: [Recorder],
+            useFactory: (injected: Recorder) =>
+              new BillingFactoryWorkflow(injected)
+          }
+        ]
+      })
+      recorder = app.get(Recorder)
+      await app.get(BusInstance).publish(new OrderPlaced('default-order'))
+      await app
+        .get<BusInstance>(getBusToken('billing'))
+        .publish(new OrderPlaced('billing-order'))
+      await Promise.all([defaultQueue.idle(), billingQueue.idle()])
+    })
+
+    afterAll(async () => app.close())
+
+    it('should handle and start the workflow only with the named bus', () => {
+      expect(
+        recorder
+          .by(BillingFactoryHandler.name)
+          .map(({ message }) => (message as OrderPlaced).orderId)
+      ).toEqual(['billing-order'])
+      expect(
+        recorder
+          .by(BillingFactoryWorkflow.name)
+          .map(({ message }) => (message as OrderPlaced).orderId)
+      ).toEqual(['billing-order'])
     })
   })
 

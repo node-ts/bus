@@ -26,6 +26,7 @@ import {
   BusFeatureRegistration
 } from './bus-feature-registration'
 import { BusLifecycle } from './bus-module-options'
+import { BusRegistrationOptions } from './bus-registration-options'
 import { createLazyBus } from './create-lazy-bus'
 import {
   BusAlreadyRegistered,
@@ -263,6 +264,25 @@ export class BusLifecycleHost
       return found
     }
 
+    const addHandler = (
+      handler: ClassConstructor<never>,
+      options: BusRegistrationOptions | undefined
+    ): void => {
+      const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
+      found.handlers.add(handler)
+      found.needsMessageTypes ||= options?.generatedTypes ?? false
+      found.registeredBy.add(handler.name)
+    }
+    const addWorkflow = (
+      workflow: ClassConstructor<never>,
+      options: BusRegistrationOptions | undefined
+    ): void => {
+      const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
+      found.workflows.add(workflow)
+      found.needsMessageTypes ||= options?.generatedTypes ?? false
+      found.registeredBy.add(workflow.name)
+    }
+
     const busNames = new Set<string>()
     for (const wrapper of this.discovery.getProviders()) {
       const instance: unknown = wrapper.instance
@@ -293,14 +313,10 @@ export class BusLifecycleHost
       if (!handler) {
         continue
       }
-      const options = this.discovery.getMetadataByDecorator(
-        BUS_HANDLER_METADATA,
-        wrapper
+      addHandler(
+        handler,
+        this.discovery.getMetadataByDecorator(BUS_HANDLER_METADATA, wrapper)
       )
-      const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
-      found.handlers.add(handler)
-      found.needsMessageTypes ||= options?.generatedTypes ?? false
-      found.registeredBy.add(handler.name)
     }
     for (const wrapper of this.discovery.getProviders({
       metadataKey: BUS_WORKFLOW_METADATA.KEY
@@ -309,14 +325,33 @@ export class BusLifecycleHost
       if (!workflow) {
         continue
       }
-      const options = this.discovery.getMetadataByDecorator(
-        BUS_WORKFLOW_METADATA,
-        wrapper
+      addWorkflow(
+        workflow,
+        this.discovery.getMetadataByDecorator(BUS_WORKFLOW_METADATA, wrapper)
       )
-      const found = registrationsFor(options?.bus ?? DEFAULT_BUS_NAME)
-      found.workflows.add(workflow)
-      found.needsMessageTypes ||= options?.generatedTypes ?? false
-      found.registeredBy.add(workflow.name)
+    }
+    // Nest's metadata lookup reads a factory provider's class from its instance, which doesn't exist at startup for a
+    // request-scoped or transient provider. The token is the class the bus resolves, so check decorated class tokens.
+    for (const wrapper of this.discovery.getProviders()) {
+      const token: unknown = wrapper.token
+      if (typeof token !== 'function') {
+        continue
+      }
+      const decorated = token as ClassConstructor<never>
+      const handlerOptions = Reflect.getMetadata(
+        BUS_HANDLER_METADATA.KEY,
+        decorated
+      ) as BusRegistrationOptions | undefined
+      if (handlerOptions) {
+        addHandler(decorated, handlerOptions)
+      }
+      const workflowOptions = Reflect.getMetadata(
+        BUS_WORKFLOW_METADATA.KEY,
+        decorated
+      ) as BusRegistrationOptions | undefined
+      if (workflowOptions) {
+        addWorkflow(decorated, workflowOptions)
+      }
     }
 
     for (const [busName, { registeredBy }] of registrations) {

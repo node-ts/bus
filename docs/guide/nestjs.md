@@ -43,6 +43,8 @@ A class handler or class workflow is a provider, with its dependencies injected 
 
 <<< @/snippets/nestjs.ts#class-handler
 
+When a decorated class is provided by a `useFactory` factory instead of as a class provider, use the class itself as the provider token (`provide: ChargeCreditCardHandler`). Nest doesn't create a request-scoped or transient factory before the bus starts, so a decorated class provided under another token can't be found; with the class as its token, `BusModule` finds it and resolves it for each delivery.
+
 Function handlers, and workflows declared with `defineWorkflow()`, are registered with `BusModule.forFeatureAsync()`, whose factory is given the providers they need. It runs once, when the application starts, so it can only inject singletons:
 
 <<< @/snippets/nestjs.ts#function-handler
