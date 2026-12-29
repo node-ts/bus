@@ -1,12 +1,14 @@
 import { Logger, serializeError } from '@node-ts/bus-core'
 import {
+  Client,
   DatabaseError,
   escapeIdentifier,
   Pool,
   PoolClient,
+  PoolConfig,
   QueryResult
 } from 'pg'
-import { InvalidSchemaName } from './error'
+import { InvalidSchemaName, PostgresConnectionFailed } from './error'
 
 /**
  * Stands for the role the service runs as in the grants of the runtime permissions
@@ -121,6 +123,52 @@ export const createIfMissing = async (
     logger.debug('Object was created at the same time by another process', {
       sql
     })
+  }
+}
+
+/**
+ * The codes Postgres gives its own errors, unlike those of Node.js, such as `EPIPE`
+ */
+const SQL_STATE = /^[0-9FHPX][0-9A-Z]{4}$/
+
+/**
+ * The Postgres errors that refuse a connection: connection exceptions, a wrong user or password, a missing database, too
+ * many connections, and a server that's starting up or shutting down
+ */
+const CONNECTION_REFUSED_SQL_STATE = /^(08|28|3D|53300|57P)/
+
+/**
+ * Runs the first statement of an adapter, which connects, and says which adapter and setting it was if that fails
+ * @param adapterName the adapter's class
+ * @param pool the pool the statement runs on
+ * @param statement runs it
+ * @throws PostgresConnectionFailed if it can't connect. Other errors of the statement are thrown as they are.
+ */
+export const connectWith = async <TResult>(
+  adapterName: string,
+  pool: Pool,
+  statement: () => Promise<TResult>
+): Promise<TResult> => {
+  try {
+    return await statement()
+  } catch (error) {
+    const { code } = error as { code?: string }
+    if (
+      code !== undefined &&
+      SQL_STATE.test(code) &&
+      !CONNECTION_REFUSED_SQL_STATE.test(code)
+    ) {
+      throw error
+    }
+    // Reads the settings as the pool's own clients do, defaults and PG* variables included. It never connects.
+    const settings: PoolConfig = { ...pool.options }
+    delete settings.stream
+    const { host, port } = new Client(settings)
+    throw new PostgresConnectionFailed(
+      adapterName,
+      `${host}:${port}`,
+      error as Error
+    )
   }
 }
 

@@ -8,7 +8,10 @@ import {
 } from 'amqplib'
 import { EventEmitter } from 'events'
 import { ignoreIllegalOperation } from './broker-error'
-import { RabbitMqConnectionRecoveryFailed } from './error'
+import {
+  RabbitMqConnectionFailed,
+  RabbitMqConnectionRecoveryFailed
+} from './error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import { settleBy } from './settle-by'
@@ -38,6 +41,19 @@ const assertConnectionOpen = async (
   if (isClosed) {
     throw new Error('RabbitMQ closed the connection as it was opened')
   }
+}
+
+/**
+ * The host and port of a connection string, without the user and password in it
+ */
+const addressOf = (connectionString: string): string | undefined => {
+  if (!URL.canParse(connectionString)) {
+    return undefined
+  }
+  const { hostname, port, protocol } = new URL(connectionString)
+  return hostname
+    ? `${hostname}:${port || (protocol === 'amqps:' ? 5671 : 5672)}`
+    : undefined
 }
 
 /**
@@ -117,12 +133,20 @@ export class RabbitMqConnection {
   /**
    * Connects. If the broker can't be reached, it fails instead of trying again.
    * @param watcher what to tell about the connection
+   * @throws RabbitMqConnectionFailed if it can't connect
    */
   async open(watcher: RabbitMqConnectionWatcher): Promise<void> {
     this.hasStartedClosing = false
     this.gaveUpWith = undefined
     this.sockets = new AbortController()
-    this.connection = await this.connect(watcher)
+    try {
+      this.connection = await this.connect(watcher)
+    } catch (error) {
+      throw new RabbitMqConnectionFailed(
+        addressOf(this.configuration.connectionString),
+        error as Error
+      )
+    }
   }
 
   /**

@@ -32,6 +32,7 @@ import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
   checkOutTransactionClient,
+  connectWith,
   createIfMissing,
   isUndefinedTableError,
   logIdleConnectionErrors,
@@ -364,6 +365,7 @@ export class PostgresPersistence implements Persistence {
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
    * @throws ResourcesNotProvisioned if the schema, a table or an index doesn't exist
+   * @throws PostgresConnectionFailed if it can't connect
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing postgres persistence...')
@@ -399,6 +401,7 @@ export class PostgresPersistence implements Persistence {
    * @returns the schema, tables and indexes, and the grants the persistence needs at runtime
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
+   * @throws PostgresConnectionFailed if it can't connect
    */
   async provision(
     options: PersistenceProvisionOptions
@@ -480,7 +483,9 @@ export class PostgresPersistence implements Persistence {
     this.logger.info('Provisioning postgres persistence', {
       resources: plan.resources.length
     })
-    await this.ensureSchemaExists(schemaName)
+    await connectWith('PostgresPersistence', this.postgres, async () =>
+      this.ensureSchemaExists(schemaName)
+    )
     await this.ensureOutgoingMessagesTableExists()
     await this.ensureInboxTableExists()
     for (const { table, indexes } of workflowTables) {
@@ -856,9 +861,13 @@ export class PostgresPersistence implements Persistence {
     workflows: PersistedWorkflow[]
   ): Promise<string[]> {
     const { schemaName } = this.configuration
-    const schema = await this.postgres.query(
-      'select 1 from pg_namespace where nspname = $1;',
-      [schemaName]
+    const schema = await connectWith(
+      'PostgresPersistence',
+      this.postgres,
+      async () =>
+        this.postgres.query('select 1 from pg_namespace where nspname = $1;', [
+          schemaName
+        ])
     )
     if (schema.rowCount === 0) {
       return [`Postgres schema ${escapeIdentifier(schemaName)}`]
