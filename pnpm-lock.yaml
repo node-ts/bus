@@ -792,6 +792,39 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
+  packages/create-bus-app:
+    devDependencies:
+      '@node-ts/bus-cli':
+        specifier: workspace:^
+        version: link:../bus-cli
+      '@node-ts/bus-core':
+        specifier: workspace:^
+        version: link:../bus-core
+      '@node-ts/bus-messages':
+        specifier: workspace:^
+        version: link:../bus-messages
+      '@node-ts/bus-mongodb':
+        specifier: workspace:^
+        version: link:../bus-mongodb
+      '@node-ts/bus-postgres':
+        specifier: workspace:^
+        version: link:../bus-postgres
+      '@node-ts/bus-rabbitmq':
+        specifier: workspace:^
+        version: link:../bus-rabbitmq
+      '@node-ts/bus-redis':
+        specifier: workspace:^
+        version: link:../bus-redis
+      '@node-ts/bus-sqs':
+        specifier: workspace:^
+        version: link:../bus-sqs
+      '@types/node':
+        specifier: ^24.19.0
+        version: 24.19.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
 packages:
 
   '@11ty/gray-matter@3.1.1':

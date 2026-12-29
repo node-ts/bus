@@ -5,7 +5,7 @@ description: Install @node-ts/bus and start a bus that runs in memory.
 
 # Installation
 
-This page installs the bus, and starts one that runs entirely in memory. Start here when adding **@node-ts/bus** to an application.
+This page installs the bus, and starts one that runs entirely in memory. Start here to learn the bus, or to add it to an application. For a new service that already runs on a broker and a database, use [`npm create @node-ts/bus-app`](/getting-started/create-app).
 
 **@node-ts/bus** needs Node.js 24 or later.
 
