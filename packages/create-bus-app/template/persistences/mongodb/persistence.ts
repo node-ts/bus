@@ -1,4 +1,4 @@
-import { Persistence } from '@node-ts/bus-core'
+import type { Persistence } from '@node-ts/bus-core'
 import { MongodbPersistence } from '@node-ts/bus-mongodb'
 import { env } from './env.js'
 

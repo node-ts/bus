@@ -1,4 +1,4 @@
-import { Transport } from '@node-ts/bus-core'
+import type { Transport } from '@node-ts/bus-core'
 import { RedisTransport } from '@node-ts/bus-redis'
 import { env } from './env.js'
 

@@ -7,7 +7,7 @@ services:
     environment:
       SERVICES: sqs,sns
     ports:
-      - '4566:4566'
+      - '127.0.0.1:4566:4566'
     healthcheck:
       test: ['CMD', 'curl', '-sf', 'http://localhost:4566/_localstack/health']
       interval: 2s

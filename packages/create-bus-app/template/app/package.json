@@ -7,9 +7,10 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "tsc && node dist/index.js",
-    "test": "tsc && node --test \"dist/**/*.test.js\"",
-    "provision": "tsc && bus provision dist/bus.js --export busConfiguration",
-    "build": "tsc"
+    "dev": "npm run build && node dist/index.js",
+    "send": "npm run build && node dist/send-sample.js",
+    "test": "npm run build && node --test \"dist/**/*.test.js\"",
+    "provision": "npm run build && bus provision dist/bus.js --export busConfiguration",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc"
   }
 }

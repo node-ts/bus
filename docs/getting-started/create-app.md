@@ -29,7 +29,7 @@ description: Create a TypeScript service on a broker and a database with npm cre
    npm run dev
    ```
 
-   It reserves a room, and releases it 10 seconds later:
+   Then send it a command from another terminal, with `npm run send`. It reserves a room, and releases it 10 seconds later:
 
    ```
    Waiting for messages. Press Ctrl+C to stop.
@@ -51,7 +51,11 @@ description: Create a TypeScript service on a broker and a database with npm cre
 docker compose up --build
 ```
 
-This runs everything in containers: the broker and database, a container that provisions, and then the service. Run `npm install` before it, since the image is built from `package-lock.json`. `docker compose down` removes the containers and what's in them.
+This runs everything in containers: the broker and database, a container that provisions, and then the service. Run `npm install` before it, since the image is built from `package-lock.json`. `npm run send` works here too. `docker compose down --volumes` removes the containers and what's in them.
+
+## Settings
+
+The service reads its settings from environment variables. On your machine they come from `.env`, which is committed and only has settings for the containers on `localhost`. Put secrets, and settings of your own, in `.env.local`, which git ignores and which is read first.
 
 ## In a script
 

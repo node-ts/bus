@@ -75,9 +75,8 @@ const buildPackageJson = (app: App): string => {
 const buildEnvFile = (app: App): string => {
   const variables = Object.assign({}, ...optionsOf(app).map(({ env }) => env))
   return [
-    '# The settings for running the service on your machine, with the containers in',
-    '# compose.yaml. There are no secrets in it, so commit it, and keep it that way.',
-    '# Variables that are already set win over it.',
+    '# Settings for localhost only, since this file is committed. Put secrets in .env.local,',
+    '# which git ignores. Its values win over these, and the environment wins over both.',
     ...Object.entries(variables).map(([name, value]) => `${name}=${value}`),
     ''
   ].join('\n')
@@ -91,7 +90,10 @@ const buildComposeFile = (app: App): string => {
       Object.fromEntries(
         Object.entries(env).map(([name, value]) => [
           name,
-          value.replace('localhost', service)
+          // Docker Compose reads the others from the shell or .env, as the app does on the machine, so that both agree
+          value.includes('localhost')
+            ? value.replace('localhost', service)
+            : `\${${name}}`
         ])
       )
     )

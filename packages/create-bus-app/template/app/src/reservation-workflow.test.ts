@@ -14,6 +14,6 @@ test('holds the room, then releases it', async () => {
 
   // Moves the clock on, so the test doesn't wait
   const [expired] = await reservation.advanceTime(HOLD_MS)
-  assert.equal(expired.state?.status, 'released')
-  assert.equal(expired.status, WorkflowStatus.Complete)
+  assert.equal(expired?.state?.status, 'released')
+  assert.equal(expired?.status, WorkflowStatus.Complete)
 })

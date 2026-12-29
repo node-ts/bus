@@ -99,6 +99,15 @@ describe('runCli', () => {
         )
       })
 
+      it('should keep secrets out of git and the image', () => {
+        expect(read('apps/hotel/.env').split('\n')[0]).toContain(
+          'Put secrets in .env.local'
+        )
+        for (const file of ['.gitignore', '.dockerignore']) {
+          expect(read(`apps/hotel/${file}`).split('\n')).toContain('.env.local')
+        }
+      })
+
       it('should leave no placeholders', () => {
         const files = readdirSync(join(cwd, 'apps/hotel'), {
           recursive: true,
@@ -118,9 +127,21 @@ describe('runCli', () => {
             '  npm install',
             '  docker compose up -d --wait rabbitmq postgres',
             '  npm run provision',
-            '  npm run dev'
+            '  npm run dev',
+            '',
+            'Then, in another terminal, send it a command:',
+            '',
+            '  npm run send'
           ].join('\n')
         )
+      })
+    })
+
+    describe('with the -- that pnpm passes on', () => {
+      it('should create the app', () => {
+        const { status } = run('hotel', '--', '-t', 'redis', '-p', 'mongodb')
+        expect(status).toEqual(0)
+        expect(existsSync(join(cwd, 'hotel/package.json'))).toEqual(true)
       })
     })
 
@@ -131,6 +152,15 @@ describe('runCli', () => {
         expect(read('hotel/compose.yaml').match(/image: postgres/g)).toEqual([
           'image: postgres'
         ])
+      })
+    })
+
+    describe('with settings that do not name a host', () => {
+      it('should have containers read them from where the machine does', () => {
+        run('hotel', '-t', 'sqs', '-p', 'postgres')
+        expect(read('hotel/compose.yaml')).toContain(
+          "AWS_REGION: '${AWS_REGION}'\n"
+        )
       })
     })
 

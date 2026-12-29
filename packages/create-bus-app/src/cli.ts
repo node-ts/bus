@@ -36,9 +36,9 @@ Example:
   ${EXAMPLE}`
 
 /**
- * Longest name of an app, so that its dead letter queue's fits in the 80 characters that SQS allows
+ * Longest name of an app. It starts the names of its workflows' tables, which Postgres cuts off at 63 characters.
  */
-const MAX_NAME_LENGTH = 60
+const MAX_NAME_LENGTH = 40
 
 /**
  * Says why an app can't be created in a directory, if it can't
@@ -54,10 +54,14 @@ const findDirectoryProblem = (directory: string): string | undefined => {
   if (!statSync(directory).isDirectory()) {
     return `${directory} is a file. Choose another name.`
   }
-  // A new git repository is as good as empty
-  return readdirSync(directory).some(entry => entry !== '.git')
-    ? `${directory} isn't empty, and nothing in it is overwritten. Choose another name, or empty it first.`
-    : undefined
+  try {
+    // A new git repository is as good as empty
+    return readdirSync(directory).some(entry => entry !== '.git')
+      ? `${directory} isn't empty, and nothing in it is overwritten. Choose another name, or empty it first.`
+      : undefined
+  } catch (error) {
+    return `${directory} can't be read: ${(error as Error).message}`
+  }
 }
 
 const findOptionProblem = (
@@ -132,7 +136,8 @@ export const runCli = async (
   }
   const parse = () =>
     parseArgs({
-      args,
+      // npm takes the `--` before the options out, and pnpm passes it on
+      args: args.filter(arg => arg !== '--'),
       options: {
         transport: { type: 'string', short: 't' },
         persistence: { type: 'string', short: 'p' },
@@ -223,6 +228,10 @@ export const runCli = async (
       `  docker compose up -d --wait ${servicesOf(app).join(' ')}`,
       '  npm run provision',
       '  npm run dev',
+      '',
+      'Then, in another terminal, send it a command:',
+      '',
+      '  npm run send',
       '',
       'README.md says what these do, and what to change first.'
     ].join('\n')

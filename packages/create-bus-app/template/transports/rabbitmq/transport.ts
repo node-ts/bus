@@ -1,4 +1,4 @@
-import { Transport } from '@node-ts/bus-core'
+import type { Transport } from '@node-ts/bus-core'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
 import { env } from './env.js'
 

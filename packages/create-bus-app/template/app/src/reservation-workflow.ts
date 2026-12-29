@@ -27,7 +27,11 @@ export const reservationWorkflow = defineWorkflow(ReservationState)
     await ctx.send(new HoldExpired(), { deliverAfter: HOLD_MS })
     return { roomId, bookingId, status: 'held' as const }
   })
-  .when(HoldExpired, (_timeout, { roomId, bookingId }, ctx) => {
+  .when(HoldExpired, (_timeout, { roomId, bookingId, status }, ctx) => {
+    // The timeout still arrives if something else happened first, such as a payment
+    if (status !== 'held') {
+      return
+    }
     console.log(`Released ${roomId}, since booking ${bookingId} wasn't paid`)
     return ctx.complete({ status: 'released' })
   })

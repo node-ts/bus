@@ -1,4 +1,4 @@
-import { Transport } from '@node-ts/bus-core'
+import type { Transport } from '@node-ts/bus-core'
 import { PostgresTransport } from '@node-ts/bus-postgres'
 import { env } from './env.js'
 

@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs'
 
-// Only your machine has a .env. Elsewhere, the environment has the settings.
-if (existsSync('.env')) {
-  process.loadEnvFile()
+// The settings for your machine. A variable that's already set is kept, so the environment wins, then .env.local.
+for (const file of ['.env.local', '.env']) {
+  if (existsSync(file)) {
+    process.loadEnvFile(file)
+  }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { Persistence } from '@node-ts/bus-core'
+import type { Persistence } from '@node-ts/bus-core'
 import { PostgresPersistence } from '@node-ts/bus-postgres'
 import { env } from './env.js'
 
