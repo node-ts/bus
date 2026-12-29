@@ -245,6 +245,15 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     print(`start() resolved`)
   },
 
+  // Arrives before start() is called, but Node.js only calls listeners for it afterwards
+  'signalled as it starts': async () => {
+    const bus = configure().build()
+    await bus.initialize()
+    process.kill(process.pid, 'SIGTERM')
+    await bus.start()
+    print('start() resolved')
+  },
+
   'initialized only': async () => {
     const bus = configure().build()
     await bus.initialize()
