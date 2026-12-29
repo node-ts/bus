@@ -109,15 +109,26 @@ Two things behave differently:
 - **Class workflows are only created to handle a message.** When the bus provisions or initializes, it reads `configureWorkflow()` from an instance created from the class' prototype, without running its constructor, instead of first resolving the workflow from the container, or constructing it. A `configureWorkflow()` that uses the workflow's fields or injected dependencies now finds them `undefined`, and if it throws or passes the mapper an undefined message, handler name or lookup, `provision()` or `initialize()` throws `WorkflowConfigurationFailed` naming the workflow. A `configureWorkflow` declared as an arrow function property must become a method. Map messages with only the mapper and values that don't come from the instance, and use dependencies in the handler methods. A workflow the container can't resolve now fails each message it handles with `WorkflowHandlerFailed`, as a class handler does, rather than failing `initialize()`. `testWorkflow()` reads `configureWorkflow()` the same way, so its `createWorkflow` is only called for each message.
 - **Two workflows can't share a state, or have states with the same `$name`.** 1.x accepted them, unless the classes had the same name too, and each then found and changed the other's instances. `initialize()` and `provision()` now throw `WorkflowNameAlreadyRegistered`, naming both workflows and the `$name`. To find out before you deploy, look for state classes with the same `$name` and for workflows that pass the same class to `withState()`, or run `bus provision <module> --dry-run`, which throws it too and creates nothing.
   - If the workflows are steps of one process, combine them into one workflow with the same state. A workflow can have several `startedBy`, and running instances carry on.
-  - Otherwise, give one of them a state class with a new `$name`. Instances already saved under the old name now all belong to the other workflow, so first stop starting new ones and let those that are running finish. If you can't wait, stop the service, provision the new state, and move that workflow's rows. Nothing stored says which workflow started an instance, so pick them by a field that only that workflow sets. In Postgres:
+  - Otherwise, give each a state class with a new `$name`. **Don't move or rename what's saved under the old one:** nothing in it says which workflow started an instance. Let those instances finish on 1.x instead:
+    1. Give each of the workflows its new state. Also register a copy of each, under another class name, that keeps the old state class and has no `startedBy`. The copies finish the running instances, and new ones use the new states.
+    2. Stop every instance of the service, then start this version, still on 1.x. The messages wait in the queue. In a rolling deployment, an instance without the new states would drop messages for them.
+    3. Wait until no instance is running under the old `$name`, or under no name if it was a getter. States whose names differ only in case or in removed characters are listed too, and can keep running. In Postgres:
 
-    ```sql
-    with moved as (
-      delete from "<schema>"."<old table>" where data ? '<field>' returning id, version, data
-    )
-    insert into "<schema>"."<new table>" (id, version, data)
-    select id, version, jsonb_set(data, '{$name}', '"<new name>"') from moved;
-    ```
+       ```sql
+       select data->>'$name' as name, count(*) from "<schema>"."<old table>"
+       where data->>'$status' = 'running' group by 1;
+       ```
+
+       In MongoDB, with `mongosh`:
+
+       ```js
+       db.getCollection('<old collection>').aggregate([
+         { $match: { 'data.__status': 'running' } },
+         { $sortByCount: '$data.__name' }
+       ])
+       ```
+
+    4. Remove the copies, and upgrade to 2.0. If an instance never finishes, first decide what to do about it, since 2.0 won't handle its messages. In MongoDB, 2.0 doesn't find instances of the new states either: see `@node-ts/bus-mongodb` below.
 
 - **`Transport` has a required `endpointName`**, the name of the queue the bus receives from. A custom transport must add it, such as `get endpointName() { return this.configuration.queueName }`. `InMemoryQueue` takes an optional `endpointName`, `in-memory` by default.
 - **Every message the bus sends has a `messageId` and a `sentAt`** in its `MessageAttributes`: a new UUID and an ISO 8601 timestamp, unless you pass your own to `send` or `publish`. Unlike `correlationId`, they aren't copied from the message being handled. A custom transport must carry them with the message and keep them across retries and in the dead letter queue (see [Custom transports](https://node-ts.github.io/bus/transports/custom)). Tests that compare a handler's attributes with `toEqual` may need `toMatchObject` or `expect.objectContaining`.
