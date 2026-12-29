@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="400" viewBox="0 0 860 400" role="img" aria-labelledby="queues-title">
+  <title id="queues-title">The store publishes ItemPurchased to its topic, which copies it to the fulfilment queue and the loyalty queue. Fulfilment sends ShipItem to its topic, which passes it to the shipping queue, read by two instances of the shipping service.</title>
+  <defs>
+    <marker id="qt-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#475569" />
+    </marker>
+    <style>
+      .service { fill: #f0fdfa; stroke: #0d9488; stroke-width: 2; }
+      .topic { fill: #0f766e; stroke: #0f766e; stroke-width: 2; }
+      .queue { fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; }
+      .heading { font: 600 13px Inter, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #475569; }
+      .name { font: 600 15px Inter, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .topic-name { font: 600 13px 'JetBrains Mono', Menlo, Consolas, monospace; fill: #ffffff; }
+      .flow { fill: none; stroke: #475569; stroke-width: 2; }
+    </style>
+  </defs>
+  <rect width="860" height="400" rx="16" fill="#ffffff" />
+
+  <text class="heading" x="110" y="36" text-anchor="middle">Sender</text>
+  <text class="heading" x="315" y="36" text-anchor="middle">Topic, one per message</text>
+  <text class="heading" x="530" y="36" text-anchor="middle">Queue, one per service</text>
+  <text class="heading" x="745" y="36" text-anchor="middle">Receiver</text>
+
+  <rect class="service" x="40" y="60" width="140" height="48" rx="10" />
+  <text class="name" x="110" y="89" text-anchor="middle">Store</text>
+  <rect class="topic" x="240" y="60" width="150" height="48" rx="24" />
+  <text class="topic-name" x="315" y="88" text-anchor="middle">ItemPurchased</text>
+  <rect class="queue" x="450" y="60" width="160" height="48" />
+  <text class="name" x="530" y="89" text-anchor="middle">fulfilment</text>
+  <rect class="service" x="670" y="60" width="150" height="48" rx="10" />
+  <text class="name" x="745" y="89" text-anchor="middle">Fulfilment</text>
+
+  <rect class="queue" x="450" y="148" width="160" height="48" />
+  <text class="name" x="530" y="177" text-anchor="middle">loyalty</text>
+  <rect class="service" x="670" y="148" width="150" height="48" rx="10" />
+  <text class="name" x="745" y="177" text-anchor="middle">Loyalty</text>
+
+  <rect class="service" x="40" y="286" width="140" height="48" rx="10" />
+  <text class="name" x="110" y="315" text-anchor="middle">Fulfilment</text>
+  <rect class="topic" x="240" y="286" width="150" height="48" rx="24" />
+  <text class="topic-name" x="315" y="314" text-anchor="middle">ShipItem</text>
+  <rect class="queue" x="450" y="286" width="160" height="48" />
+  <text class="name" x="530" y="315" text-anchor="middle">shipping</text>
+  <rect class="service" x="670" y="250" width="150" height="48" rx="10" />
+  <text class="name" x="745" y="279" text-anchor="middle">Shipping 1</text>
+  <rect class="service" x="670" y="322" width="150" height="48" rx="10" />
+  <text class="name" x="745" y="351" text-anchor="middle">Shipping 2</text>
+
+  <path class="flow" d="M180 84H236" marker-end="url(#qt-arrow)" />
+  <path class="flow" d="M390 84H446" marker-end="url(#qt-arrow)" />
+  <path class="flow" d="M315 108V172H446" marker-end="url(#qt-arrow)" />
+  <path class="flow" d="M610 84H666" marker-end="url(#qt-arrow)" />
+  <path class="flow" d="M610 172H666" marker-end="url(#qt-arrow)" />
+
+  <path class="flow" d="M180 310H236" marker-end="url(#qt-arrow)" />
+  <path class="flow" d="M390 310H446" marker-end="url(#qt-arrow)" />
+  <path class="flow" d="M610 304L666 276" marker-end="url(#qt-arrow)" />
+  <path class="flow" d="M610 316L666 344" marker-end="url(#qt-arrow)" />
+</svg>
