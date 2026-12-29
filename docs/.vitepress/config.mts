@@ -38,6 +38,17 @@ const gettingStarted: DefaultTheme.SidebarItem[] = [
 
 const guide: DefaultTheme.SidebarItem[] = [
   {
+    text: 'Introduction',
+    items: [
+      { text: 'Concepts', link: '/guide/concepts' },
+      { text: 'Comparison', link: '/guide/comparison' },
+      {
+        text: 'Coming from NServiceBus or MassTransit',
+        link: '/guide/nservicebus-masstransit'
+      }
+    ]
+  },
+  {
     text: 'Messages',
     link: '/guide/messages',
     items: [
