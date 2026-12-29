@@ -77,6 +77,8 @@ A handler is a function that's called with each message of one type. This one ta
 npm install
 ```
 
+Your editor may not find `@shop/messages` until you've also started Sales once, since that compiles it.
+
 Then start Sales. This compiles it first:
 
 ::: code-group

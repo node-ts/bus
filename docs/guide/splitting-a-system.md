@@ -48,7 +48,7 @@ messages/src/
 - **In one repository**, make it a workspace package, as the shop does. Every service then has the same version.
 - **In several repositories**, publish it to a private npm registry. Once different teams own the services, give each owner a package, such as `@shop/billing-messages`. A service then only depends on the messages it uses, and a change only concerns those who use it.
 
-Keep everything else out of it: no handlers, no database types, no shared helpers. What's in it can only change as slowly as the slowest service that uses it. If its messages have a `Date` or another field that JSON can't restore, [generate their types](/guide/serializers/message-types) in the package and export them too.
+Keep everything else out of it: no handlers, no database types, no shared helpers. Every service that uses it has to keep up with what changes in it. If its messages have a `Date` or another field that JSON can't restore, [generate their types](/guide/serializers/message-types) in the package and export them too.
 
 ## Changing a message
 

@@ -24,6 +24,8 @@ One `Dockerfile` builds every service. `SERVICE` says which:
 
 :::
 
+If you changed a port on page 2, change it in this `compose.yaml` too.
+
 - **`provision`** runs first, and the services wait until it has succeeded. In production it's a step of your deployment, with its own credentials.
 - **The settings** aren't in the images. In a container the broker is at `rabbitmq` rather than `localhost`.
 - **`init` and `stop_grace_period`** let a service [finish its message](/getting-started/shutting-down#in-a-container) before it's stopped.

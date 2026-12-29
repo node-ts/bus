@@ -35,9 +35,9 @@ You need:
 
 You should know some TypeScript. You don't need to know RabbitMQ, Postgres or Docker.
 
-The commands all run in one folder, the project's, in up to four terminals. A command with a name above it, such as **Sales**, keeps running in a terminal of its own, so that you can watch it. Run the others in a spare terminal.
+The commands all run in one folder, the project's, in up to four terminals. A command with a name above it, such as **Sales**, keeps running in a terminal of its own, so that you can watch it. Run the others in a spare terminal. When a page shows files, each tab is a file, and you need all of them.
 
-In the output that a page shows, `…` stands for what's different each time or not worth reading, such as an order's id.
+The output of such a terminal has its name above it too. In output, `…` stands for what's different each time or not worth reading, such as an order's id.
 
 ::: tip Only want the result?
 It's in [`examples/order-fulfilment`](https://github.com/node-ts/bus/tree/master/examples/order-fulfilment). Copy the folder and run `docker compose up --build` in it. To create a single service of your own, use [`npm create @node-ts/bus-app`](/getting-started/create-app).

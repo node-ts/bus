@@ -154,10 +154,11 @@ RABBITMQ_URL=amqp://guest:guest@localhost:5679 npm run dev -w sales
 ```
 
 ```text
-RabbitMqConnectionFailed [Error]: RabbitMqTransport can't connect to RabbitMQ at localhost:5679: connect ECONNREFUSED 127.0.0.1:5679
+RabbitMqConnectionFailed [Error]: RabbitMqTransport can't connect …
+… to RabbitMQ at localhost:5679: connect ECONNREFUSED 127.0.0.1:5679
 ```
 
-The error is long. This line is the one to look for: it's the first that has `Error` in it, and what comes before the stack of file names. This is what the end of it means:
+It's one long line, cut in two here, above the stack of file names. Below the stack, `help` says which setting to check. This is what the end of the line means:
 
 | It ends with                     | What's wrong                                                                                                              |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -167,14 +168,15 @@ The error is long. This line is the one to look for: it's the first that has `Er
 | `password authentication failed` | The same for Postgres and `DATABASE_URL`                                                                                  |
 | `database "…" does not exist`    | The name at the end of `DATABASE_URL` is wrong                                                                            |
 
-A wrong password for Postgres looks like this:
+A wrong password for Postgres looks like this. If you changed its port, change it in the command too:
 
 ```sh
 DATABASE_URL=postgres://postgres:wrong@localhost:5432/postgres npm run dev -w sales
 ```
 
 ```text
-PostgresConnectionFailed [Error]: PostgresPersistence can't connect to Postgres at localhost:5432: password authentication failed for user "postgres"
+PostgresConnectionFailed [Error]: PostgresPersistence can't connect …
+… to Postgres at localhost:5432: password authentication failed …
 ```
 
 ::: warning Changed the password in compose.yaml?
