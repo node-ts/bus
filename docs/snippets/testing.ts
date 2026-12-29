@@ -1,5 +1,8 @@
 import {
   Bus,
+  defaultRecoverability,
+  FAILURE_HEADER,
+  fromFailureHeader,
   Handler,
   HandlerContext,
   handlerContext,
@@ -177,3 +180,32 @@ await queue.idle()
 deepStrictEqual(reserved, [new RoomReserved('room-1', 'booking-1')])
 await bus.dispose()
 // #endregion idle
+
+// #region dead-letters
+const failingQueue = new InMemoryQueue()
+const failingBus = Bus.configure()
+  .withMessageTypes(messageTypes)
+  .withTransport(failingQueue)
+  // Without a delay, so the test doesn't wait between attempts
+  .withRecoverability(defaultRecoverability({ maxAttempts: 3, delay: 0 }))
+  .withHandler(
+    handlerFor(ReserveRoom, () => {
+      throw new Error('No rooms left')
+    })
+  )
+  .build()
+await failingBus.initialize()
+await failingBus.start()
+
+await failingBus.send(new ReserveRoom('room-1', 'booking-1'))
+await failingQueue.idle()
+
+const [deadLetter] = failingQueue.deadLetterQueue
+deepStrictEqual(
+  deadLetter.domainMessage,
+  new ReserveRoom('room-1', 'booking-1')
+)
+const failure = fromFailureHeader(deadLetter.raw.headers[FAILURE_HEADER])
+strictEqual(failure?.failedAttempts, 3)
+await failingBus.dispose()
+// #endregion dead-letters

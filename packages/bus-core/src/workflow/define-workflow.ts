@@ -12,6 +12,7 @@ import {
   FunctionWorkflowDefinition,
   FunctionWorkflowHandler
 } from './function-workflow-definition'
+import { getWorkflowStateName } from './get-workflow-state-name'
 import {
   CheckedWorkflowMapping,
   MessageWorkflowMapping
@@ -302,6 +303,7 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
  * @param workflowStateType The class of the workflow's state. It extends `WorkflowState`, has a unique `$name` and
  * is constructed with no arguments. Its `$name` is the name of the workflow.
  * @returns A workflow with no handlers. Add them with `startedBy` and `when`.
+ * @throws WorkflowStateNameNotField if the state's `$name` isn't a field, such as a getter
  * @example
  * export const orderWorkflow = defineWorkflow(OrderState)
  *   .startedBy(OrderPlaced, async (message, _state, ctx) => {
@@ -318,7 +320,7 @@ export const defineWorkflow = <TWorkflowState extends WorkflowState>(
   workflowStateType: WorkflowStateConstructor<TWorkflowState>
 ): FunctionWorkflow<TWorkflowState, NoMessages> =>
   createFunctionWorkflow(
-    new workflowStateType().$name,
+    getWorkflowStateName(workflowStateType),
     workflowStateType,
     [],
     []

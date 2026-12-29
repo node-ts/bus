@@ -16,20 +16,21 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   WorkflowState,
+  WorkflowStateNameReserved,
   WorkflowStateQuery,
   WorkflowStateVersionConflict
 } from '@node-ts/bus-core'
 import {
   AnyBulkWriteOperation,
   ClientSession,
-  CreateIndexesOptions,
   Db,
   Document,
   Filter,
+  IndexDescription,
   MongoBulkWriteError,
-  MongoClient,
-  MongoError
+  MongoClient
 } from 'mongodb'
+import { hasDriverErrorCode } from './driver-error'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
@@ -59,7 +60,7 @@ const INBOX_COLLECTION_NAME = 'inbox'
 interface MongodbIndex {
   name: string
   keys: { [field: string]: 1 }
-  options?: Pick<CreateIndexesOptions, 'unique' | 'expireAfterSeconds'>
+  options?: Pick<IndexDescription, 'unique' | 'expireAfterSeconds'>
 }
 
 /**
@@ -140,19 +141,22 @@ export class MongodbPersistence implements Persistence {
    * nothing. When the bus is configured with `withOutbox()`, it also checks the deployment can run transactions.
    * @param options the workflows of the bus, whether to check their collections exist, and whether the bus has an
    * outbox
+   * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    * @throws ReplicaSetRequired if the bus is configured with `withOutbox()` and the server is standalone
    * @throws ResourcesNotProvisioned if a collection or an index doesn't exist
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing mongodb persistence...')
+    const collections = resolveCollections(
+      options.workflows,
+      this.configuration.databaseName
+    )
     await this.connect()
     if (options.outbox) {
       await this.assertTransactionsSupported()
     }
     if (options.verifyResources) {
-      const missingResources = await this.findMissingResources(
-        resolveCollections(options.workflows)
-      )
+      const missingResources = await this.findMissingResources(collections)
       if (missingResources.length) {
         throw new ResourcesNotProvisioned(
           'MongodbPersistence',
@@ -174,12 +178,13 @@ export class MongodbPersistence implements Persistence {
    * It needs the `createCollection`, `createIndex` and `listCollections` actions on the database.
    * @param options the workflows of the bus, and whether it's a dry run
    * @returns the collections and indexes, and the privileges the persistence needs at runtime
+   * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    */
   async provision(
     options: PersistenceProvisionOptions
   ): Promise<ProvisioningPlan> {
     const { databaseName } = this.configuration
-    const collections = resolveCollections(options.workflows)
+    const collections = resolveCollections(options.workflows, databaseName)
     const plan: ProvisioningPlan = {
       adapter: 'MongodbPersistence',
       resources: collections.flatMap(({ name, stores, indexes }) => [
@@ -451,7 +456,9 @@ export class MongodbPersistence implements Persistence {
     const tableName = resolveQualifiedTableName(workflowStateName)
     const collection = this.database.collection(tableName)
     const findObject: Filter<Document> = {
-      [resolveWorkflowStateFieldPath(field)]: { $eq: value }
+      [resolveWorkflowStateFieldPath(field)]: { $eq: value },
+      // States whose $names only differ in case or removed characters share a collection
+      [resolveWorkflowStateFieldPath('$name')]: { $eq: workflowStateName }
     }
     if (!includeCompleted) {
       findObject[resolveWorkflowStateFieldPath('$status')] = 'running'
@@ -800,7 +807,7 @@ export class MongodbPersistence implements Persistence {
 const WRITE_CONFLICT_CODE = 112
 
 const isWriteConflict = (error: unknown): boolean =>
-  error instanceof MongoError && error.code === WRITE_CONFLICT_CODE
+  hasDriverErrorCode(error, WRITE_CONFLICT_CODE)
 
 /**
  * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
@@ -816,9 +823,11 @@ const removeOperations = (error: unknown): void => {
 /**
  * Resolves the collections the persistence stores documents in, with their indexes: one for outgoing messages, one for
  * the inbox, and one for each workflow state
+ * @throws WorkflowStateNameReserved if a workflow state's collection is one of the others
  */
 function resolveCollections(
-  workflows: PersistedWorkflow[]
+  workflows: PersistedWorkflow[],
+  databaseName: string
 ): MongodbCollection[] {
   const collections = new Map<string, MongodbCollection>()
   collections.set(OUTGOING_MESSAGES_COLLECTION_NAME, {
@@ -854,8 +863,18 @@ function resolveCollections(
     ]
   })
   for (const { workflowStateType, lookupFields } of workflows) {
-    const name = resolveQualifiedTableName(new workflowStateType().$name)
-    const collection: MongodbCollection = collections.get(name) ?? {
+    const { $name } = new workflowStateType()
+    const name = resolveQualifiedTableName($name)
+    const existing = collections.get(name)
+    // States whose names collide share a collection, but the bus' own can't hold workflow state
+    if (existing && existing.stores !== 'workflow state') {
+      throw new WorkflowStateNameReserved(
+        $name,
+        `${databaseName}.${name}`,
+        'MongodbPersistence'
+      )
+    }
+    const collection: MongodbCollection = existing ?? {
       name,
       stores: 'workflow state',
       indexes: [
