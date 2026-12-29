@@ -1,0 +1,10 @@
+{
+  // Compiles as a CommonJS application does, which gets a dependency's types for `require`
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext"
+  },
+  "include": ["."],
+  "exclude": []
+}
