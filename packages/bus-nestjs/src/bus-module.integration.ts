@@ -52,9 +52,12 @@ import {
   RecordingLogger,
   RequestScopedWorkflow,
   SecondScopedHandler,
+  SendInvoice,
+  SendInvoiceHandler,
   messageTypes,
   orderPlacedAuditHandler,
   recorderModule,
+  sendInvoiceAuditHandler,
   shippingWorkflow,
   testLogger
 } from './test'
@@ -195,6 +198,57 @@ describe('BusModule', () => {
     it('should give each message a request scope of its own', () => {
       const [first, second] = recorder.by(FirstScopedHandler.name)
       expect(first.detail).not.toBe(second.detail)
+    })
+  })
+
+  describe('when a message is declared with a schema', () => {
+    const queue = new ProvisionedQueue()
+    let app: TestingModule
+    let recorder: Recorder
+
+    beforeAll(async () => {
+      app = await startApp({
+        imports: [
+          recorderModule(),
+          BusModule.forRoot({
+            configure: configuration =>
+              configuration
+                .withTransport(queue)
+                .withLogger(() => Mock.ofType<Logger>().object)
+          }),
+          BusModule.forFeatureAsync({
+            inject: [Recorder],
+            useFactory: (injected: Recorder) => ({
+              handlers: [sendInvoiceAuditHandler(injected)]
+            })
+          })
+        ],
+        providers: [SendInvoiceHandler]
+      })
+      recorder = app.get(Recorder)
+      const bus = app.get(BusInstance)
+      await bus.send(SendInvoice({ dueAt: '2026-01-01T00:00:00.000Z' }))
+      await bus.send({
+        ...SendInvoice({ dueAt: '2026-01-01T00:00:00.000Z' }),
+        dueAt: 'soon'
+      })
+      await queue.idle()
+    })
+
+    afterAll(async () => app.close())
+
+    it('should give its handlers the output, without message types', () => {
+      expect(recorder.recordings.map(({ by }) => by).sort()).toEqual([
+        SendInvoiceHandler.name,
+        'sendInvoiceAuditHandler'
+      ])
+      recorder.recordings.forEach(({ detail }) =>
+        expect(detail).toEqual('2026-01-01T00:00:00.000Z')
+      )
+    })
+
+    it('should dead-letter one that does not match', () => {
+      expect(queue.deadLetterQueueDepth).toEqual(1)
     })
   })
 
