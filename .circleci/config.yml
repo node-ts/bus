@@ -93,19 +93,6 @@ jobs:
     <<: *defaults
     resource_class: large
     steps:
-      - run:
-          name: Check the claims of the OIDC token
-          command: |
-            NPM_ID_TOKEN="$(circleci run oidc get --v2 --claims '{"aud": "npm:registry.npmjs.org"}')"
-            export NPM_ID_TOKEN
-            node -e '
-              const c = JSON.parse(Buffer.from(process.env.NPM_ID_TOKEN.split(".")[1], "base64url"))
-              const p = "oidc.circleci.com/"
-              console.log({ aud: c.aud, seconds: c.exp - c.iat, origin: c[p + "vcs-origin"], sshRerun: c[p + "ssh-rerun"],
-                org: c[p + "org-id"] === "d45b17dc-7a3a-43f8-9b80-351fec4453f9",
-                project: c[p + "project-id"] === "246ed648-6a9f-4642-834c-1ccc84ed492f",
-                pipelineDefinition: /^[0-9a-f-]{36}$/.test(c[p + "pipeline-definition-id"]), jti: "jti" in c })
-            '
       - setup
       # For the deploy job, before the steps below leave anything behind
       - persist_to_workspace:
