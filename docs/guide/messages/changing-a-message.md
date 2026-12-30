@@ -57,7 +57,27 @@ Say that `OrderPlaced` has its address as one line of text, and it has to become
 
 3. **Remove the old message**
 
-   Wait until no sender uses it, and none are left: in the queues of the receivers, their [dead letter queues](/guide/dead-letters), and as [delayed messages](/guide/delayed-delivery) in a database. Then remove its handlers, deploy, and [prune](/guide/pruning#when-to-prune) the subscriptions. Remove the class once nothing imports it.
+   Once no instance of any sender sends it, make sure that none are left. One that arrives when its handler is gone is retried and then dead-lettered, or lost if it's sent after you prune:
+
+   - **Delayed messages.** Those that senders stored for [later](/guide/delayed-delivery) wait in their database. Wait until this counts none, on Postgres:
+
+     ```sql
+     select count(*) from workflows.outgoing_messages
+     where message->>'$name' = 'my-app/sales/order-placed';
+     ```
+
+     or on MongoDB, where a `$` is stored as `%24`:
+
+     ```js
+     db.outgoingmessages.countDocuments({
+       'message.%24name': 'my-app/sales/order-placed'
+     })
+     ```
+
+   - **Messages in a queue, or waiting to be retried.** With the default policy, one can be retried for [41 minutes](/guide/recoverability#the-default-policy). So wait an hour from when the last was sent, and longer if a receiver has a backlog.
+   - **Dead letters.** [Look](/guide/dead-letters) for the message's name in the dead letter queue of each receiver, and replay or delete those that you find while the handler is still there.
+
+   Then, for each receiver, remove the handler, provision and deploy. Once no instance of the version before is running, [prune](/guide/pruning#when-to-prune) the subscription, or [remove it by hand](/guide/recoverability#leftover-subscriptions) on the brokers that can't prune. Remove the class once nothing imports it.
 
 </Steps>
 

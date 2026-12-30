@@ -26,7 +26,7 @@ Steps 1 and 3 run in your deployment pipeline, with credentials that may create 
 
 **Every instance of a service uses the same `queueName`, and no other service does.** The broker gives each message in a queue to one of its readers. If two services share a queue, each gets some of the other's messages, which it has [no handler for](/guide/recoverability#messages-with-no-handler), so they're retried and can end up dead-lettered.
 
-**Give each service its own dead letter queue too**, with `deadLetterQueueName`. The default is one that every service shares, `dlq` on Amazon SQS and `dead-letter` on RabbitMQ and Azure Service Bus, so you can't alert on one service's failures or replay only its messages. Postgres and Redis keep each queue's dead letters apart.
+**Give each service its own dead letter queue too**, with `deadLetterQueueName`. The default is one that every service shares, `dlq` on Amazon SQS and `dead-letter` on RabbitMQ and Azure Service Bus, so you can't alert on one service's failures, or [replay them](/guide/dead-letters#shared-queues) with the broker's own tools. Postgres and Redis keep each queue's dead letters apart.
 
 **Keep environments apart.** When staging and production share a broker, separate their topics or exchanges as well as their queues, or each receives the other's events. Use an AWS account, RabbitMQ virtual host, Service Bus namespace, Postgres schema or Redis `keyPrefix` for each. On Amazon SQS and Azure Service Bus, `resolveTopicName` can add a prefix instead.
 
@@ -42,6 +42,8 @@ Old and new instances read the same queue until the rollout is done:
 ## Rolling back
 
 Run `bus provision` with the old version, then deploy it. If you had pruned, that subscribes its queue again, but messages that were published in between aren't delivered to it. That's the reason to prune last, once you're sure of the new version.
+
+If you hadn't pruned, the queue still gets the messages that only the new version handles. The old version has no handler for them, so it retries them, and [dead-letters them](/guide/recoverability#messages-with-no-handler) with `HandlerNotRegistered`. Once the new version is back, [replay those](/guide/dead-letters). If it isn't coming back, [prune](/guide/pruning) with the old version, and delete them.
 
 ## Health checks
 
