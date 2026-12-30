@@ -82,12 +82,14 @@ describe('RabbitMqTransport', () => {
       const url = new URL(connectionString)
       url.hostname = server.host
       url.port = String(server.port)
+      // Otherwise it takes minutes to notice that RabbitMQ stopped answering
+      url.searchParams.set('heartbeat', '2')
       return new RabbitMqTransport({
         queueName,
         deadLetterQueueName,
         connectionString: url.toString()
       })
     },
-    { countsAbandonedDeliveries: true }
+    { countsAbandonedDeliveries: true, confidential: ['guest'] }
   )
 })
