@@ -14,6 +14,7 @@ import { EventEmitter, once } from 'node:events'
 import { Pool } from 'pg'
 import { It, Mock, Times } from 'typemoq'
 import { messageTypes, RunTask, TaskRan, TestWorkflow } from '../test'
+import { TransactionOwnedByBus } from './error'
 import { PostgresConfiguration } from './postgres-configuration'
 import { PostgresPersistence } from './postgres-persistence'
 import { postgresTransaction } from './postgres-transaction'
@@ -207,6 +208,34 @@ describe('postgresTransaction', () => {
 
     it('should not give out the client once the transaction has ended', () => {
       expect(lateError).toBeInstanceOf(TransactionNotActive)
+    })
+  })
+
+  describe('when the work of bus.transaction() writes with it, then commits', () => {
+    const orderId = randomUUID()
+    let error: unknown
+
+    beforeAll(async () => {
+      error = await bus
+        .transaction(async ctx => {
+          await postgresTransaction(ctx).query(
+            `insert into ${ordersTable} (id) values ($1)`,
+            [orderId]
+          )
+          await ctx.publish(new TaskRan(orderId))
+          await postgresTransaction(ctx).query('commit')
+        })
+        .catch((e: unknown) => e)
+      await drainQueue()
+    })
+
+    it('should reject it with TransactionOwnedByBus', () => {
+      expect(error).toBeInstanceOf(TransactionOwnedByBus)
+      expect(error).toMatchObject({ statement: 'commit' })
+    })
+
+    it('should roll back what it wrote', async () => {
+      expect(await orderExists(orderId)).toEqual(false)
     })
   })
 

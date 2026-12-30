@@ -7,6 +7,8 @@ import {
   TransactionRolledBack
 } from '@node-ts/bus-core'
 import { PoolClient } from 'pg'
+import { TransactionOwnedByBus } from './error'
+import { findTransactionControl } from './transaction-control'
 
 /**
  * What a transaction does on its client, other than ending it
@@ -53,6 +55,10 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     const query = (...args: unknown[]): unknown => {
       // A client kept after the transaction ended would run in another message's transaction
       this.assertActive('postgresTransaction(ctx).query')
+      const transactionControl = findTransactionControl(args[0])
+      if (transactionControl) {
+        throw new TransactionOwnedByBus(transactionControl)
+      }
       return (
         this.transactionClient.query as (...queryArgs: unknown[]) => unknown
       ).apply(this.transactionClient, args)
@@ -63,7 +69,8 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
   }
 
   /**
-   * The client handlers query the transaction with, whose `query` throws once the transaction has ended
+   * The client handlers query the transaction with, whose `query` throws `TransactionOwnedByBus` for a statement that
+   * would begin or end the transaction, and `TransactionNotActive` once it has ended
    * @throws TransactionNotActive if the transaction has been committed or rolled back
    */
   get client(): PostgresTransactionClient {

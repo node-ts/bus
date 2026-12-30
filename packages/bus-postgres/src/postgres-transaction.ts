@@ -16,9 +16,10 @@ export { PostgresTransactionClient } from './postgres-persistence-transaction'
  * the same transaction as the workflow state and the messages it sends. They're all committed once every handler of
  * the message resolves, or rolled back if any fails.
  *
- * The handlers of a message share the transaction, so don't use savepoints, or `begin`, `commit` or `rollback`, and
- * don't keep the client: its `query` throws `TransactionNotActive` once the transaction has ended. A statement that
- * fails rolls the whole transaction back, even if the error is caught, and the message then fails with
+ * The handlers of a message share the transaction, so only use savepoints if it has one handler. The client's `query`
+ * throws `TransactionOwnedByBus` for `begin`, `commit`, `rollback` and the like, which an ORM's own `transaction()`
+ * sends. Don't keep the client: its `query` throws `TransactionNotActive` once the transaction has ended. A statement
+ * that fails rolls the whole transaction back, even if the error is caught, and the message then fails with
  * `TransactionRolledBack`.
  * @param context the context passed to a handler, workflow handler, handler middleware or `bus.transaction()`
  * @returns the client the transaction runs on, with only `query`

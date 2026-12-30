@@ -81,7 +81,8 @@ Workflow handlers and [handler middleware](/guide/middleware#handler-middleware)
 
 Every handler of the message shares the transaction, and the bus begins, commits and releases it, so:
 
-- don't run `begin`, `commit` or `rollback`, and don't use savepoints: rolling back to one in a handler would undo what the other handlers saved before it,
+- don't run `begin`, `commit` or `rollback`. On Postgres, `query` throws `TransactionOwnedByBus` for them,
+- don't use savepoints if the message has several handlers: they share the connection, so rolling back to one would undo what the others saved since,
 - only use the client while the handler runs. Its `query` throws `TransactionNotActive` once the transaction has ended, since the connection is then back in the pool, and
 - a statement that fails rolls the whole transaction back, even if the handler catches the error. The message then fails with `TransactionRolledBack` and is retried, so let the error fail the handler, or avoid it, such as with `insert ... on conflict do nothing`.
 
