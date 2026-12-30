@@ -48,7 +48,7 @@ Required:
   - `id` is the broker's own id when it has one (SQS `MessageId`), or else the bus `messageId` (RabbitMQ).
   - `failedAttempts` is how many times handling it failed before this delivery, `0` the first time: a header `returnMessage` writes, or a delivery count minus one if the broker can't tell failures from deliveries that never finished.
   - `abandonedDeliveries` is how many deliveries in a row, before this one, ended without being settled (the process stopped, or the lease ran out). Only set it if the broker can tell. `failedAttempts` must then leave them out, and `returnMessage` set it to 0. Otherwise the broker needs a limit of its own, like SQS's `maxReceiveCount`.
-  - Dead-letter a message whose body can't be parsed, with `createMessageFailure`, or it's delivered forever.
+  - Dead-letter a message whose body can't be parsed, with `createMessageFailure`, or it's delivered forever. Give that failure and the promise of the move to the `reportUnreadableMessage?.()` of `initialize`'s options before awaiting it, and pass the suite `reportsUnreadableMessages: true`.
   - Deliver a message the service has no handler for like any other. The bus fails it with `HandlerNotRegistered`, so it's returned and then dead-lettered, and an instance that has the handler can take it during a rolling deployment. Only a transport no other instance can read from may drop it, by asking `isHandled(message)` from `initialize`'s options, as `InMemoryQueue` does.
 - The bus calls exactly one of these for each message it was given. They're also called after `stop()`, until `dispose()`:
   - `deleteMessage(message)`: ack it.

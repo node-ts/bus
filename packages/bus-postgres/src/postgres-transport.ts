@@ -176,6 +176,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   private coreDependencies: CoreDependencies
   private poolEnded: Promise<void> | undefined
   private logger: Logger
+  private reportUnreadableMessage: TransportInitializationOptions['reportUnreadableMessage']
   private readonly postgres: Pool
   /**
    * Whether the pool was made by the transport, so it's the transport's to end
@@ -310,6 +311,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
+    this.reportUnreadableMessage = options.reportUnreadableMessage
     this.logger.info('Initializing postgres transport')
     assertValidSchemaName(this.configuration.schemaName)
     if (options.verifyResources) {
@@ -839,14 +841,14 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         'Could not parse message. It will be moved to the dead letter table',
         { id: row.id, error: serializeError(error) }
       )
-      await this.deadLetter(
-        raw,
-        createMessageFailure(error, {
-          failedAttempts: raw.failedAttempts + 1,
-          endpoint: this.endpointName,
-          messageId: attributes.messageId
-        })
-      )
+      const failure = createMessageFailure(error, {
+        failedAttempts: raw.failedAttempts + 1,
+        endpoint: this.endpointName,
+        messageId: attributes.messageId
+      })
+      const deadLettered = this.deadLetter(raw, failure)
+      this.reportUnreadableMessage?.(failure, deadLettered)
+      await deadLettered
       return undefined
     }
   }

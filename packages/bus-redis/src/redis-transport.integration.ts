@@ -180,7 +180,9 @@ describe('RedisTransport', () => {
     transport,
     publishSystemMessage,
     TestSystemMessage.NAME,
-    readAllFromDeadLetterQueue
+    readAllFromDeadLetterQueue,
+    undefined,
+    { reportsUnreadableMessages: true }
   )
 
   describe('when reading the endpoint name', () => {

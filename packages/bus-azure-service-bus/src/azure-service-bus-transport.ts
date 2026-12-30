@@ -139,6 +139,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
 
   private coreDependencies: CoreDependencies
   private logger: Logger
+  private reportUnreadableMessage: TransportInitializationOptions['reportUnreadableMessage']
   private readonly clients: AzureServiceBusClients
   private readonly topology: AzureServiceBusTopology
   private provisioner: AzureServiceBusProvisioner
@@ -273,6 +274,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @throws ResourcesNotProvisioned if a queue, topic or subscription doesn't exist
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
+    this.reportUnreadableMessage = options.reportUnreadableMessage
     this.autoProvision = options.autoProvision
     if (!options.verifyResources || options.sendOnly) {
       return
@@ -418,14 +420,14 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
         { messageId: message.messageId, error: serializeError(error) }
       )
       const messageId = message.applicationProperties?.[MESSAGE_ID_PROPERTY]
-      await this.deadLetter(
-        message,
-        createMessageFailure(error, {
-          failedAttempts: toFailedAttempts(message) + 1,
-          endpoint: this.endpointName,
-          messageId: typeof messageId === 'string' ? messageId : undefined
-        })
-      )
+      const failure = createMessageFailure(error, {
+        failedAttempts: toFailedAttempts(message) + 1,
+        endpoint: this.endpointName,
+        messageId: typeof messageId === 'string' ? messageId : undefined
+      })
+      const deadLettered = this.deadLetter(message, failure)
+      this.reportUnreadableMessage?.(failure, deadLettered)
+      await deadLettered
       return undefined
     }
   }

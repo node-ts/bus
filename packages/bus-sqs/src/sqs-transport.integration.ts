@@ -194,7 +194,8 @@ describe('SqsTransport', () => {
         accepted: [{ 'a b': '😀', control: '\u0001' }],
         refused: [{ text: '\uffff' }, { large: 'x'.repeat(1_048_576) }]
       }
-    }
+    },
+    { reportsUnreadableMessages: true }
   )
 
   describe('when provisioning a queue that is already configured', () => {

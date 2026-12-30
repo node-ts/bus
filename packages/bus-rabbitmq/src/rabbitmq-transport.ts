@@ -2,6 +2,7 @@ import {
   closeOrDestroy,
   ConnectionHealth,
   CoreDependencies,
+  createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
   DisposeOptions,
   Logger,
@@ -87,6 +88,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private readonly stopPeriod: StopPeriod
   private coreDependencies: CoreDependencies
   private logger: Logger
+  private reportUnreadableMessage: TransportInitializationOptions['reportUnreadableMessage']
   private connection: RabbitMqConnection
   private topology: RabbitMqTopologyKeeper
   private serviceQueue: RabbitMqServiceQueue
@@ -225,6 +227,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * @throws ResourcesNotProvisioned if an exchange or queue doesn't exist
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
+    this.reportUnreadableMessage = options.reportUnreadableMessage
     this.logger.info('Initializing RabbitMQ transport')
     this.topology.initialize(options.autoProvision, options.verifyResources)
     if (options.verifyResources) {
@@ -579,11 +582,14 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
           error: serializeError(error)
         }
       )
-      await this.copier.deadLetterWith(
-        rabbitMessage,
-        error,
-        this.getFailedAttempts(rabbitMessage) + 1
-      )
+      const failure = createMessageFailure(error, {
+        failedAttempts: this.getFailedAttempts(rabbitMessage) + 1,
+        endpoint: this.definition.queueName,
+        messageId: rabbitMessage.properties.messageId as string | undefined
+      })
+      const deadLettered = this.copier.deadLetter(rabbitMessage, failure)
+      this.reportUnreadableMessage?.(failure, deadLettered)
+      await deadLettered
       return undefined
     }
   }

@@ -199,6 +199,7 @@ export class SqsTransport implements Transport<SQSMessage> {
 
   private coreDependencies: CoreDependencies
   private logger: Logger
+  private reportUnreadableMessage: TransportInitializationOptions['reportUnreadableMessage']
   private readonly names: SqsResourceNames
   private provisioner: SqsProvisioner
   private pruner: SqsSubscriptionPruner
@@ -913,16 +914,15 @@ export class SqsTransport implements Transport<SQSMessage> {
         }
       )
 
-      await this.deadLetterSqsMessage(
-        sqsMessage,
-        createMessageFailure(error, {
-          failedAttempts:
-            toFailedAttempts(sqsMessage.Attributes?.ApproximateReceiveCount) +
-            1,
-          endpoint: this.endpointName,
-          messageId
-        })
-      )
+      const failure = createMessageFailure(error, {
+        failedAttempts:
+          toFailedAttempts(sqsMessage.Attributes?.ApproximateReceiveCount) + 1,
+        endpoint: this.endpointName,
+        messageId
+      })
+      const deadLettered = this.deadLetterSqsMessage(sqsMessage, failure)
+      this.reportUnreadableMessage?.(failure, deadLettered)
+      await deadLettered
       return undefined
     }
   }
@@ -1024,6 +1024,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * With `withResourceVerification(false)` it isn't checked.
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
+    this.reportUnreadableMessage = options.reportUnreadableMessage
     this.names.resolve(options.sendOnly)
     this.autoProvision = options.autoProvision
     if (!options.sendOnly) {
