@@ -24,11 +24,13 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
+  TransportDeadLetter,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
+  TransportReadDeadLettersOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
 import {
@@ -49,6 +51,7 @@ import { isMessageInvalid, isQueueMissing } from './aws-error'
 import { SqsTransportDisposed } from './error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
+import { SqsDeadLetterReader } from './sqs-dead-letter-reader'
 import {
   fromMessageAttributeMap,
   parseSnsEnvelope,
@@ -84,6 +87,10 @@ const VISIBILITY_TIMEOUT_MARGIN_SECONDS: Seconds = 30
 const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
+/**
+ * How many characters of an error's message are kept when a dead letter would be too large otherwise
+ */
+const SHORT_ERROR_LENGTH = 100
 /**
  * How to fix a return address the transport doesn't send to
  */
@@ -124,6 +131,7 @@ export class SqsTransport implements Transport<SQSMessage> {
   private readonly names: SqsResourceNames
   private provisioner: SqsProvisioner
   private pruner: SqsSubscriptionPruner
+  private deadLetterReader: SqsDeadLetterReader
   private readonly pendingRequests = new AbortableRequests()
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
@@ -272,6 +280,11 @@ export class SqsTransport implements Transport<SQSMessage> {
       this.sns,
       this.names,
       this.sqsConfiguration,
+      this.logger
+    )
+    this.deadLetterReader = new SqsDeadLetterReader(
+      this.sqs,
+      this.names,
       this.logger
     )
   }
@@ -618,8 +631,8 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Copies a message to the dead letter queue with its failure metadata, then deletes it from the service queue. The
    * SNS envelope in the body, with the message's attributes and headers, is copied as it is. The metadata is one more
    * SQS message attribute, which can take a message that's close to SQS's limits over them. SQS would then reject the
-   * copy on every attempt, so it's sent again without the metadata. The limits aren't checked here, since they've
-   * changed before and the maximum size is set on each queue.
+   * copy on every attempt, so it's sent again with less of the metadata, which still says whose the message is, and then
+   * without it. The limits aren't checked here, since they've changed before and the maximum size is set on each queue.
    *
    * If the copy can't be sent, the message is kept on the service queue.
    */
@@ -640,40 +653,42 @@ export class SqsTransport implements Transport<SQSMessage> {
           }
         : {})
     }
-    try {
-      await this.sqs.send(
-        new SendMessageCommand({
-          ...copy,
-          MessageAttributes: {
-            ...copy.MessageAttributes,
-            [FAILURE_HEADER]: {
-              DataType: 'String',
-              StringValue: toFailureHeader(failure)
-            }
-          }
-        })
-      )
-    } catch (error) {
-      if (!isMessageInvalid(error)) {
-        throw error
-      }
-      this.logger.warn(
-        'SQS rejected the copy of a message for the dead letter queue, so it will be sent without its failure metadata',
-        {
-          messageId: sqsMessage.MessageId,
-          failure,
-          error: serializeError(error)
-        }
-      )
+    const { stack: _stack, message, ...error } = failure.error
+    const shorter: MessageFailure = {
+      ...failure,
+      error: { ...error, message: message.slice(0, SHORT_ERROR_LENGTH) }
+    }
+    for (const kept of [failure, shorter, undefined]) {
       // A replayed message still has the metadata of its earlier failure, which would give the wrong reason
       const messageAttributes = { ...copy.MessageAttributes }
       delete messageAttributes[FAILURE_HEADER]
-      await this.sqs.send(
-        new SendMessageCommand({
-          ...copy,
-          MessageAttributes: messageAttributes
-        })
-      )
+      if (kept) {
+        messageAttributes[FAILURE_HEADER] = {
+          DataType: 'String',
+          StringValue: toFailureHeader(kept)
+        }
+      }
+      try {
+        await this.sqs.send(
+          new SendMessageCommand({
+            ...copy,
+            MessageAttributes: messageAttributes
+          })
+        )
+        break
+      } catch (error) {
+        if (!kept || !isMessageInvalid(error)) {
+          throw error
+        }
+        this.logger.warn(
+          `SQS rejected the copy of a message for the dead letter queue, so it will be sent ${kept === failure ? 'with less of' : 'without'} its failure metadata`,
+          {
+            messageId: sqsMessage.MessageId,
+            failure,
+            error: serializeError(error)
+          }
+        )
+      }
     }
 
     await this.deleteSqsMessage(sqsMessage)
@@ -880,6 +895,39 @@ export class SqsTransport implements Transport<SQSMessage> {
       planResources(this.names, this.sqsConfiguration, options),
       options
     )
+  }
+
+  /**
+   * Reads the dead letter queue, which services can share. SQS can't show a message without hiding it, so each is hidden
+   * from others for up to 5 minutes, or until the loop ends. It needs `sqs:ReceiveMessage`, `sqs:ChangeMessageVisibility`
+   * and `sqs:GetQueueAttributes` on the dead letter queue, which a running service doesn't.
+   * @param options is told if someone else may be looking, so that not all of them can be seen
+   * @throws SqsDeadLetterQueueUnsafe if the dead letter queue has a redrive policy of its own, or is a FIFO queue
+   * @throws ResourcesNotProvisioned if the dead letter queue doesn't exist
+   */
+  readDeadLetters(
+    options: TransportReadDeadLettersOptions
+  ): AsyncIterable<TransportDeadLetter> {
+    this.names.resolve(false)
+    return this.deadLetterReader.read(options)
+  }
+
+  /**
+   * Copies a dead letter to the service queue without its failure, then deletes it. It needs `sqs:SendMessage` on the
+   * service queue, and `sqs:DeleteMessage` on the dead letter queue.
+   * @throws EndpointNotFound if the service queue doesn't exist
+   * @throws SqsDeadLetterHeldTooLong if it was received over 4 minutes ago
+   */
+  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetterReader.replay(deadLetter)
+  }
+
+  /**
+   * Deletes a dead letter
+   * @throws SqsDeadLetterHeldTooLong if it was received over 4 minutes ago
+   */
+  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetterReader.remove(deadLetter)
   }
 
   private async publishMessage(
