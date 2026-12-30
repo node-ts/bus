@@ -16,7 +16,7 @@ npx bus failed list dist/bus-configuration.js --source dead-letters
 ```txt
 Found 1 dead letter of reservations-service:
 
-  01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e  reservations/reserve-room
+  d309b4cb343163c3  reservations/reserve-room
     Failed 2026-12-30T03:17:11.474Z after 10 attempts, messageId d1d72c28-ebe8-4fb3-a0a4-5b19e248fe30
     Error: The booking API answered 503 for booking-1
 
@@ -41,15 +41,15 @@ If there are many, look at one first. Messages that failed for the same reason c
 
 ```sh
 # Replay one, after a look at what that would do
-npx bus failed replay dist/bus-configuration.js --source dead-letters --id 01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e --dry-run
-npx bus failed replay dist/bus-configuration.js --source dead-letters --id 01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e
+npx bus failed replay dist/bus-configuration.js --source dead-letters --id d309b4cb343163c3 --dry-run
+npx bus failed replay dist/bus-configuration.js --source dead-letters --id d309b4cb343163c3
 
 # Replay those that failed in an outage
 npx bus failed replay dist/bus-configuration.js --source dead-letters \
   --failed-after 2026-12-30T03:00:00Z --failed-before 2026-12-30T04:00:00Z
 
 # Delete one for good
-npx bus failed remove dist/bus-configuration.js --source dead-letters --id 01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e
+npx bus failed remove dist/bus-configuration.js --source dead-letters --id d309b4cb343163c3
 ```
 
 - **`list`** prints the first 100, or as many as `--limit` says. `--id`, `--name`, `--failed-after` and `--failed-before` choose which.
@@ -75,7 +75,7 @@ An `--id` can also be the message's `messageId`, unless two dead letters have th
   "endpoint": "reservations-service",
   "messages": [
     {
-      "id": "01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e",
+      "id": "d309b4cb343163c3",
       "messageId": "d1d72c28-ebe8-4fb3-a0a4-5b19e248fe30",
       "messageName": "reservations/reserve-room",
       "failedAt": "2026-12-30T03:17:11.474Z",
