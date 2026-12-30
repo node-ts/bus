@@ -73,5 +73,5 @@ By default, if any record fails, the bus deletes the records that succeeded and 
 
 ## Learn more
 
-- [SQS and Lambda](https://node-ts.github.io/bus/transports/sqs-lambda): partial batch failures, and how records are handled
+- [AWS Lambda (SQS)](https://node-ts.github.io/bus/transports/sqs-lambda): partial batch failures, and how records are handled
 - [Amazon SQS](https://node-ts.github.io/bus/transports/amazon-sqs), for the transport's configuration

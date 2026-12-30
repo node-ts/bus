@@ -136,5 +136,5 @@ See [upgrading](/upgrading/v2) for the details.
 
 - [OpenTelemetry](/guide/opentelemetry)
 - [Correlation id](/guide/message-attributes/correlation-id)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [`BusMiddleware`](/api/bus-core/interfaces/BusMiddleware), [`IncomingContext`](/api/bus-core/interfaces/IncomingContext), [`HandlerInvocationContext`](/api/bus-core/interfaces/HandlerInvocationContext) and [`OutgoingContext`](/api/bus-core/type-aliases/OutgoingContext) in the API reference

@@ -25,5 +25,5 @@ A `startedBy` handler that returns nothing starts the workflow with that empty s
 
 ## See also
 
-- [Handling](/guide/workflows/handling) the messages that follow
-- [State](/guide/workflows/state)
+- [Finding a message's workflow](/guide/workflows/handling) the messages that follow
+- [Workflow state](/guide/workflows/state)

@@ -1,10 +1,9 @@
 ---
-title: Workflows
-titleTemplate: ':title and sagas | @node-ts/bus'
+title: Workflows (sagas)
 description: "Write sagas, or process managers, in TypeScript: workflows that coordinate long processes across services, with state that's saved between steps."
 ---
 
-# Workflows
+# Workflows (sagas)
 
 Workflows coordinate processes in a distributed system. This page explains what they're for and how they work, and the pages after it show how to write one.
 
@@ -37,8 +36,8 @@ Messages are delivered at least once. Without [`withOutbox()`](/guide/outbox), a
 
 ## See also
 
-- [Creating a workflow](/guide/workflows/creating-a-workflow)
-- [Example](/guide/workflows/example), a complete workflow
+- [Writing a workflow](/guide/workflows/creating-a-workflow)
+- [A complete workflow](/guide/workflows/example), a complete workflow
 - [Request and reply](/guide/workflows/request-reply), a workflow that asks another service and handles its reply
 - [Timeouts](/guide/workflows/timeouts), a step that times out if a message doesn't arrive in time
 - [Persistence](/persistence)

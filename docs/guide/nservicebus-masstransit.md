@@ -114,5 +114,5 @@ NServiceBus is a trademark of Particular Software. MassTransit and the other nam
 
 - [Concepts](/guide/concepts), for the vocabulary used in these docs
 - [Handling messages](/getting-started/handling-messages), to write a first handler
-- [Workflow example](/guide/workflows/example), complete and runnable
+- [A complete workflow](/guide/workflows/example), complete and runnable
 - [Comparison](/guide/comparison) with other Node.js libraries

@@ -1,10 +1,9 @@
 ---
-title: Postgres
-titleTemplate: ':title transport | @node-ts/bus'
+title: Postgres as a queue
 description: Run @node-ts/bus on the Postgres database you already have, with PostgresTransport from @node-ts/bus-postgres.
 ---
 
-# Postgres
+# Postgres as a queue
 
 `PostgresTransport` from `@node-ts/bus-postgres` keeps the bus' queues in [PostgreSQL](https://www.postgresql.org/) tables, so a service needs no message broker, only a database. This page covers when to use it, configuring and provisioning it, how messages are received and retried, and looking after its tables.
 
@@ -186,5 +185,5 @@ docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=password postgres:16
 
 - [Postgres persistence](/persistence/postgres)
 - [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [`PostgresTransportConfiguration`](/api/bus-postgres/interfaces/PostgresTransportConfiguration) in the API reference

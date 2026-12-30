@@ -328,5 +328,5 @@ LocalStack's account id is `000000000000`, so use that as `awsAccountId`. If you
 ## See also
 
 - [Provisioning](/guide/provisioning)
-- [SQS and Lambda](/transports/sqs-lambda)
+- [AWS Lambda (SQS)](/transports/sqs-lambda)
 - [`SqsTransportConfiguration`](/api/bus-sqs/interfaces/SqsTransportConfiguration) in the API reference

@@ -1,9 +1,9 @@
 ---
-title: Loggers
+title: Logging
 description: See what the bus is doing with the default debug logger, or send its logs to your own logger.
 ---
 
-# Loggers
+# Logging
 
 The bus logs what it does: the messages it sends and receives, the handlers it runs, and errors. This page covers the default logger and how to see its output.
 

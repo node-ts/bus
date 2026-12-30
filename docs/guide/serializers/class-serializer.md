@@ -40,5 +40,5 @@ The wire format doesn't change, so messages already in your queues and workflow 
 
 ## See also
 
-- [Serializers](/guide/serializers)
+- [Dates and classes in messages](/guide/serializers)
 - [Upgrading to 2.0](/upgrading/v2)

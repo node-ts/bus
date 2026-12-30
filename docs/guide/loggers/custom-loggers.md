@@ -21,5 +21,5 @@ A logger that throws doesn't stop the bus handling messages. The bus logs the me
 
 ## See also
 
-- [Loggers](/guide/loggers)
+- [Logging](/guide/loggers)
 - [`Logger`](/api/bus-core/interfaces/Logger) in the API reference

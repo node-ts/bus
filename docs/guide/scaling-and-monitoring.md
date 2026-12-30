@@ -1,9 +1,9 @@
 ---
-title: Scaling and monitoring
+title: Monitoring and scaling
 description: Run a service in production with queues of its own, choose its concurrency and instances, check its health, and know which metrics and logs to alert on.
 ---
 
-# Scaling and monitoring
+# Monitoring and scaling
 
 A service on the bus scales by running more copies of itself, which share one queue. This page covers naming queues, how many messages to handle at once, deploying, health checks, and what to watch and alert on.
 
@@ -108,6 +108,6 @@ These come from the bus' [logger](/guide/loggers), and are worth an alert:
 ## See also
 
 - [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [Shutting down cleanly](/getting-started/shutting-down)
 - [`BusState`](/api/bus-core/enumerations/BusState) in the API reference

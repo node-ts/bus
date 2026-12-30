@@ -22,7 +22,7 @@ A message is a small piece of data that one service passes to others. There are 
 
 The difference is who knows about whom. Fulfilment knows it needs an item shipped, so it sends a command. The store doesn't know that loyalty exists, so it publishes an event.
 
-A **handler** is a function that's called with each message of one type. More in [Messages](/guide/messages).
+A **handler** is a function that's called with each message of one type. More in [Messages and handlers](/guide/messages).
 
 ## Queues and topics
 
@@ -46,7 +46,7 @@ Handlers therefore need to be **idempotent**: handling a message twice has the s
 
 <<< @/snippets/concepts.ts#idempotent-handler
 
-Some work is idempotent already, such as setting an order's status to `shipped`. More in [Message id](/guide/message-attributes/message-id).
+Some work is idempotent already, such as setting an order's status to `shipped`. More in [Message ids and idempotent handlers](/guide/message-attributes/message-id).
 
 ## Workflows
 

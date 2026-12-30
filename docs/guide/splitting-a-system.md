@@ -85,4 +85,4 @@ To save on processes, one can also run [several buses](/guide/multiple-buses), e
 
 - [Tutorial](/tutorial), which builds the shop
 - [Concepts](/guide/concepts)
-- [Scaling and monitoring](/guide/scaling-and-monitoring), for running each endpoint
+- [Monitoring and scaling](/guide/scaling-and-monitoring), for running each endpoint

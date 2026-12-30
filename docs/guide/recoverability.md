@@ -1,9 +1,9 @@
 ---
-title: Recoverability
-description: Decide when a failed message is retried and when it goes to the dead letter queue, and read why it failed.
+title: Retries and dead letters
+description: Error handling for messages. Decide when a failed message is retried and when it goes to the dead letter queue, and read why it failed.
 ---
 
-# Recoverability
+# Retries and dead letters
 
 When a handler throws, the bus asks its recoverability policy what to do with the message: retry it after a delay, or move it to the dead letter queue. This page covers the default policy, writing your own, failing a message from a handler, messages that crash the process, and the failure metadata on every dead-lettered message.
 
@@ -11,7 +11,7 @@ Retrying helps when messages fail because of race conditions, a service being un
 
 <Diagram src="/diagrams/message-flow.svg" alt="A failed message is returned to the queue after the policy's delay, and goes to the dead letter queue once it's out of attempts." />
 
-## How a failed message is settled
+## Error handling, step by step {#how-a-failed-message-is-settled}
 
 Once the incoming middleware and every handler of a message have finished, the bus settles the message on the transport exactly once:
 
@@ -21,7 +21,7 @@ Once the incoming middleware and every handler of a message have finished, the b
 
 The bus, not the transport, counts the attempts and decides when a message is out of them, so every transport behaves the same. Each retry goes back through the queue, even with a delay of 0, so other messages are handled in the meantime.
 
-## The default policy
+## The default retry policy {#the-default-policy}
 
 By default the bus uses `defaultRecoverability()`. It handles a message up to 10 times, waiting an exponentially growing delay between attempts, from 5 ms to about 33 minutes, so the last attempt is about 41 minutes after the first. Each delay varies randomly by up to 10%, so messages that fail together, such as on a deadlock, don't keep retrying at the same moment.
 
@@ -41,7 +41,7 @@ A handler that sends a message the broker would refuse, such as one with a [stic
 
 <<< @/snippets/recoverability.ts#not-sendable
 
-## Custom policies
+## Writing your own retry policy {#custom-policies}
 
 A policy is a plain function. It gets the `error`, the `message`, its `attributes`, and `failedAttempts`, which counts this failure, so it's `1` the first time a message fails. It returns `retry(delay)` or `deadLetter()`. Use `causedBy()` to look for a type of error, since the error from handlers is a `HandlerDispatchRejected` that lists each handler's error. Always stop retrying at some point: the policy also gets [messages with no handler](#messages-with-no-handler), which may never succeed.
 
@@ -203,6 +203,6 @@ The SQS transport still [provisions](/guide/provisioning) its queue with a redri
 
 ## See also
 
-- [Scaling and monitoring](/guide/scaling-and-monitoring#what-to-alert-on), to be told about dead letters
+- [Monitoring and scaling](/guide/scaling-and-monitoring#what-to-alert-on), to be told about dead letters
 - [Middleware](/guide/middleware#logging-failures), to log failures, and to [audit handled messages](/guide/middleware#auditing-handled-messages)
 - [`defaultRecoverability`](/api/bus-core/functions/defaultRecoverability), [`RecoverabilityPolicy`](/api/bus-core/type-aliases/RecoverabilityPolicy) and [`MessageFailure`](/api/bus-core/interfaces/MessageFailure) in the API reference

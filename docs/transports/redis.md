@@ -227,5 +227,5 @@ Messages aren't moved from the old lists to the new streams, and services on the
 ## See also
 
 - [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [`RedisTransportConfiguration`](/api/bus-redis/interfaces/RedisTransportConfiguration) in the API reference

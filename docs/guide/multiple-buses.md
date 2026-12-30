@@ -1,9 +1,9 @@
 ---
-title: Several buses
+title: Several buses in one process
 description: Run several buses in one process, each isolated as if it ran in its own, and share a serializer or persistence between them.
 ---
 
-# Several buses
+# Several buses in one process
 
 A process can run more than one bus, such as a service that reads from two queues. This page covers how buses in one process are kept apart, and what they can share.
 

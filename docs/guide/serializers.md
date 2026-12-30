@@ -1,9 +1,9 @@
 ---
-title: Serializers
+title: Dates and classes in messages
 description: How messages are written as JSON, which fields need generated message types to be restored, and how the compiler finds them.
 ---
 
-# Serializers
+# Dates and classes in messages
 
 A serializer writes messages to a string when they're sent, and reads them back when they're received. Workflow state goes through it too. This page covers what JSON restores on its own, the generated message types that restore the rest, and writing your own serializer.
 

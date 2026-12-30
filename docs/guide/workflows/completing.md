@@ -21,5 +21,5 @@ The completed state stays in the persistence, with its `$status` set to `complet
 
 ## See also
 
-- [Example](/guide/workflows/example), a complete workflow
-- [State](/guide/workflows/state)
+- [A complete workflow](/guide/workflows/example), a complete workflow
+- [Workflow state](/guide/workflows/state)

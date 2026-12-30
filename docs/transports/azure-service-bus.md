@@ -180,5 +180,5 @@ The emulator holds at most 50 queues and topics, takes at most 10 connections, w
 ## See also
 
 - [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [`AzureServiceBusTransportConfiguration`](/api/bus-azure-service-bus/interfaces/AzureServiceBusTransportConfiguration) in the API reference

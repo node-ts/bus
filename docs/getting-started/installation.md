@@ -114,5 +114,5 @@ Without TypeScript nothing is checked, so a `Date` arrives as an ISO string. Use
 
 - [Tutorial](/tutorial), to build a system of several services step by step
 - [Handling messages](/getting-started/handling-messages), to receive your first message
-- [Serializers](/guide/serializers), for messages with Dates, Maps and classes
+- [Dates and classes in messages](/guide/serializers), for messages with Dates, Maps and classes
 - [Transports](/transports), to run on RabbitMQ, Amazon SQS or Azure Service Bus

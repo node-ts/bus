@@ -1,9 +1,9 @@
 ---
-title: State
+title: Workflow state
 description: Read and update a workflow's state from its handlers, discard changes, and test handlers with a fake context.
 ---
 
-# State
+# Workflow state
 
 A workflow's state tracks it as it progresses. It's stored in the configured [persistence](/persistence), and can be used to [find the workflow](/guide/workflows/handling) a message is for. This page covers reading, updating and discarding it, and testing workflow handlers.
 

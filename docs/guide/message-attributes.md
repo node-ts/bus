@@ -23,5 +23,5 @@ Handlers receive the attributes as their second argument, a `MessageAttributes` 
 
 ## See also
 
-- [Messages](/guide/messages)
+- [Messages and handlers](/guide/messages)
 - [`MessageAttributes`](/api/bus-messages/interfaces/MessageAttributes) in the API reference

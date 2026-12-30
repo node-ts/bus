@@ -1,9 +1,9 @@
 ---
-title: Message id and sent time
+title: Message ids and idempotent handlers
 description: Every message the bus sends gets a unique messageId and a sentAt timestamp, which stay the same across retries and in the dead letter queue.
 ---
 
-# Message id and sent time
+# Message ids and idempotent handlers
 
 The bus gives every message it sends a `messageId` and a `sentAt`. This page shows how to read them, and how to set your own id.
 
@@ -20,7 +20,7 @@ Handlers read them from their attributes:
 
 Unlike the [correlation id](/guide/message-attributes/correlation-id), they aren't copied to the messages a handler sends. Here, `CreditCardCharged` gets a new `messageId` and its own `sentAt`, not the ones of the `ChargeCreditCard` being handled.
 
-Both are optional in `MessageAttributes`, because a message that wasn't sent by a bus, such as a [system message](/guide/messages/system-messages), may not have them.
+Both are optional in `MessageAttributes`, because a message that wasn't sent by a bus, such as [one from another system](/guide/messages/system-messages), may not have them.
 
 ## Setting your own id
 

@@ -1,9 +1,9 @@
 ---
-title: Messages
-description: Commands, events and system messages, and how to declare them in TypeScript as classes or plain definitions.
+title: Messages and handlers
+description: Declare commands and events in TypeScript as classes or plain definitions, and handle them with plain functions.
 ---
 
-# Messages
+# Messages and handlers
 
 Messages are small pieces of data passed between services. A message is either an instruction to do something, or a report that something has happened. This page covers what the kinds of message are and the two ways to declare them.
 
@@ -12,7 +12,7 @@ A message is sent or published by one service and received by any number of othe
 <FeatureGrid>
   <Card title="Commands" link="/guide/messages/commands">An instruction to do work, such as <code>ChargeCreditCard</code>. Sent, and handled by one service.</Card>
   <Card title="Events" link="/guide/messages/events">A fact about something that happened, such as <code>CreditCardCharged</code>. Published to every subscriber.</Card>
-  <Card title="System messages" link="/guide/messages/system-messages">Messages from other systems, such as S3 notifications, that don't follow the bus' conventions.</Card>
+  <Card title="Messages from other systems" link="/guide/messages/system-messages">Such as S3 notifications, which don't follow the bus' conventions.</Card>
 </FeatureGrid>
 
 ## Declaring messages
@@ -56,5 +56,5 @@ A received message is created from its class' prototype, and its fields are copi
 
 - [Concepts](/guide/concepts), for how messages, queues and workflows fit together
 - [Message attributes](/guide/message-attributes), for metadata that travels with a message
-- [Serializers](/guide/serializers), for how Dates and classes in messages are restored
+- [Dates and classes in messages](/guide/serializers), for how Dates and classes in messages are restored
 - [`defineCommand`](/api/bus-messages/functions/defineCommand) and [`Command`](/api/bus-messages/classes/Command) in the API reference

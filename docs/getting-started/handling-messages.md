@@ -48,7 +48,7 @@ The files go in the project from [Installation](/getting-started/installation). 
 
 </Steps>
 
-A handler's return value is ignored, and a promise it returns is awaited, so `handlerFor(ReserveRoom, command => repository.save(command))` is fine. When the handler resolves, the message is deleted from the queue, and `RoomReserved` is published. If it throws, `RoomReserved` is dropped and the message goes back on the queue to be retried, as described in [Recoverability](/guide/recoverability).
+A handler's return value is ignored, and a promise it returns is awaited, so `handlerFor(ReserveRoom, command => repository.save(command))` is fine. When the handler resolves, the message is deleted from the queue, and `RoomReserved` is published. If it throws, `RoomReserved` is dropped and the message goes back on the queue to be retried, as described in [Retries and dead letters](/guide/recoverability).
 
 <Diagram src="/diagrams/message-flow.svg" alt="A message is sent to the transport's queue, read by the bus and dispatched to its handlers. A handled message is deleted. A failed one is returned to the queue after a delay, and goes to the dead letter queue once it's out of attempts." caption="What happens to a message" />
 
@@ -65,8 +65,8 @@ To test a handler that reads attributes, pass them to `messageAttributes()`, suc
 ## See also
 
 - [Tutorial](/tutorial), to go from here to a broker, a database and several services
-- [Creating a service](/getting-started/create-app), to start with a service that's on a broker and a database already
-- [Messages](/guide/messages), for commands, events and messages declared without a class
+- [Creating a service with create-bus-app](/getting-started/create-app), to start with a service that's on a broker and a database already
+- [Messages and handlers](/guide/messages), for commands, events and messages declared without a class
 - [Testing](/guide/testing), for class handlers, workflows and integration tests
 - [Message attributes](/guide/message-attributes), for the metadata that travels with a message
 - [Shutting down cleanly](/getting-started/shutting-down)

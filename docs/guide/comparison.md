@@ -116,7 +116,7 @@ Sources: [What is Moleculer](https://moleculer.services/docs/0.15/), [actions](h
 - **No waiting for a reply.** A handler can [reply](/guide/workflows/request-reply) and a workflow can handle the reply, but there's [no call that waits for one](/guide/workflows/request-reply#why-there-s-no-bus-request).
 - **No ordering, priorities or rate limits.** Messages can be handled out of order. The only control is how many each process handles at once, with `withConcurrency()`.
 - **No automatic compensation.** A workflow that needs to undo a step sends the command that undoes it.
-- **No long tasks in handlers.** A handler has to finish within the time the transport allows. See [Long running processes](/guide/long-running-processes) for what to do instead.
+- **No long tasks in handlers.** A handler has to finish within the time the transport allows. See [Long tasks](/guide/long-running-processes) for what to do instead.
 - **Only Node.js.** It's written for TypeScript on Node.js 24 or later, with no version for other languages. A service in another language can still publish messages that a [custom handler](/guide/messages/system-messages) takes.
 
 ## Trademarks

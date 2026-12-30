@@ -1,9 +1,9 @@
 ---
-title: Handling
+title: "Finding a message's workflow"
 description: Handle the messages that drive a running workflow, and find the workflow instance each one is for.
 ---
 
-# Handling
+# Finding a message's workflow
 
 Once a workflow has [started](/guide/workflows/starting), it usually waits for another message before taking the next step of its process. This page covers handling those messages with `when`, and the ways to find which instance of the workflow a message is for.
 
@@ -63,5 +63,5 @@ A class workflow handler gets the attributes as its third parameter, and types t
 
 ## See also
 
-- [State](/guide/workflows/state)
+- [Workflow state](/guide/workflows/state)
 - [Sticky attributes](/guide/message-attributes/sticky-attributes)

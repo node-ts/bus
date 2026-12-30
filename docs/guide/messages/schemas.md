@@ -88,7 +88,7 @@ Moving a message from generated message types to a schema doesn't change what's 
 
 ## See also
 
-- [Messages](/guide/messages), for the other ways to declare a message
-- [Serializers](/guide/serializers), for restoring Dates without a schema
-- [Recoverability](/guide/recoverability), for dead letters and replaying them
+- [Messages and handlers](/guide/messages), for the other ways to declare a message
+- [Dates and classes in messages](/guide/serializers), for restoring Dates without a schema
+- [Retries and dead letters](/guide/recoverability), for dead letters and replaying them
 - [`defineCommand`](/api/bus-messages/functions/defineCommand) and [`receivedMessage`](/api/bus-core/functions/receivedMessage) in the API reference

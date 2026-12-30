@@ -32,7 +32,7 @@ pnpm docs:check-readmes
 | `scripts/`                    | The redirect check and the old sites' paths it checks against, and the README sync                               |
 | `typedoc.json`, `typedoc/`    | The API reference config, and a plugin that fails the build on a `{@link}` that doesn't resolve                  |
 
-A new page needs an entry in the sidebar in `.vitepress/config.mts`, in the section it belongs to: Getting started, Guide, Transports, Persistence or Reference.
+A new page needs an entry in the sidebar in `.vitepress/config.mts`, in the group a reader would look in. The guide's sidebar is one list, which stays the same on every page of `guide/`, `transports/` and `persistence/`, so a page's group doesn't have to match its folder. Give the entry the page's `title`, in the words that a reader would search for: search weighs titles and headings most.
 
 ## Page template
 

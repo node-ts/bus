@@ -40,4 +40,4 @@ Keep sticky attributes few and small, with names of letters, digits, `-` and `_`
 ## See also
 
 - [Correlation id](/guide/message-attributes/correlation-id), which propagates the same way
-- [Handling](/guide/workflows/handling) in workflows
+- [Finding a message's workflow](/guide/workflows/handling) in workflows

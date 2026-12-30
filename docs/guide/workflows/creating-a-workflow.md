@@ -1,9 +1,9 @@
 ---
-title: Creating a workflow
+title: Writing a workflow
 description: Declare a workflow's state, declare the workflow with functions or a class, and register it with the bus.
 ---
 
-# Creating a workflow
+# Writing a workflow
 
 This page declares the state of a workflow and the workflow itself, and registers it with the bus. Each time a workflow is started, a new instance of its state is created. Every step of the workflow receives the state, and changes it by returning the fields to update.
 

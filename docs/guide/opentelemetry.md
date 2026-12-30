@@ -137,6 +137,6 @@ Span, metric and attribute names follow the [OpenTelemetry messaging semantic co
 ## See also
 
 - [Middleware](/guide/middleware)
-- [Message id and sent time](/guide/message-attributes/message-id)
+- [Message ids and idempotent handlers](/guide/message-attributes/message-id)
 - [Correlation id](/guide/message-attributes/correlation-id)
 - [`openTelemetry`](/api/bus-opentelemetry/functions/openTelemetry) and [`OpenTelemetryOptions`](/api/bus-opentelemetry/interfaces/OpenTelemetryOptions) in the API reference

@@ -93,9 +93,9 @@ The in-memory transport and persistence lose everything when the process stops. 
 
 ## Learn more
 
-- [Messages](https://node-ts.github.io/bus/guide/messages), declared as classes or without
+- [Messages and handlers](https://node-ts.github.io/bus/guide/messages), declared as classes or without
 - [Workflows](https://node-ts.github.io/bus/guide/workflows), their [timeouts](https://node-ts.github.io/bus/guide/workflows/timeouts), and the [transactional outbox](https://node-ts.github.io/bus/guide/outbox)
-- [Serializers](https://node-ts.github.io/bus/guide/serializers), for how messages are restored
+- [Dates and classes in messages](https://node-ts.github.io/bus/guide/serializers), for how messages are restored
 - [Transports](https://node-ts.github.io/bus/transports) and [persistence](https://node-ts.github.io/bus/persistence)
 
 @node-ts/bus is an independent open source project. It isn't affiliated with, endorsed by or sponsored by the owners of the products named here or in its packages' keywords, whose names are trademarks of their respective owners.
