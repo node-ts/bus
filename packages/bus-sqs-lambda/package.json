@@ -2,7 +2,7 @@
   "name": "@node-ts/bus-sqs-lambda",
   "description": "Handle @node-ts/bus events and sagas in AWS Lambda functions triggered by Amazon SQS, retrying only the messages that fail.",
   "homepage": "https://node-ts.github.io/bus/transports/sqs-lambda",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"
