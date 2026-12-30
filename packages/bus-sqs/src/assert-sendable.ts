@@ -215,7 +215,8 @@ export const isRefusedBySns = (error: unknown): boolean => {
 }
 
 /**
- * Wraps the error of a message that SNS or SQS refused for what's in it, which the checks didn't catch
+ * Wraps the error of a message that SNS or SQS refused for what's in it, which the checks didn't catch. What AWS says could
+ * quote a value, and the message of this error is stored and shown to operators, so only AWS' name for it is used.
  * @param service which of them refused it
  */
 export const toNotSendable = (
@@ -226,7 +227,7 @@ export const toNotSendable = (
   Object.assign(
     notSendable(
       messageName,
-      `${service} refused it as invalid: ${String((error as Partial<Error>).message).slice(0, 300)}`
+      `${service} refused it as invalid (${(error as Error).name})`
     ),
     { cause: error }
   )
