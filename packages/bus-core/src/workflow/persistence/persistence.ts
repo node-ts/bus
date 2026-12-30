@@ -73,7 +73,8 @@ export interface PersistenceInitializationOptions {
   verifyResources: boolean
 
   /**
-   * Whether the bus is configured with `withOutbox()`, so it will begin transactions with `beginTransaction()`. A
+   * Whether the bus is configured with `withOutbox()` or `withSchedule()`, so it will begin transactions with
+   * `beginTransaction()`. A
    * persistence whose database only supports transactions in some deployments, such as MongoDB on a replica set,
    * checks it can run them here, so the bus fails at startup rather than on its first message.
    * @default false
@@ -92,9 +93,17 @@ export interface PersistenceInitializationOptions {
 export interface BeginTransactionOptions {
   /**
    * The name of the message the transaction is begun for, so that the persistence can name it in its logs, or
-   * `undefined` for a `bus.transaction()`
+   * `undefined` for a `bus.transaction()` or a schedule
    */
   messageName?: string | undefined
+
+  /**
+   * If given, how long the transaction may wait for the process between two statements, in milliseconds. The bus gives it
+   * for a schedule, which no other instance can send while the transaction is open. Have the database roll it back after
+   * that, so that a process that hangs, or whose host is gone, doesn't hold it for longer. Without it, that takes as long as
+   * the database needs to notice.
+   */
+  timeoutMs?: number | undefined
 }
 
 export interface PersistenceProvisionOptions {
@@ -323,7 +332,7 @@ export interface Persistence {
    * If provided, begins a transaction that workflow state is saved in, and outgoing messages stored in, until it's
    * committed. A bus configured with `withOutbox()` needs it, together with the methods that store outgoing
    * messages and `removeIncomingMessagesBefore`, and begins one for each message it handles and each
-   * `bus.transaction()`.
+   * `bus.transaction()`. So does one with schedules, which begins one for each message they send.
    * @param options what the transaction is for
    * @returns the transaction, which holds what it needs, such as a database connection, until the bus commits it or
    * rolls it back
@@ -335,7 +344,7 @@ export interface Persistence {
   /**
    * If provided, removes the inbox's records of handled messages, made by `PersistenceTransaction.recordIncomingMessage`,
    * that were recorded before a time. A bus configured with `withOutbox()` needs it, together with `beginTransaction`.
-   * A started bus configured with `withOutbox()`, or a scheduler, calls it every hour, outside any transaction, to
+   * A started bus configured with `withOutbox()` or `withSchedule()`, or a scheduler, calls it every hour, outside any transaction, to
    * remove records older than the inbox keeps them, so a copy of a message delivered after that is handled again. It's
    * called again while it removes `limit` records, so remove at most that many in one short statement. If the
    * records' table or collection doesn't exist, there's nothing to remove.

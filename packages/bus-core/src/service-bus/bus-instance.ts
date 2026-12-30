@@ -45,6 +45,14 @@ import {
 } from '../recoverability/abandoned-message-guard'
 import { MessageLease } from '../recoverability/message-lease'
 import { MessageSettler } from '../recoverability/message-settler'
+import { Schedule } from '../schedule'
+import { OccurrenceSender } from '../schedule/occurrence-sender'
+import {
+  SCHEDULE_TRANSACTION_TIMEOUT_MS,
+  ScheduleRunner
+} from '../schedule/schedule-runner'
+import { ScheduleStore } from '../schedule/schedule-store'
+import { ScheduledMessages } from '../schedule/scheduled-messages'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
 import { Transport, TransportMessage } from '../transport'
@@ -117,6 +125,7 @@ type BusInstanceArguments<TTransportMessage> = [
   delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean },
   scheduler: boolean,
   outbox: boolean,
+  schedules: Schedule[],
   unitOfWorkContext: UnitOfWorkContext,
   provisioning: Pick<
     BusProvisionerOptions,
@@ -189,6 +198,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly messageSettler: MessageSettler<TTransportMessage>
   private readonly messageProcessor: MessageProcessor<TTransportMessage>
   private readonly batchReceiver: BatchReceiver<TTransportMessage> | undefined
+  private readonly scheduledMessages: ScheduledMessages
+  /**
+   * Sends the messages of schedules, on a bus that has any
+   */
+  private readonly scheduleRunner: ScheduleRunner | undefined
   private hasReleasedPersistence = false
   /**
    * Whether the persistence is left to this bus to close, and it hasn't yet
@@ -220,6 +234,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean },
     private readonly scheduler: boolean,
     outbox: boolean,
+    schedules: Schedule[],
     unitOfWorkContext: UnitOfWorkContext,
     provisioning: Pick<
       BusProvisionerOptions,
@@ -250,6 +265,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.outboxPersistence =
       outbox && isOutboxPersistence(persistence) ? persistence : undefined
     addPersistenceUser(persistence)
+    this.scheduledMessages = new ScheduledMessages(schedules)
+    const hasSchedules = schedules.length > 0
     this.provisioner = new BusProvisioner(
       transport,
       persistence,
@@ -260,11 +277,12 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       {
         sendOnly,
         scheduler,
-        outbox: !!this.outboxPersistence,
+        outbox: !!this.outboxPersistence || hasSchedules,
         parking: delayedDelivery.parkAfterRefusals !== undefined,
         concurrency,
         ...provisioning
       },
+      this.scheduledMessages,
       () => this.assertNotDisposed(),
       this.logger
     )
@@ -279,7 +297,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       {
         ...delayedDelivery,
         canStart: this.canStart,
-        outbox,
+        outbox: outbox || hasSchedules,
         scheduler
       },
       this.logger
@@ -296,23 +314,61 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       assertNotGivenUp,
       this.logger
     )
-    this.messageSender = new MessageSender(
-      transport,
-      middlewarePipeline,
-      messageHandlingContext,
-      this.leases,
-      this.delayedDelivery,
-      this.outboxRunner,
-      transportSender,
-      async (send, messageName) =>
-        this.shutdownBudget.limit(
-          send,
-          () => new SendTimedOutAtShutdown(messageName, shutdownTimeoutMs!)
-        ),
-      new UnrestoredValueWarning(dependencies, this.logger),
-      !sendOnly && !scheduler,
+    const unrestoredValueWarning = new UnrestoredValueWarning(
+      dependencies,
       this.logger
     )
+    const createMessageSender = (outboxRunner: OutboxRunner) =>
+      new MessageSender(
+        transport,
+        middlewarePipeline,
+        messageHandlingContext,
+        this.leases,
+        this.delayedDelivery,
+        outboxRunner,
+        transportSender,
+        async (send, messageName) =>
+          this.shutdownBudget.limit(
+            send,
+            () => new SendTimedOutAtShutdown(messageName, shutdownTimeoutMs!)
+          ),
+        unrestoredValueWarning,
+        !sendOnly && !scheduler,
+        this.logger
+      )
+    this.messageSender = createMessageSender(this.outboxRunner)
+    if (hasSchedules && isOutboxPersistence(persistence)) {
+      const store = new ScheduleStore(persistence, transport.endpointName)
+      // Apart from the bus' own, which only uses transactions with withOutbox()
+      const scheduleOutboxRunner = new OutboxRunner(
+        persistence,
+        persistence,
+        dependencies.serializer,
+        transportSender,
+        this.delayedDelivery,
+        messageLifecycleContext,
+        unitOfWorkContext,
+        assertNotGivenUp,
+        this.logger,
+        SCHEDULE_TRANSACTION_TIMEOUT_MS
+      )
+      this.scheduleRunner = new ScheduleRunner(
+        schedules,
+        persistence,
+        store,
+        new OccurrenceSender(
+          transport.endpointName,
+          store,
+          this.scheduledMessages,
+          scheduleOutboxRunner,
+          createMessageSender(scheduleOutboxRunner),
+          dependencies.workInProgress,
+          assertNotGivenUp
+        ),
+        dependencies.workInProgress,
+        dependencies.loggerFactory('@node-ts/bus-core:schedule-runner')
+      )
+    }
     this.messageSettler = new MessageSettler(
       transport,
       recoverability,
@@ -437,8 +493,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
    * `withAutoProvision()` or `withResourceVerification(false)`
-   * @throws MessageTopicVerificationNotSupported if `withResourceVerification({ sentMessages: true })` was called and the
-   * transport can't check the topics of messages
+   * @throws MessageTopicVerificationNotSupported if `withResourceVerification({ sentMessages: true })` was called, or the bus
+   * has schedules, and the transport can't check the topics of messages
+   * @throws ScheduledMessageInvalid if the function of a schedule throws, or the transport would refuse its message
    */
   async initialize(): Promise<void> {
     await this.inTurn(async () => {
@@ -481,6 +538,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
     }
     this.delayedDelivery.assertParkingIsPossible()
+    this.scheduledMessages.assertSendable(this.transport)
 
     await this.provisioner.initializeResources()
     if (!this.isInterrupted) {
@@ -510,6 +568,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidOperation if the bus has been disposed
    * @throws WorkflowNameAlreadyRegistered if the states of two workflows have the same `$name`
    * @throws WorkflowStateNameNotField if the `$name` of a workflow's state isn't a field, such as a getter
+   * @throws ScheduledMessageInvalid if the function of a schedule throws
    * @throws the transport's or persistence's own error if it can't create something, such as when a permission
    * is missing
    * @example
@@ -529,7 +588,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
   /**
    * Gets the `$name` of every message that `provision()` creates a topic or exchange for: those the bus handles, has
-   * message types for or lists with `withSentMessages()`. `bus provision` from @node-ts/bus-cli compares them with what the
+   * message types for, lists with `withSentMessages()` or sends on a schedule. `bus provision` from @node-ts/bus-cli compares them with what the
    * bus' code sends. Like `provision()`, it works without `initialize()`, and it connects to nothing.
    * @returns the names, or `undefined` if the bus doesn't have to know what it sends: its transport has no topic or
    * exchange for each message, it's a scheduler, or it's configured with `withAutoProvision()`, which creates them as
@@ -816,7 +875,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   /**
    * Instructs the bus to start reading messages from the underlying service queue
    * and dispatching to message handlers. It also starts sending the messages in its persistence that were sent with
-   * `deliverAfter` or `deliverAt`, by this bus or any other that uses the same persistence, once they're due.
+   * `deliverAfter` or `deliverAt`, by this bus or any other that uses the same persistence, once they're due, and those of
+   * its schedules.
    *
    * While the bus is stopping, it waits for that before it starts again. If it rejects, it can be called again. Once a
    * signal has told the bus to shut down, it resolves without starting.
@@ -825,6 +885,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidOperation if the bus has a receiver set
    * @throws InvalidOperation if the bus has been disposed
    * @throws InvalidBusState if the bus is already started or in a starting state
+   * @throws the persistence's error, or `ScheduleStoreTimedOut` if it doesn't answer, if the bus has schedules and they can't
+   * be read or saved. It hasn't read a message then.
    */
   async start(): Promise<void> {
     if (this.isInterrupted) {
@@ -1135,23 +1197,25 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.hasLoggedTimeout = false
     this.logger.info('Bus starting...')
 
+    const { scheduleRunner } = this
+    if (scheduleRunner) {
+      await this.orStopped(call, async () => scheduleRunner.register())
+      if (this.wasStoppedSince(call)) {
+        return
+      }
+    }
+
     if (this.scheduler) {
       // A scheduler doesn't read from a queue, and only sends scheduled messages
       this.internalState = BusState.Started
-      this.delayedDelivery.start()
+      this.stopping = new AbortController()
+      this.startSendingStored()
       this.logger.info('Scheduler started, sending scheduled messages')
       return
     }
 
-    try {
-      await this.transport.start?.()
-      this.isTransportStarted = true
-    } catch (error) {
-      if (call === this.startStopCalls) {
-        this.internalState = BusState.Stopped
-      }
-      throw error
-    }
+    await this.orStopped(call, async () => this.transport.start?.())
+    this.isTransportStarted = true
 
     if (this.wasStoppedSince(call)) {
       return
@@ -1164,9 +1228,31 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         this.applicationLoop()
       )
     )
-    this.delayedDelivery.start()
+    this.startSendingStored()
 
     this.logger.info(`Bus started with concurrency ${this.concurrency}`)
+  }
+
+  /**
+   * Waits for a step of starting. If it fails, the bus is stopped again.
+   */
+  private async orStopped(
+    call: number,
+    step: () => Promise<void>
+  ): Promise<void> {
+    try {
+      await step()
+    } catch (error) {
+      if (call === this.startStopCalls) {
+        this.internalState = BusState.Stopped
+      }
+      throw error
+    }
+  }
+
+  private startSendingStored(): void {
+    this.delayedDelivery.start()
+    this.scheduleRunner?.start(this.stopping.signal)
   }
 
   /**
@@ -1191,7 +1277,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
   private async stopTransportAndWorkers(call: number): Promise<void> {
     try {
-      await this.delayedDelivery.stop()
+      await Promise.all([
+        this.delayedDelivery.stop(),
+        this.scheduleRunner?.stop()
+      ])
       if (this.isTransportStarted) {
         this.isTransportStarted = false
         await this.transport.stop?.()

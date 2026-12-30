@@ -3,13 +3,16 @@ import { ContainerAdapter } from '../container'
 import { HandlerRegistry } from '../handler'
 import { Logger } from '../logger'
 import { isOutgoingMessageStore } from '../outgoing-message/outgoing-message-store'
+import { PERSISTED_SCHEDULES, ScheduleState } from '../schedule/schedule-state'
+import { ScheduledMessages } from '../schedule/scheduled-messages'
 import {
   Transport,
   TransportInitializationOptions,
   TransportProvisionOptions
 } from '../transport'
+import { WorkflowStateNameReserved } from '../workflow/error'
 import { isWorkflowStateClass } from '../workflow/is-workflow-state-class'
-import { Persistence } from '../workflow/persistence'
+import { PersistedWorkflow, Persistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry'
 import {
   MessageTopicVerificationNotSupported,
@@ -30,7 +33,7 @@ export interface BusProvisionerOptions {
    */
   scheduler: boolean
   /**
-   * Whether the bus is configured with `withOutbox()`
+   * Whether the bus is configured with `withOutbox()` or `withSchedule()`, which both need transactions
    */
   outbox: boolean
   /**
@@ -91,6 +94,7 @@ export class BusProvisioner {
     private readonly container: ContainerAdapter | undefined,
     private readonly messageTypes: MessageTypes,
     private readonly options: BusProvisionerOptions,
+    private readonly scheduledMessages: ScheduledMessages,
     private readonly assertNotDisposed: () => void,
     private readonly logger: Logger
   ) {}
@@ -127,7 +131,7 @@ export class BusProvisioner {
     if (this.usesPersistence() && this.persistence.initialize) {
       this.logger.info('Initializing persistence...')
       await this.persistence.initialize({
-        workflows: this.workflowRegistry.getPersistedWorkflows(),
+        workflows: this.getPersistedWorkflows(),
         verifyResources,
         outbox: this.options.outbox,
         parking: this.options.parking
@@ -146,28 +150,36 @@ export class BusProvisioner {
         requiresLeaseRenewal: this.options.requiresLeaseRenewal
       })
     }
-    if (verifyResources && this.options.verifySentMessages) {
+    if (verifyResources) {
       await this.verifyMessageTopics()
     }
   }
 
   /**
    * Checks that the topic or exchange of each message `provision()` creates one for exists. Buses of 2.0 can run with one
-   * missing, so it's only done when it's asked for.
+   * missing, so it's only done when it's asked for, other than for the messages of schedules, which are sure to be sent.
    * @throws ResourcesNotProvisioned naming each one that's missing
    * @throws MessageTopicVerificationNotSupported if the transport can't check them
    */
   private async verifyMessageTopics(): Promise<void> {
-    if (!this.transport.hasMessageTopics) {
+    const { verifySentMessages } = this.options
+    const messageNames = verifySentMessages
+      ? this.getMessageNames()
+      : this.scheduledMessages.getNames()
+    if (
+      !this.transport.hasMessageTopics ||
+      !(verifySentMessages || messageNames.length)
+    ) {
       return
     }
     const adapterName = this.transport.constructor.name
     if (!this.transport.findMissingMessageTopics) {
-      throw new MessageTopicVerificationNotSupported(adapterName)
+      throw new MessageTopicVerificationNotSupported(
+        adapterName,
+        verifySentMessages
+      )
     }
-    const missing = await this.transport.findMissingMessageTopics(
-      this.getMessageNames()
-    )
+    const missing = await this.transport.findMissingMessageTopics(messageNames)
     if (missing.length) {
       throw new ResourcesNotProvisioned(adapterName, missing)
     }
@@ -203,12 +215,14 @@ export class BusProvisioner {
       dryRun ? 'Planning provisioning' : 'Provisioning resources...'
     )
     await this.registerWorkflows()
+    // Fails before anything is created if a schedule can't create its message
+    this.scheduledMessages.getNames()
 
     const plans: ProvisioningPlan[] = []
     if (this.usesPersistence() && this.persistence.provision) {
       plans.push(
         await this.persistence.provision({
-          workflows: this.workflowRegistry.getPersistedWorkflows(),
+          workflows: this.getPersistedWorkflows(),
           dryRun,
           parking: this.options.parking
         })
@@ -226,7 +240,9 @@ export class BusProvisioner {
           // A scheduler sends the stored messages of every service that shares its persistence
           sendsAnyMessage: this.options.scheduler,
           verifyMessageTopics:
-            this.options.verifyResources && this.options.verifySentMessages,
+            this.options.verifyResources &&
+            (this.options.verifySentMessages ||
+              this.scheduledMessages.schedules.length > 0),
           dryRun
         })
       )
@@ -305,11 +321,32 @@ export class BusProvisioner {
   }
 
   /**
+   * Gets the workflow state the bus stores, and that of its schedules, which is stored the same way
+   * @throws WorkflowStateNameReserved if a workflow's state has the name of that
+   */
+  private getPersistedWorkflows(): PersistedWorkflow[] {
+    const workflows = this.workflowRegistry.getPersistedWorkflows()
+    if (!this.scheduledMessages.schedules.length) {
+      return workflows
+    }
+    if (
+      this.workflowRegistry.getWorkflowStateNames().includes(ScheduleState.NAME)
+    ) {
+      throw new WorkflowStateNameReserved(
+        ScheduleState.NAME,
+        ScheduleState.NAME,
+        'withSchedule()'
+      )
+    }
+    return [...workflows, PERSISTED_SCHEDULES]
+  }
+
+  /**
    * Whether the bus stores anything in its persistence: workflow state, or messages sent later
    */
   private usesPersistence(): boolean {
     return (
-      this.workflowRegistry.getPersistedWorkflows().length > 0 ||
+      this.getPersistedWorkflows().length > 0 ||
       isOutgoingMessageStore(this.persistence)
     )
   }
@@ -372,14 +409,15 @@ export class BusProvisioner {
   }
 
   /**
-   * Gets the `$name` of every message the bus handles, has message types for or was told it sends
+   * Gets the `$name` of every message the bus handles, has message types for or was told it sends, or that a schedule sends
    */
   private getMessageNames(): string[] {
     return [
       ...new Set([
         ...this.handlerRegistry.getMessageNames(),
         ...this.getTypedMessageNames(),
-        ...(this.options.sentMessageNames ?? [])
+        ...(this.options.sentMessageNames ?? []),
+        ...this.scheduledMessages.getNames()
       ])
     ]
   }

@@ -31,6 +31,12 @@ import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
 import { DEFAULT_MAX_LEASE_RENEWAL_MS } from '../recoverability/message-lease'
 import {
+  Schedule,
+  ScheduleAlreadyRegistered,
+  ScheduleNotRecognized,
+  SchedulesNotSupported
+} from '../schedule'
+import {
   DefaultMessageSerializer,
   JsonSerializer,
   Serializer
@@ -104,6 +110,7 @@ export class BusConfiguration {
   }
   private scheduler = false
   private outbox = false
+  private schedules: Schedule[] = []
   private autoProvision = false
   private verifyResources = true
   private verifySentMessages = false
@@ -123,6 +130,8 @@ export class BusConfiguration {
    * renew messages for the bus, or they come from a `Receiver`
    * @throws TransportAlreadyInUse if the transport is already used by another bus
    * @throws OutboxNotSupported if `withOutbox()` was called and the persistence doesn't support it
+   * @throws SchedulesNotSupported if `withSchedule()` was called and the persistence can't run transactions
+   * @throws InvalidOperation if `withSchedule()` was called on a bus that can't be started, or whose transport has no name
    * @throws MessageTypesConflict if the message types passed to `withMessageTypes()` define a `$name` or type
    * differently
    * @throws MessageTypeReferenceNotFound if message types passed to `withMessageTypes()` refer to a type they
@@ -150,6 +159,7 @@ export class BusConfiguration {
     }
 
     const transport: Transport = this.configuredTransport || new InMemoryQueue()
+    this.assertSchedulesArePossible(transport)
     if (TRANSPORTS_IN_USE.has(transport)) {
       throw new TransportAlreadyInUse(transport.constructor.name)
     }
@@ -228,6 +238,7 @@ export class BusConfiguration {
       this.delayedDelivery,
       this.scheduler,
       this.outbox,
+      this.schedules,
       unitOfWorkContext,
       {
         autoProvision: this.autoProvision,
@@ -290,8 +301,8 @@ export class BusConfiguration {
    * only uses read-only calls, such as SQS's `GetQueueUrl`, but each adapter documents the permissions they need.
    * Turn it off when the service's credentials can't be given those permissions.
    *
-   * The topic or exchange of a message the bus only sends isn't checked, unless `sentMessages` is set: a send to one that
-   * doesn't exist then rejects.
+   * The topic or exchange of a message the bus only sends isn't checked, unless `sentMessages` is set or a schedule sends it:
+   * a send to one that doesn't exist then rejects.
    *
    * It's skipped when the bus is configured with `withAutoProvision()`, which has just created everything.
    * @param verify whether to check, or what to check as well
@@ -369,6 +380,66 @@ export class BusConfiguration {
         `A bus configured with asScheduler() only sends scheduled messages, so it can't also use ${conflict[1]}. Use a separate bus for that.`
       )
     }
+  }
+
+  /**
+   * Checks that the bus can send the messages of its schedules
+   * @throws SchedulesNotSupported if the persistence can't run transactions
+   * @throws InvalidOperation if the bus can't be started, or its transport has no name to tell its schedules by
+   */
+  private assertSchedulesArePossible(transport: Transport): void {
+    if (!this.schedules.length) {
+      return
+    }
+    if (this.sendOnly || this.receiver) {
+      throw new InvalidOperation(
+        `A bus with ${this.sendOnly ? 'asSendOnly()' : 'withReceiver()'} can't have schedules, since it isn't started and so can't send when they're due. Move withSchedule() to a bus that runs all the time, such as one configured with asScheduler().`
+      )
+    }
+    if (!isOutboxPersistence(this.persistence)) {
+      throw new SchedulesNotSupported(this.persistence.constructor.name)
+    }
+    if (!transport.endpointName) {
+      throw new InvalidOperation(
+        `A bus with schedules needs a name of its own, or another service's schedules with the same ids could be taken for its own. Give ${transport.constructor.name} a queue name.`
+      )
+    }
+  }
+
+  /**
+   * Has the bus send a message again and again, such as every night. The database keeps track of what was sent, so however many
+   * instances of the service run, each time is sent for once. After downtime, only the latest time that was missed is.
+   *
+   * Every instance that's started sends, so there's nothing else to run. Declare a schedule on one bus only: on two, such as
+   * a service and its scheduler, it's sent by both. A schedule that's no longer declared is no longer sent.
+   *
+   * It needs a persistence that supports transactions, as `withOutbox()` does, but not `withOutbox()` itself. Run
+   * `bus provision` before the version with the first schedule is deployed, since it needs a table or collection.
+   * @param schedules what `defineSchedule()` returned
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws ScheduleAlreadyRegistered if the bus has a schedule with the same id
+   * @throws ScheduleNotRecognized if a schedule isn't from `defineSchedule()`
+   * @example
+   * Bus.configure()
+   *   .withPersistence(postgresPersistence)
+   *   .withHandler(generateReportHandler)
+   *   .withSchedule(nightlyReport)
+   */
+  withSchedule(...schedules: Schedule[]): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    for (const schedule of schedules) {
+      if (typeof schedule?.createMessage !== 'function') {
+        throw new ScheduleNotRecognized(schedule)
+      }
+      if (this.schedules.some(({ id }) => id === schedule.id)) {
+        throw new ScheduleAlreadyRegistered(schedule.id)
+      }
+      this.schedules.push(schedule)
+    }
+    return this
   }
 
   /**

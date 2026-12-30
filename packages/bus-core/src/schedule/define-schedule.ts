@@ -109,7 +109,7 @@ export const defineSchedule = <
   }
   if (
     every !== undefined &&
-    !(Number.isSafeInteger(every) && every >= 60_000)
+    !(Number.isSafeInteger(every) && every >= MIN_INTERVAL_MS)
   ) {
     fail(
       `every is ${inspect(every)}, and has to be a whole number of milliseconds from ${MIN_INTERVAL_MS} on`

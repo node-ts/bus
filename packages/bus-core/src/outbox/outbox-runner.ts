@@ -6,7 +6,7 @@ import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
 import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from '../outgoing-message/outgoing-message-dispatcher-options'
 import { TransportSender } from '../outgoing-message/transport-sender'
 import { Serializer } from '../serialization'
-import { serializeError } from '../util'
+import { Milliseconds, serializeError } from '../util'
 import { AsyncLocalStorage } from '../util/node-builtins'
 import { Persistence, PersistenceTransaction } from '../workflow/persistence'
 import { BufferedWorkflowStateStore } from './buffered-workflow-state-store'
@@ -38,6 +38,7 @@ export class OutboxRunner {
   /**
    * @param outboxPersistence the persistence, when the bus is configured with `withOutbox()`
    * @param assertNotGivenUp throws if the bus has been disposed without waiting for the work, whose outbox is then dropped
+   * @param transactionTimeoutMs how long a transaction may wait for this process, or undefined for no limit
    */
   constructor(
     private readonly persistence: Persistence,
@@ -57,7 +58,8 @@ export class OutboxRunner {
     >,
     private readonly unitOfWorkContext: UnitOfWorkContext,
     private readonly assertNotGivenUp: () => void,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    private readonly transactionTimeoutMs?: Milliseconds
   ) {
     this.committedMessageSender =
       outboxPersistence &&
@@ -101,16 +103,21 @@ export class OutboxRunner {
    * @param message the message being handled, or `undefined` for a `transaction()`
    * @param work what to run, given its outbox
    * @param beginFlush called once the work has ended, and throws if nothing it did may be kept any more
+   * @param onCommitted called once the transaction is committed, before its messages are sent
    * @returns what the work returns, once the outbox is flushed
    * @throws the error the work throws, or the persistence's error if the transaction can't be begun or committed
    */
   async runInOutbox<TResult>(
     message: Message | undefined,
     work: (outbox: Outbox) => Promise<TResult>,
-    beginFlush = this.assertNotGivenUp
+    beginFlush = this.assertNotGivenUp,
+    onCommitted?: () => void
   ): Promise<TResult> {
     const transaction = await this.outboxPersistence?.beginTransaction({
-      messageName: message?.$name
+      messageName: message?.$name,
+      ...(this.transactionTimeoutMs === undefined
+        ? {}
+        : { timeoutMs: this.transactionTimeoutMs })
     })
     const workflowStateSaves = transaction
       ? undefined
@@ -135,7 +142,7 @@ export class OutboxRunner {
               )
               throw error
             }
-            await this.flushOutbox(outbox, message, beginFlush)
+            await this.flushOutbox(outbox, message, beginFlush, onCommitted)
             return result
           } finally {
             // Whatever failed, such as a message that couldn't be converted to store it, the transaction is never left
@@ -150,14 +157,15 @@ export class OutboxRunner {
   /**
    * Runs the work of a `transaction()`: in an outbox and transaction of its own, or joined to those already running
    * @param work what to run, given the persistence transaction
-   * @param beginFlush as for `runInOutbox()`. It isn't called if the work joined a transaction.
+   * @param beginFlush as for `runInOutbox()`. It isn't called if the work joined a transaction, and nor is `onCommitted`.
    * @returns what the work returns, once the transaction is committed, or straight away if it joined one
    * @throws the error the work throws, the first refusal of a message it sent, or the persistence's error if the
    * transaction can't be begun or committed
    */
   async runInTransaction<TResult>(
     work: (transaction: PersistenceTransaction | undefined) => Promise<TResult>,
-    beginFlush: () => void
+    beginFlush: () => void,
+    onCommitted?: () => void
   ): Promise<TResult> {
     const outbox = this.current()
     if (outbox?.transaction && outbox.state === OutboxState.Open) {
@@ -199,7 +207,8 @@ export class OutboxRunner {
         }
         return result
       },
-      beginFlush
+      beginFlush,
+      onCommitted
     )
   }
 
@@ -222,7 +231,8 @@ export class OutboxRunner {
   private async flushOutbox(
     outbox: Outbox,
     message: Message | undefined,
-    beginFlush: () => void
+    beginFlush: () => void,
+    onCommitted: (() => void) | undefined
   ): Promise<void> {
     try {
       beginFlush()
@@ -266,7 +276,12 @@ export class OutboxRunner {
 
     if (outbox.transaction) {
       // Close the outbox before flushing so that any later sends go straight to the transport instead of being lost
-      await this.commitOutbox(outbox, outbox.transaction, outbox.close())
+      await this.commitOutbox(
+        outbox,
+        outbox.transaction,
+        outbox.close(),
+        onCommitted
+      )
       return
     }
 
@@ -389,7 +404,8 @@ export class OutboxRunner {
   private async commitOutbox(
     outbox: Outbox,
     transaction: PersistenceTransaction,
-    outboxedMessages: OutboxedMessage[]
+    outboxedMessages: OutboxedMessage[],
+    onCommitted: (() => void) | undefined
   ): Promise<void> {
     const { leaseMs, sendTimeoutMs } =
       DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
@@ -424,6 +440,7 @@ export class OutboxRunner {
       // Ends the transaction, even when it throws
       outbox.transactionEnded = true
       await transaction.commit()
+      onCommitted?.()
       const notStoredIds = new Set(duplicateIds)
       committed = toStore.filter(
         ({ outgoingMessage: { id } }) => !notStoredIds.has(id)

@@ -50,6 +50,8 @@ export interface PersistenceTransaction {
    * message handled at once are never both handled. A database does this with a unique key on the endpoint and message
    * id, such as with `insert ... on conflict do nothing`. A statement that fails on the duplicate would roll the
    * transaction back.
+   *
+   * With `withSchedule()`, the bus also records each time a schedule sends its message for, under a UUID of its own.
    * @param endpoint the `endpointName` of the transport the message was received from, since an event published to
    * several endpoints is handled once by each
    * @param messageId the `messageId` the message was received with

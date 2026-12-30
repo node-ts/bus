@@ -47,7 +47,7 @@ export interface DelayedDeliveryRole {
    */
   canStart: boolean
   /**
-   * Whether the bus is configured with `withOutbox()`
+   * Whether the bus is configured with `withOutbox()`, or with `withSchedule()`, which uses an outbox and inbox too
    */
   outbox: boolean
   /**
