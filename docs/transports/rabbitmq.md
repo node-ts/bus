@@ -50,39 +50,68 @@ Messages are sent on a channel of their own, so one that RabbitMQ refuses doesn'
 
 When the bus stops, the transport cancels its consumer and returns the messages it had received but not started handling to the queue, so another instance can take them straight away. [Stopping while messages are being sent](#stopping-while-messages-are-being-sent) covers how long that can take.
 
-### When the service queue is missing
+## Running RabbitMQ locally
 
-If the service queue is deleted, or RabbitMQ refuses the consumer, the process keeps running and the transport keeps trying to consume, so you can delete and recreate a queue without restarting the service:
+```sh
+docker run -d -p 5672:5672 -p 15672:15672 rabbitmq:4.3-management
+```
 
-- **Receiving** stops, and an error that names the queue is logged, then at most once a minute while it lasts. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, start again when the connection comes back, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
-- **Sending** still works, even if the connection is lost and comes back. With `withAutoProvision()`, messages this service handles are [held back or rejected](#sending-while-the-topology-is-refused) instead of lost.
-- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, even if the connection is lost too. If the bus stops, those it had received but not started handling are put back on the queue if it's there again, or else go to the dead letter queue. If the queue is deleted in the last few milliseconds before the bus stops, RabbitMQ hasn't told the transport yet, and those messages are lost without a log.
-- **Messages in the queue** when it's deleted are lost, as are those routed to it while it's missing. A retry that falls due meanwhile is lost with classic queues. With quorum queues it waits, and arrives up to 3 minutes after the queue is back.
+## Provisioning
 
-Recreate the queue with [`bus provision`](/guide/provisioning), which also binds it to the exchanges of the messages it handles. A queue that's only declared, without its bindings, receives nothing that's sent or published.
+The transport declares nothing when the service starts. Declare its topology at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. It provisions:
 
-With `withAutoProvision()`, the transport declares the queue again itself. If RabbitMQ refuses that, such as when the queue was recreated with other arguments, the bus receives nothing until the queue is deleted or matches.
+| Type                | Resource                                                                                                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rabbitmq-exchange` | A durable fanout exchange for each message the bus handles, has message types for or lists with [`withSentMessages()`](/guide/provisioning#what-gets-provisioned), and each custom handler's `topicIdentifier`, and the `<queue>` direct exchange. With classic queues, `<queue>-retry` too |
+| `rabbitmq-queue`    | The service queue, the dead letter queue and the 14 retry queues, each with its `durable` flag and exact `arguments`, such as `x-queue-type`, so other tooling can declare them from the plan. With classic queues, the legacy retry queue too                                              |
+| `rabbitmq-binding`  | The service queue to the exchange of each message it handles and to `<queue>`. With classic queues, the dead letter and legacy retry queues to `<queue>-retry` too                                                                                                                          |
 
-Starting a bus while its queue is missing, after it was initialized, waits for the queue in the same way. With recovery disabled, a bus whose consumer is cancelled receives nothing more until it's restarted, and `start()` throws `ResourcesNotProvisioned` if the queue is missing, unless the bus uses `withAutoProvision()`.
+A send-only bus only declares the exchanges of its messages. Declaring is idempotent, but RabbitMQ rejects declaring an existing queue with different arguments, so a service or retry queue declared another way must match. A dead letter queue that exists is left as it is. Deploy credentials need the `configure` permission on every exchange and queue, `write` on the queues, and `read` on the queues and the exchanges they're bound to. With quorum queues they also need `write` on `amq.default`, the exchange that the service queue dead-letters through.
 
-### Sending while the topology is refused
+### Runtime permissions
 
-RabbitMQ confirms a message even when no queue is bound to its exchange, and then drops it. So a bus that uses `withAutoProvision()` doesn't send a message that it handles itself until RabbitMQ has accepted its queues and bindings again. What happens to the send depends on why RabbitMQ refuses them:
+Once provisioned, the service declares nothing, so it needs no `configure` permission. `bus provision --dry-run --permissions` prints the exact expressions for a bus, in the form `rabbitmqctl set_permissions` takes:
 
-| RabbitMQ's reply                                                                     | A send or publish of a message this service handles                                                       |
-| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `404`, such as while the node that has the queue is down                             | Waits until the queue is back, or the bus stops. An error is logged at most once a minute                 |
-| `403`, `405` or `406`: no permission, an exclusive queue, or one with other settings | Rejects with `RabbitMqTopologyRefused`, whose message names the queue and whose `help` says how to fix it |
+| Permission  | Matches                                                                                                                | Why                                                                                            |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `configure` | nothing (`^$`)                                                                                                         |                                                                                                |
+| `write`     | `amq.default` and the exchange of each message, or every exchange for a scheduler                                      | sending and publishing, and retrying, dead-lettering and replying through the default exchange |
+| `read`      | the service queue, and the dead letter and retry queues, whose names the `<queue>` and `<queue>-retry` exchanges share | consuming, and on RabbitMQ 4.3.1 or later, checking the queues and exchanges exist             |
 
-- Messages that only other services handle are still sent, as are replies to other queues. An event with no subscribers still resolves.
-- A stored message, with `withOutbox()`, `deliverAfter` or `deliverAt`, that isn't sent within 10 seconds is sent again later, as always.
-- A message being handled that's retried waits until the topology is accepted, since the retry comes back through the service queue. Dead letters don't wait.
-- The transport keeps trying, so sends work again within `connectionRecovery.maxDelay` of the fix, without a restart.
-- If the bus stops first, [nothing waits for longer than 5 seconds](#stopping-while-the-service-queue-is-missing).
+At `initialize()` the transport checks the service, retry and dead letter queues, their exchanges and the exchange of each message it handles exist, with passive declares. Before sending to an exchange or a retry queue for the first time, it checks that exists too, so a message isn't silently dropped: RabbitMQ discards a message sent to a queue that doesn't exist. A send to a missing exchange throws `ResourcesNotProvisioned`. Bindings can't be checked without the management API, so they aren't. A send-only bus checks nothing at startup.
 
-On RabbitMQ 3.13, if the node that has the queue is killed while the transport stays connected to another, a send rejects with `RabbitMqMessageNotConfirmed` and the reason `nacked` instead of waiting.
+From RabbitMQ 4.3.1, a passive declare needs some permission on what it checks, which is why `read` covers the dead letter and retry queues and the `<queue>` and `<queue>-retry` exchanges. On an earlier broker, passive declares need no permission, so `read` can be narrowed to the service queue. When the user has no permission on something it checks, the transport throws `RabbitMqResourceCheckRefused`, naming it. `withResourceVerification(false)` turns off every check, at startup and before first use, so the transport needs no permission to check anything, and trusts that its exchanges and queues exist.
 
-A message sent in the moment between the queue being deleted and RabbitMQ telling the transport can still be lost. Without `withAutoProvision()`, the transport can't tell whether the queue is bound, so messages this service handles are sent, and lost while the queue is missing. RabbitMQ only tells a transport that's consuming, so while it isn't, such as when another client's exclusive consumer blocks it, a deleted queue isn't noticed and messages sent to it are lost.
+### Pruning
+
+[`bus prune`](/guide/pruning) removes the service queue's bindings to exchanges the bus no longer handles, including the exchanges of custom handlers that were removed. AMQP can't list bindings, so the transport reads them from the management API, at `managementUrl`:
+
+<<< @/snippets/rabbitmq-pruning.ts#configuration
+
+The management API's user is the one in `managementUrl`, if it has one, and otherwise the one in `connectionString`, and the vhost is the one in `connectionString`. `managementUrl` and `connectionString` must point at the same broker: bindings are listed through one and removed through the other. Without a `managementUrl`, pruning throws `RabbitMqManagementUrlMissing`, and a request the API refuses throws `RabbitMqManagementRequestFailed`.
+
+It only considers bindings shaped like the ones the transport makes: from a fanout exchange to the service queue, with an empty routing key and no arguments. Bindings from the default exchange or the queue's own `<queue>` exchange, bindings with a routing key or arguments, bindings from other kinds of exchange, and other queues' bindings are left as they are. A binding made by hand from a fanout exchange, with an empty routing key and no arguments, looks like the bus' own, so it's removed unless `--keep` names its exchange. When the queue doesn't exist, or isn't bound to the exchange of something the bus handles, pruning throws `PruneResourcesMissing` and unbinds nothing, unless it's run with `--allow-missing`. It unbinds over AMQP, each binding on a channel of its own, since the broker closes a channel whose unbind it refuses, so one refusal doesn't stop the rest. It never deletes an exchange or queue.
+
+On top of provisioning's permissions, the deploy user needs:
+
+| Permission                                    | Why                                                                           |
+| --------------------------------------------- | ----------------------------------------------------------------------------- |
+| the `management` tag, and access to the vhost | listing the service queue's bindings and each exchange's type through the API |
+| `write` on the service queue                  | unbinding it, with `--apply`                                                  |
+| `read` on the exchanges it's unbound from     | unbinding it, with `--apply`                                                  |
+
+## Topology
+
+For a service queue called `<queue>`, the transport declares:
+
+- `<queue>`, the service queue. Each handled message's `$name` has a fanout exchange bound to it, as does each `topicIdentifier` of a [custom handler](/guide/messages/system-messages), and a direct exchange called `<queue>` routes retried messages back to it.
+- `<queue>-retry-<n>ms`, durable queues that hold returned messages until their retry delay expires, then put them at the back of the service queue. There are 14: `<n>` is each power of four from 64 to 2³² milliseconds, so a short delay isn't stuck behind a long one. A message may wait up to four times its delay, or 64 ms if that's longer, but never less than its delay.
+- the dead letter queue.
+- `<queue>-retry`, only with `queueType: 'classic'`: a legacy retry exchange and queue that 1.x used, so messages already in them drain.
+
+The [plan](/guide/provisioning#running-bus-provision) of `bus provision --dry-run` has each queue's type and arguments.
+
+The number of failed attempts is kept in the `failedAttempts` message header. Dead-lettered messages have their [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header instead, so a [replayed](/guide/dead-letters#rabbitmq) message gets all its attempts again.
 
 ## Queue types
 
@@ -134,6 +163,16 @@ If the service still runs 1.x, skip step 1. 1.x binds its queue each time it sta
 This unbinds a queue from the exchanges of its messages, over the [management API](https://www.rabbitmq.com/docs/management). The messages in it stay there:
 
 <<< @/snippets/rabbitmq-unbind-queue.ts
+
+## Message attributes
+
+The message's [`messageId`](/guide/message-attributes/message-id) is sent as the AMQP `messageId` property, which is also the `TransportMessage.id`, since RabbitMQ doesn't assign ids of its own. AMQP limits it to 255 bytes, and longer ids are rejected when the message is sent. `sentAt` is sent in a `sentAt` header, because the AMQP `timestamp` property only has second precision. The correlation id is the `correlationId` property, the return address is the `replyTo` property, and `attributes` and `stickyAttributes` are JSON in headers of the same names. Retried and dead-lettered messages keep all of them.
+
+## Replies
+
+A [reply](/guide/workflows/request-reply) from `ctx.reply()` is sent through the default exchange with the requester's queue name as its routing key, so it goes straight to the requester's queue and no other queue receives it, even one bound to the reply's exchange. The queue is the request's return address, its `replyTo` property, which is the `queueName` of the bus that sent it. If that queue doesn't exist, the reply throws `EndpointNotFound`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue.
+
+Every message from a bus that receives messages has the AMQP `replyTo` property set. A consumer that isn't on @node-ts/bus and answers messages that have one, such as a listener that returns a value, sends its answer to the bus' queue, where it's dead-lettered unless the bus [has a handler for it](/guide/recoverability#messages-with-no-handler).
 
 ## Persistent messages
 
@@ -247,6 +286,58 @@ A bus that uses `withAutoProvision()` and stops while its service queue is missi
 
 `dispose()` can take 5 seconds longer for this. If the queue's node was only down, the queue still has the messages that were being handled when the node comes back, so they're handled again as well as dead-lettered.
 
+## Messages that never finish
+
+A message that crashes the process each time is [dead-lettered](/guide/recoverability#messages-that-never-finish) after 10 deliveries that ended without it being settled. RabbitMQ counts those itself for quorum queues. It doesn't for classic ones, so the transport replaces a redelivered message with a copy that has the count in an `abandonedDeliveries` header.
+
+The transport's quorum queues also have a `x-delivery-limit` of 1,000, in case the bus' limit is turned off. RabbitMQ moves a message that reaches it to the dead letter queue, without failure metadata.
+
+RabbitMQ gives a handler 30 minutes, its [`consumer_timeout`](https://www.rabbitmq.com/docs/consumers#acknowledgement-timeout). It then delivers the message again, which counts as a delivery that didn't finish. Raise the timeout if your handlers can take longer.
+
+## Replaying dead letters
+
+A [shovel](https://www.rabbitmq.com/docs/shovel) moves messages from the dead letter queue back to the service queue: [Handling dead letters](/guide/dead-letters#rabbitmq) has the commands. A shovel moves everything in the queue, or a number of messages from its front, so give each service a dead letter queue of [its own](#configuration).
+
+A replayed message keeps its attributes, `messageId` included, and gets all its attempts again. It still has the `bus-failure` header of the last time on its first attempt. If it's dead-lettered again, that's replaced with the new failure.
+
+## When the queue is missing or refused
+
+The bus keeps running while its queue is gone, or while RabbitMQ refuses it, and carries on once the queue is back.
+
+### When the service queue is missing
+
+If the service queue is deleted, or RabbitMQ refuses the consumer, the process keeps running and the transport keeps trying to consume, so you can delete and recreate a queue without restarting the service:
+
+- **Receiving** stops, and an error that names the queue is logged, then at most once a minute while it lasts. The attempts back off to `connectionRecovery.maxDelay`, 30 seconds by default, start again when the connection comes back, and never end: `maxRetries` only limits attempts to reconnect. Once the bus receives again, `RabbitMQ consumer restored` is logged. Alert on the error, since nothing else shows that the bus isn't receiving.
+- **Sending** still works, even if the connection is lost and comes back. With `withAutoProvision()`, messages this service handles are [held back or rejected](#sending-while-the-topology-is-refused) instead of lost.
+- **Messages being handled** when the queue was deleted can still be retried or dead-lettered, even if the connection is lost too. If the bus stops, those it had received but not started handling are put back on the queue if it's there again, or else go to the dead letter queue. If the queue is deleted in the last few milliseconds before the bus stops, RabbitMQ hasn't told the transport yet, and those messages are lost without a log.
+- **Messages in the queue** when it's deleted are lost, as are those routed to it while it's missing. A retry that falls due meanwhile is lost with classic queues. With quorum queues it waits, and arrives up to 3 minutes after the queue is back.
+
+Recreate the queue with [`bus provision`](/guide/provisioning), which also binds it to the exchanges of the messages it handles. A queue that's only declared, without its bindings, receives nothing that's sent or published.
+
+With `withAutoProvision()`, the transport declares the queue again itself. If RabbitMQ refuses that, such as when the queue was recreated with other arguments, the bus receives nothing until the queue is deleted or matches.
+
+Starting a bus while its queue is missing, after it was initialized, waits for the queue in the same way. With recovery disabled, a bus whose consumer is cancelled receives nothing more until it's restarted, and `start()` throws `ResourcesNotProvisioned` if the queue is missing, unless the bus uses `withAutoProvision()`.
+
+### Sending while the topology is refused
+
+RabbitMQ confirms a message even when no queue is bound to its exchange, and then drops it. So a bus that uses `withAutoProvision()` doesn't send a message that it handles itself until RabbitMQ has accepted its queues and bindings again. What happens to the send depends on why RabbitMQ refuses them:
+
+| RabbitMQ's reply                                                                     | A send or publish of a message this service handles                                                       |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `404`, such as while the node that has the queue is down                             | Waits until the queue is back, or the bus stops. An error is logged at most once a minute                 |
+| `403`, `405` or `406`: no permission, an exclusive queue, or one with other settings | Rejects with `RabbitMqTopologyRefused`, whose message names the queue and whose `help` says how to fix it |
+
+- Messages that only other services handle are still sent, as are replies to other queues. An event with no subscribers still resolves.
+- A stored message, with `withOutbox()`, `deliverAfter` or `deliverAt`, that isn't sent within 10 seconds is sent again later, as always.
+- A message being handled that's retried waits until the topology is accepted, since the retry comes back through the service queue. Dead letters don't wait.
+- The transport keeps trying, so sends work again within `connectionRecovery.maxDelay` of the fix, without a restart.
+- If the bus stops first, [nothing waits for longer than 5 seconds](#stopping-while-the-service-queue-is-missing).
+
+On RabbitMQ 3.13, if the node that has the queue is killed while the transport stays connected to another, a send rejects with `RabbitMqMessageNotConfirmed` and the reason `nacked` instead of waiting.
+
+A message sent in the moment between the queue being deleted and RabbitMQ telling the transport can still be lost. Without `withAutoProvision()`, the transport can't tell whether the queue is bound, so messages this service handles are sent, and lost while the queue is missing. RabbitMQ only tells a transport that's consuming, so while it isn't, such as when another client's exclusive consumer blocks it, a deleted queue isn't noticed and messages sent to it are lost.
+
 ## When a message can't be retried or dead-lettered
 
 If RabbitMQ refuses the copy of a message, such as when a queue was deleted or is full, the message goes to another queue, so that it isn't lost and doesn't hold up the messages behind it:
@@ -277,93 +368,6 @@ A retried or dead-lettered message gets a few more headers, such as its failure.
 The `droppedHeaders` header of the dead letter lists the names of the headers that were left out, and a warning is logged with them. The message, its attributes and its failure are always kept. A message that can't be retried because of its headers is dead-lettered instead, with the error of its handler. If its attributes alone leave no room for the failure, it waits in a retry queue and its handler runs again every 30 seconds, with an error logged each time.
 
 Another client can also send a header that can't be sent again, such as `NaN`, or tables nested more than 100 levels deep. Retries and dead letters leave it out, and name it in `droppedHeaders`. A property such as `messageId`, or the name of a header, can also be too long to send again if it isn't valid UTF-8. Copies leave that out too, and a warning names the property.
-
-## Replaying dead letters
-
-A [shovel](https://www.rabbitmq.com/docs/shovel) moves messages from the dead letter queue back to the service queue: [Handling dead letters](/guide/dead-letters#rabbitmq) has the commands. A shovel moves everything in the queue, or a number of messages from its front, so give each service a dead letter queue of [its own](#configuration).
-
-A replayed message keeps its attributes, `messageId` included, and gets all its attempts again. It still has the `bus-failure` header of the last time on its first attempt. If it's dead-lettered again, that's replaced with the new failure.
-
-## Messages that never finish
-
-A message that crashes the process each time is [dead-lettered](/guide/recoverability#messages-that-never-finish) after 10 deliveries that ended without it being settled. RabbitMQ counts those itself for quorum queues. It doesn't for classic ones, so the transport replaces a redelivered message with a copy that has the count in an `abandonedDeliveries` header.
-
-The transport's quorum queues also have a `x-delivery-limit` of 1,000, in case the bus' limit is turned off. RabbitMQ moves a message that reaches it to the dead letter queue, without failure metadata.
-
-RabbitMQ gives a handler 30 minutes, its [`consumer_timeout`](https://www.rabbitmq.com/docs/consumers#acknowledgement-timeout). It then delivers the message again, which counts as a delivery that didn't finish. Raise the timeout if your handlers can take longer.
-
-## Topology
-
-For a service queue called `<queue>`, the transport declares:
-
-- `<queue>`, the service queue. Each handled message's `$name` has a fanout exchange bound to it, as does each `topicIdentifier` of a [custom handler](/guide/messages/system-messages), and a direct exchange called `<queue>` routes retried messages back to it.
-- `<queue>-retry-<n>ms`, durable queues that hold returned messages until their retry delay expires, then put them at the back of the service queue. There are 14: `<n>` is each power of four from 64 to 2³² milliseconds, so a short delay isn't stuck behind a long one. A message may wait up to four times its delay, or 64 ms if that's longer, but never less than its delay.
-- the dead letter queue.
-- `<queue>-retry`, only with `queueType: 'classic'`: a legacy retry exchange and queue that 1.x used, so messages already in them drain.
-
-The [plan](/guide/provisioning#running-bus-provision) of `bus provision --dry-run` has each queue's type and arguments.
-
-The number of failed attempts is kept in the `failedAttempts` message header. Dead-lettered messages have their [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header instead, so a [replayed](/guide/dead-letters#rabbitmq) message gets all its attempts again.
-
-## Provisioning
-
-The transport declares nothing when the service starts. Declare its topology at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. It provisions:
-
-| Type                | Resource                                                                                                                                                                                                                                                                                    |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rabbitmq-exchange` | A durable fanout exchange for each message the bus handles, has message types for or lists with [`withSentMessages()`](/guide/provisioning#what-gets-provisioned), and each custom handler's `topicIdentifier`, and the `<queue>` direct exchange. With classic queues, `<queue>-retry` too |
-| `rabbitmq-queue`    | The service queue, the dead letter queue and the 14 retry queues, each with its `durable` flag and exact `arguments`, such as `x-queue-type`, so other tooling can declare them from the plan. With classic queues, the legacy retry queue too                                              |
-| `rabbitmq-binding`  | The service queue to the exchange of each message it handles and to `<queue>`. With classic queues, the dead letter and legacy retry queues to `<queue>-retry` too                                                                                                                          |
-
-A send-only bus only declares the exchanges of its messages. Declaring is idempotent, but RabbitMQ rejects declaring an existing queue with different arguments, so a service or retry queue declared another way must match. A dead letter queue that exists is left as it is. Deploy credentials need the `configure` permission on every exchange and queue, `write` on the queues, and `read` on the queues and the exchanges they're bound to. With quorum queues they also need `write` on `amq.default`, the exchange that the service queue dead-letters through.
-
-### Runtime permissions
-
-Once provisioned, the service declares nothing, so it needs no `configure` permission. `bus provision --dry-run --permissions` prints the exact expressions for a bus, in the form `rabbitmqctl set_permissions` takes:
-
-| Permission  | Matches                                                                                                                | Why                                                                                            |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `configure` | nothing (`^$`)                                                                                                         |                                                                                                |
-| `write`     | `amq.default` and the exchange of each message, or every exchange for a scheduler                                      | sending and publishing, and retrying, dead-lettering and replying through the default exchange |
-| `read`      | the service queue, and the dead letter and retry queues, whose names the `<queue>` and `<queue>-retry` exchanges share | consuming, and on RabbitMQ 4.3.1 or later, checking the queues and exchanges exist             |
-
-At `initialize()` the transport checks the service, retry and dead letter queues, their exchanges and the exchange of each message it handles exist, with passive declares. Before sending to an exchange or a retry queue for the first time, it checks that exists too, so a message isn't silently dropped: RabbitMQ discards a message sent to a queue that doesn't exist. A send to a missing exchange throws `ResourcesNotProvisioned`. Bindings can't be checked without the management API, so they aren't. A send-only bus checks nothing at startup.
-
-From RabbitMQ 4.3.1, a passive declare needs some permission on what it checks, which is why `read` covers the dead letter and retry queues and the `<queue>` and `<queue>-retry` exchanges. On an earlier broker, passive declares need no permission, so `read` can be narrowed to the service queue. When the user has no permission on something it checks, the transport throws `RabbitMqResourceCheckRefused`, naming it. `withResourceVerification(false)` turns off every check, at startup and before first use, so the transport needs no permission to check anything, and trusts that its exchanges and queues exist.
-
-### Pruning
-
-[`bus prune`](/guide/pruning) removes the service queue's bindings to exchanges the bus no longer handles, including the exchanges of custom handlers that were removed. AMQP can't list bindings, so the transport reads them from the management API, at `managementUrl`:
-
-<<< @/snippets/rabbitmq-pruning.ts#configuration
-
-The management API's user is the one in `managementUrl`, if it has one, and otherwise the one in `connectionString`, and the vhost is the one in `connectionString`. `managementUrl` and `connectionString` must point at the same broker: bindings are listed through one and removed through the other. Without a `managementUrl`, pruning throws `RabbitMqManagementUrlMissing`, and a request the API refuses throws `RabbitMqManagementRequestFailed`.
-
-It only considers bindings shaped like the ones the transport makes: from a fanout exchange to the service queue, with an empty routing key and no arguments. Bindings from the default exchange or the queue's own `<queue>` exchange, bindings with a routing key or arguments, bindings from other kinds of exchange, and other queues' bindings are left as they are. A binding made by hand from a fanout exchange, with an empty routing key and no arguments, looks like the bus' own, so it's removed unless `--keep` names its exchange. When the queue doesn't exist, or isn't bound to the exchange of something the bus handles, pruning throws `PruneResourcesMissing` and unbinds nothing, unless it's run with `--allow-missing`. It unbinds over AMQP, each binding on a channel of its own, since the broker closes a channel whose unbind it refuses, so one refusal doesn't stop the rest. It never deletes an exchange or queue.
-
-On top of provisioning's permissions, the deploy user needs:
-
-| Permission                                    | Why                                                                           |
-| --------------------------------------------- | ----------------------------------------------------------------------------- |
-| the `management` tag, and access to the vhost | listing the service queue's bindings and each exchange's type through the API |
-| `write` on the service queue                  | unbinding it, with `--apply`                                                  |
-| `read` on the exchanges it's unbound from     | unbinding it, with `--apply`                                                  |
-
-## Message attributes
-
-The message's [`messageId`](/guide/message-attributes/message-id) is sent as the AMQP `messageId` property, which is also the `TransportMessage.id`, since RabbitMQ doesn't assign ids of its own. AMQP limits it to 255 bytes, and longer ids are rejected when the message is sent. `sentAt` is sent in a `sentAt` header, because the AMQP `timestamp` property only has second precision. The correlation id is the `correlationId` property, the return address is the `replyTo` property, and `attributes` and `stickyAttributes` are JSON in headers of the same names. Retried and dead-lettered messages keep all of them.
-
-## Replies
-
-A [reply](/guide/workflows/request-reply) from `ctx.reply()` is sent through the default exchange with the requester's queue name as its routing key, so it goes straight to the requester's queue and no other queue receives it, even one bound to the reply's exchange. The queue is the request's return address, its `replyTo` property, which is the `queueName` of the bus that sent it. If that queue doesn't exist, the reply throws `EndpointNotFound`, and the default [recoverability policy](/guide/recoverability) moves the request to the dead letter queue.
-
-Every message from a bus that receives messages has the AMQP `replyTo` property set. A consumer that isn't on @node-ts/bus and answers messages that have one, such as a listener that returns a value, sends its answer to the bus' queue, where it's dead-lettered unless the bus [has a handler for it](/guide/recoverability#messages-with-no-handler).
-
-## Running RabbitMQ locally
-
-```sh
-docker run -d -p 5672:5672 -p 15672:15672 rabbitmq:4.3-management
-```
 
 ## See also
 
