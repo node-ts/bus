@@ -6,6 +6,7 @@ import {
 } from '../workflow/persistence'
 import { WorkflowStatus } from '../workflow/workflow-state'
 import { hashedUuid } from './hashed-uuid'
+import { MAX_AHEAD_MS } from './max-ahead'
 import { Schedule } from './schedule'
 import { ScheduleState } from './schedule-state'
 
@@ -58,8 +59,12 @@ export class ScheduleStore {
     for (let attempt = 1; ; attempt++) {
       const state = await this.read(schedule)
       if (state?.definition === definitionOf(schedule)) {
-        const since = Date.parse(state.since)
-        return Number.isNaN(since) ? now : Math.min(since, now)
+        // The first can come from a clock that was ahead, which mustn't hide what was missed until it's caught up with
+        const isUsable = (time: number) => time <= now + MAX_AHEAD_MS
+        const from = [state.since, state.last ?? '']
+          .map(Date.parse)
+          .find(isUsable)
+        return Math.min(from ?? now, now)
       }
       try {
         await this.save(schedule, state, { since: now })

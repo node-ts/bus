@@ -8,6 +8,7 @@ import {
   WorkflowStateVersionConflict
 } from '../workflow/persistence'
 import { ScheduleStoreTimedOut } from './error'
+import { MAX_AHEAD_MS } from './max-ahead'
 import { OccurrenceSender } from './occurrence-sender'
 import { Occurrences } from './occurrences'
 import { occurrencesFor } from './occurrences-for'
@@ -32,11 +33,6 @@ const CHECK_TIMEOUT_MS: Milliseconds = 15_000
  * still while a laptop slept. It's also the longest between two tries.
  */
 const MAX_WAIT_MS: Milliseconds = 60_000
-
-/**
- * How far ahead of the clock a time may be that another instance wrote. A later one was written by a clock that was wrong.
- */
-const MAX_AHEAD_MS: Milliseconds = 60_000
 
 /**
  * How many schedules are checked at a time, and the longest random wait before that. Many are often due at the same minute,

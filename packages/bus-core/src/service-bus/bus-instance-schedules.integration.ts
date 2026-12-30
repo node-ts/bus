@@ -22,7 +22,11 @@ import {
   ScheduleStoreTimedOut
 } from '../schedule'
 import { LifecycleQueue, RecordingLogger, TestMismatchedCommand } from '../test'
-import { MessageNotSendable, TransportOutgoingMessage } from '../transport'
+import {
+  MessageNotSendable,
+  TransportOutgoingMessage,
+  TransportProvisionOptions
+} from '../transport'
 import {
   BeginTransactionOptions,
   defineWorkflow,
@@ -326,6 +330,18 @@ describe('BusInstance', () => {
       )
     })
 
+    it('should say as it provisions that its topic will be checked', async () => {
+      let isChecked: boolean | undefined
+      Object.defineProperty(topics, 'provision', {
+        value: async (options: TransportProvisionOptions) => {
+          isChecked = options.verifyMessageTopics
+          return { adapter: 'TopicQueue', resources: [] }
+        }
+      })
+      await build(configure().withSchedule(hourly)).provision()
+      expect(isChecked).toEqual(true)
+    })
+
     it('should provision its topic', async () => {
       const bus = build(configure().withSchedule(hourly))
       expect(await bus.getProvisionedMessageNames()).toEqual([
@@ -541,6 +557,22 @@ describe('BusInstance', () => {
       await start()
       await pass(MINUTE)
       expect(queue.hours).toEqual([at(5)])
+    })
+
+    it('should send the latest it missed, though the first to start had a clock far ahead', async () => {
+      jest.setSystemTime(STARTED_AT + 400 * 24 * HOUR)
+      await dispose(await start())
+      jest.setSystemTime(STARTED_AT)
+      queue = new ReportQueue()
+      const bus = await start()
+      await pass(HOUR)
+      await dispose(bus)
+      expect(queue.hours).toEqual([at(1)])
+      await pass(5 * HOUR)
+      queue = new ReportQueue()
+      await start()
+      await pass(MINUTE)
+      expect(queue.hours).toEqual([at(6)])
     })
 
     it('should send nothing from before a schedule was added', async () => {

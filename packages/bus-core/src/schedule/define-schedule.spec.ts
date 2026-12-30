@@ -18,7 +18,7 @@ describe('defineSchedule', () => {
     ['0 2 * *', 'it has 4 fields'],
     ['0 0 2 * * *', 'it has 6 fields'],
     ['', 'it has 0 fields'],
-    ['@daily', 'it has 1 fields'],
+    ['@daily', 'it has 1 field,'],
     ['60 * * * *', '"60" can\'t be its minute, which is from 0 to 59'],
     ['* 24 * * *', '"24" can\'t be its hour'],
     ['0 0 0 * *', '"0" can\'t be its day of the month'],
