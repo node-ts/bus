@@ -12,11 +12,13 @@ import {
   serializeError,
   Transport,
   TransportConnectionOptions,
+  TransportDeadLetter,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
+  TransportReadDeadLettersOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
 import {
@@ -32,6 +34,7 @@ import { RabbitMqBindingPruner } from './rabbitmq-binding-pruner'
 import { RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import { RabbitMqConsumer } from './rabbitmq-consumer'
+import { RabbitMqDeadLetterReader } from './rabbitmq-dead-letter-reader'
 import { limitsOf, RabbitMqLimits } from './rabbitmq-limits'
 import { RabbitMqManagementClient } from './rabbitmq-management-client'
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
@@ -91,6 +94,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private consumer: RabbitMqConsumer
   private publisher: RabbitMqPublisher
   private copier: RabbitMqMessageCopier
+  private deadLetterReader: RabbitMqDeadLetterReader
 
   /**
    * The name of the service queue, from `queueName`
@@ -163,6 +167,18 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.stopPeriod,
       this.limits,
       this.logger
+    )
+    this.deadLetterReader = new RabbitMqDeadLetterReader(
+      this.definition,
+      this.connection,
+      this.publisher,
+      () => {
+        const { managementUrl, connectionString } = this.configuration
+        return managementUrl
+          ? this.createManagementClient(managementUrl, connectionString)
+          : undefined
+      },
+      this.limits
     )
     try {
       await this.connection.open(this.publisher)
@@ -282,7 +298,40 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Creates the client of the management API that `prune()` lists bindings with
+   * Reads the dead letter queue, which services can share. AMQP can't show a message without taking it, so nobody else sees
+   * the dead letters until the loop ends, and on a quorum queue their order can change.
+   * @param options is told if someone else may be looking, so that not all of them can be seen
+   * @throws RabbitMqManagementUrlMissing if RabbitMQ is older than 4.3 and there's no `managementUrl`
+   * @throws RabbitMqDeadLetterQueueUnsafe if looking could make RabbitMQ delete dead letters
+   * @throws ResourcesNotProvisioned if the dead letter queue doesn't exist
+   */
+  readDeadLetters(
+    options: TransportReadDeadLettersOptions
+  ): AsyncIterable<TransportDeadLetter> {
+    return this.deadLetterReader.read(options)
+  }
+
+  /**
+   * Copies a dead letter to the service queue without its failure and counts, and acks it once RabbitMQ confirms the copy
+   * @throws EndpointNotFound if the service queue doesn't exist
+   * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the copy, or doesn't confirm it within 30 seconds
+   * @throws RabbitMqDeadLettersInterrupted if the connection was lost
+   */
+  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetterReader.replay(deadLetter)
+  }
+
+  /**
+   * Deletes a dead letter
+   * @throws RabbitMqDeadLettersInterrupted if the connection was lost
+   */
+  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetterReader.remove(deadLetter)
+  }
+
+  /**
+   * Creates the client of the management API that `prune()` lists bindings with, and that the delivery limit of the dead letter
+   * queue is read with
    * @param managementUrl the URL of the management API
    * @param connectionString the AMQP URL, for the vhost, and the credentials unless `managementUrl` has its own
    */

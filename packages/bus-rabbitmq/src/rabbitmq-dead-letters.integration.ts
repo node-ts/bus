@@ -1,0 +1,445 @@
+import {
+  Bus,
+  BusInstance,
+  createMessageFailure,
+  DeadLettersIncomplete,
+  FAILURE_HEADER,
+  handlerFor,
+  toFailureHeader
+} from '@node-ts/bus-core'
+import {
+  DeadLetterTestEvent,
+  deadLetterTests,
+  silentLogger
+} from '@node-ts/bus-test'
+import {
+  ChannelModel,
+  ConfirmChannel,
+  connect,
+  ConsumeMessage,
+  Options
+} from 'amqplib'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import {
+  RabbitMqDeadLetterQueueUnsafe,
+  RabbitMqManagementUrlMissing
+} from './error'
+import { RabbitMqLimits, withLimits } from './rabbitmq-limits'
+import { RabbitMqTransport } from './rabbitmq-transport'
+import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
+import {
+  createVirtualHost,
+  deleteVirtualHost,
+  setDeliveryLimit,
+  TcpProxy
+} from './test'
+
+jest.setTimeout(60_000)
+
+const brokerUrl = process.env.RABBITMQ_URL || 'amqp://guest:guest@127.0.0.1'
+const managementUrl =
+  process.env.RABBITMQ_MANAGEMENT_URL || 'http://127.0.0.1:15672'
+
+const SERVICE = 'billing'
+/**
+ * Shared by most tests, since the management API takes seconds to know a queue's limit
+ */
+const DEAD_LETTERS = 'dead-letter'
+
+describe('RabbitMqTransport dead letters', () => {
+  const virtualHost = `bus-rabbitmq-dead-letters-${randomUUID()}`
+  const url = new URL(brokerUrl)
+  url.pathname = `/${virtualHost}`
+  const connectionString = url.toString()
+  const buses: BusInstance[] = []
+  let connection: ChannelModel
+  let channel: ConfirmChannel
+  /**
+   * Whether a look that ends cleanly counts towards the delivery limit
+   */
+  let countsEveryLook: boolean
+
+  beforeAll(async () => {
+    await createVirtualHost(virtualHost, 'quorum')
+    connection = await connect(connectionString)
+    channel = await connection.createConfirmChannel()
+    const [major, minor] = connection.connection.serverProperties.version
+      .split('.')
+      .map(Number)
+    countsEveryLook = major < 4 || (major === 4 && minor < 3)
+  })
+
+  afterAll(async () => {
+    await Promise.all(buses.map(async bus => bus.dispose()))
+    await connection.close()
+    await deleteVirtualHost(virtualHost)
+  })
+
+  const operatorOf = (
+    deadLetterQueueName: string,
+    configuration: Partial<RabbitMqTransportConfiguration> = {},
+    limits: Partial<RabbitMqLimits> = {}
+  ): BusInstance => {
+    const bus = Bus.configure()
+      .withLogger(() => silentLogger)
+      .withTransport(
+        new RabbitMqTransport(
+          withLimits(
+            {
+              queueName: SERVICE,
+              deadLetterQueueName,
+              connectionString,
+              managementUrl,
+              ...configuration
+            },
+            limits
+          )
+        )
+      )
+      .withHandler(handlerFor(DeadLetterTestEvent, () => undefined))
+      .build()
+    buses.push(bus)
+    return bus
+  }
+
+  /**
+   * Declares a service queue and a dead letter queue of its own, with a number of dead letters
+   */
+  const addDeadLetters = async (
+    queue: string,
+    count: number,
+    deliveryLimit?: number,
+    queueType = 'quorum'
+  ) => {
+    await channel.assertQueue(SERVICE, {
+      arguments: { 'x-queue-type': 'quorum' }
+    })
+    await channel.purgeQueue(SERVICE)
+    await channel.assertQueue(queue, {
+      arguments: {
+        'x-queue-type': queueType,
+        ...(deliveryLimit === undefined
+          ? {}
+          : { 'x-delivery-limit': deliveryLimit })
+      }
+    })
+    await channel.purgeQueue(queue)
+    for (let i = 0; i < count; i++) {
+      addDeadLetter(queue, `${i}`)
+    }
+    await channel.waitForConfirms()
+  }
+
+  const addDeadLetter = (
+    queue: string,
+    value: string,
+    options: Options.Publish = {}
+  ) =>
+    channel.sendToQueue(
+      queue,
+      Buffer.from(JSON.stringify(DeadLetterTestEvent({ value }))),
+      {
+        messageId: value,
+        headers: {
+          [FAILURE_HEADER]: toFailureHeader(
+            createMessageFailure(new Error('Refused'), {
+              endpoint: SERVICE,
+              failedAttempts: 1,
+              messageId: value
+            })
+          )
+        },
+        ...options
+      }
+    )
+
+  const countOf = async (queue: string) =>
+    (await channel.checkQueue(queue)).messageCount
+
+  const until = async (queue: string, count: number) => {
+    while ((await countOf(queue)) !== count);
+  }
+
+  const idsOf = async (sut: BusInstance): Promise<string[]> =>
+    (await sut.listDeadLetters({ limit: 10_000 })).deadLetters.map(
+      ({ id }) => id
+    )
+
+  /**
+   * Takes everything in a queue, and closes the connection without settling it, as a process that's killed does
+   */
+  const cutOff = async (queue: string, count: number) => {
+    const cut = await connect(connectionString)
+    const cutChannel = await cut.createChannel()
+    let taken = 0
+    await new Promise<void>((resolve, reject) => {
+      cutChannel
+        .consume(queue, () => {
+          if (++taken === count) {
+            resolve()
+          }
+        })
+        .catch(reject)
+    })
+    await cut.close()
+    await until(queue, count)
+  }
+
+  describe.each(['quorum', 'classic'] as const)('on %s queues', queueType => {
+    const deadLetterQueueName = `shared-${queueType}`
+    deadLetterTests(
+      queueName =>
+        new RabbitMqTransport({
+          queueName,
+          deadLetterQueueName,
+          queueType,
+          connectionString,
+          managementUrl
+        }),
+      {
+        isShared: true,
+        deleteQueue: async queueName => {
+          await channel.deleteQueue(queueName)
+        },
+        readHeaders: ({ raw }) =>
+          (raw as ConsumeMessage).properties.headers ?? {},
+        interruptedReplay: {
+          script: join(__dirname, 'test/interrupted-replay.mts'),
+          env: {
+            CONNECTION_STRING: connectionString,
+            DEAD_LETTER_QUEUE_NAME: deadLetterQueueName,
+            QUEUE_TYPE: queueType,
+            MANAGEMENT_URL: managementUrl
+          }
+        }
+      }
+    )
+  })
+
+  describe('when there are more than one block, and acks let RabbitMQ send more', () => {
+    it('should reach all of them', async () => {
+      await addDeadLetters(DEAD_LETTERS, 2_500, 1_000_000)
+      const sut = operatorOf(DEAD_LETTERS)
+      const ids = await idsOf(sut)
+      expect(new Set(ids).size).toEqual(2_500)
+
+      // Every other one, so that all blocks have some that are acked and some that stay
+      const chosen = ids.filter((_, index) => index % 5 < 2)
+      expect(await sut.replayDeadLetters({ ids: chosen })).toHaveLength(1_000)
+      expect(await countOf(DEAD_LETTERS)).toEqual(1_500)
+      await until(SERVICE, 1_000)
+    })
+  })
+
+  describe('when RabbitMQ deletes messages after 20 deliveries', () => {
+    it('should lose none, however often it looks', async () => {
+      await addDeadLetters('limited', 10, 20)
+      const sut = operatorOf('limited', { managementUrl: undefined })
+      if (countsEveryLook) {
+        await expect(sut.listDeadLetters()).rejects.toThrow(
+          RabbitMqManagementUrlMissing
+        )
+      } else {
+        for (let i = 0; i < 25; i++) {
+          const list = await sut.listDeadLetters({ limit: 1 })
+          expect(list.deadLetters).toHaveLength(1)
+        }
+      }
+      expect(await countOf('limited')).toEqual(10)
+    })
+
+    it('should refuse to look once a dead letter was cut off too often', async () => {
+      if (countsEveryLook) {
+        return
+      }
+      await addDeadLetters('cut-off', 3, 20)
+      const sut = operatorOf('cut-off', { managementUrl: undefined })
+      for (let i = 0; i < 3; i++) {
+        expect(await idsOf(sut)).toHaveLength(3)
+        await cutOff('cut-off', 3)
+      }
+      for (let i = 0; i < 2; i++) {
+        await expect(sut.listDeadLetters()).rejects.toMatchObject({
+          deliveryCount: 3,
+          help: expect.stringContaining('managementUrl')
+        })
+      }
+      // The limit is known through the management API, and leaves room for more
+      expect(await idsOf(operatorOf('cut-off'))).toHaveLength(3)
+      expect(await countOf('cut-off')).toEqual(3)
+    })
+  })
+
+  describe('when a policy sets a lower limit than the queue', () => {
+    it('should refuse to look, and say how to raise it', async () => {
+      const limit = countsEveryLook ? 5 : 0
+      // Before the queue, since the management API takes seconds to notice a change to one it knows
+      await setDeliveryLimit(virtualHost, limit, '^policy$')
+      await addDeadLetters('policy', 2, 1_000_000)
+      const sut = operatorOf('policy')
+      await expect(sut.listDeadLetters()).rejects.toMatchObject({
+        constructor: RabbitMqDeadLetterQueueUnsafe,
+        deliveryLimit: limit,
+        help: expect.stringContaining(
+          `set_policy dead-letters '^policy$' '{"delivery-limit": 1000000}'`
+        )
+      })
+      expect(await countOf('policy')).toEqual(2)
+    })
+  })
+
+  describe('when the connection is lost after dead letters were replayed', () => {
+    it('should have removed all that it said were done', async () => {
+      await addDeadLetters(DEAD_LETTERS, 20, 1_000_000)
+      const proxy = new TcpProxy(connectionString)
+      await proxy.listen()
+      const sut = operatorOf(DEAD_LETTERS, {
+        connectionString: proxy.connectionString
+      })
+      const ids = await idsOf(sut)
+      const done: string[] = []
+      const error = (await sut
+        .replayDeadLetters({
+          ids,
+          onChanged: id => {
+            done.push(id)
+            if (done.length === 5) {
+              proxy.drop()
+            }
+          }
+        })
+        .catch((thrown: unknown) => thrown)) as DeadLettersIncomplete
+
+      expect(error).toBeInstanceOf(DeadLettersIncomplete)
+      expect(error.changed).toEqual(done)
+      expect(done).toHaveLength(5)
+      const left = await idsOf(operatorOf(DEAD_LETTERS))
+      expect(left.filter(id => done.includes(id))).toEqual([])
+      expect(left).toHaveLength(15)
+      const copies = await countOf(SERVICE)
+      expect(copies).toBeGreaterThanOrEqual(5)
+      expect(copies).toBeLessThanOrEqual(error.inDoubt ? 6 : 5)
+      await proxy.close()
+    })
+  })
+
+  describe('when RabbitMQ never confirms a copy', () => {
+    it('should give up, name the one in doubt, and put back the others', async () => {
+      await addDeadLetters(DEAD_LETTERS, 3, 1_000_000)
+      const proxy = new TcpProxy(connectionString)
+      await proxy.listen()
+      const sut = operatorOf(
+        DEAD_LETTERS,
+        { connectionString: proxy.connectionString },
+        { replayTimeoutMs: 300 }
+      )
+      const ids = await idsOf(sut)
+      proxy.loseConfirms = true
+      await expect(sut.replayDeadLetters({ ids })).rejects.toMatchObject({
+        constructor: DeadLettersIncomplete,
+        changed: [],
+        inDoubt: expect.any(String)
+      })
+      expect(await countOf(DEAD_LETTERS)).toEqual(3)
+      expect(await countOf(SERVICE)).toEqual(1)
+      await proxy.close()
+    })
+  })
+
+  describe('when RabbitMQ moved a message itself, since it was never settled', () => {
+    const moveByLimit = async (
+      source: string,
+      headers: Record<string, unknown>
+    ) => {
+      await addDeadLetters(DEAD_LETTERS, 0, 1_000_000)
+      await channel.assertQueue(source, {
+        arguments: {
+          'x-queue-type': 'quorum',
+          'x-delivery-limit': 1,
+          'x-dead-letter-exchange': '',
+          'x-dead-letter-routing-key': DEAD_LETTERS
+        }
+      })
+      addDeadLetter(source, 'moved', { headers })
+      await channel.waitForConfirms()
+      while (!(await countOf(DEAD_LETTERS))) {
+        if (await countOf(source)) {
+          await cutOffOnce(source)
+        }
+      }
+    }
+
+    const cutOffOnce = async (queue: string) => {
+      const cut = await connect(connectionString)
+      const cutChannel = await cut.createChannel()
+      await new Promise<void>((resolve, reject) => {
+        cutChannel.consume(queue, () => resolve()).catch(reject)
+      })
+      await cut.close()
+    }
+
+    it('should be of the service it was moved from, and replayed without its counts', async () => {
+      const source = 'moved-by-limit'
+      await moveByLimit(source, { failedAttempts: 3 })
+      const sut = operatorOf(DEAD_LETTERS, {
+        queueName: source,
+        managementUrl: countsEveryLook ? managementUrl : undefined
+      })
+      const { deadLetters, others } = await sut.listDeadLetters()
+      expect(others).toEqual([])
+      expect(deadLetters).toEqual([
+        expect.objectContaining({ messageId: 'moved', error: undefined })
+      ])
+      await sut.replayDeadLetters({ ids: deadLetters.map(({ id }) => id) })
+      await until(source, 1)
+      const replayed = await channel.get(source, { noAck: true })
+      expect(replayed && replayed.properties.headers).toEqual({})
+    })
+
+    it('should be unknown if its sender claims another service', async () => {
+      const source = 'forged-failure'
+      await moveByLimit(source, {
+        [FAILURE_HEADER]: toFailureHeader(
+          createMessageFailure(new Error('Refused'), {
+            endpoint: SERVICE,
+            failedAttempts: 1,
+            messageId: 'moved'
+          })
+        )
+      })
+      for (const queueName of [source, SERVICE]) {
+        const sut = operatorOf(DEAD_LETTERS, { queueName })
+        const { deadLetters, others } = await sut.listDeadLetters()
+        expect(deadLetters).toEqual([])
+        expect(others).toEqual([{ kind: 'unknown', count: 1 }])
+      }
+    })
+  })
+
+  describe('when someone else holds dead letters', () => {
+    it('should say that it cannot see all of them', async () => {
+      await addDeadLetters(DEAD_LETTERS, 3, 1_000_000)
+      const holder = await connection.createChannel()
+      await new Promise<void>((resolve, reject) => {
+        holder.consume(DEAD_LETTERS, () => resolve()).catch(reject)
+      })
+      const sut = operatorOf(DEAD_LETTERS)
+      expect(await sut.listDeadLetters()).toMatchObject({
+        deadLetters: [],
+        incomplete: true
+      })
+      await holder.close()
+      await until(DEAD_LETTERS, 3)
+      expect(await sut.listDeadLetters()).toMatchObject({ incomplete: false })
+    })
+  })
+
+  describe('when there is no dead letter queue', () => {
+    it('should say so', async () => {
+      await expect(operatorOf('missing').listDeadLetters()).rejects.toThrow(
+        'RabbitMQ queue missing'
+      )
+    })
+  })
+})

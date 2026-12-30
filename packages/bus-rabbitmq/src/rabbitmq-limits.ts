@@ -23,13 +23,18 @@ export interface RabbitMqLimits {
    * How often to see whether the consumer is idle. After three times in a row, it's checked that the broker still delivers
    */
   deliveryCheckMs: Milliseconds
+  /**
+   * How long replaying a dead letter waits for the broker to confirm the copy. All the others are held meanwhile.
+   */
+  replayTimeoutMs: Milliseconds
 }
 
 const DEFAULT_LIMITS: Readonly<RabbitMqLimits> = Object.freeze({
   stopTimeoutMs: 5_000,
   deadLetterRetryDelayMs: 30_000,
   copyRefusedPauseMs: 5_000,
-  deliveryCheckMs: 10_000
+  deliveryCheckMs: 10_000,
+  replayTimeoutMs: 30_000
 })
 
 const LIMITS = Symbol('RabbitMqLimits')

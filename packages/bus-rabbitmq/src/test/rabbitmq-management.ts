@@ -107,13 +107,15 @@ export const deleteVirtualHost = async (name: string): Promise<void> =>
 
 /**
  * Has a virtual host's quorum queues drop or dead-letter a message after fewer deliveries than their arguments say
+ * @param pattern matches the names of the queues
  */
 export const setDeliveryLimit = async (
   virtualHost: string,
-  limit: number
+  limit: number,
+  pattern = '.*'
 ): Promise<void> =>
   request(`/policies/${virtualHost}/delivery-limit`, 'PUT', {
-    pattern: '.*',
+    pattern,
     'apply-to': 'quorum_queues',
     definition: { 'delivery-limit': limit }
   })
