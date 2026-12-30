@@ -5,7 +5,10 @@ import {
   SNSClient
 } from '@aws-sdk/client-sns'
 import {
+  DeleteMessageBatchCommandInput,
+  DeleteMessageCommandInput,
   DeleteQueueCommand,
+  GetQueueAttributesCommand,
   SQSClient,
   Message as SQSMessage
 } from '@aws-sdk/client-sqs'
@@ -21,6 +24,8 @@ import { defineCommand, defineEvent } from '@node-ts/bus-messages'
 import { silentLogger } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
+import { createServer, Server } from 'node:http'
+import { AddressInfo } from 'node:net'
 import { SqsTransport } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
 
@@ -403,6 +408,178 @@ describe('SqsTransport', () => {
     it('should still publish them', () => {
       expect(failuresOf(outcomes)).toEqual([])
       expect(commands()).toEqual(['PublishBatch'])
+    })
+  })
+
+  describe('when messages are handled one at a time', () => {
+    const inbox = createInbox()
+
+    beforeAll(async () => {
+      const bus = await createBus(createTransport(), configuration =>
+        configuration.withConcurrency(1).withHandler(inbox.handler)
+      )
+      await publishAtOnce(bus, 5)
+      await bus.start()
+      await inbox.hasReceived(5)
+      await bus.dispose()
+    })
+
+    it('should delete each by itself', () => {
+      expect(commands()).toEqual([
+        'PublishBatch',
+        ...Array<string>(5).fill('DeleteMessage')
+      ])
+    })
+  })
+
+  describe('when 10 messages are handled at the same moment', () => {
+    /**
+     * Counts what's on the queue, whether it's hidden or not
+     */
+    const countMessages = async (transport: SqsTransport) => {
+      const { Attributes: attributes } = await plainSqs.send(
+        new GetQueueAttributesCommand({
+          QueueUrl: transport.queueUrl,
+          AttributeNames: [
+            'ApproximateNumberOfMessages',
+            'ApproximateNumberOfMessagesNotVisible'
+          ]
+        })
+      )
+      return Object.values(attributes!).reduce(
+        (sum, count) => sum + Number(count),
+        0
+      )
+    }
+
+    /**
+     * Has 10 handlers wait for each other, and then stops the bus, which waits for their deletes
+     * @returns how many messages are left on the queue
+     */
+    const handleTogether = async (transport: SqsTransport) => {
+      const events = new EventEmitter()
+      const allStarted = once(events, 'all started')
+      let numStarted = 0
+      const bus = await createBus(transport, configuration =>
+        configuration.withHandler(
+          handlerFor(TestBatchedEvent, async () => {
+            if (++numStarted === 10) {
+              events.emit('all started')
+            }
+            await allStarted
+          })
+        )
+      )
+      await publishAtOnce(bus, 10)
+      requests.length = 0
+      await bus.start()
+      await allStarted
+      await bus.stop()
+      const numLeft = await countMessages(transport)
+      await bus.dispose()
+      return numLeft
+    }
+
+    describe('and SQS deletes them', () => {
+      let numLeft: number
+
+      beforeAll(async () => {
+        numLeft = await handleTogether(createTransport())
+      })
+
+      it('should delete them with one request', () => {
+        expect(commands()).toEqual(['DeleteMessageBatch'])
+        expect(numLeft).toEqual(0)
+      })
+    })
+
+    describe('and SQS refuses to delete one', () => {
+      let refused: string | undefined
+      let numLeft: number
+
+      beforeAll(async () => {
+        numLeft = await handleTogether(
+          createTransport((command, input) => {
+            if (command === 'DeleteMessageBatch') {
+              const [, entry] = (input as DeleteMessageBatchCommandInput)
+                .Entries!
+              refused = entry.ReceiptHandle
+              entry.ReceiptHandle = 'not-a-receipt'
+            }
+            return undefined
+          })
+        )
+      })
+
+      it('should delete only that one again', () => {
+        expect(commands()).toEqual(['DeleteMessageBatch', 'DeleteMessage'])
+        expect(
+          (requests[1].input as DeleteMessageCommandInput).ReceiptHandle
+        ).toEqual(refused)
+        expect(numLeft).toEqual(0)
+      })
+    })
+
+    describe('and the endpoint has no batches', () => {
+      let numLeft: number
+
+      beforeAll(async () => {
+        numLeft = await handleTogether(
+          createTransport(command => {
+            if (command === 'DeleteMessageBatch') {
+              throw awsError('InvalidAction', 400)
+            }
+            return undefined
+          })
+        )
+      })
+
+      it('should delete each by itself', () => {
+        expect(commands()).toEqual([
+          'DeleteMessageBatch',
+          ...Array<string>(10).fill('DeleteMessage')
+        ])
+        expect(numLeft).toEqual(0)
+      })
+    })
+
+    describe('and SQS does not answer the request', () => {
+      let silentServer: Server
+      let numLeft: number
+
+      beforeAll(async () => {
+        silentServer = createServer(() => undefined).listen(0, '127.0.0.1')
+        await once(silentServer, 'listening')
+        const { port } = silentServer.address() as AddressInfo
+        const sqs = new SQSClient({ endpoint, region: AWS_REGION })
+        sqs.middlewareStack.add(
+          (next, context) => async args => {
+            const { commandName } = context as { commandName: string }
+            if (commandName === 'DeleteMessageBatchCommand') {
+              Object.assign(args.request as object, {
+                hostname: '127.0.0.1',
+                port
+              })
+            }
+            return next(args)
+          },
+          { step: 'finalizeRequest', priority: 'low' }
+        )
+        numLeft = await handleTogether(createTransport(undefined, {}, sqs))
+      })
+
+      afterAll(() => {
+        silentServer.closeAllConnections()
+        silentServer.close()
+      })
+
+      it('should delete each by itself after a while', () => {
+        expect(commands()).toEqual([
+          'DeleteMessageBatch',
+          ...Array<string>(10).fill('DeleteMessage')
+        ])
+        expect(numLeft).toEqual(0)
+      })
     })
   })
 
