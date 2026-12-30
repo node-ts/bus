@@ -54,6 +54,14 @@ export class Outbox {
    */
   transactionEnded = false
   /**
+   * The rollback of the transaction once it's begun, for whoever else has to wait until the database has answered it
+   */
+  rollback: Promise<void> | undefined
+  /**
+   * Called once the database has committed the transaction or rolled it back, or its connection was given up
+   */
+  onTransactionEnded: (() => void) | undefined
+  /**
    * What work given to `transaction()` threw while it was joined to the outbox's transaction, which can then only be
    * rolled back
    */

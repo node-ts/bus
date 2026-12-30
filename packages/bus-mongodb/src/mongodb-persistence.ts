@@ -166,7 +166,7 @@ export class MongodbPersistence implements Persistence {
    * @param options the workflows of the bus, whether to check their collections exist, and whether the bus has an
    * outbox
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
-   * @throws ReplicaSetRequired if the bus is configured with `withOutbox()` and the server is standalone
+   * @throws ReplicaSetRequired if the bus is configured with `withOutbox()` or `withSchedule()` and the server is standalone
    * @throws ResourcesNotProvisioned if a collection or an index doesn't exist
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {

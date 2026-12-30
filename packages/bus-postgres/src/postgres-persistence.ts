@@ -721,6 +721,8 @@ export class PostgresPersistence implements Persistence {
   /**
    * Checks a client out of the pool and begins a transaction on it, which holds the client until it's committed or
    * rolled back. Handlers read the client with `postgresTransaction(ctx)`.
+   * @param options with `timeoutMs`, Postgres 9.6 or later closes the connection, which rolls the transaction back, once it has
+   * waited that long for the next statement
    * @returns the transaction
    */
   async beginTransaction(
@@ -733,7 +735,14 @@ export class PostgresPersistence implements Persistence {
     try {
       // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
       // and then skips it, where a stricter level fails it with a serialization error
-      await client.query('begin isolation level read committed')
+      await client.query(
+        `begin isolation level read committed${
+          options?.timeoutMs === undefined
+            ? ''
+            : // Only for this transaction. Handlers with withOutbox() may wait for something else for longer.
+              `; set local idle_in_transaction_session_timeout = ${Math.ceil(options.timeoutMs)}`
+        }`
+      )
     } catch (error) {
       // Destroys the client rather than returning a broken connection to the pool
       stopLoggingErrors()

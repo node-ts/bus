@@ -13,5 +13,7 @@ const crypto = process.getBuiltinModule('node:crypto')
 const timers = process.getBuiltinModule('node:timers/promises')
 export const randomUUID: typeof crypto.randomUUID = options =>
   crypto.randomUUID(options)
+export const createHash: typeof crypto.createHash = (...args) =>
+  crypto.createHash(...args)
 export const setTimeout: typeof timers.setTimeout = async (...args) =>
   timers.setTimeout(...args)

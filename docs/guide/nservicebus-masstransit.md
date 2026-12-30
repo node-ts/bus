@@ -13,32 +13,33 @@ It describes NServiceBus 10 and MassTransit 9, from their public documentation, 
 
 A dash means we found no direct equivalent in that project's docs.
 
-| NServiceBus                   | MassTransit                         | @node-ts/bus                                                                                                                      |
-| ----------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Endpoint                      | Receive endpoint                    | A bus, whose [transport](/transports) reads one queue                                                                             |
-| Endpoint instance             | Bus instance on the same queue      | Another process with the same queue name                                                                                          |
-| Send-only endpoint            | –                                   | `asSendOnly()`                                                                                                                    |
-| `ICommand`, `IEvent`          | Any type, sent or published         | [`Command` and `Event`](/guide/messages) classes, or `defineCommand` and `defineEvent`                                            |
-| `IHandleMessages<T>`          | `IConsumer<T>`                      | [`handlerFor(Message, fn)`](/guide/messages/commands#handling-a-command), or a class that implements `Handler`                    |
-| `IMessageHandlerContext`      | `ConsumeContext<T>`                 | [`HandlerContext`](/api/bus-core/interfaces/HandlerContext), the handler's third argument                                         |
-| `IMessageSession`             | `IBus`, `IPublishEndpoint`          | `bus.send()` and `bus.publish()`                                                                                                  |
-| `context.Reply()`             | `RespondAsync()`                    | [`ctx.reply()`](/guide/workflows/request-reply)                                                                                   |
-| Saga                          | Saga state machine                  | [Workflow](/guide/workflows), with `defineWorkflow` or a class                                                                    |
-| `ContainSagaData`             | Saga instance                       | [`WorkflowState`](/guide/workflows/state)                                                                                         |
-| `IAmStartedByMessages<T>`     | `Initially`                         | [`startedBy`](/guide/workflows/creating-a-workflow#starting-it)                                                                   |
-| Saga correlation              | Event correlation                   | [`lookup` and `mapsTo`](/guide/workflows/handling#mapping-by-message-fields), or the default mapping by workflow id               |
-| `MarkAsComplete()`            | `Finalize()`                        | [`ctx.complete()`](/guide/workflows/creating-a-workflow#completing-it)                                                            |
-| `RequestTimeout()`            | `Schedule` in a state machine       | A message sent with [`deliverAfter`](/guide/workflows/timeouts), handled like any other                                           |
-| Delayed delivery              | Message scheduler                   | [`deliverAfter` and `deliverAt`](/guide/delayed-delivery)                                                                         |
-| Immediate and delayed retries | Retry and redelivery                | One [recoverability policy](/guide/recoverability)                                                                                |
-| Error queue                   | `_error` queue                      | The service's [dead letter queue](/guide/recoverability)                                                                          |
-| Outbox                        | Transactional outbox, for consumers | [`withOutbox()`](/guide/outbox)                                                                                                   |
-| Transactional session         | Transactional outbox, for the bus   | [`bus.transaction()`](/guide/outbox#outside-a-handler)                                                                            |
-| Pipeline behavior             | Middleware filter                   | [Middleware](/guide/middleware)                                                                                                   |
-| Persistence                   | Saga repository                     | [Persistence](/persistence)                                                                                                       |
-| Installers                    | Topology, which the bus creates     | [`bus provision`](/guide/provisioning)                                                                                            |
-| Concurrency limit             | Concurrent message limit            | `withConcurrency()`                                                                                                               |
-| Testing package               | Test harness                        | [`handlerContext()`](/guide/testing#testing-a-handler), [`testWorkflow()`](/guide/testing#running-a-workflow) and `InMemoryQueue` |
+| NServiceBus                   | MassTransit                                     | @node-ts/bus                                                                                                                      |
+| ----------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Endpoint                      | Receive endpoint                                | A bus, whose [transport](/transports) reads one queue                                                                             |
+| Endpoint instance             | Bus instance on the same queue                  | Another process with the same queue name                                                                                          |
+| Send-only endpoint            | –                                               | `asSendOnly()`                                                                                                                    |
+| `ICommand`, `IEvent`          | Any type, sent or published                     | [`Command` and `Event`](/guide/messages) classes, or `defineCommand` and `defineEvent`                                            |
+| `IHandleMessages<T>`          | `IConsumer<T>`                                  | [`handlerFor(Message, fn)`](/guide/messages/commands#handling-a-command), or a class that implements `Handler`                    |
+| `IMessageHandlerContext`      | `ConsumeContext<T>`                             | [`HandlerContext`](/api/bus-core/interfaces/HandlerContext), the handler's third argument                                         |
+| `IMessageSession`             | `IBus`, `IPublishEndpoint`                      | `bus.send()` and `bus.publish()`                                                                                                  |
+| `context.Reply()`             | `RespondAsync()`                                | [`ctx.reply()`](/guide/workflows/request-reply)                                                                                   |
+| Saga                          | Saga state machine                              | [Workflow](/guide/workflows), with `defineWorkflow` or a class                                                                    |
+| `ContainSagaData`             | Saga instance                                   | [`WorkflowState`](/guide/workflows/state)                                                                                         |
+| `IAmStartedByMessages<T>`     | `Initially`                                     | [`startedBy`](/guide/workflows/creating-a-workflow#starting-it)                                                                   |
+| Saga correlation              | Event correlation                               | [`lookup` and `mapsTo`](/guide/workflows/handling#mapping-by-message-fields), or the default mapping by workflow id               |
+| `MarkAsComplete()`            | `Finalize()`                                    | [`ctx.complete()`](/guide/workflows/creating-a-workflow#completing-it)                                                            |
+| `RequestTimeout()`            | `Schedule` in a state machine                   | A message sent with [`deliverAfter`](/guide/workflows/timeouts), handled like any other                                           |
+| Delayed delivery              | Message scheduler                               | [`deliverAfter` and `deliverAt`](/guide/delayed-delivery)                                                                         |
+| –                             | Recurring messages, with Quartz.NET or Hangfire | [`withSchedule()`](/guide/recurring-messages)                                                                                     |
+| Immediate and delayed retries | Retry and redelivery                            | One [recoverability policy](/guide/recoverability)                                                                                |
+| Error queue                   | `_error` queue                                  | The service's [dead letter queue](/guide/recoverability)                                                                          |
+| Outbox                        | Transactional outbox, for consumers             | [`withOutbox()`](/guide/outbox)                                                                                                   |
+| Transactional session         | Transactional outbox, for the bus               | [`bus.transaction()`](/guide/outbox#outside-a-handler)                                                                            |
+| Pipeline behavior             | Middleware filter                               | [Middleware](/guide/middleware)                                                                                                   |
+| Persistence                   | Saga repository                                 | [Persistence](/persistence)                                                                                                       |
+| Installers                    | Topology, which the bus creates                 | [`bus provision`](/guide/provisioning)                                                                                            |
+| Concurrency limit             | Concurrent message limit                        | `withConcurrency()`                                                                                                               |
+| Testing package               | Test harness                                    | [`handlerContext()`](/guide/testing#testing-a-handler), [`testWorkflow()`](/guide/testing#running-a-workflow) and `InMemoryQueue` |
 
 A handler looks like this. Its arguments are the message, its attributes and the context:
 
@@ -94,7 +95,6 @@ The libraries don't read each other's messages. To connect a Node.js service to 
 | Claim check for large data (DataBus, `MessageData`)                    | Store the data yourself and send its key                                                                                                       |
 | `Fault<T>` events, as in MassTransit                                   | Publish an event of your own when a step can't succeed                                                                                         |
 | A handler for messages whose saga isn't found, as in NServiceBus       | The bus deletes the message, and logs a warning, or only a debug message if the workflow has completed                                         |
-| Recurring messages, which MassTransit has with Quartz.NET or Hangfire  | A handler that schedules the next message ([#385](https://github.com/node-ts/bus/issues/385))                                                  |
 | Cancelling a scheduled message, as MassTransit can on some transports  | [Ignore it](/guide/workflows/timeouts#when-the-step-already-happened) when it arrives                                                          |
 
 There are fewer adapters too: see [Transports](/transports) and [Persistence](/persistence) for the ones maintained here, or [write your own](/transports/custom). The rest of what the library leaves out is in [Comparison](/guide/comparison#what-this-library-doesn-t-do).

@@ -9,7 +9,8 @@ import { Persistence } from './persistence'
  *
  * The bus calls either `commit()` or `rollback()`, once, and nothing after that. Both end the transaction and release
  * what it holds, such as a database connection, even when they throw. Any call after that throws
- * `TransactionNotActive`.
+ * `TransactionNotActive`. For a schedule, `rollback()` may come while another call hasn't finished, such as one the
+ * database takes too long to answer.
  *
  * The handlers of a message run at the same time, so it must accept a call before the previous one has finished.
  *
@@ -50,6 +51,8 @@ export interface PersistenceTransaction {
    * message handled at once are never both handled. A database does this with a unique key on the endpoint and message
    * id, such as with `insert ... on conflict do nothing`. A statement that fails on the duplicate would roll the
    * transaction back.
+   *
+   * With `withSchedule()`, the bus also records each time a schedule sends its message for, under a UUID of its own.
    * @param endpoint the `endpointName` of the transport the message was received from, since an event published to
    * several endpoints is handled once by each
    * @param messageId the `messageId` the message was received with

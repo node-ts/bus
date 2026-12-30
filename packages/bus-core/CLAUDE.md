@@ -17,6 +17,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - `middleware/middleware-pipeline.ts`: running the `incoming`, `handler` and `outgoing` stages.
 - `outgoing-message/`: `message-sender.ts` takes `send`, `publish` and `reply` as far as the outbox, the store or the transport, and `transport-sender.ts` calls the transport. `delayed-delivery.ts` works out due times, stores messages, and runs the dispatchers and inbox cleanup. `scheduled-message-dispatcher.ts` and `reply-dispatcher.ts` decide what to claim and what a failure does, `dispatch-loop.ts` when to check the store and pause, and `stored-message-sender.ts` sends one claimed message. `refusal-recorder.ts` counts what the transport refuses, which parks it, and `parked-messages.ts` lists, replays and removes that.
 - `outbox/`: `outbox.ts` is what one message or `transaction()` buffers. `outbox-runner.ts` commits, flushes or rolls it back, and `committed-message-sender.ts` sends after a commit.
+- `schedule/`: `withSchedule()`. `define-schedule.ts`, `parse-cron.ts` and `occurrences.ts` are pure. `schedule-runner.ts` decides when to look and try again, `schedule-store.ts` reads and saves how far each has got, and `occurrence-sender.ts` has the transaction that sends one.
 - `provisioning/bus-provisioner.ts`: registering workflows, connecting, and creating, checking and pruning resources.
 - `workflow/registry/workflow-registry.ts`: turning workflows into handlers, lookups and saving state.
 - `transport/transport.ts` and `workflow/persistence/persistence.ts`: the adapter contracts, whose JSDoc is the specification. The in-memory defaults are next to them.
@@ -71,7 +72,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 ## Provisioning and pruning
 
 - Nothing is created at runtime unless `withAutoProvision()` is set. `initialize()` passes adapters `verifyResources`, and they throw `ResourcesNotProvisioned` from read-only checks. Only `autoProvision` lets a transport create something later, such as a topic on first publish.
-- `messageNames` covers handled messages, those listed with `withSentMessages()`, and every message type that isn't workflow state, so send-only buses provision topics for what they send. `provision()` warns when a transport with `hasMessageTopics` is given neither of the last two. `getProvisionedMessageNames()` gives them to bus-cli. With `withResourceVerification({ sentMessages: true })`, `initialize()` has the transport's `findMissingMessageTopics` check them all, send-only buses included; it's opt-in until 3.0, since 2.0 services may run with a missing topic. A send to a missing topic throws `ResourcesNotProvisioned` with the message's name, which makes its text say `withSentMessages()` rather than only `bus provision`. A scheduler sends other services' messages, so `sendsAnyMessage` widens its permissions.
+- `messageNames` covers handled messages, those of schedules, those listed with `withSentMessages()`, and every message type that isn't workflow state, so send-only buses provision topics for what they send. `provision()` warns when a transport with `hasMessageTopics` is given neither of the last two. `getProvisionedMessageNames()` gives them to bus-cli. With `withResourceVerification({ sentMessages: true })`, `initialize()` has the transport's `findMissingMessageTopics` check them all, send-only buses included; it's opt-in until 3.0, since 2.0 services may run with a missing topic. A send to a missing topic throws `ResourcesNotProvisioned` with the message's name, which makes its text say `withSentMessages()` rather than only `bus provision`. A scheduler sends other services' messages, so `sendsAnyMessage` widens its permissions.
 - `prune()` must never remove something live. To a bus configured for another environment, every live subscription looks orphaned. So it refuses doubtful buses (`PruneRefused`), and transports list first and throw `PruneResourcesMissing` when something the bus needs is absent. Transports only touch what's attached to their own queue, never topics, exchanges, queues or persistence. SQS and RabbitMQ implement it.
 
 ## Receiving and settling
@@ -122,6 +123,19 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - `listParkedMessages()`, `replayParkedMessages()` and `removeParkedMessages()` (`parked-messages.ts`) work without `initialize()`, and don't take turns with lifecycle steps, so a handler can call them while the bus stops.
 - A bus that never dispatches (send-only, with a `Receiver`, or `dispatch: false`) only stores. It throws `DelayedDeliveryNotSupported` if its persistence isn't durable or used by another bus, since nothing would ever send the message.
 - `asScheduler()` only dispatches: it has no queue or handlers, and needs no message types.
+
+## Schedules
+
+`withSchedule()` (#385) sends one message for each time, whatever instances run and whenever one dies. The clean room rule applies to its parser too: it follows `crontab(5)`.
+
+- **One transaction sends a time, with or without `withOutbox()`:** the inbox record (`hashedUuid`, so a UUID, and never the message's own id, or the inbox would skip the message), then `last` in the state, then the user's function, then the stored message. The inbox record makes others wait; the state is what a later start goes by, since the inbox forgets.
+- The state is a `WorkflowState` called `bus_schedules`, so persistences need nothing new. It's keyed by `endpointName` and id, and `definition` tells whether the times changed.
+- The message's id hashes its `$name` too: two services' schedulers can have the same name and schedule id.
+- **A time over a minute ahead of the clock says nothing**, whoever wrote it, in memory or stored: a wrong clock mustn't stop a schedule until it's caught up with.
+- Nothing may hold a schedule for good: the transaction gets `timeoutMs` (10 s), and each check a deadline (15 s, longer than that and than a send), after which it's rolled back and sends nothing. At most two checks run at a time, after a random wait, since hundreds may be due at once on every instance. A check keeps its slot until its transaction has ended, not until it returns: middleware may never, and a silent connection must not take the whole pool.
+- `ScheduledMessages` calls each function once before anything is touched, to know its `$name`, so its topic is provisioned and always checked.
+- **A bus without schedules does exactly what it did**: no state, query, permission or timer. Keep whatever you add behind `hasSchedules`.
+- Tests: `bus-instance-schedules.integration.ts` runs a bus on fake timers. Its read loop pauses on the real clock, so wait for a handler with `queue.idle()`. `createFrequentSchedule()` in bus-test makes one that's due every second.
 
 ## Replies
 
