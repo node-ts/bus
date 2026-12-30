@@ -84,10 +84,10 @@ docker compose down --volumes
 You've used most of the bus. To make this into something real:
 
 - **Save your own data in the handler's transaction**, such as the status of each order in Sales. [The outbox](/guide/outbox#writing-your-own-data-in-the-transaction) shows how.
-- **Place orders from your website.** Any process with a bus can send. One that handles nothing, such as `place-order.ts`, only sends.
+- **Place orders from your website.** Any process with a bus can send. Unlike `place-order.ts`, which borrows the configuration of Sales, give your website one of its own, with [`asSendOnly()`](/guide/provisioning) and no handlers. It then needs no queue.
 - **Go to production.** [Scaling and monitoring](/guide/scaling-and-monitoring) has queue names, concurrency and what to alert on, and [provisioning](/guide/provisioning) the permissions each service needs.
 - **Change a message** that's in use without breaking a service, as in [Splitting a system into services](/guide/splitting-a-system#changing-a-message).
-- **Use another broker or database.** Only `transport.ts` and `persistence.ts` change. See [Transports](/transports) and [Persistence](/persistence).
+- **Use another broker or database.** In the code, only `transport.ts` and `persistence.ts` change. Their packages in `package.json`, the containers in `compose.yaml` and the settings in `.env` change with them. See [Transports](/transports) and [Persistence](/persistence).
 - **Start your own service** with [`npm create @node-ts/bus-app`](/getting-started/create-app). It has the same files as Sales.
 
 ## See also

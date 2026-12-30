@@ -156,7 +156,7 @@ order-… is paid
 
 ## What you have
 
-Two services that can each be deployed, restarted and scaled without the other. To see that last one, start Billing in one more terminal and place a few orders: the two copies share the queue, and each order is charged by one of them.
+Two services that can each be deployed, restarted and scaled without the other. To see that last one, start Billing in one more terminal and place a few orders: the two copies share the queue, and each order is charged by one of them. Stop the extra one again before the next page: there Billing has to fail, and a healthy copy would take some of its messages.
 
 So far everything has worked. On the [next page](/tutorial/failures), it doesn't.
 

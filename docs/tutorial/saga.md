@@ -5,7 +5,7 @@ description: Write a saga in TypeScript that follows an order across services, w
 
 # 5. A saga
 
-An order takes several steps, in several services, and any of them can take long or never happen. A **saga** follows it from start to end. The bus calls it a [workflow](/guide/workflows): a set of handlers that share saved state, one instance for each order.
+An order takes several steps, in several services, and any of them can take long or never happen. A **saga** follows it from start to end. The bus calls it a [workflow](/guide/workflows): a set of handlers that share saved state, one instance for each `OrderPlaced`.
 
 On this page you'll write Shipping, whose workflow does this for each order:
 
@@ -56,7 +56,7 @@ cp sales/src/env.ts sales/src/index.ts shipping/src/
 
 :::
 
-- **`startedBy`** creates an instance. What the handler returns is its state, which is saved in Postgres.
+- **`startedBy`** creates an instance for each `OrderPlaced`. What the handler returns is its state, which is saved in Postgres. Two orders placed with the same id start two instances, which both ship. [Workflows](/guide/workflows) says how to have only one.
 - **`when`** handles a later message with the state of its order, and returns what changed. The handlers don't have to look the order up: messages sent from a workflow carry its id, and so do those sent in answer to them, such as `PaymentReceived`.
 - **The timeout** is a command that the workflow sends itself, to be delivered later. It also waits in Postgres, so it survives a restart. It isn't in the messages package, since it's nobody else's business.
 - **`ctx.complete()`** ends the instance. A cancelled order isn't complete yet, because its payment can still come in.

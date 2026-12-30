@@ -54,7 +54,7 @@ Keep everything else out of it: no handlers, no database types, no shared helper
 
 Services are deployed at different times, and messages wait in queues, so old and new messages always meet old and new code. Two changes are safe:
 
-- **Add an optional field.** Handlers that don't know it ignore it, and those that do have to cope without it.
+- **Add an optional field.** Handlers that don't know it ignore it, and those that do have to cope without it. A [strict schema](/guide/messages/schemas) refuses it, so don't make them strict.
 - **Add a message.** Deploy and provision the service that handles it first. A message that no service handles yet is dropped.
 
 Anything else, such as renaming a field or changing what it means, is a new message with a new name:
@@ -77,7 +77,7 @@ An **endpoint** is a queue and the handlers that read it: one `queueName`, one b
 Usually a service is one endpoint. Two reasons to give it another:
 
 - **Some messages hold up others.** If a report takes minutes and a payment milliseconds, give the reports a queue and a process of their own. Both can come from the same code and database.
-- **A website sends messages.** Its process has a bus that handles nothing, so it needs no queue. The handlers run elsewhere, so a deployment of the site doesn't interrupt them, nor do they slow it down.
+- **A website sends messages.** Its process has a bus with [`asSendOnly()`](/guide/provisioning) and no handlers, so it needs no queue. The handlers run elsewhere, so a deployment of the site doesn't interrupt them, nor do they slow it down.
 
 To save on processes, one can also run [several buses](/guide/multiple-buses), each with its own queue. They're then deployed and scaled together.
 
