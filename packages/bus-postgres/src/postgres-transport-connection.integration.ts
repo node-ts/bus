@@ -1,9 +1,11 @@
-import { Logger, MessageSerializer } from '@node-ts/bus-core'
+import { Bus, handlerFor, Logger, MessageSerializer } from '@node-ts/bus-core'
 import {
+  CrashTestCommand,
   ServerAddress,
   transportConnectionTests,
   UnreliableServer
 } from '@node-ts/bus-test'
+import { setTimeout } from 'node:timers/promises'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
 import { PostgresTransport } from './postgres-transport'
@@ -14,11 +16,14 @@ const connectionString =
 const { hostname, port } = new URL(connectionString)
 
 const schemaName = 'transport_connection_tests'
+const missingSchemaName = 'transport_health_tests'
 
 describe('PostgresTransport', () => {
   afterAll(async () => {
     const postgres = new Pool({ connectionString })
-    await postgres.query(`drop schema if exists "${schemaName}" cascade;`)
+    for (const name of [schemaName, missingSchemaName]) {
+      await postgres.query(`drop schema if exists "${name}" cascade;`)
+    }
     await postgres.end()
   })
 
@@ -37,7 +42,41 @@ describe('PostgresTransport', () => {
   }
 
   transportConnectionTests(broker, createTransport, {
-    countsAbandonedDeliveries: true
+    countsAbandonedDeliveries: true,
+    confidential: [schemaName, new URL(connectionString).password]
+  })
+
+  describe('when its tables do not exist', () => {
+    it('should not be ready until they do', async () => {
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(
+          new PostgresTransport({
+            queueName: 'health',
+            schemaName: missingSchemaName,
+            connection: { connectionString }
+          })
+        )
+        .withResourceVerification(false)
+        .withHandler(handlerFor(CrashTestCommand, () => undefined))
+        .build()
+      await sut.initialize()
+      await sut.start()
+      while (!sut.health().transport.code) {
+        await setTimeout(50)
+      }
+      expect(sut.health()).toMatchObject({
+        live: true,
+        ready: false,
+        transport: { status: 'down', code: '42P01' }
+      })
+      expect(JSON.stringify(sut.health())).not.toContain(missingSchemaName)
+      await sut.provision()
+      while (!sut.health().ready) {
+        await setTimeout(50)
+      }
+      await sut.dispose()
+    })
   })
 
   describe('when a message is settled as it closes out of time, with no idle connection', () => {
@@ -61,7 +100,7 @@ describe('PostgresTransport', () => {
       ).rejects.toThrow('Connection terminated')
       await closing
       // For longer than it takes to connect
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await setTimeout(100)
       await server.allClosed()
     })
   })

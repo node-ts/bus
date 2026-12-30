@@ -1,5 +1,6 @@
 import {
   closeOrDestroy,
+  ConnectionHealth,
   CoreDependencies,
   createMessageFailure,
   DisposeOptions,
@@ -32,6 +33,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
 import { assertStorable } from './assert-storable'
 import { InvalidTransportDuration } from './error'
+import { PendingReads } from './pending-reads'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
@@ -51,6 +53,11 @@ import {
   QUEUES_TABLE_NAME,
   SUBSCRIPTIONS_TABLE_NAME
 } from './postgres-transport-tables'
+
+/**
+ * How long a claim of the next message may take before Postgres counts as not answering
+ */
+const CLAIM_ANSWER_TIMEOUT_MS: Milliseconds = 10_000
 
 /**
  * How long a received message is hidden from other receivers while it's handled, unless `visibilityTimeoutMs` is set
@@ -177,6 +184,10 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   private readonly channel: string
   private isStarted = false
   /**
+   * The claims of the next message since the transport last started
+   */
+  private claims: { reads: PendingReads; startedAt: Date } | undefined
+  /**
    * Reads waiting for a message. Each poll, notification or message received wakes one of them, so an idle process
    * checks its queue once each time rather than once for each of its workers.
    */
@@ -242,6 +253,34 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     this.logger = coreDependencies.loggerFactory(
       '@node-ts/bus-postgres:postgres-transport'
     )
+  }
+
+  /**
+   * Says whether Postgres answers the transport's reads of its queue. While every worker is handling a message, there are
+   * none, so the last answer stands. The connection it listens on doesn't count, since messages are received without it.
+   * @returns the state of the connection, which is `unknown` on a bus that only sends
+   */
+  connectionHealth(): ConnectionHealth {
+    if (!this.claims) {
+      return { status: 'unknown' }
+    }
+    const { reads, startedAt } = this.claims
+    const { answeredAt, overdueSince } = reads
+    if (overdueSince) {
+      return {
+        status: 'down',
+        since: overdueSince,
+        answeredAt,
+        reason: 'Postgres did not answer in time'
+      }
+    }
+    return answeredAt
+      ? { status: 'up', answeredAt }
+      : {
+          status: 'down',
+          since: startedAt,
+          reason: 'Postgres has not answered a read of the queue yet'
+        }
   }
 
   /**
@@ -464,6 +503,10 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       return
     }
     this.isStarted = true
+    this.claims = {
+      reads: new PendingReads(CLAIM_ANSWER_TIMEOUT_MS),
+      startedAt: new Date()
+    }
     this.listenGeneration++
     this.schedulePoll()
     if (this.configuration.listen ?? true) {
@@ -504,7 +547,9 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     TransportMessage<PostgresTransportMessage> | undefined
   > {
     while (this.isStarted) {
-      const row = await this.claimNextMessage()
+      const row = await this.claims!.reads.track(async () =>
+        this.claimNextMessage()
+      )
       if (row) {
         // There may be more, so a read that's waiting checks too. One that isn't waiting checks anyway before it waits.
         this.wakeWaiting()
