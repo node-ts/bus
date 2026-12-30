@@ -31,7 +31,7 @@ import {
   describeFailureColumn,
   ensureFailureColumnExists,
   FAILURE_COLUMN_NAME,
-  isFailureColumnMissing,
+  hasFailureColumn,
   withFailureColumn
 } from './postgres-failure-column'
 import {
@@ -392,16 +392,7 @@ export class PostgresPersistence implements Persistence {
       this.configuration.schemaName
     )
     if (options.verifyResources) {
-      const missingResources = await this.findMissingResources(
-        options.workflows
-      )
-      const table = this.outgoingMessagesTable()
-      if (
-        options.parking &&
-        (await isFailureColumnMissing(this.postgres, table))
-      ) {
-        missingResources.push(describeFailureColumn(table))
-      }
+      const missingResources = await this.findMissingResources(options)
       if (missingResources.length) {
         throw new ResourcesNotProvisioned(
           'PostgresPersistence',
@@ -457,7 +448,7 @@ export class PostgresPersistence implements Persistence {
           ? [
               {
                 type: 'postgres-column',
-                name: FAILURE_COLUMN_NAME,
+                name: `${this.outgoingMessagesTable()}.${escapeIdentifier(FAILURE_COLUMN_NAME)}`,
                 properties: { table: this.outgoingMessagesTable() }
               }
             ]
@@ -951,9 +942,10 @@ export class PostgresPersistence implements Persistence {
    * table and indexes of each workflow. An index made by an earlier version under its legacy name counts.
    * @returns a description of each one that's missing
    */
-  private async findMissingResources(
-    workflows: PersistedWorkflow[]
-  ): Promise<string[]> {
+  private async findMissingResources({
+    workflows,
+    parking
+  }: PersistenceInitializationOptions): Promise<string[]> {
     const { schemaName } = this.configuration
     const schema = await connectWith(
       'PostgresPersistence',
@@ -1036,6 +1028,14 @@ export class PostgresPersistence implements Persistence {
         }
       }
       missing.push(relation.description)
+    }
+    const table = this.outgoingMessagesTable()
+    if (
+      parking &&
+      existing.has(table) &&
+      !(await hasFailureColumn(this.postgres, table))
+    ) {
+      missing.push(describeFailureColumn(table))
     }
     return [...new Set(missing)]
   }

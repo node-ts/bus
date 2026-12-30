@@ -177,6 +177,60 @@ describe('PostgresPersistence', () => {
     })
   })
 
+  describe('when the column is missing, and the role does not own the table', () => {
+    const schemaName = 'parking_not_owner'
+    const role = 'parking_deployer'
+    let error: unknown
+
+    const dropRole = async () => {
+      await pool.query(
+        `do $$ begin
+          if exists (select 1 from pg_roles where rolname = '${role}') then
+            drop owned by ${role};
+            drop role ${role};
+          end if;
+        end $$;`
+      )
+    }
+
+    beforeAll(async () => {
+      await dropRole()
+      const sut = await createSut(schemaName, true)
+      await sut.provision({ workflows: [], dryRun: false })
+      const url = new URL(connection.connectionString)
+      await pool.query(`
+        create role ${role} login password 'password';
+        grant create on database ${url.pathname.slice(1)} to ${role};
+        grant usage, create on schema "${schemaName}" to ${role};
+      `)
+      url.username = role
+      url.password = 'password'
+      const deployer: Persistence = new PostgresPersistence({
+        connection: { connectionString: url.href },
+        schemaName
+      })
+      deployer.prepare({ loggerFactory: () => Mock.ofType<Logger>().object })
+      error = await deployer.provision!({
+        workflows: [],
+        dryRun: false,
+        parking: true
+      }).catch((e: unknown) => e)
+      await deployer.dispose!({ signal: new AbortController().signal })
+    })
+
+    afterAll(dropRole)
+
+    it('should name the column, and say who can add it', () => {
+      expect(error).toMatchObject({
+        code: '42501',
+        message: expect.stringContaining(
+          `can't add the column "failure" to "${schemaName}"."outgoing_messages"`
+        ),
+        help: expect.stringContaining('owner')
+      })
+    })
+  })
+
   describe('when nothing has been provisioned', () => {
     let error: unknown
 
@@ -216,7 +270,7 @@ describe('PostgresPersistence', () => {
         [
           {
             type: 'postgres-column',
-            name: 'failure',
+            name: '"parking_planned"."outgoing_messages"."failure"',
             properties: { table: '"parking_planned"."outgoing_messages"' }
           }
         ],

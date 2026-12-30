@@ -38,8 +38,7 @@ const toStorable = (text: string): string =>
   text.toWellFormed().replaceAll('\0', '\uFFFD')
 
 /**
- * Counts refusals of claimed messages in one statement, and parks those that reach the limit
- * @returns the ids of the messages it parked
+ * Counts refusals of claimed messages in one statement, parks those that reach the limit, and returns their ids
  */
 export const recordRefusals = async (
   postgres: Queryable,
@@ -151,8 +150,8 @@ const changeParked = async (
 }
 
 /**
- * Makes parked messages claimable straight away, by the database's clock, and forgets their refusals
- * @returns the ids of those that were parked
+ * Makes parked messages claimable straight away, by the database's clock, forgets their refusals, and returns the ids of
+ * those that were parked
  */
 export const replayParkedMessages = async (
   postgres: Queryable,
@@ -170,8 +169,7 @@ export const replayParkedMessages = async (
   )
 
 /**
- * Deletes parked messages
- * @returns the ids of those that were parked
+ * Deletes parked messages, and returns the ids of those that were parked
  */
 export const deleteParkedMessages = async (
   postgres: Queryable,

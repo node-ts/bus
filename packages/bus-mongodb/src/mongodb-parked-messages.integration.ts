@@ -92,4 +92,47 @@ describe('MongodbPersistence', () => {
       expect(listed[0].error).toEqual({ name: '$name', message: '$message' })
     })
   })
+
+  describe('when one of the refusals can not be recorded', () => {
+    const ids = Array.from({ length: 200 }, (_, i) => `refused-${i}`)
+    let error: unknown
+    let listed: ParkedOutgoingMessage[]
+
+    beforeAll(async () => {
+      const sut = createSut()
+      await sut.provision({ workflows: [], dryRun: false })
+      const all = ['fails', ...ids]
+      await sut.storeOutgoingMessages(
+        all.map(id => createMessage(id, new Date(0)))
+      )
+      await sut.claimDueOutgoingMessages({
+        replies: false,
+        limit: all.length,
+        leaseMs: 60_000,
+        maxLeaseMs: 60_000
+      })
+      const database = client.db(configuration.databaseName)
+      const setValidator = async (validator: object) =>
+        database.command({ collMod: 'outgoingmessages', validator })
+      await setValidator({ _id: { $ne: 'fails' } })
+      error = await sut
+        .recordRefusedOutgoingMessages(
+          all.map(id => ({
+            id,
+            attempts: 1,
+            error: { name: 'MessageNotSendable', message: 'Too large' }
+          })),
+          1
+        )
+        .catch((e: unknown) => e)
+      listed = await sut.listParkedOutgoingMessages({ ids: all, limit: 1_000 })
+      await setValidator({})
+      await sut.dispose({ signal: new AbortController().signal })
+    })
+
+    it('should reject once the others are parked', () => {
+      expect(error).toBeInstanceOf(Error)
+      expect(listed).toHaveLength(ids.length)
+    })
+  })
 })

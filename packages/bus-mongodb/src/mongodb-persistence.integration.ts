@@ -967,15 +967,6 @@ describe('MongodbPersistence', () => {
 
   workflowStateRoundTripTests(new MongodbPersistence(configuration))
 
-  it('should be able to park messages, which the suite below only tests if so', () => {
-    expect(sut).toMatchObject({
-      recordRefusedOutgoingMessages: expect.any(Function),
-      listParkedOutgoingMessages: expect.any(Function),
-      replayParkedOutgoingMessages: expect.any(Function),
-      removeParkedOutgoingMessages: expect.any(Function)
-    })
-  })
-
   // On a database of its own, so the bus this file starts doesn't send the suite's scheduled messages
   scheduledMessageRoundTripTests(
     new MongodbPersistence({

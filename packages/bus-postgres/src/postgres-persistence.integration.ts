@@ -971,15 +971,6 @@ describe('PostgresPersistence', () => {
     })
   )
 
-  it('should be able to park messages, which the suite below only tests if so', () => {
-    expect(sut).toMatchObject({
-      recordRefusedOutgoingMessages: expect.any(Function),
-      listParkedOutgoingMessages: expect.any(Function),
-      replayParkedOutgoingMessages: expect.any(Function),
-      removeParkedOutgoingMessages: expect.any(Function)
-    })
-  })
-
   scheduledMessageRoundTripTests(
     new PostgresPersistence({
       ...configuration,

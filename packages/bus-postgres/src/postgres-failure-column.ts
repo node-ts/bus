@@ -1,6 +1,7 @@
 import { Logger, ResourcesNotProvisioned, sleep } from '@node-ts/bus-core'
 import { escapeLiteral } from 'pg'
 import { OutgoingMessagesTableLocked } from './error'
+import { explainError } from './explain-error'
 import { hasErrorCode, isUndefinedTableError, Queryable } from './postgres-sql'
 
 /**
@@ -24,6 +25,7 @@ const RETRY_AFTER_MS = 500
 
 const LOCK_NOT_AVAILABLE = '55P03'
 const DUPLICATE_COLUMN = '42701'
+const INSUFFICIENT_PRIVILEGE = '42501'
 const UNDEFINED_COLUMN = '42703'
 
 /**
@@ -37,16 +39,16 @@ const columnExists = (table: string): string => `exists (
 )`
 
 /**
- * Whether the outgoing messages table is there without the column
+ * Whether the outgoing messages table has the column
  */
-export const isFailureColumnMissing = async (
+export const hasFailureColumn = async (
   postgres: Queryable,
   table: string
 ): Promise<boolean> => {
   const result = await postgres.query(
-    `select to_regclass(${escapeLiteral(table)}) is not null and not ${columnExists(table)} as missing;`
+    `select ${columnExists(table)} as exists;`
   )
-  return (result.rows as { missing: boolean }[])[0].missing
+  return (result.rows as { exists: boolean }[])[0].exists
 }
 
 /**
@@ -59,6 +61,7 @@ export const describeFailureColumn = (table: string): string =>
  * Adds the column to a table that was provisioned without it. It only locks the table if the column is missing, since
  * even `add column if not exists` waits for every transaction that uses the table, and gives up soon if there are any.
  * @throws OutgoingMessagesTableLocked if they hold the table each time it tries
+ * @throws the error of pg, with what to do in its `help`, if the role doesn't own the table
  */
 export const ensureFailureColumnExists = async (
   postgres: Queryable,
@@ -78,6 +81,9 @@ export const ensureFailureColumnExists = async (
   `
   logger.debug('Ensuring failure column exists', { sql })
   for (let attempt = 1; attempt <= TRIES; attempt++) {
+    if (attempt > 1) {
+      await sleep(RETRY_AFTER_MS)
+    }
     try {
       await postgres.query(sql)
       return
@@ -85,6 +91,12 @@ export const ensureFailureColumnExists = async (
       if (hasErrorCode(error, DUPLICATE_COLUMN)) {
         // Another process added it meanwhile
         return
+      }
+      if (hasErrorCode(error, INSUFFICIENT_PRIVILEGE)) {
+        explainError(error, () => ({
+          summary: `PostgresPersistence can't add the column "${FAILURE_COLUMN_NAME}" to ${table}`,
+          help: "Only the owner of a table can add a column to it. Provision with the role that created the table, or one that's a member of it."
+        }))
       }
       if (!hasErrorCode(error, LOCK_NOT_AVAILABLE)) {
         throw error
@@ -94,7 +106,6 @@ export const ensureFailureColumnExists = async (
         { table, column: FAILURE_COLUMN_NAME, attempt, tries: TRIES }
       )
     }
-    await sleep(RETRY_AFTER_MS)
   }
   throw new OutgoingMessagesTableLocked(table, FAILURE_COLUMN_NAME, TRIES)
 }

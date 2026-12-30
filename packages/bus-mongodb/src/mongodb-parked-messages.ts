@@ -28,10 +28,9 @@ const PARKED: Filter<OutgoingMessageDocument> = {
 }
 
 /**
- * Counts a refusal of a claimed message, and parks the message if it reaches the limit
- * @returns whether it parked the message
+ * Counts a refusal of a claimed message, parks the message if it reaches the limit, and returns whether it did
  */
-export const recordRefusal = async (
+const recordRefusal = async (
   outgoingMessages: Collection<OutgoingMessageDocument>,
   { id, attempts, error }: OutgoingMessageRefusal,
   parkAfterRefusals: number
@@ -71,6 +70,24 @@ export const recordRefusal = async (
 }
 
 /**
+ * Counts refusals of claimed messages, each in an update of its own, parks those that reach the limit, and returns their
+ * ids
+ * @throws the first error if any update fails, once they've all ended, so that the caller can read what they parked
+ */
+export const recordRefusals = async (
+  outgoingMessages: Collection<OutgoingMessageDocument>,
+  refusals: OutgoingMessageRefusal[],
+  parkAfterRefusals: number
+): Promise<string[]> => {
+  const updates = refusals.map(async refusal =>
+    recordRefusal(outgoingMessages, refusal, parkAfterRefusals)
+  )
+  await Promise.allSettled(updates)
+  const parked = await Promise.all(updates)
+  return refusals.filter((_, index) => parked[index]).map(({ id }) => id)
+}
+
+/**
  * Reads a page of the parked messages, ordered by id, without their bodies, attributes and addresses
  */
 export const findParkedMessages = async (
@@ -82,17 +99,12 @@ export const findParkedMessages = async (
     .find(
       {
         ...PARKED,
-        ...(ids === undefined && after === undefined
-          ? {}
-          : {
-              _id: {
-                ...(ids === undefined ? {} : { $in: ids }),
-                ...(after === undefined ? {} : { $gt: after })
-              }
-            }),
-        ...(messageName === undefined
-          ? {}
-          : { [messageNamePath]: { $eq: messageName } })
+        ...((ids ?? after) && {
+          _id: { ...(ids && { $in: ids }), ...(after && { $gt: after }) }
+        }),
+        ...(messageName !== undefined && {
+          [messageNamePath]: { $eq: messageName }
+        })
       },
       {
         sort: { _id: 1 },
@@ -120,8 +132,7 @@ export const findParkedMessages = async (
 }
 
 /**
- * Changes each message of `ids` that's parked
- * @returns the ids of those it changed
+ * Changes each message of `ids` that's parked, and returns the ids of those it changed
  */
 const changeParked = async (
   ids: string[],
@@ -135,8 +146,8 @@ const changeParked = async (
 }
 
 /**
- * Makes parked messages claimable straight away, by the database's clock, and forgets their refusals
- * @returns the ids of those that were parked
+ * Makes parked messages claimable straight away, by the database's clock, forgets their refusals, and returns the ids of
+ * those that were parked
  */
 export const replayParkedMessages = async (
   outgoingMessages: Collection<OutgoingMessageDocument>,
@@ -151,8 +162,7 @@ export const replayParkedMessages = async (
   })
 
 /**
- * Deletes parked messages
- * @returns the ids of those that were parked
+ * Deletes parked messages, and returns the ids of those that were parked
  */
 export const deleteParkedMessages = async (
   outgoingMessages: Collection<OutgoingMessageDocument>,

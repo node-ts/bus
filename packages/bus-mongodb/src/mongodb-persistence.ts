@@ -40,7 +40,7 @@ import { MongodbConfiguration } from './mongodb-configuration'
 import {
   deleteParkedMessages,
   findParkedMessages,
-  recordRefusal,
+  recordRefusals,
   replayParkedMessages
 } from './mongodb-parked-messages'
 import {
@@ -360,12 +360,7 @@ export class MongodbPersistence implements Persistence {
     refusals: OutgoingMessageRefusal[],
     parkAfterRefusals: number
   ): Promise<string[]> {
-    const parked = await Promise.all(
-      refusals.map(async refusal =>
-        recordRefusal(this.outgoingMessages(), refusal, parkAfterRefusals)
-      )
-    )
-    return refusals.filter((_, index) => parked[index]).map(({ id }) => id)
+    return recordRefusals(this.outgoingMessages(), refusals, parkAfterRefusals)
   }
 
   /**
