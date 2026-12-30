@@ -71,5 +71,5 @@ Retried messages wait in durable `<queue>-retry-<n>ms` queues until their delay 
 ## Learn more
 
 - [RabbitMQ](https://node-ts.github.io/bus/transports/rabbitmq): queue types, the topology `bus provision` declares, the permissions it needs at runtime, publisher confirms, persistent messages and connection recovery
-- [Recoverability](https://node-ts.github.io/bus/guide/recoverability)
+- [Retries and dead letters](https://node-ts.github.io/bus/guide/recoverability)
 - [Upgrading to 2.0](https://node-ts.github.io/bus/upgrading/v2#node-ts-bus-rabbitmq)

@@ -45,7 +45,7 @@ Hosts that own shutdown, such as NestJS or AWS Lambda, call `stop()` and `dispos
 
 A platform kills a process that takes too long to end, and what it was doing is cut off at any point. `withShutdownTimeout()` has the bus stop in time by itself:
 
-<<< @/snippets/shutting-down.ts#timeout
+<<< @/snippets/shutdown-deadline.ts#timeout
 
 `stop()` and `dispose()` share this time, and it isn't used up in between. There's **no limit by default**, so set it 5 seconds below what your platform gives the process:
 
@@ -70,7 +70,7 @@ A send outside a handler, once the bus was told to stop, rejects with `SendTimed
 
 Pass `ctx.signal` to what takes long. Most clients take one, such as `fetch()` and the timers of `node:timers/promises`:
 
-<<< @/snippets/shutting-down.ts#signal
+<<< @/snippets/shutdown-deadline.ts#signal
 
 It's the same signal that says a message [can't be held any longer](/guide/long-running-processes#how-long-a-handler-can-take). Its `reason` tells which it was. `signal` is optional in the type, so that a context you made yourself still compiles, which is what `?? null` is for. The bus and `handlerContext()` always set it.
 
@@ -102,5 +102,5 @@ To shut down on other signals as well, pass all the signals the bus should liste
 ## See also
 
 - [Middleware](/guide/middleware), to run code around every message the bus handles
-- [Long running processes](/guide/long-running-processes), for work that takes longer than a shutdown can wait
+- [Long tasks](/guide/long-running-processes), for work that takes longer than a shutdown can wait
 - [`BusInstance`](/api/bus-core/classes/BusInstance) in the API reference

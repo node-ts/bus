@@ -35,7 +35,7 @@ An interface that extends `TransportConfiguration` from bus-core (`queueName`, `
 
 `export class <Name>Transport implements Transport<RawMessage>`. The constructor takes the configuration, plus an optional client so tests can inject one.
 
-The bus calls `prepare` → `connect` → `initialize` → `start` → … → `stop` → `dispose`. `provision` runs after `connect` at deploy time (`bus provision`), or before `initialize` with `withAutoProvision()`; `prune` runs after `connect` (`bus prune`). See `docs/guide/provisioning.md`. A dry run of `provision` comes without `connect`, and `dispose` may come without either.
+The bus calls `prepare` → `connect` → `initialize` → `start` → … → `stop` → `dispose`. `provision` runs after `connect` at deploy time (`bus provision`), or before `initialize` with `withAutoProvision()`; `prune` runs after `connect` (`bus prune`). See `docs/guide/provisioning.md` and `docs/guide/pruning.md`. A dry run of `provision` comes without `connect`, and `dispose` may come without either.
 
 Required:
 
@@ -96,7 +96,7 @@ Export the configuration and the transport, plus any attribute helpers other pac
 
 ## 6. Docs and wiring
 
-- A docs page, `docs/transports/<name>.md`, laid out like `docs/transports/rabbitmq.md`, with its snippet in `docs/snippets/<name>.ts`, a sidebar entry in `docs/.vitepress/config.mts` and a card in `docs/transports.md`.
+- A docs page, `docs/transports/<name>.md`, laid out like `docs/transports/rabbitmq.md`, with its snippet in `docs/snippets/<name>.ts`, a sidebar entry in `docs/.vitepress/config.mts` and a card in `docs/transports.md`. Give it a section in `docs/guide/dead-letters.md`, with the commands to read, replay and delete its dead letters, run on a real broker.
 - `README.md`, following the Package READMEs template in `docs/README.md` (like bus-rabbitmq's): install line with the `@node-ts/bus-core` peer, a Usage block synced from the docs snippet with a `<!-- <<< @/snippets/<name>.ts -->` marker (`pnpm docs:sync-readmes`), a Configuration table matching the configuration interface's `@default`s, and Learn more links to the docs page. No Development section: local infra goes in `docker-compose.yml`.
 - Add a bullet to `## Components` in the root `README.md`, and a `minor` changeset for the package.
 - Add `packages/bus-<name>/CLAUDE.md` (design, config defaults, retry semantics, local infra), and add the infra line to the root `CLAUDE.md` Commands section.

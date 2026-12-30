@@ -5,7 +5,7 @@ import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 const redisConfiguration: RedisTransportConfiguration = {
   queueName: 'reservations-service',
   connection: { url: 'redis://localhost:6379' },
-  // Longer than the slowest handler takes, or a message still being handled is received again
+  // How long a message waits after its process stopped. It's renewed while it's handled
   visibilityTimeoutMs: 30_000
 }
 const redisTransport = new RedisTransport(redisConfiguration)

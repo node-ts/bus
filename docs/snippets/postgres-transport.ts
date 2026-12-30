@@ -14,7 +14,7 @@ const transportConfiguration: PostgresTransportConfiguration = {
   queueName: 'reservations-service',
   schemaName: 'bus',
   connection,
-  // Longer than the slowest handler takes, or a message still being handled is received again
+  // How long a message waits after its process stopped. It's renewed while it's handled
   visibilityTimeoutMs: 30_000
 }
 const postgresTransport = new PostgresTransport(transportConfiguration)

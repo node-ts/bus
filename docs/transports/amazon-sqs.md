@@ -38,7 +38,7 @@ With a concurrency above 50, give an `SQSClient` you pass in a `requestHandler` 
 
 ## Configuration
 
-Give each service its own `queueName` and `deadLetterQueueName`, [unique in the account and region](/guide/scaling-and-monitoring#naming-queues). Every service that leaves `deadLetterQueueName` out shares the queue `dlq`, which makes its messages hard to [replay](#replaying-dead-letters).
+Give each service its own `queueName` and `deadLetterQueueName`, [unique in the account and region](/guide/deploying#naming-queues). Every service that leaves `deadLetterQueueName` out shares the queue `dlq`, which makes its messages hard to [replay](/guide/dead-letters).
 
 Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. A send-only bus needs `queueArn`, or `awsAccountId` and `awsRegion`.
 
@@ -211,7 +211,7 @@ When the queues and topics are created by other tooling, such as CDK, CloudForma
 
 ### Pruning
 
-[`bus prune`](/guide/provisioning#pruning) removes the service queue's subscriptions to topics the bus no longer handles, including the topics of custom handlers that were removed. SNS can't list the subscriptions of one queue, so the transport reads every subscription with `ListSubscriptions`, and only considers those whose endpoint is the service queue's ARN: other queues' subscriptions to the same topics are left as they are. It never deletes a topic or queue, or changes the queue policy.
+[`bus prune`](/guide/pruning) removes the service queue's subscriptions to topics the bus no longer handles, including the topics of custom handlers that were removed. SNS can't list the subscriptions of one queue, so the transport reads every subscription with `ListSubscriptions`, and only considers those whose endpoint is the service queue's ARN: other queues' subscriptions to the same topics are left as they are. It never deletes a topic or queue, or changes the queue policy.
 
 `ListSubscriptions` only returns the subscriptions owned by the caller's account, in the region of the transport's SNS client. A subscription of the queue made from another account, such as to a topic another account owns and subscribed from there, or to a topic in another region, is never found, so it's never pruned. Remove those by hand.
 
@@ -234,7 +234,7 @@ Attributes are sent as SNS message attributes named `attributes.<key>`, `stickyA
 
 ### Limits
 
-The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message that SNS would, with `MessageNotSendable`, before anything is sent or stored:
+The transport [refuses](/guide/message-attributes#attributes-the-broker-refuses) a message that SNS would, with `MessageNotSendable`, before anything is sent or stored:
 
 - One over **256 KiB**, which is its body and the name, type and value of each attribute. SNS topics accept up to 1 MiB if you raise their `MaximumMessageSize`. Once you've raised it for every topic the service sends to, set `maxMessageSize` to the same number of bytes. Give services that share a persistence the same value, since each sends the messages the others store.
 - One with an attribute or [header](/guide/middleware#transport-headers) whose **name**, with its prefix, is over 256 characters, or has anything but letters, digits, `_`, `-` and single periods between them.
@@ -243,7 +243,7 @@ The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-t
 
 SNS also reserves header names that start with `AWS.` or `Amazon.`, in any case. The transport doesn't check for those, since SNS defines some of its own.
 
-The attributes include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. A [reply](#replies) goes straight to an SQS queue with its attributes in its body, so only two limits apply: 1 MiB in all, and no `#xFFFE` or `#xFFFF` characters.
+The attributes include the [sticky attributes](/guide/message-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. A [reply](#replies) goes straight to an SQS queue with its attributes in its body, so only two limits apply: 1 MiB in all, and no `#xFFFE` or `#xFFFF` characters.
 
 ## Replies
 
@@ -281,23 +281,9 @@ SQS can hide a message for at most 12 hours, counted from when it gets the reque
 
 ## Replaying dead letters
 
-Once the cause is fixed, start a [redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) that names the service queue as its destination:
+[Handling dead letters](/guide/dead-letters#amazon-sqs) has a script that replays or deletes one message, or all those of one service, and the permissions it needs.
 
-```sh
-aws sqs start-message-move-task \
-  --source-arn arn:aws:sqs:us-east-1:123456789012:reservations-service-dead-letter \
-  --destination-arn arn:aws:sqs:us-east-1:123456789012:reservations-service
-
-aws sqs list-message-move-tasks --source-arn arn:aws:sqs:us-east-1:123456789012:reservations-service-dead-letter
-```
-
-**Always give the destination.** In the console, choose **Redrive to custom destination**. The bus sends its dead letters to the queue itself, so SQS doesn't know which queue they came from, and a redrive to the source queue fails with `CouldNotDetermineMessageSource`.
-
-A redrive moves every message in the queue. If services share a dead letter queue, that includes the messages of the others, so give each service its own.
-
-So that a replay doesn't flood the service, set a low `--max-number-of-messages-per-second`, which can be up to 500, and check that the first messages are handled. `aws sqs cancel-message-move-task` stops the redrive. AWS treats a redriven message as a new one, with a new id and retention period, but doesn't say whether its receive count starts again, and the bus counts attempts from it. Viewing messages in the SQS console counts as receiving them, so don't view the service queue's there.
-
-Whoever runs it needs `sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:CancelMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](#encryption), they also need `kms:Decrypt` and `kms:GenerateDataKey`.
+If each service has a dead letter queue of its own, an [SQS redrive](/guide/dead-letters#amazon-sqs-redrive) moves everything in it back to the service queue. It can't filter, so on a shared queue it sends the messages of every service to one of them. Always name the service queue as its destination, since SQS doesn't know which queue the messages came from.
 
 ## Messages that can't be read
 
@@ -336,5 +322,5 @@ LocalStack's account id is `000000000000`, so use that as `awsAccountId`. If you
 ## See also
 
 - [Provisioning](/guide/provisioning)
-- [SQS and Lambda](/transports/sqs-lambda)
+- [AWS Lambda (SQS)](/transports/sqs-lambda)
 - [`SqsTransportConfiguration`](/api/bus-sqs/interfaces/SqsTransportConfiguration) in the API reference

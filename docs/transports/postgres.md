@@ -1,10 +1,9 @@
 ---
-title: Postgres
-titleTemplate: ':title transport | @node-ts/bus'
+title: Postgres as a queue
 description: Run @node-ts/bus on the Postgres database you already have, with PostgresTransport from @node-ts/bus-postgres.
 ---
 
-# Postgres
+# Postgres as a queue
 
 `PostgresTransport` from `@node-ts/bus-postgres` keeps the bus' queues in [PostgreSQL](https://www.postgresql.org/) tables, so a service needs no message broker, only a database. This page covers when to use it, configuring and provisioning it, how messages are received and retried, and looking after its tables.
 
@@ -89,25 +88,7 @@ from (select distinct queue from inserted) as notified;
 
 When the [recoverability policy](/guide/recoverability) retries a message, it's hidden until the delay has passed. `failedAttempts` is how many times it was returned like that. A receipt whose visibility timeout ended isn't a failed attempt: those are counted apart, and after 10 in a row the message is [dead-lettered](/guide/recoverability#messages-that-never-finish). A message on its last attempt may first wait a second, which counts towards the timeout.
 
-A dead-lettered message is moved to the `transport_dead_letters` table in one statement, with the queue it failed on and its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header. Dead letters are kept until you remove them. To move a queue's dead letters back to it:
-
-```sql
-with redriven as (
-  delete from bus.transport_dead_letters
-  where queue = 'reservations-service'
-  returning queue, body, attributes, headers
-)
-insert into bus.transport_messages (queue, body, attributes, headers, visible_at)
-select queue, body, attributes, headers - 'bus-failure', now()
-from redriven;
-```
-
-The messages are received on the next poll. To remove old dead letters:
-
-```sql
-delete from bus.transport_dead_letters
-where queue = 'reservations-service' and failed_at < now() - interval '30 days';
-```
+A dead-lettered message is moved to the `transport_dead_letters` table in one statement, with the queue it failed on and its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header. Dead letters are kept until you remove them. To read, replay or delete them, see [Handling dead letters](/guide/dead-letters#postgres).
 
 A message that can't be parsed is dead-lettered straight away, with the parse error as its failure.
 
@@ -174,7 +155,7 @@ A [reply](/guide/workflows/request-reply) from `ctx.reply()` is inserted straigh
 
 The message's attributes are stored as JSON with it, and its headers from [outgoing middleware](/guide/middleware#outgoing-middleware) as JSON of their own, so only the `bus-failure` header is reserved. The `TransportMessage.id` is the row's id, which is different for each queue's copy of a published message: the [`messageId`](/guide/message-attributes/message-id) is the same.
 
-Postgres can't store a NUL character or half of a surrogate pair, so the transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message with one in an attribute or header, with `MessageNotSendable`.
+Postgres can't store a NUL character or half of a surrogate pair, so the transport [refuses](/guide/message-attributes#attributes-the-broker-refuses) a message with one in an attribute or header, with `MessageNotSendable`.
 
 ## Running Postgres locally
 
@@ -186,5 +167,5 @@ docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=password postgres:16
 
 - [Postgres persistence](/persistence/postgres)
 - [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [`PostgresTransportConfiguration`](/api/bus-postgres/interfaces/PostgresTransportConfiguration) in the API reference

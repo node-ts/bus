@@ -74,5 +74,5 @@ The bus only drops the scope: it doesn't dispose anything in it. If a scope hold
 
 - [Commands](/guide/messages/commands), for class handlers
 - [NestJS](/guide/nestjs)
-- [Creating a workflow](/guide/workflows/creating-a-workflow), for class workflows
+- [Writing a workflow](/guide/workflows/creating-a-workflow), for class workflows
 - [`ContainerAdapter`](/api/bus-core/interfaces/ContainerAdapter) in the API reference

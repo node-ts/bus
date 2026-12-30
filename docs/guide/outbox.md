@@ -128,6 +128,6 @@ When several workflows handle the same message, their states are saved one at a 
 ## See also
 
 - [Delayed delivery](/guide/delayed-delivery), which sends the messages left in the table
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [Postgres](/persistence/postgres) and [MongoDB](/persistence/mongodb)
 - [`PersistenceTransaction`](/api/bus-core/interfaces/PersistenceTransaction), [`TransactionContext`](/api/bus-core/interfaces/TransactionContext), [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction), [`postgresTestTransaction`](/api/bus-postgres/functions/postgresTestTransaction), [`mongoSession`](/api/bus-mongodb/functions/mongoSession), [`outboxTests`](/api/bus-test/functions/outboxTests) and [`inboxTests`](/api/bus-test/functions/inboxTests) in the API reference

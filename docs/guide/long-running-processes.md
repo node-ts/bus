@@ -1,9 +1,9 @@
 ---
-title: Long running processes
+title: Long tasks
 description: How long a handler can take, and how to run tasks that take longer, such as encoding a video, without blocking handlers.
 ---
 
-# Long running processes
+# Long tasks
 
 Some tasks take longer than a handler should, such as encoding a video or preparing a large file for download. This page covers how long a handler can take, why such a task shouldn't run in one, and an approach that works.
 
@@ -65,10 +65,10 @@ The task publishes an event such as `VideoEncoded` when it's done.
 
 ### Recovering from failed tasks
 
-Starting tasks from handlers doesn't help when a task fails or the scheduler stops it. A [workflow](/guide/workflows) can track each job: start it on `VideoEncodingStarted`, listen for the scheduler's [system messages](/guide/messages/system-messages) that report a task exited, start the task again when needed, and complete on `VideoEncoded`.
+Starting tasks from handlers doesn't help when a task fails or the scheduler stops it. A [workflow](/guide/workflows) can track each job: start it on `VideoEncodingStarted`, listen for the scheduler's [own messages](/guide/messages/system-messages) that report a task exited, start the task again when needed, and complete on `VideoEncoded`.
 
 ## See also
 
 - [Workflows](/guide/workflows)
 - [Messages that never finish](/guide/recoverability#messages-that-never-finish)
-- [System messages](/guide/messages/system-messages)
+- [Messages from other systems](/guide/messages/system-messages)

@@ -1,9 +1,9 @@
 ---
-title: SQS and Lambda
+title: AWS Lambda (SQS)
 description: Handle Amazon SQS messages in an AWS Lambda function written in TypeScript, with partial batch failures, using @node-ts/bus-sqs-lambda.
 ---
 
-# SQS and Lambda
+# AWS Lambda (SQS)
 
 `@node-ts/bus-sqs-lambda` lets an AWS Lambda function that's triggered by an SQS queue pass each batch of messages to the bus, instead of the bus polling the queue itself. Handlers, workflows and retries work as they do in a long running service. This page covers configuring it and handling partial batch failures.
 

@@ -59,14 +59,14 @@ Both errors only have the number of issues, such as `my-app/orders/place-order d
 
 ## Changing a schema
 
-While a new version is being deployed, old and new instances run side by side, and an old one dead-letters a message its schema doesn't accept. So the order matters:
+The rules for [changing any message](/guide/messages/changing-a-message) apply, and matter more with a schema: an old instance that runs beside a new one doesn't misread a message that its schema doesn't accept, but dead-letters it. So deploy in this order:
 
 - **Adding an optional field, or one with a default**, is safe in any order, unless the schema is strict. Don't make message schemas strict, such as with `z.strictObject()`: they reject fields they don't know.
 - **Accepting more**, such as a new enum value: deploy the receivers first, then the senders.
 - **Accepting less, or adding a required field**: deploy the senders first. Deploy the receivers once the older messages have been handled, including [delayed](/guide/delayed-delivery) ones.
-- **Anything else** is a new message, with a new name.
+- **Anything else** is a [new message](/guide/messages/changing-a-message#replacing-a-message), with a new name.
 
-Dead letters are kept as they arrived, so a message that was rejected too early can be [replayed](/guide/recoverability#replaying-dead-lettered-messages) once its receiver is deployed.
+Dead letters are kept as they arrived, so a message that was rejected too early can be [replayed](/guide/dead-letters) once its receiver is deployed.
 
 Moving a message from generated message types to a schema doesn't change what's sent, if the schema takes what JSON holds now, such as an ISO string for a `Date`. Remove `withMessageTypes()` only once no other message or workflow state needs it.
 
@@ -88,7 +88,7 @@ Moving a message from generated message types to a schema doesn't change what's 
 
 ## See also
 
-- [Messages](/guide/messages), for the other ways to declare a message
-- [Serializers](/guide/serializers), for restoring Dates without a schema
-- [Recoverability](/guide/recoverability), for dead letters and replaying them
+- [Messages and handlers](/guide/messages), for the other ways to declare a message
+- [Dates and classes in messages](/guide/serializers), for restoring Dates without a schema
+- [Retries and dead letters](/guide/recoverability), for dead letters and replaying them
 - [`defineCommand`](/api/bus-messages/functions/defineCommand) and [`receivedMessage`](/api/bus-core/functions/receivedMessage) in the API reference

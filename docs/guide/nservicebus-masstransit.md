@@ -25,9 +25,9 @@ A dash means we found no direct equivalent in that project's docs.
 | `context.Reply()`             | `RespondAsync()`                    | [`ctx.reply()`](/guide/workflows/request-reply)                                                                                   |
 | Saga                          | Saga state machine                  | [Workflow](/guide/workflows), with `defineWorkflow` or a class                                                                    |
 | `ContainSagaData`             | Saga instance                       | [`WorkflowState`](/guide/workflows/state)                                                                                         |
-| `IAmStartedByMessages<T>`     | `Initially`                         | [`startedBy`](/guide/workflows/starting)                                                                                          |
+| `IAmStartedByMessages<T>`     | `Initially`                         | [`startedBy`](/guide/workflows/creating-a-workflow#starting-it)                                                                   |
 | Saga correlation              | Event correlation                   | [`lookup` and `mapsTo`](/guide/workflows/handling#mapping-by-message-fields), or the default mapping by workflow id               |
-| `MarkAsComplete()`            | `Finalize()`                        | [`ctx.complete()`](/guide/workflows/completing)                                                                                   |
+| `MarkAsComplete()`            | `Finalize()`                        | [`ctx.complete()`](/guide/workflows/creating-a-workflow#completing-it)                                                            |
 | `RequestTimeout()`            | `Schedule` in a state machine       | A message sent with [`deliverAfter`](/guide/workflows/timeouts), handled like any other                                           |
 | Delayed delivery              | Message scheduler                   | [`deliverAfter` and `deliverAt`](/guide/delayed-delivery)                                                                         |
 | Immediate and delayed retries | Retry and redelivery                | One [recoverability policy](/guide/recoverability)                                                                                |
@@ -114,5 +114,5 @@ NServiceBus is a trademark of Particular Software. MassTransit and the other nam
 
 - [Concepts](/guide/concepts), for the vocabulary used in these docs
 - [Handling messages](/getting-started/handling-messages), to write a first handler
-- [Workflow example](/guide/workflows/example), complete and runnable
+- [A complete workflow](/guide/workflows/example), complete and runnable
 - [Comparison](/guide/comparison) with other Node.js libraries

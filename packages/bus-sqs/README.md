@@ -84,5 +84,5 @@ The transport creates nothing when the service starts: `initialize()` checks the
 
 - [Amazon SQS](https://node-ts.github.io/bus/transports/amazon-sqs): provisioning, the IAM permissions it needs, and how message attributes are sent
 - [Provisioning](https://node-ts.github.io/bus/guide/provisioning) with `bus provision`
-- [SQS and Lambda](https://node-ts.github.io/bus/transports/sqs-lambda), with [@node-ts/bus-sqs-lambda](https://www.npmjs.com/package/@node-ts/bus-sqs-lambda)
-- [Recoverability](https://node-ts.github.io/bus/guide/recoverability)
+- [AWS Lambda (SQS)](https://node-ts.github.io/bus/transports/sqs-lambda), with [@node-ts/bus-sqs-lambda](https://www.npmjs.com/package/@node-ts/bus-sqs-lambda)
+- [Retries and dead letters](https://node-ts.github.io/bus/guide/recoverability)

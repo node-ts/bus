@@ -1,18 +1,18 @@
 ---
-title: Messages
-description: Commands, events and system messages, and how to declare them in TypeScript as classes or plain definitions.
+title: Messages and handlers
+description: Declare commands and events in TypeScript as classes or plain definitions, and handle them with plain functions.
 ---
 
-# Messages
+# Messages and handlers
 
-Messages are small pieces of data passed between services. A message is either an instruction to do something, or a report that something has happened. This page covers what the kinds of message are and the two ways to declare them.
+Messages are small pieces of data passed between services. A message is either an instruction to do something, or a report that something has happened. This page covers the kinds of message, how to declare them, and what applies to every handler.
 
 A message is sent or published by one service and received by any number of others, depending on its kind:
 
 <FeatureGrid>
   <Card title="Commands" link="/guide/messages/commands">An instruction to do work, such as <code>ChargeCreditCard</code>. Sent, and handled by one service.</Card>
   <Card title="Events" link="/guide/messages/events">A fact about something that happened, such as <code>CreditCardCharged</code>. Published to every subscriber.</Card>
-  <Card title="System messages" link="/guide/messages/system-messages">Messages from other systems, such as S3 notifications, that don't follow the bus' conventions.</Card>
+  <Card title="Messages from other systems" link="/guide/messages/system-messages">Such as S3 notifications, which don't follow the bus' conventions.</Card>
 </FeatureGrid>
 
 ## Declaring messages
@@ -20,7 +20,7 @@ A message is sent or published by one service and received by any number of othe
 A message is a class that extends `Command` or `Event` from `@node-ts/bus-messages`. It has:
 
 - a `static readonly NAME`, and a `readonly $name` set to it. The bus routes messages by this name, so make it unique, in a namespace style such as `my-app/accounts/charge-credit-card`.
-- a `$version`, the version of its contract. Increment it when its fields change in a way that isn't backwards compatible.
+- a `$version`, a number for people and your own handlers. The bus sends it and never reads it. [Changing a message](/guide/messages/changing-a-message) says when to increase it, and why a change that breaks others needs a new message instead.
 
 <<< @/snippets/messages/charge-credit-card.ts
 
@@ -31,7 +31,7 @@ Both are `readonly` so that each message's name is part of its type. TypeScript 
 Handlers are subscribed to `NAME`, and messages are sent under their `$name`, so a message whose class has a different `NAME` would never reach its handlers. Sending, publishing or replying with one throws `MessageNameMismatch`. If a handler sent it, the message being handled goes to the [dead letter queue](/guide/recoverability#the-default-policy).
 
 ::: tip
-Declare your messages in a package of their own that the services which send and receive them share. [Splitting a system into services](/guide/splitting-a-system#where-the-messages-live) covers who owns which, and how to change them. Generate their message types in that package, and export them from its entry, so every service can pass them to its bus.
+Declare your messages in a package of their own that the services which send and receive them share. [Splitting a system into services](/guide/splitting-a-system#where-the-messages-live) covers who owns which. Generate their message types in that package, and export them from its entry, so every service can pass them to its bus.
 :::
 
 ### Without a class
@@ -52,9 +52,17 @@ Messages declared this way are plain objects, both when they're created and when
 A received message is created from its class' prototype, and its fields are copied onto it. Don't rely on constructor logic or field initializers in message classes: a field missing from the payload stays `undefined`.
 :::
 
+## Handling messages
+
+A handler is a function declared with `handlerFor`, or a class that implements `Handler`. [Commands](/guide/messages/commands#handling-a-command) and [events](/guide/messages/events#handling-an-event) are handled the same way. When every handler of a message has resolved, it's deleted from the queue. If one throws, it's [retried](/guide/recoverability).
+
+**One message at a time.** To handle more, pass a positive integer to `withConcurrency()`. Anything else throws `ConcurrencyInvalid`, such as the `NaN` that `Number()` returns for an environment variable that isn't set. See [Concurrency and instances](/guide/scaling-and-monitoring#concurrency-and-instances) for what to set it to.
+
+**A class handler is constructed for each message.** Without a [container](/guide/dependency-injection), its constructor can't take arguments. Declare `handle` as a method, not as a property holding an arrow function: the bus reads it from the class without constructing it, and `withHandler()` throws `HandlerNotRecognized` for a class without one.
+
 ## See also
 
 - [Concepts](/guide/concepts), for how messages, queues and workflows fit together
 - [Message attributes](/guide/message-attributes), for metadata that travels with a message
-- [Serializers](/guide/serializers), for how Dates and classes in messages are restored
+- [Dates and classes in messages](/guide/serializers), for how Dates and classes in messages are restored
 - [`defineCommand`](/api/bus-messages/functions/defineCommand) and [`Command`](/api/bus-messages/classes/Command) in the API reference

@@ -30,7 +30,7 @@ import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 const redisConfiguration: RedisTransportConfiguration = {
   queueName: 'reservations-service',
   connection: { url: 'redis://localhost:6379' },
-  // Longer than the slowest handler takes, or a message still being handled is received again
+  // How long a message waits after its process stopped. It's renewed while it's handled
   visibilityTimeoutMs: 30_000
 }
 const redisTransport = new RedisTransport(redisConfiguration)
@@ -67,4 +67,4 @@ Retried messages wait in a sorted set until they're due, and then go back to the
 
 - [Redis](https://node-ts.github.io/bus/transports/redis): the keys, what `bus provision` creates, the ACL rules it needs at runtime, keeping messages safe, and moving from `@node-ts/bus-redis` 0.x
 - [Provisioning](https://node-ts.github.io/bus/guide/provisioning)
-- [Recoverability](https://node-ts.github.io/bus/guide/recoverability)
+- [Retries and dead letters](https://node-ts.github.io/bus/guide/recoverability)

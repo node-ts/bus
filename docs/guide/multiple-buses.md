@@ -1,9 +1,9 @@
 ---
-title: Several buses
+title: Several buses in one process
 description: Run several buses in one process, each isolated as if it ran in its own, and share a serializer or persistence between them.
 ---
 
-# Several buses
+# Several buses in one process
 
 A process can run more than one bus, such as a service that reads from two queues. This page covers how buses in one process are kept apart, and what they can share.
 
@@ -34,4 +34,4 @@ On `SIGINT` or `SIGTERM`, every bus finishes its messages and closes its own con
 
 - [Transports](/transports)
 - [Persistence](/persistence)
-- [Correlation id](/guide/message-attributes/correlation-id)
+- [Correlation id](/guide/message-attributes#correlation-id)

@@ -1,5 +1,5 @@
 {
-  "$comment": "Old paths and the page each one moved to. The build writes a stub at each old path that redirects to its page, and a markdown stub at its .md, since GitHub Pages can't send redirects. Never list a path that's a page of the site. scripts/check-redirects.mjs checks them.",
+  "$comment": "Old paths and the page each one moved to, with a #section when it became part of a page. The build writes a stub at each old path that redirects to its page, and a markdown stub at its .md, since GitHub Pages can't send redirects. Never list a path that's a page of the site. scripts/check-redirects.mjs checks them.",
   "gitbook": {
     "/master": "/",
     "/getting-help": "/",
@@ -7,7 +7,14 @@
     "/installing/installation": "/getting-started/installation",
     "/installing/handling-messages": "/getting-started/handling-messages",
     "/installing/shutting-down-cleanly": "/getting-started/shutting-down",
-    "/guide/message-attributes/attributes-1": "/guide/message-attributes/attributes",
+    "/guide/message-attributes/attributes": "/guide/message-attributes",
+    "/guide/message-attributes/attributes-1": "/guide/message-attributes",
+    "/guide/message-attributes/correlation-id": "/guide/message-attributes#correlation-id",
+    "/guide/message-attributes/sticky-attributes": "/guide/message-attributes#sticky-attributes",
+    "/guide/workflows/starting": "/guide/workflows/creating-a-workflow#starting-it",
+    "/guide/workflows/completing": "/guide/workflows/creating-a-workflow#completing-it",
+    "/guide/loggers/custom-loggers": "/guide/loggers#using-your-own-logger",
+    "/guide/serializers/class-serializer": "/upgrading/v2#node-ts-bus-class-serializer",
     "/guide/lifecycle-hooks": "/guide/middleware",
     "/guide/transports": "/transports",
     "/guide/transports/rabbitmq": "/transports/rabbitmq",
