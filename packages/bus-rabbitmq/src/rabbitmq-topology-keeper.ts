@@ -159,16 +159,20 @@ export class RabbitMqTopologyKeeper {
    * Declares the exchange of a message the first time it's published to, when the bus provisioned at startup, or
    * otherwise checks once that it exists, since the broker closes the channel of a publish to an exchange that
    * doesn't. Sends to the same exchange share one check, since a connection has a limited number of channels.
+   * @param messageName the `$name` of the message, for the error
    * @returns undefined when there's nothing to wait for
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the exchange doesn't exist
    */
-  ensureExchange(exchange: string): Promise<void> | undefined {
+  ensureExchange(
+    exchange: string,
+    messageName: string
+  ): Promise<void> | undefined {
     if (this.isKnown({ kind: 'exchange', name: exchange })) {
       return undefined
     }
     let check = this.exchangeChecks.get(exchange)
     if (!check) {
-      check = this.checkExchange(exchange).finally(() =>
+      check = this.checkExchange(exchange, messageName).finally(() =>
         this.exchangeChecks.delete(exchange)
       )
       this.exchangeChecks.set(exchange, check)
@@ -211,11 +215,16 @@ export class RabbitMqTopologyKeeper {
    * Declares or checks an exchange on a channel of its own, and tries again if the channel is lost before the broker
    * answers
    */
-  private async checkExchange(exchange: string): Promise<void> {
+  private async checkExchange(
+    exchange: string,
+    messageName: string
+  ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       try {
-        await this.ensure({ kind: 'exchange', name: exchange }, async channel =>
-          this.assertExchange(channel, exchange)
+        await this.ensure(
+          { kind: 'exchange', name: exchange },
+          async channel => this.assertExchange(channel, exchange),
+          messageName
         )
         return
       } catch (error) {
@@ -246,21 +255,25 @@ export class RabbitMqTopologyKeeper {
 
   /**
    * Declares an exchange or queue when the bus provisioned at startup, or otherwise checks that it exists
+   * @param messageName the `$name` of the message that's sent to it, if it's an exchange
    * @throws ResourcesNotProvisioned if it doesn't
    * @throws RabbitMqResourceCheckRefused if the user has no permission to check it
    */
   private async ensure(
     resource: RabbitMqResource,
-    declare: (channel: Channel) => Promise<void>
+    declare: (channel: Channel) => Promise<void>,
+    messageName?: string
   ): Promise<void> {
     if (this.provisioned) {
       await this.declareOrCheck(resource, declare)
     } else {
       const [missing] = await this.findMissingResources([resource])
       if (missing) {
-        throw new ResourcesNotProvisioned('RabbitMqTransport', [
-          `RabbitMQ ${missing.kind} ${missing.name}`
-        ])
+        throw new ResourcesNotProvisioned(
+          'RabbitMqTransport',
+          [`RabbitMQ ${missing.kind} ${missing.name}`],
+          messageName
+        )
       }
     }
     this.known.add(keyOf(resource))

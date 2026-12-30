@@ -17,6 +17,29 @@ export interface ProvisionReport {
    * What each transport or persistence of the bus that provisions anything provisioned, in the order they ran
    */
   adapters: ProvisionReportAdapter[]
+
+  /**
+   * The messages that the bus' code sends, but that it wasn't told about, so they have no topic or exchange. It's left out
+   * when that couldn't be checked, such as without the TypeScript source, and always empty on a transport that needs no
+   * topic for each message.
+   */
+  unknownSentMessages?: ProvisionReportSentMessage[]
+}
+
+/**
+ * A message that the bus' code sends
+ */
+export interface ProvisionReportSentMessage {
+  /**
+   * The message's `$name`
+   */
+  name: string
+
+  /**
+   * Where it's sent, each as `<file>:<line>`
+   * @example ['src/reserve-room-handler.ts:14']
+   */
+  sentAt: string[]
 }
 
 /**

@@ -1,4 +1,5 @@
 import {
+  isServiceBusError,
   ServiceBusAdministrationClient,
   ServiceBusClient,
   ServiceBusError,
@@ -34,6 +35,7 @@ import {
   AzureServiceBusMessageTooLarge,
   AzureServiceBusOperationTimedOut,
   AzureServiceBusTierNotSupported,
+  AzureServiceBusTopicCheckRefused,
   AzureServiceBusTransportDisposed
 } from './error'
 
@@ -456,6 +458,57 @@ describe('AzureServiceBusTransport', () => {
       expect((error as ResourcesNotProvisioned).missingResources).toEqual([
         'Service Bus topic node-ts-bus-azure-service-bus-test-event'
       ])
+    })
+  })
+
+  // The emulator accepts any key, so Service Bus' refusal is made up
+  describe('when Service Bus does not allow the service to send to a topic', () => {
+    let refusal: ServiceBusError
+    let sut: AzureServiceBusTransport
+
+    beforeEach(async () => {
+      refusal = serviceBusError('UnauthorizedAccess')
+      const started = await startedTransport()
+      sut = started.sut
+      started.sender
+        .setup(async s => s.createMessageBatch(It.isAny()))
+        .returns(async () => Promise.reject(refusal))
+      started.sender.setup(s => s.close()).returns(async () => undefined)
+    })
+
+    it('should reject a send with the error of the client, as it always has', async () => {
+      const error: unknown = await sut
+        .publish(new TestEvent())
+        .catch((e: unknown) => e)
+      expect(error).toBe(refusal)
+      expect(error).toBeInstanceOf(ServiceBusError)
+      expect(isServiceBusError(error)).toEqual(true)
+      expect(refusal.name).toEqual('ServiceBusError')
+      expect(refusal.code).toEqual('UnauthorizedAccess')
+    })
+
+    it('should add the topic, the message and the fix to its text, without saying that the topic is missing', async () => {
+      await sut.publish(new TestEvent()).catch(() => undefined)
+      const topicName = 'node-ts-bus-azure-service-bus-test-event'
+      expect(refusal.message).toMatch(
+        new RegExp(
+          `^rejected\\. .*can't send ${TestEvent.NAME}, .*topic ${topicName}\\. .*--permissions.*withSentMessages\\(\\).*bus provision`
+        )
+      )
+      expect(refusal.message).not.toContain("doesn't exist")
+      expect(refusal.stack).toContain(refusal.message)
+    })
+
+    it('should reject the check of its topics, naming them', async () => {
+      const error = (await sut
+        .findMissingMessageTopics([TestEvent.NAME])
+        .catch((e: unknown) => e)) as AzureServiceBusTopicCheckRefused
+      expect(error).toBeInstanceOf(AzureServiceBusTopicCheckRefused)
+      expect(error.topicNames).toEqual([
+        'node-ts-bus-azure-service-bus-test-event'
+      ])
+      expect(error.message).not.toContain("doesn't exist")
+      expect(error.cause).toBe(refusal)
     })
   })
 

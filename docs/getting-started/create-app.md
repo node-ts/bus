@@ -43,7 +43,7 @@ description: Create a TypeScript service on a broker and a database with npm cre
 
 </Steps>
 
-`npm run provision` creates the service's queues and tables. The service never does that itself, so run it again when you add a message, a handler or a workflow, and before each deploy. [Provisioning](/guide/provisioning) says why.
+`npm run provision` creates the service's queues and tables. The service never does that itself, so run it again when you add a message, a handler or a workflow, and before each deploy. [Provisioning](/guide/provisioning) says why. When you send a new message, add it to `withSentMessages()` too. The service doesn't start if the topic or exchange of a message listed there is missing, which on SQS [needs the `sns:GetTopicAttributes` permission](/guide/provisioning#checking-the-messages-a-bus-sends) once it's deployed.
 
 ## With NestJS
 

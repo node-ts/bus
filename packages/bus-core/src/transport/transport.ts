@@ -85,6 +85,13 @@ export interface TransportProvisionOptions {
   sendsAnyMessage: boolean
 
   /**
+   * Whether the bus calls `findMissingMessageTopics()` when it initializes, so its runtime permissions must allow what that
+   * does
+   * @default false
+   */
+  verifyMessageTopics?: boolean | undefined
+
+  /**
    * Only work out the plan, without connecting to the broker or changing anything
    */
   dryRun: boolean
@@ -419,6 +426,20 @@ export interface Transport<TransportMessageType = {}> {
    * @throws ResourcesNotProvisioned if `verifyResources` is set and a resource the bus needs doesn't exist
    */
   initialize?(options: TransportInitializationOptions): Promise<void>
+
+  /**
+   * Finds which messages have no topic or exchange, with read-only calls that create and send nothing. The bus calls it
+   * after `initialize()`, also when it only sends, if it's configured with
+   * `withResourceVerification({ sentMessages: true })`, and then doesn't start if any is missing. A transport with
+   * `hasMessageTopics` that doesn't implement it can't be used with that option.
+   * @param messageNames the `$name` of every message that `provision()` creates a topic or exchange for
+   * @returns a description of each topic or exchange that doesn't exist. Reject with an error of the transport's own when
+   * the service isn't allowed to check one, since it isn't known then whether it's missing.
+   * @example
+   * const missing = await transport.findMissingMessageTopics(['orders/order-placed'])
+   * // ['SNS topic arn:aws:sns:us-east-1:123456789012:orders-order-placed']
+   */
+  findMissingMessageTopics?(messageNames: string[]): Promise<string[]>
 
   /**
    * Creates everything the bus needs on the broker, such as its queue, dead letter queue, a topic or exchange for

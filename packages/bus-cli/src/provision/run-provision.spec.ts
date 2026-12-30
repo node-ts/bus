@@ -237,7 +237,8 @@ describe('runProvision', () => {
               document: { Version: '2012-10-17', Statement: [] }
             }
           }
-        ]
+        ],
+        unknownSentMessages: []
       })
     })
   })

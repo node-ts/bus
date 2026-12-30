@@ -60,6 +60,10 @@ export interface SqsResources {
    * Whether the bus may publish any message, such as a scheduler
    */
   sendsAnyMessage: boolean
+  /**
+   * Whether the bus checks that its topics exist when it initializes
+   */
+  verifyMessageTopics: boolean
 }
 
 /**
@@ -74,7 +78,8 @@ export const planResources = (
     topicIdentifiers,
     messageNames = [],
     sendOnly = false,
-    sendsAnyMessage = false
+    sendsAnyMessage = false,
+    verifyMessageTopics = false
   }: Pick<
     TransportProvisionOptions,
     'handledMessageNames' | 'topicIdentifiers'
@@ -82,7 +87,7 @@ export const planResources = (
     Partial<
       Pick<
         TransportProvisionOptions,
-        'messageNames' | 'sendOnly' | 'sendsAnyMessage'
+        'messageNames' | 'sendOnly' | 'sendsAnyMessage' | 'verifyMessageTopics'
       >
     >
 ): SqsResources => {
@@ -99,7 +104,8 @@ export const planResources = (
       topics: [...busManagedTopics.values()],
       queues: [],
       subscriptions: [],
-      sendsAnyMessage
+      sendsAnyMessage,
+      verifyMessageTopics
     }
   }
 
@@ -152,7 +158,8 @@ export const planResources = (
       configuration.queuePolicy ||
       generatePolicy(configuration.awsAccountId!, configuration.awsRegion!)
     ).trim(),
-    sendsAnyMessage
+    sendsAnyMessage,
+    verifyMessageTopics
   }
 }
 
@@ -259,6 +266,14 @@ const runtimePolicy = (
       Effect: 'Allow',
       Action: ['sns:Publish'],
       Resource: publishTargets
+    })
+  }
+  if (resources.verifyMessageTopics && resources.topics.length) {
+    statements.push({
+      Sid: 'VerifyTopics',
+      Effect: 'Allow',
+      Action: ['sns:GetTopicAttributes'],
+      Resource: resources.topics.map(({ topicArn }) => topicArn)
     })
   }
   if (resources.queues.length) {
