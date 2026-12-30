@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common'
 import { ConfigModule, ConfigService } from '@nestjs/config'
 import { BusModule } from '@node-ts/bus-nestjs'
+import { HealthController } from './health.controller.js'
 import { HoldExpired, ReserveRoom, RoomReserved } from './messages.js'
 import { createPersistence } from './persistence.js'
 import { ReservationsModule } from './reservations/reservations.module.js'
@@ -30,6 +31,7 @@ import { createTransport } from './transport.js'
           .withShutdownTimeout(25_000)
     }),
     ReservationsModule
-  ]
+  ],
+  controllers: [HealthController]
 })
 export class AppModule {}

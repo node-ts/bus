@@ -1,5 +1,12 @@
-import { Logger } from '@node-ts/bus-core'
-import { runUntilKilled, UnreliableServer } from '@node-ts/bus-test'
+import { Bus, Logger } from '@node-ts/bus-core'
+import {
+  CrashTestCommand,
+  persistenceConnectionTests,
+  runUntilKilled,
+  ServerAddress,
+  UnreliableServer
+} from '@node-ts/bus-test'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
@@ -14,7 +21,84 @@ const schemaName = 'persistence_connection_tests'
 
 jest.setTimeout(30_000)
 
+const user = `health-${randomUUID()}`
+const databaseAddress = { host: hostname, port: Number(port || 5432) }
+
+/**
+ * Connects through a server, as a user with a name and password that must not be shown
+ */
+const connectionThrough = ({ host, port: serverPort }: ServerAddress) => {
+  const url = new URL(connectionString)
+  url.hostname = host
+  url.port = String(serverPort)
+  url.username = user
+  url.password = user
+  return { connectionString: url.toString() }
+}
+
 describe('PostgresPersistence', () => {
+  describe('when its health is asked for', () => {
+    const postgres = new Pool({ connectionString })
+
+    beforeAll(async () => {
+      await postgres.query(
+        `create role "${user}" login superuser password '${user}'`
+      )
+    })
+
+    afterAll(async () => {
+      await postgres.query(`drop schema if exists "${schemaName}" cascade`)
+      await postgres.query(`reassign owned by "${user}" to current_user`)
+      await postgres.query(`drop owned by "${user}"`)
+      await postgres.query(`drop role "${user}"`)
+      await postgres.end()
+    })
+
+    persistenceConnectionTests(
+      databaseAddress,
+      server =>
+        new PostgresPersistence({
+          schemaName,
+          connection: connectionThrough(server)
+        }),
+      [user, schemaName]
+    )
+
+    it('should not know on a bus that sends no stored messages, which stays healthy and ready', async () => {
+      const server = new UnreliableServer(databaseAddress)
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withPersistence(
+          new PostgresPersistence({
+            schemaName,
+            connection: connectionThrough(await server.listen())
+          })
+        )
+        .withAutoProvision()
+        .asSendOnly()
+        .build()
+      const sendLater = async () =>
+        sut.send(CrashTestCommand({ value: 'later' }), {
+          deliverAfter: 60_000
+        })
+      const expected = {
+        ready: true,
+        status: 'healthy',
+        persistence: { status: 'unknown' }
+      }
+      await sut.initialize()
+      await sendLater()
+      expect(sut.health()).toMatchObject(expected)
+
+      server.mode = 'down'
+      server.drop()
+      await expect(sendLater()).rejects.toThrow()
+      expect(sut.health()).toMatchObject(expected)
+      await sut.dispose()
+      await server.close()
+    })
+  })
+
   describe('when Postgres stops answering', () => {
     let server: UnreliableServer
     let connection: { connectionString: string }

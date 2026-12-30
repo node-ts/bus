@@ -3,6 +3,7 @@ import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
   ReceiveMessageCommand,
+  ReceiveMessageCommandOutput,
   SendMessageCommand,
   SendMessageCommandInput,
   SQSClient,
@@ -11,6 +12,7 @@ import {
 import { parse } from '@aws-sdk/util-arn-parser'
 import {
   closeOrDestroy,
+  ConnectionHealth,
   CoreDependencies,
   createMessageFailure,
   DisposeOptions,
@@ -54,6 +56,7 @@ import {
   isTopicMissing
 } from './aws-error'
 import { SqsTransportDisposed, SqsVisibilityTimeoutUnknown } from './error'
+import { PendingReads } from './pending-reads'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
 import {
@@ -91,6 +94,10 @@ const VISIBILITY_TIMEOUT_MARGIN_SECONDS: Seconds = 30
 const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
+/**
+ * How long after a poll should have ended SQS counts as not answering
+ */
+const POLL_ANSWER_TIMEOUT_MS = 10_000
 /**
  * How long a read of the queue's visibility timeout may take before messages are received without renewing them. The AWS SDK
  * has no limit of its own.
@@ -196,6 +203,10 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   private autoProvision = false
   private isDisposed = false
+  /**
+   * The polls of the queue since the transport last started, which it doesn't in Lambda or when it only sends
+   */
+  private polls: { reads: PendingReads; startedAt: Date } | undefined
   /**
    * What's known of each message this transport received. It's kept off the message, which is handed to users.
    */
@@ -312,6 +323,51 @@ export class SqsTransport implements Transport<SQSMessage> {
       return resolveQueueUrl(this.sqsConfiguration, queueName)
     }
     return undefined
+  }
+
+  /**
+   * Has the next poll of the queue answer at once, rather than wait for a message, so that `bus.health()` soon knows
+   * whether the queue can be read
+   */
+  async start(): Promise<void> {
+    this.polls = {
+      reads: new PendingReads(
+        this.waitTimeSeconds * 1_000 + POLL_ANSWER_TIMEOUT_MS
+      ),
+      startedAt: new Date()
+    }
+  }
+
+  /**
+   * Says whether SQS answers the polls of the queue. While every worker is handling a message, there are none, so the
+   * last answer stands. In Lambda, and on a bus that only sends, it's `unknown`.
+   * @returns the state of the connection
+   */
+  connectionHealth(): ConnectionHealth {
+    if (!this.polls) {
+      return { status: 'unknown' }
+    }
+    const { reads, startedAt } = this.polls
+    const { answeredAt, overdueSince } = reads
+    if (overdueSince) {
+      return {
+        status: 'down',
+        since: overdueSince,
+        answeredAt,
+        reason: 'SQS did not answer in time'
+      }
+    }
+    return answeredAt
+      ? { status: 'up', answeredAt }
+      : {
+          status: 'down',
+          since: startedAt,
+          reason: 'SQS has not answered a poll of the queue yet'
+        }
+  }
+
+  private get waitTimeSeconds(): number {
+    return this.sqsConfiguration.waitTimeSeconds ?? DEFAULT_WAIT_TIME_SECONDS
   }
 
   /**
@@ -759,15 +815,6 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   async readNextMessage(): Promise<TransportMessage<SQSMessage> | undefined> {
-    const command = new ReceiveMessageCommand({
-      QueueUrl: this.queueUrl,
-      WaitTimeSeconds:
-        this.sqsConfiguration.waitTimeSeconds ?? DEFAULT_WAIT_TIME_SECONDS,
-      MaxNumberOfMessages: 1,
-      MessageAttributeNames: ['.*'],
-      MessageSystemAttributeNames: ['ApproximateReceiveCount', 'MessageGroupId']
-    })
-
     if (!this.visibilityTimeout) {
       this.timeoutRead ??= this.tryReadVisibilityTimeout()
       if (!this.numFailedTimeoutReads) {
@@ -775,7 +822,7 @@ export class SqsTransport implements Transport<SQSMessage> {
         await this.timeoutRead
       }
     }
-    const result = await this.sqs.send(command)
+    const result = await this.poll()
     const heldSince = getInstant()
 
     if (!result.Messages || result.Messages.length === 0) {
@@ -854,6 +901,20 @@ export class SqsTransport implements Transport<SQSMessage> {
       )
       return undefined
     }
+  }
+
+  private async poll(): Promise<ReceiveMessageCommandOutput> {
+    const reads = this.polls?.reads
+    const isFirst = !!reads && reads.isEmpty && !reads.answeredAt
+    const command = new ReceiveMessageCommand({
+      QueueUrl: this.queueUrl,
+      WaitTimeSeconds: isFirst ? 0 : this.waitTimeSeconds,
+      MaxNumberOfMessages: 1,
+      MessageAttributeNames: ['.*'],
+      MessageSystemAttributeNames: ['ApproximateReceiveCount', 'MessageGroupId']
+    })
+    const send = async () => this.sqs.send(command)
+    return reads ? reads.track(send) : send()
   }
 
   async deleteMessage(message: TransportMessage<SQSMessage>): Promise<void> {

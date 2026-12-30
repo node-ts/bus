@@ -13,7 +13,7 @@ import { closeWithinLimit } from './with-time-limit'
 
 /**
  * What the client keeps to itself. It has no way to close a connection without waiting for Service Bus to agree, which
- * it does for minutes.
+ * it does for minutes, or to tell whether it's connected. Another version may not have any of it.
  */
 interface ClientInternals {
   _connectionContext?: {
@@ -22,6 +22,7 @@ interface ClientInternals {
      */
     wasConnectionCloseCalled?: boolean
     connection?: {
+      isOpen?(): unknown
       _connection?: { socket?: { destroy?(error: Error): void } }
     }
   }
@@ -79,6 +80,20 @@ export class AzureServiceBusClients {
       this.ownsClient = true
     }
     return this.client
+  }
+
+  /**
+   * Whether the client's connection is open, or `undefined` if the client doesn't say
+   */
+  get isConnectionOpen(): boolean | undefined {
+    try {
+      const isOpen = (
+        this.client as object as ClientInternals | undefined
+      )?._connectionContext?.connection?.isOpen?.()
+      return typeof isOpen === 'boolean' ? isOpen : undefined
+    } catch {
+      return undefined
+    }
   }
 
   /**

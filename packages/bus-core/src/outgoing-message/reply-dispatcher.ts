@@ -1,3 +1,4 @@
+import { ConnectionHealth } from '../health'
 import { Logger } from '../logger'
 import { ReturnAddressInvalid } from '../transport/error'
 import { isInstanceOf } from '../util/error-text'
@@ -84,6 +85,14 @@ export class ReplyDispatcher implements OutgoingMessageDispatcher {
           context
         )
     )
+  }
+
+  /**
+   * Whether replies can be claimed from the store. Whether they can be sent says nothing, since requesters choose their
+   * addresses.
+   */
+  get claims(): ConnectionHealth {
+    return this.loop.claims.health
   }
 
   start(): void {

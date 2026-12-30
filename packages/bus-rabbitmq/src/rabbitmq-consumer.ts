@@ -1,8 +1,15 @@
-import { Logger, Milliseconds, serializeError } from '@node-ts/bus-core'
+import {
+  ConnectionHealth,
+  Logger,
+  Milliseconds,
+  ResourcesNotProvisioned,
+  serializeError
+} from '@node-ts/bus-core'
 import { Channel, ConsumeMessage } from 'amqplib'
 import { EventEmitter } from 'events'
 import { randomUUID } from 'node:crypto'
 import {
+  codeOf,
   ignoreIllegalOperation,
   isChannelLost,
   isNotFound
@@ -79,6 +86,13 @@ export class RabbitMqConsumer implements CheckedConsumer {
   private recovery: symbol | undefined
   private isStarted = false
   /**
+   * Since when it should have been consuming but wasn't, and why, until the broker accepts a consumer
+   */
+  private interrupted:
+    | { since: Date; isQueueMissing?: boolean; code?: string | undefined }
+    | undefined
+  private lastAcceptedAt: Date | undefined
+  /**
    * The messages that were received but not read
    */
   private unread: ConsumeMessage[] = []
@@ -117,6 +131,35 @@ export class RabbitMqConsumer implements CheckedConsumer {
    */
   get isRunning(): boolean {
     return this.isStarted
+  }
+
+  /**
+   * When the broker last accepted a consumer of the queue
+   */
+  get acceptedAt(): Date | undefined {
+    return this.lastAcceptedAt
+  }
+
+  /**
+   * What's wrong if it was started but isn't consuming, or `undefined` if nothing is
+   */
+  get problem(): ConnectionHealth | undefined {
+    if (!this.isStarted || !this.interrupted) {
+      return undefined
+    }
+    const { since, isQueueMissing, code } = this.interrupted
+    const reason = isQueueMissing
+      ? 'The queue does not exist'
+      : 'Not consuming from the queue'
+    return this.connection.recovery.enabled || !this.lastAcceptedAt
+      ? { status: 'down', since, reason, code }
+      : {
+          // Nothing consumes again
+          status: 'failed',
+          since,
+          reason: `${reason}, and recovery is disabled`,
+          code
+        }
   }
 
   /**
@@ -184,6 +227,8 @@ export class RabbitMqConsumer implements CheckedConsumer {
    */
   async start(): Promise<void> {
     this.isStarted = true
+    this.interrupted = { since: new Date() }
+    this.lastAcceptedAt = undefined
     if (this.connection.recovery.enabled) {
       this.deliveryCheck.start()
     }
@@ -503,6 +548,7 @@ export class RabbitMqConsumer implements CheckedConsumer {
     this.deliveries.channelClosed(channel)
     if (this.current?.channel === channel) {
       this.current = undefined
+      this.interrupted ??= { since: new Date() }
       this.serviceQueue.consuming(false)
     }
     if (this.other?.channel === channel) {
@@ -594,6 +640,7 @@ export class RabbitMqConsumer implements CheckedConsumer {
     const wasCurrent = this.current === consumer
     if (wasCurrent) {
       this.current = undefined
+      this.interrupted ??= { since: new Date() }
     }
     if (this.other === consumer) {
       this.other = undefined
@@ -645,6 +692,11 @@ export class RabbitMqConsumer implements CheckedConsumer {
       } catch (error) {
         this.serviceQueue.consumeFailed(error)
         if (isNeeded()) {
+          this.interrupted = {
+            since: this.interrupted?.since ?? new Date(),
+            isQueueMissing: error instanceof ResourcesNotProvisioned,
+            code: codeOf(error)
+          }
           this.logNotReceiving(attempt, error)
         }
       }
@@ -707,6 +759,10 @@ export class RabbitMqConsumer implements CheckedConsumer {
     this.serviceQueue.consuming(true)
     try {
       await this.consumeWith(consumer)
+      if (this.current === consumer) {
+        this.interrupted = undefined
+        this.lastAcceptedAt = new Date()
+      }
     } catch (error) {
       if (this.current === consumer) {
         this.current = undefined
