@@ -61,7 +61,7 @@ docker run -d --name reservations-rabbitmq -p 5672:5672 rabbitmq:4.3
 npm i @node-ts/bus-rabbitmq
 ```
 
-Then give the bus the transport, where it's configured in `src/index.ts`:
+Then, in `src/index.ts`, give the bus the transport where it's configured:
 
 <<< @/snippets/handling-messages-rabbitmq.ts#transport
 
