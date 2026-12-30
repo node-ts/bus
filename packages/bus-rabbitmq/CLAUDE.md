@@ -42,6 +42,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 - Every channel and connection needs an `error` listener before its first request, or an error crashes the process. A channel can close in the same read as its last reply, so listen for `close` first too, and check after the last.
 - amqplib's `channel.close()` never settles if the connection is blocked, or lost meanwhile. Give every wait for it a limit (`settleBy`), or don't wait (`abandonChannel`).
 - A connection has 2,047 channels, so sends share one check per exchange.
+- `ensureExchange` takes the message's name, so that a missing exchange's `ResourcesNotProvisioned` names the message. `findMissingMessageTopics` declares each exchange passively.
 
 **Sending**
 

@@ -75,12 +75,13 @@ export const loadBusConfiguration = async (
 
   let exported = module[exportName]
   const commonJsExports = module.default
-  // Importing a CommonJS module gives its exports as the default export
+  // Importing a CommonJS module gives its exports as the default export, so `export default` that's compiled to CommonJS
+  // is the default of the default
   if (
-    exported === undefined &&
-    exportName !== 'default' &&
+    (exported === undefined || exportName === 'default') &&
     typeof commonJsExports === 'object' &&
-    commonJsExports !== null
+    commonJsExports !== null &&
+    exportName in commonJsExports
   ) {
     exported = (commonJsExports as Record<string, unknown>)[exportName]
   }
