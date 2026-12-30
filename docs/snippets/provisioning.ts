@@ -132,10 +132,21 @@ const startWithoutVerification = async () => {
   // #endregion skip-verification
 }
 
+const startWithSentMessagesVerified = async () => {
+  // #region verify-sent-messages
+  // Fails to start if the topic of a message the bus sends is missing
+  const bus = configurationWithSentMessages()
+    .withResourceVerification({ sentMessages: true })
+    .build()
+  await bus.initialize()
+  // #endregion verify-sent-messages
+}
+
 export {
   provisionFromCode,
   pruneFromCode,
   start,
   startLocally,
-  startWithoutVerification
+  startWithoutVerification,
+  startWithSentMessagesVerified
 }

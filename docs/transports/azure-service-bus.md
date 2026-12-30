@@ -114,7 +114,7 @@ Role assignments can't be scoped to a pattern of names, so a [scheduler](/guide/
 
 ### Checks at startup
 
-At `initialize()` the transport checks the service queue exists with a peek, which only needs the Listen right, and throws `ResourcesNotProvisioned` naming it if it doesn't. Service Bus doesn't let a client read a subscription that forwards, so checking the subscriptions and the dead letter queue needs the administration client, and with it the Manage right. Turn that on with `verifySubscriptions: true` for an identity that has it. A subscription that forwards elsewhere is reported as missing too, and provisioning again corrects it. A send-only bus checks nothing at startup, and sending to a topic that doesn't exist throws `ResourcesNotProvisioned`.
+At `initialize()` the transport checks the service queue exists with a peek, which only needs the Listen right, and throws `ResourcesNotProvisioned` naming it if it doesn't. Service Bus doesn't let a client read a subscription that forwards, so checking the subscriptions and the dead letter queue needs the administration client, and with it the Manage right. Turn that on with `verifySubscriptions: true` for an identity that has it. A subscription that forwards elsewhere is reported as missing too, and provisioning again corrects it. The topics of messages the bus sends are checked with [`withResourceVerification({ sentMessages: true })`](/guide/provisioning#checking-the-messages-a-bus-sends), which only needs the Send right. Without it, a send-only bus checks nothing at startup. Sending to a topic that doesn't exist, or that the service isn't allowed to send to, throws `ResourcesNotProvisioned`.
 
 ## Message attributes
 

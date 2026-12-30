@@ -27,7 +27,7 @@ The bus can't see which other messages your handlers send, so on a transport wit
 
 <<< @/snippets/provisioning.ts#sent-messages
 
-Without it, the topic of `RoomReserved` isn't provisioned and the service isn't allowed to publish to it, so the publish fails, and the command is retried and then dead-lettered. It matters most on a send-only bus, which provisions nothing but the topics or exchanges of what it sends. `bus provision` logs a warning when a bus has neither message types nor `withSentMessages()`. If the bus really sends nothing else, call it with no arguments. The fields of these messages aren't checked, since it's their receiver that restores them.
+Without it, the topic of `RoomReserved` isn't provisioned and the service isn't allowed to publish to it. The publish then rejects with a `ResourcesNotProvisioned` that names the message and the fix, and the command is retried and then dead-lettered. With the [outbox](/guide/outbox), the publish resolves, and the error is only logged once the bus sends what it stored. It matters most on a send-only bus, which provisions nothing but the topics or exchanges of what it sends. `bus provision` [looks for what you forgot](#finding-unlisted-messages) in the module's source, and logs a warning when a bus has neither message types nor `withSentMessages()`. If the bus really sends nothing else, call it with no arguments. The fields of these messages aren't checked, since it's their receiver that restores them.
 
 A service that only sends, such as an API, adds `asSendOnly()`. It then has no queue or subscriptions, and is never started: call `initialize()`, then `send()` or `publish()`.
 
@@ -60,14 +60,16 @@ npx bus provision dist/bus-configuration.js --export busConfiguration
 
 It imports the module, builds the bus, provisions it and disposes it. It never initializes or starts the bus, so no messages are handled. Importing the module runs its top-level code, even with `--dry-run`, so keep side effects such as opening connections or starting a server out of the module that exports the configuration. The module is loaded with `import()`, so it can be JavaScript, or TypeScript that Node runs by stripping its types. For TypeScript that needs compiling, build it first, or run the command with a loader, such as `node --import tsx ./node_modules/@node-ts/bus-cli/bus.mjs provision src/bus-configuration.ts`.
 
-| Option            | Description                                                                                                          |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `--export <name>` | The export to use. `default` by default.                                                                             |
-| `--dry-run`       | Prints what would be provisioned, without connecting to anything or changing anything. It doesn't check what exists. |
-| `--permissions`   | Also prints the permissions each adapter needs at runtime, such as an IAM policy for SQS and SNS.                    |
-| `--json`          | Prints a JSON report instead of a plan to read.                                                                      |
+| Option            | Description                                                                                                                              |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `--export <name>` | The export to use. `default` by default.                                                                                                 |
+| `--dry-run`       | Prints what would be provisioned, without connecting to anything or changing anything. It doesn't check what exists.                     |
+| `--permissions`   | Also prints the permissions each adapter needs at runtime, such as an IAM policy for SQS and SNS.                                        |
+| `--json`          | Prints a JSON report instead of a plan to read.                                                                                          |
+| `--strict`        | Provisions nothing when the code [sends a message the bus wasn't told about](#finding-unlisted-messages), or when that can't be checked. |
+| `--source <path>` | The module's TypeScript source, when it can't be found from its `tsconfig.json` or source map.                                           |
 
-The exit code is `0` on success, `1` if the module can't be loaded or provisioning fails, and `2` for invalid options.
+The exit code is `0` on success, `1` if the module can't be loaded or provisioning fails, `2` for invalid options, and `3` if `--strict` finds a message the bus wasn't told about.
 
 A dry run with `--permissions` is a quick way to review a change, or to write the infrastructure yourself:
 
@@ -98,6 +100,34 @@ SqsTransport (7 resources)
       "Version": "2012-10-17",
       ...
 ```
+
+### Finding unlisted messages
+
+On a transport with a topic or exchange per message, `bus provision` also reads the TypeScript source of the module it's given. It follows the exported configuration to its handlers and workflows, and what they use, and warns about each message they send that the bus doesn't handle, list or have a message type for:
+
+```txt
+Warning: The bus sends a message it wasn't told about, so no topic or exchange is provisioned for it, and sending it fails:
+  reservations/room-reserved  src/handlers/reserve-room-handler.ts:10
+Add it to withSentMessages() where the bus is configured.
+```
+
+It still provisions the bus. To stop a pull request or a deploy instead, run it with `--strict` where the source is, such as in CI. With `--dry-run` it connects to nothing:
+
+```sh
+npx bus provision dist/bus-configuration.js --export busConfiguration --dry-run --strict
+```
+
+It finds the source of a compiled module from the nearest `tsconfig.json`, or from its source map. For a bundle of several files, pass `--source`. Without the source, as in an image that only has the compiled code, nothing is checked, and `--strict` exits with `1`.
+
+It only warns when it's certain which message is sent, so **no warning doesn't mean that nothing is missing**. It can't see:
+
+- a message whose type doesn't say which one it is, such as a parameter that's a union, a type parameter, `Message` or `any`
+- code that the module doesn't lead to, such as an HTTP server that builds the bus and sends with it. List what that sends yourself.
+- the code of installed packages, or of other packages in a monorepo that are imported from their build
+- handlers that are only found when the service runs, such as by reading a folder
+- which bus sends a message, when the code configures several. Nothing is checked then, and `--strict` exits with `1`.
+
+Code that's only used in some environments counts, since it can still send the message.
 
 ### The JSON report
 
@@ -131,17 +161,28 @@ SqsTransport (7 resources)
 
 - `adapters` has an entry for each transport or persistence that provisions anything, in the order they ran: the persistence first, then the transport.
 - Each resource has a `type`, its `name` (an ARN for AWS resources) and, for some, the `properties` it's created with. The types are listed on each adapter's page.
+- `unknownSentMessages` lists the messages the code [sends without the bus being told](#finding-unlisted-messages), each with its `name` and where it's `sentAt`. It's left out when that couldn't be checked.
 - `runtimePermissions` is only included with `--permissions`. Its `format` says what `document` is: `iam-policy` (an IAM policy document), `rabbitmq-permissions` (the `configure`, `write` and `read` expressions for the vhost), `azure-rbac` (Azure role assignments, scoped within the Service Bus namespace), `sql` (a list of grant statements), `redis-acl` (the ACL rules of a user) or `mongodb-privileges` (the privileges of a role). The `ProvisionReport` type, exported by `@node-ts/bus-cli`, describes it.
 
 ## Checking resources at startup
 
-`initialize()` creates nothing. It checks that what the bus receives through exists, such as its queues and subscriptions, and its tables and indexes, with read-only calls such as SQS's `GetQueueUrl` or Postgres' `to_regclass`, and throws `ResourcesNotProvisioned` naming each missing resource, so a service that was deployed before its infrastructure fails straight away rather than when the first message arrives. A send-only bus checks little or nothing on its transport, such as only the Postgres transport's tables. The topics or exchanges of messages a bus only sends aren't checked at startup: a send to one that doesn't exist fails when it's sent. Each adapter's page lists the permissions the check needs. They're included in the permissions `--permissions` prints.
+`initialize()` creates nothing. It checks that what the bus receives through exists, such as its queues and subscriptions, and its tables and indexes, with read-only calls such as SQS's `GetQueueUrl` or Postgres' `to_regclass`, and throws `ResourcesNotProvisioned` naming each missing resource, so a service that was deployed before its infrastructure fails straight away rather than when the first message arrives. A send-only bus checks little or nothing on its transport, such as only the Postgres transport's tables. The topics or exchanges of messages a bus only sends aren't checked, [unless you ask for it](#checking-the-messages-a-bus-sends). Each adapter's page lists the permissions the check needs. They're included in the permissions `--permissions` prints.
 
 If the service's credentials can't be given those permissions, turn the check off:
 
 <<< @/snippets/provisioning.ts#skip-verification
 
 The bus then trusts that everything exists. A message sent to a topic or exchange that doesn't exist still fails when it's sent.
+
+### Checking the messages a bus sends
+
+To have a service refuse to start when the topic or exchange of a message it sends is missing, turn that check on:
+
+<<< @/snippets/provisioning.ts#verify-sent-messages
+
+`initialize()` then checks the topic or exchange of every message the bus handles, lists with `withSentMessages()` or has a message type for, on a send-only bus too, and names each one that's missing. It's off by default, since a service may run today without a topic that it never sends to, and on SQS it needs the `sns:GetTopicAttributes` permission. Run `bus provision --permissions` with it on to get a policy that has it.
+
+It can't check a message the bus wasn't told about, which is what [`bus provision --strict`](#finding-unlisted-messages) is for. Use both to find either mistake before a message is sent.
 
 ## Local development and tests
 
