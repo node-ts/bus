@@ -77,3 +77,11 @@ export const ignoreIllegalOperation = (error: unknown): void => {
     throw error
   }
 }
+
+/**
+ * Gets the code of an error as text: the broker's reply code, or that of Node.js, such as `ECONNRESET`
+ */
+export const codeOf = (error: unknown): string | undefined => {
+  const code = (error as { code?: unknown } | undefined)?.code
+  return code === undefined ? undefined : String(code)
+}

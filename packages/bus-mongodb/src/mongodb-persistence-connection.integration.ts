@@ -5,11 +5,18 @@ import {
   InMemoryQueue,
   Logger
 } from '@node-ts/bus-core'
-import { runUntilKilled, UnreliableServer } from '@node-ts/bus-test'
+import {
+  persistenceConnectionTests,
+  runUntilKilled,
+  ServerAddress,
+  UnreliableServer
+} from '@node-ts/bus-test'
 import { MongoClient } from 'mongodb'
+import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { AddressInfo, connect, createServer, Server, Socket } from 'node:net'
 import { join } from 'node:path'
+import { setTimeout } from 'node:timers/promises'
 import { Mock } from 'typemoq'
 import { messageTypes, TestCommand } from '../test'
 import { mongoSession } from './mongo-session'
@@ -22,7 +29,88 @@ const { hostname, port } = new URL(connectionUrl)
 
 jest.setTimeout(30_000)
 
+const user = `health-${randomUUID()}`
+const databaseAddress = { host: hostname, port: Number(port || 27017) }
+
+/**
+ * Connects through a server
+ */
+const urlThrough = (server: ServerAddress) => {
+  const url = new URL(connectionUrl)
+  url.hostname = server.host
+  url.port = String(server.port)
+  return url
+}
+
 describe('MongodbPersistence', () => {
+  describe('when its health is asked for', () => {
+    let admin: MongoClient
+
+    beforeAll(async () => {
+      admin = await new MongoClient(connectionUrl).connect()
+      await admin
+        .db('admin')
+        .command({ createUser: user, pwd: user, roles: ['root'] })
+    })
+
+    afterAll(async () => {
+      await admin.db('admin').command({ dropUser: user })
+      await admin.db('health_tests').dropDatabase()
+      await admin.close()
+    })
+
+    const createSut = (server: ServerAddress, client?: MongoClient) => {
+      const url = urlThrough(server)
+      url.username = user
+      url.password = user
+      url.searchParams.set('authSource', 'admin')
+      const sut = new MongodbPersistence(
+        { connection: url.toString(), databaseName: 'health_tests' },
+        client
+      )
+      return sut
+    }
+
+    persistenceConnectionTests(databaseAddress, createSut, [
+      user,
+      'health_tests'
+    ])
+
+    it('should go by the driver on a bus that sends no stored messages, even with a client that had connected', async () => {
+      const server = new UnreliableServer(databaseAddress)
+      const address = await server.listen()
+      const url = urlThrough(address)
+      // How soon the driver finds that it's back
+      url.searchParams.set('heartbeatFrequencyMS', '500')
+      const client = await new MongoClient(url.toString()).connect()
+      const sut = createSut(address, client)
+      sut.prepare({ loggerFactory: () => Mock.ofType<Logger>().object })
+      expect(sut.connectionHealth()).toEqual({ status: 'unknown' })
+
+      server.mode = 'down'
+      server.drop()
+      while (sut.connectionHealth().status === 'unknown') {
+        await setTimeout(20)
+      }
+      const health = sut.connectionHealth()
+      expect(health).toMatchObject({
+        status: 'down',
+        since: expect.any(Date),
+        reason: 'No MongoDB server can be written to',
+        code: expect.any(String)
+      })
+      expect(JSON.stringify(health)).not.toContain(address.host)
+
+      server.mode = 'up'
+      while (sut.connectionHealth().status === 'down') {
+        await setTimeout(20)
+      }
+      expect(sut.connectionHealth()).toEqual({ status: 'up' })
+      await sut.dispose()
+      await server.close()
+    })
+  })
+
   describe('when MongoDB stops answering', () => {
     let server: UnreliableServer
     let sut: MongodbPersistence

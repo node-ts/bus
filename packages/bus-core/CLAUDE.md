@@ -12,6 +12,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - `recoverability/abandoned-message-guard.ts`: what to do with a message whose earlier deliveries never finished.
 - `recoverability/message-lease.ts`: holds one delivery's lease, renews it, and owns `ctx.signal`.
 - `recoverability/message-settler.ts`: `failMessage()`, `returnMessage()`, and deleting, retrying or dead-lettering.
+- `health/health-reporter.ts`: works out `bus.health()`. `request-tracker.ts` tells from requests the bus makes anyway whether what they go to answers.
 - `middleware/middleware-pipeline.ts`: running the `incoming`, `handler` and `outgoing` stages.
 - `outgoing-message/`: `message-sender.ts` takes `send`, `publish` and `reply` as far as the outbox, the store or the transport, and `transport-sender.ts` calls the transport. `delayed-delivery.ts` works out due times, stores messages, and runs the dispatchers and inbox cleanup. `scheduled-message-dispatcher.ts` and `reply-dispatcher.ts` decide what to claim and what a failure does, `dispatch-loop.ts` when to check the store and pause, and `stored-message-sender.ts` sends one claimed message. `refusal-recorder.ts` counts what the transport refuses, which parks it, and `parked-messages.ts` lists, replays and removes that.
 - `outbox/`: `outbox.ts` is what one message or `transaction()` buffers. `outbox-runner.ts` commits, flushes or rolls it back, and `committed-message-sender.ts` sends after a commit.
@@ -57,6 +58,14 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - When no bus has anything to finish (send-only or initializing), the signal goes back to Node.js. A process that only sends would otherwise survive Ctrl+C if it also runs, say, an HTTP server. Linux drops that signal for process 1 of a container, so if the process is still there, buses that aren't send-only dispose themselves (`onOutlived`), and `initialize()` then resolves.
 - A bus that only stopped warns if nobody disposes it within 5 s. A library's listener looks like the application's, so the text must be right for both.
 - After a signal, nothing may reject that the application is likely to be awaiting (`initialize()`, `start()`): an unhandled rejection would end the process while another bus finishes its messages.
+
+## Health
+
+- `BusHealth` answers three questions, and mixing them up restarts healthy services: `live` (would a restart help), `ready` (may a rollout go on) and `status` (does it work now). Only a transport's `failed`, having given up for good, ends `live`. An outage only changes `status`, once it's 5 s old.
+- `ready` needs proof that the bus receives, since `start()` resolves before the broker has accepted a consumer or answered a read. It's kept until the next `start()`.
+- `connectionHealth()` is optional on both contracts, and stays so: an adapter may be older than bus-core. What it returns is checked and copied (`healthOf`), since it may be the application's own. Adapters import only its type, so that they run with an older bus-core.
+- One failure is never an outage: a second has to come 5 s later with no answer in between. Only an answer ends it, not a request being given up on.
+- A handler that takes long is reported in `handling`, and never judged.
 
 ## Provisioning and pruning
 

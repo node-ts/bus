@@ -46,6 +46,8 @@ Configure a `RabbitMqTransport` and pass it to the bus configuration:
 
 When the connection is lost, the transport reconnects and carries on consuming. With `withAutoProvision()`, it declares its topology again first. Messages that were being handled are redelivered by the broker. `connectionRecovery` takes `enabled`, `initialDelay`, `maxDelay`, `factor`, `jitter` and `maxRetries`, [described in the API reference](/api/bus-rabbitmq/interfaces/RabbitMqConnectionRecoveryConfiguration). The first connection, at `initialize()`, isn't retried: it fails straight away if the broker can't be reached or refuses the user, with an error that says where it tried to connect and which setting to check, and you can call `initialize()` again. Once recovery gives up after `connectionRecovery.maxRetries` attempts, sending and publishing throw `RabbitMqConnectionRecoveryFailed`.
 
+A broker that stops answering without closing the connection, such as one whose host is gone, is only noticed once it misses its heartbeats. RabbitMQ asks for one every 60 seconds, so that takes about three minutes. For [`bus.health()`](/guide/health-checks#how-soon-it-notices) and the reconnect to come sooner, add `?heartbeat=10` to the `connectionString`.
+
 Messages are sent on a channel of their own, so one that RabbitMQ refuses doesn't disturb the messages being handled. [Publisher confirms](#publisher-confirms) covers what happens to messages being sent when the connection is lost.
 
 When the bus stops, the transport cancels its consumer and returns the messages it had received but not started handling to the queue, so another instance can take them straight away. [Stopping while messages are being sent](#stopping-while-messages-are-being-sent) covers how long that can take.

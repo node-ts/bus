@@ -39,6 +39,7 @@ With pnpm or yarn, change the `Dockerfile` to copy its lockfile instead of `pack
 | `reservations/reserve-room.handler.ts`    | Handles the command, and publishes the event                                                      |
 | `reservations/reservation.workflow.ts`    | Starts on the event, and releases the room after a timeout                                        |
 | `reservations/reservations.module.ts`     | Registers these                                                                                   |
+| `health.controller.ts`                    | Answers `/health/live` and `/health/ready`                                                        |
 | `app.module.ts`                           | Reads the settings from the environment, `.env.local` or `.env`, and configures the bus with them |
 | `transport.ts`, `persistence.ts`          | Create the bus' transport and persistence, with those settings                                    |
 | `main.ts`                                 | Runs the service, and the bus with it                                                             |
@@ -54,6 +55,6 @@ With pnpm or yarn, change the `Dockerfile` to copy its lockfile instead of `pack
 
 ## Deploy it
 
-Build the `Dockerfile`, and set the variables that `transport.ts` and `persistence.ts` read. `.env` isn't in the image. The service listens on port 3000, or on `PORT` if you set it. Give the container 30 seconds to stop, as `compose.yaml` does.
+Build the `Dockerfile`, and set the variables that `transport.ts` and `persistence.ts` read. `.env` isn't in the image. The service listens on port 3000, or on `PORT` if you set it. Give the container 30 seconds to stop, as `compose.yaml` does. Point your platform's [health probes](https://node-ts.github.io/bus/guide/health-checks) at `/health/live` and `/health/ready`.
 
 Before each new version starts, [provision](https://node-ts.github.io/bus/guide/provisioning) with credentials that can create queues and tables. `docker build --target build .` makes an image that can, with the `command` of `provision` in `compose.yaml`.

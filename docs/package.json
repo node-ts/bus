@@ -25,6 +25,7 @@
     "@mikro-orm/postgresql": "^7.2.16",
     "@nestjs/common": "^12.1.2",
     "@nestjs/core": "^12.1.2",
+    "@nestjs/terminus": "^12.2.1",
     "@nestjs/testing": "^12.1.2",
     "@node-ts/bus-azure-service-bus": "workspace:^",
     "@node-ts/bus-cli": "workspace:^",
