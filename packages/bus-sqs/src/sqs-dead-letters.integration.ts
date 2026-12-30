@@ -369,7 +369,10 @@ describe('SqsTransport dead letters', () => {
           return send()
         }
       )
-      const { deadLetters, incomplete } = await sut.listDeadLetters()
+      // The default limit would end the look
+      const { deadLetters, incomplete } = await sut.listDeadLetters({
+        limit: 1_000_000
+      })
       expect(incomplete).toEqual(false)
       expect(
         deadLetters.filter(({ messageId }) => messageId !== 'new')
