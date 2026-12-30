@@ -185,13 +185,14 @@ export class ShutdownBudget {
 
   /**
    * Runs a `transaction()`, whose caller mustn't take it for undone if it may have been kept
-   * @param run runs it, and calls what it's given once the work has ended, which throws if it's too late to keep that
+   * @param run runs it. It calls the first function it's given before the work begins, which throws if the caller was told
+   * that it's too late, and the second once the work has ended, which throws if it's too late to keep that.
    * @param isNested whether it's part of a handler or another transaction, which has no limit of its own
    * @throws ShutdownTimeoutPassed if nothing of it is kept, because the time is up
    * @throws TransactionOutcomeUnknown if the time was up while it was being committed
    */
   async limitTransaction<T>(
-    run: (beginFlush: () => void) => Promise<T>,
+    run: (assertNotLate: () => void, beginFlush: () => void) => Promise<T>,
     isNested: boolean
   ): Promise<T> {
     let isLate = false
@@ -202,12 +203,15 @@ export class ShutdownBudget {
         ? new TransactionOutcomeUnknown(this.timeoutMs!, cause)
         : new ShutdownTimeoutPassed(this.timeoutMs!)
     }
+    const assertNotLate = () => {
+      if (isLate) {
+        throw new ShutdownTimeoutPassed(this.timeoutMs!)
+      }
+    }
     const start = async () => {
       try {
-        return await run(() => {
-          if (isLate) {
-            throw new ShutdownTimeoutPassed(this.timeoutMs!)
-          }
+        return await run(assertNotLate, () => {
+          assertNotLate()
           this.assertNotGivenUp()
           hasFlushBegun = true
         })

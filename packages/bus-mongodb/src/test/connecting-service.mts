@@ -8,7 +8,8 @@ import { setImmediate } from 'node:timers/promises'
 const { DATABASE_NAME, CONNECTION_STRING, CONNECTS_FOR } = process.env
 
 /**
- * How long after the persistence is disposed the process may take to end
+ * How long after the persistence is disposed the process may take to end: the `connectTimeoutMS` of the connection string,
+ * and some more. Without that, it's 30 seconds.
  */
 const MAX_MS = 5_000
 

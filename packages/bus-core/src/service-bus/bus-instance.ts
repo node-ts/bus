@@ -841,17 +841,17 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.assertInitialized('running a transaction')
     const { workInProgress } = this.dependencies
     return this.shutdownBudget.limitTransaction(
-      async beginFlush => {
+      async (assertNotLate, beginFlush) => {
         this.numTransactions++
         try {
           return await workInProgress.runBusWork(async () =>
-            this.outboxRunner.runInTransaction(
-              async transaction =>
-                workInProgress.runUserCode(async () =>
-                  work(this.createTransactionContext(transaction))
-                ),
-              beginFlush
-            )
+            this.outboxRunner.runInTransaction(async transaction => {
+              // The database may only have begun the transaction once this had rejected
+              assertNotLate()
+              return workInProgress.runUserCode(async () =>
+                work(this.createTransactionContext(transaction))
+              )
+            }, beginFlush)
           )
         } finally {
           this.numTransactions--

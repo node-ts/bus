@@ -21,6 +21,8 @@ import {
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
+import { createServer } from 'node:http'
+import { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { SqsVisibilityTimeoutUnknown } from './error'
 import { SqsTransport } from './sqs-transport'
@@ -62,7 +64,8 @@ describe('SqsTransport', () => {
   const createTransport = (
     queueName: string,
     onRequest?: OnRequest,
-    configuration: Partial<SqsTransportConfiguration> = {}
+    configuration: Partial<SqsTransportConfiguration> = {},
+    sqs = createSqs(onRequest)
   ) => {
     const transport = new SqsTransport(
       {
@@ -76,7 +79,7 @@ describe('SqsTransport', () => {
         waitTimeSeconds: 1,
         ...configuration
       },
-      createSqs(onRequest),
+      sqs,
       sns
     )
     transports.push(transport)
@@ -444,6 +447,104 @@ describe('SqsTransport', () => {
       await deleting
       await bus.dispose()
       expect(numReads).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  describe("when reading the queue's visibility timeout keeps failing", () => {
+    const NUM_MESSAGES = 4
+    const TIMEOUT_READ_MS = 5_000
+    const silent = createServer(() => undefined)
+    let warnings: string[]
+
+    beforeAll(async () => {
+      await once(silent.listen(0, '127.0.0.1'), 'listening')
+    })
+
+    afterAll(() => {
+      silent.closeAllConnections()
+      silent.close()
+    })
+
+    /**
+     * Has a bus handle messages one at a time
+     * @returns when each was handled, in milliseconds since the bus was started
+     */
+    const handleMessages = async (
+      queueName: string,
+      sqs: SQSClient
+    ): Promise<number[]> => {
+      const provisioning = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(createTransport(queueName))
+        .withHandler(handlerFor(CrashTestCommand, () => undefined))
+        .build()
+      await provisioning.provision()
+      await provisioning.dispose()
+
+      warnings = []
+      const events = new EventEmitter()
+      const handledAt: number[] = []
+      const bus = Bus.configure()
+        .withLogger(() => ({
+          ...silentLogger,
+          warn: message => warnings.push(message)
+        }))
+        .withTransport(createTransport(queueName, undefined, {}, sqs))
+        .withConcurrency(1)
+        .withHandler(
+          handlerFor(CrashTestCommand, () => {
+            handledAt.push(performance.now() - startedAt)
+            if (handledAt.length === NUM_MESSAGES) {
+              events.emit('handled')
+            }
+          })
+        )
+        .build()
+      await bus.initialize()
+      const handled = once(events, 'handled')
+      for (let i = 0; i < NUM_MESSAGES; i++) {
+        await bus.send(CrashTestCommand({ value: String(i) }))
+      }
+      const startedAt = performance.now()
+      await bus.start()
+      await handled
+      await bus.dispose()
+      return handledAt
+    }
+
+    it('should wait 5 seconds for SQS to answer the first time, and then receive messages without waiting', async () => {
+      const sqs = createSqs()
+      sqs.middlewareStack.add(
+        (next, context) => async args => {
+          const { commandName } = context as { commandName: string }
+          if (commandName === 'GetQueueAttributesCommand') {
+            const { port } = silent.address() as AddressInfo
+            Object.assign(args.request as object, { port })
+          }
+          return next(args)
+        },
+        { step: 'finalizeRequest' }
+      )
+      const handledAt = await handleMessages('lease-silent', sqs)
+      expect(handledAt[0]).toBeGreaterThanOrEqual(TIMEOUT_READ_MS - 100)
+      expect(handledAt.at(-1)).toBeLessThan(2 * TIMEOUT_READ_MS)
+    })
+
+    it('should log that once as a warning', async () => {
+      let numReads = 0
+      await handleMessages(
+        'lease-throttled',
+        createSqs(command => {
+          if (command === 'GetQueueAttributesCommand') {
+            numReads++
+            throw new Error('throttled')
+          }
+        })
+      )
+      expect(numReads).toBeGreaterThan(2)
+      expect(
+        warnings.filter(warning => warning.includes('visibility timeout'))
+      ).toHaveLength(1)
     })
   })
 

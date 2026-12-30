@@ -377,7 +377,7 @@ export class PostgresPersistence implements Persistence {
 
   /**
    * @param configuration the schema and connection
-   * @param postgres a pool to use instead of one made from `connection`. Give it an `error` listener.
+   * @param postgres a pool to use instead of one made from `connection`. Give it an `error` listener, and TCP keepalive.
    */
   constructor(
     private readonly configuration: PostgresConfiguration,

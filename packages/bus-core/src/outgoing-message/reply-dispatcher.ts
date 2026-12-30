@@ -111,17 +111,10 @@ export class ReplyDispatcher implements OutgoingMessageDispatcher {
   async dispatchDueMessages(): Promise<void> {
     while (!this.loop.isStopping && this.beingSent.size < SEND_CONCURRENCY) {
       const limit = SEND_CONCURRENCY - this.beingSent.size
-      const wasPaused = this.loop.isPaused
       const claimedAt = Date.now()
       const claimed = await this.claim(limit)
       if (!claimed) {
-        if (wasPaused) {
-          this.loop.pauseLonger()
-        }
         return
-      }
-      if (wasPaused) {
-        this.loop.resume()
       }
       if (
         this.loop.isStopping ||

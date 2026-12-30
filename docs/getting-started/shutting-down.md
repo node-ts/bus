@@ -61,7 +61,7 @@ On Amazon SQS, keep it above `waitTimeSeconds`, 10 seconds by default. A receive
 As the time runs out:
 
 1. **Shortly before the end** (a fifth of the time, and 5 seconds at most), `ctx.signal` is aborted with `BusShuttingDown`, so that handlers can stop. A message that fails after this goes back to the queue at once. That isn't counted as a failed attempt, except on Amazon SQS and Azure Service Bus.
-2. **At the end**, the bus stops waiting. It logs the ids of the messages it was still handling, `stop()` resolves, and `dispose()` closes the connections, within about a second. The process then ends, unless something of your own keeps it running.
+2. **At the end**, the bus stops waiting. It logs the ids of the messages it was still handling, `stop()` resolves, and `dispose()` closes the connections, within about a second. The process then ends, unless something of your own keeps it running, or [MongoDB doesn't answer](/persistence/mongodb#when-mongodb-doesn-t-answer-at-shutdown).
 3. **After `dispose()`**, a handler that's still running can't save workflow state, send, or commit the [outbox](/guide/outbox)'s transaction, and its message is delivered again. If the bus had already begun to send what a handler buffered, it goes on, so an event isn't left half sent.
 
 A handler that ignores `ctx.signal` and is still running at the end counts as a delivery that never finished. After 10 in a row, such as at 10 deployments, its message is [dead-lettered](/guide/recoverability#messages-that-never-finish).
@@ -71,7 +71,7 @@ What you do outside a handler has the same limit, once the bus was told to stop:
 - **A send** rejects with `SendTimedOutAtShutdown` if the broker, or the database for a [delayed](/guide/delayed-delivery) one, doesn't confirm it in time. It may still arrive.
 - **A `transaction()`** rejects with `ShutdownTimeoutPassed` if its work doesn't end in time, and nothing it did is kept. If it was already being committed, it rejects with `TransactionOutcomeUnknown`: it may have been kept, so look before you run it again.
 
-If you stop the bus only to pause it, time that failed sends used up comes back as it goes by.
+If you stop the bus only to pause it, time that failed sends used up comes back as it goes by. What `stop()` used up doesn't, until you call `start()`. If that was all of it, such as when a handler didn't end in time, what you send while the bus is stopped has about 1 second to be confirmed.
 
 ### Stopping a handler early
 

@@ -174,6 +174,8 @@ A service that [replies](#replies) also needs `sqs:SendMessage` on the queues of
 
 The bus [renews a message](/guide/long-running-processes#how-long-a-handler-can-take) while it's handled, with `sqs:ChangeMessageVisibility`. It renews for the visibility timeout that the queue really has, since other tooling may have set it, so it reads that with `sqs:GetQueueAttributes`: before it receives its first message, and again before it first renews a message that was received since. That's about one request for each third of the timeout at most, and none if your handlers are faster than that.
 
+If SQS doesn't answer the first read within 5 seconds, or it fails, the bus receives messages without renewing them, and tries again with each receive. It logs a warning once that has failed twice.
+
 You can **raise the timeout** on the queue while the service runs. SQS can take a minute to apply it everywhere, so a message received in that minute may still get the old one. **Restart the service after you lower it**, or it renews too late for handlers that take longer than the new one.
 
 If the bus isn't allowed to read it, such as because its role was made for an earlier version, it logs one warning and renews nothing: a handler then has the queue's visibility timeout to finish. If you called `withMaxLeaseRenewal()`, `initialize()` throws `SqsVisibilityTimeoutUnknown` instead, unless `withResourceVerification(false)` turned its checks off.

@@ -739,6 +739,40 @@ describe('OutgoingMessageDispatcher', () => {
     })
   })
 
+  describe('when sending is paused because of failed sends, and a claim fails and then works', () => {
+    beforeAll(async () => {
+      jest.useFakeTimers()
+      createSut({ pauseMs: 20, maxPauseMs: 1_000 })
+      let claim = 0
+      store
+        .setup(async s => s.claimDueOutgoingMessages(It.isAny()))
+        .returns(async () => {
+          claim++
+          if (claim === 1) {
+            return [outgoingMessage('failing-1'), outgoingMessage('failing-2')]
+          }
+          if (claim === 2) {
+            throw new Error('database is down')
+          }
+          return []
+        })
+      sender
+        .setup(async s => s.send(It.isAny()))
+        .returns(async () => Promise.reject(new Error('broker is down')))
+      sut.start()
+      await jest.advanceTimersByTimeAsync(300)
+      await sut.stop()
+    })
+
+    afterAll(() => {
+      jest.useRealTimers()
+    })
+
+    it('should stay paused until a message is sent', () => {
+      expect(sut.paused).toEqual(true)
+    })
+  })
+
   describe('when probes keep failing', () => {
     let claimTimes: number[]
 

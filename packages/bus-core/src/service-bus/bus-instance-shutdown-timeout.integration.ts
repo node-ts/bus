@@ -708,14 +708,22 @@ describe('BusInstance', () => {
         return transaction
       }
       let error: unknown
+      let hasWorkBegun = false
       const took = await timeOf(async () => {
-        error = await errorOf(sut.transaction(async () => undefined))
+        error = await errorOf(
+          sut.transaction(async () => {
+            hasWorkBegun = true
+          })
+        )
       })
       expect(error).toBeInstanceOf(ShutdownTimeoutPassed)
+      expect(String(error)).not.toContain('disposed')
       expect(took).toBeCloseTo(TIMEOUT_MS, -3)
       answer.open()
       await jest.advanceTimersByTimeAsync(100)
       expect(ended).toEqual(['rollback'])
+      // The caller was told that nothing is kept, so it may run the work again
+      expect(hasWorkBegun).toEqual(false)
     })
   })
 

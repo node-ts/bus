@@ -92,6 +92,11 @@ const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
+ * How long a read of the queue's visibility timeout may take before messages are received without renewing them. The AWS SDK
+ * has no limit of its own.
+ */
+const TIMEOUT_READ_MS = 5_000
+/**
  * How to fix a return address the transport doesn't send to
  */
 const RETURN_ADDRESS_HELP =
@@ -200,9 +205,10 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   private visibilityTimeout: { ms: Milliseconds; readAt: number } | undefined
   /**
-   * The first read of it, which every worker waits for. It never rejects.
+   * The read of it that's in progress, until one succeeds or isn't allowed. It never rejects.
    */
-  private firstTimeoutRead: Promise<void> | undefined
+  private timeoutRead: Promise<void> | undefined
+  private numFailedTimeoutReads = 0
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -763,8 +769,11 @@ export class SqsTransport implements Transport<SQSMessage> {
     })
 
     if (!this.visibilityTimeout) {
-      this.firstTimeoutRead ??= this.tryReadVisibilityTimeout()
-      await this.firstTimeoutRead
+      this.timeoutRead ??= this.tryReadVisibilityTimeout()
+      if (!this.numFailedTimeoutReads) {
+        // Only for the first, so that messages are still received if SQS doesn't answer it
+        await this.timeoutRead
+      }
     }
     const result = await this.sqs.send(command)
     const heldSince = getInstant()
@@ -893,7 +902,12 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   async renewLease({ raw }: TransportMessage<SQSMessage>): Promise<boolean> {
     const receipt = this.receipts.get(raw)
-    if (!receipt?.leaseMs) {
+    if (!receipt) {
+      return false
+    }
+    // It may only have been read just after the message was received
+    receipt.leaseMs ??= this.leaseMs
+    if (!receipt.leaseMs) {
       return false
     }
     const renewal = this.renew(
@@ -1142,19 +1156,23 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
-   * Reads the visibility timeout before the first message is received. It's tried again with the next receive, unless it
-   * isn't allowed.
+   * Reads the visibility timeout before the first message is received. It's tried again with the next receive, which doesn't
+   * wait for it, unless it isn't allowed.
    */
   private async tryReadVisibilityTimeout(): Promise<void> {
     try {
-      await this.readVisibilityTimeout()
+      await this.readVisibilityTimeout(AbortSignal.timeout(TIMEOUT_READ_MS))
     } catch (error) {
       const isDenied = isAccessDenied(error)
       if (!isDenied) {
-        this.firstTimeoutRead = undefined
+        this.timeoutRead = undefined
       }
-      this.logger[isDenied ? 'warn' : 'debug'](
-        "Could not read the queue's visibility timeout, so messages are not renewed while they are handled. One whose handler outlasts it is handled again. Allow sqs:GetQueueAttributes on the queue.",
+      this.numFailedTimeoutReads++
+      // One failure can be a hiccup. Several are only worth one warning, since every receive tries again.
+      this.logger[
+        isDenied || this.numFailedTimeoutReads === 2 ? 'warn' : 'debug'
+      ](
+        `Could not read the queue's visibility timeout, so messages are not renewed while they are handled. One whose handler outlasts it is handled again. ${isDenied ? 'Allow sqs:GetQueueAttributes on the queue.' : 'It is tried again with the next receive.'}`,
         { queueArn: this.names.queueArn, error: serializeError(error) }
       )
     }
