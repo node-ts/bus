@@ -2,13 +2,13 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createApp, servicesOf } from './create-app'
-import { Options, PERSISTENCES, TRANSPORTS } from './options'
+import { Choices, DEFAULT_FRAMEWORK, PERSISTENCES, TRANSPORTS } from './options'
 import { processTerminal, Terminal } from './terminal'
 
 const EXAMPLE =
   'npm create @node-ts/bus-app my-service -- --transport rabbitmq --persistence postgres'
 
-const describeOptions = (options: Options): string =>
+const describeOptions = (options: Choices): string =>
   Object.entries(options)
     .map(
       ([name, { label, description }]) =>
@@ -67,7 +67,7 @@ const findDirectoryProblem = (directory: string): string | undefined => {
 const findOptionProblem = (
   flag: string,
   name: string | undefined,
-  options: Options
+  options: Choices
 ): string | undefined =>
   name === undefined || Object.hasOwn(options, name)
     ? undefined
@@ -94,7 +94,7 @@ const askDirectory = async (
 const askOption = async (
   terminal: Terminal,
   kind: string,
-  options: Options
+  options: Choices
 ): Promise<string | undefined> => {
   const names = Object.keys(options)
   terminal.log(`\n${kind}:`)
@@ -205,7 +205,12 @@ export const runCli = async (
     return cancelled()
   }
 
-  const app = { name: basename(directory), transport, persistence }
+  const app = {
+    name: basename(directory),
+    framework: DEFAULT_FRAMEWORK,
+    transport,
+    persistence
+  }
   try {
     createApp(directory, app)
   } catch (error) {

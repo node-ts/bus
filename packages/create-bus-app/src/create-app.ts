@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PERSISTENCES, TRANSPORTS } from './options'
+import { FRAMEWORKS, PERSISTENCES, TRANSPORTS } from './options'
 
 const PACKAGE = join(__dirname, '..')
 const TEMPLATE = join(PACKAGE, 'template')
@@ -13,6 +13,10 @@ export interface App {
    * The app's name, which replaces `my-service` in the template
    */
   name: string
+  /**
+   * One of `FRAMEWORKS`
+   */
+  framework: string
   /**
    * One of `TRANSPORTS`
    */
@@ -27,7 +31,25 @@ const readTemplate = (path: string): string =>
   readFileSync(join(TEMPLATE, path), 'utf8')
 
 /**
- * The options chosen for an app
+ * Reads the files in a folder of the template
+ * @returns the content of each, by its path in that folder
+ */
+const readFolder = (folder: string): Map<string, string> => {
+  const root = join(TEMPLATE, folder)
+  return new Map(
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile())
+      .map(entry => {
+        const path = join(entry.parentPath, entry.name)
+          .slice(root.length + 1)
+          .replaceAll('\\', '/')
+        return [path, readTemplate(`${folder}/${path}`)]
+      })
+  )
+}
+
+/**
+ * The transport and persistence chosen for an app
  */
 const optionsOf = ({ transport, persistence }: App) => [
   TRANSPORTS[transport],
@@ -46,7 +68,8 @@ export const servicesOf = (app: App): string[] => [
  * Builds the app's package.json. Its version ranges are the devDependencies of this package, so that Renovate keeps
  * them up to date, and `pnpm pack` replaces `workspace:^` with the versions that this one was released with.
  */
-const buildPackageJson = (app: App): string => {
+const buildPackageJson = (app: App, template: string): string => {
+  const framework = FRAMEWORKS[app.framework]
   const { devDependencies: ranges } = JSON.parse(
     readFileSync(join(PACKAGE, 'package.json'), 'utf8')
   ) as { devDependencies: Record<string, string> }
@@ -56,24 +79,29 @@ const buildPackageJson = (app: App): string => {
     )
 
   const manifest = {
-    ...(JSON.parse(readTemplate('app/package.json')) as object),
+    ...(JSON.parse(template) as object),
     name: app.name,
     dependencies: withRanges([
       '@node-ts/bus-core',
       '@node-ts/bus-messages',
+      ...framework.dependencies,
       ...optionsOf(app).map(option => option.package)
     ]),
     devDependencies: withRanges([
       '@node-ts/bus-cli',
       '@types/node',
-      'typescript'
+      'typescript',
+      ...framework.devDependencies
     ])
   }
   return `${JSON.stringify(manifest, null, 2)}\n`
 }
 
 const buildEnvFile = (app: App): string => {
-  const variables = Object.assign({}, ...optionsOf(app).map(({ env }) => env))
+  const variables = Object.assign(
+    {},
+    ...[FRAMEWORKS[app.framework], ...optionsOf(app)].map(({ env }) => env)
+  )
   return [
     '# Settings for localhost only, since this file is committed. Put secrets in .env.local,',
     '# which git ignores. Its values win over these, and the environment wins over both.',
@@ -82,7 +110,13 @@ const buildEnvFile = (app: App): string => {
   ].join('\n')
 }
 
-const buildComposeFile = (app: App): string => {
+/**
+ * Reads a file with one or more Docker Compose services, to go into another one
+ */
+const readServices = (path: string): string =>
+  readTemplate(path).replace('services:\n', '')
+
+const buildComposeFile = (app: App, template: string): string => {
   const services = servicesOf(app)
   const environment = Object.assign(
     {},
@@ -98,16 +132,11 @@ const buildComposeFile = (app: App): string => {
       )
     )
   )
-  return readTemplate('app/compose.yaml')
+  return template
     .replace(
       /^ *# services\n/m,
       services
-        .map(service =>
-          readTemplate(`services/compose.${service}.yaml`).replace(
-            'services:\n',
-            ''
-          )
-        )
+        .map(service => readServices(`services/compose.${service}.yaml`))
         .join('\n')
     )
     .replace(
@@ -124,6 +153,10 @@ const buildComposeFile = (app: App): string => {
         )
         .join('')
     )
+    .replace(
+      /^ *# app\n/m,
+      readServices(`frameworks/${app.framework}/compose.app.yaml`)
+    )
 }
 
 /**
@@ -132,44 +165,39 @@ const buildComposeFile = (app: App): string => {
  * @returns the content of each file, by its path in the app
  */
 export const buildApp = (app: App): Map<string, string> => {
-  const files = new Map<string, string>()
-  for (const entry of readdirSync(join(TEMPLATE, 'app'), {
-    recursive: true,
-    withFileTypes: true
-  })) {
-    if (entry.isFile()) {
-      const path = join(entry.parentPath, entry.name)
-        .slice(join(TEMPLATE, 'app').length + 1)
-        .replaceAll('\\', '/')
-      files.set(path, readTemplate(`app/${path}`))
-    }
-  }
+  const code = `frameworks/${app.framework}`
+  const files = new Map([...readFolder('shared'), ...readFolder(`${code}/app`)])
 
   // npm leaves .gitignore files out of packages
   files.set('.gitignore', files.get('_gitignore')!)
   files.delete('_gitignore')
 
-  files.set('package.json', buildPackageJson(app))
+  files.set('package.json', buildPackageJson(app, files.get('package.json')!))
   files.set('.env', buildEnvFile(app))
-  files.set('compose.yaml', buildComposeFile(app))
+  files.set('compose.yaml', buildComposeFile(app, files.get('compose.yaml')!))
   files.set(
     'src/transport.ts',
-    readTemplate(`transports/${app.transport}/transport.ts`)
+    readTemplate(`${code}/transports/${app.transport}/transport.ts`)
   )
   files.set(
     'src/persistence.ts',
-    readTemplate(`persistences/${app.persistence}/persistence.ts`)
+    readTemplate(`${code}/persistences/${app.persistence}/persistence.ts`)
   )
 
   const [transport, persistence] = optionsOf(app)
+  const placeholders = {
+    ...FRAMEWORKS[app.framework].shared,
+    transport: transport.label,
+    persistence: persistence.label,
+    services: servicesOf(app).join(' ')
+  }
   for (const [path, content] of files) {
     files.set(
       path,
-      content
-        .replaceAll('my-service', app.name)
-        .replaceAll('{{transport}}', transport.label)
-        .replaceAll('{{persistence}}', persistence.label)
-        .replaceAll('{{services}}', servicesOf(app).join(' '))
+      Object.entries(placeholders).reduce(
+        (text, [name, value]) => text.replaceAll(`{{${name}}}`, value),
+        content.replaceAll('my-service', app.name)
+      )
     )
   }
   return files

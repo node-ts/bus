@@ -14,7 +14,7 @@
   "files": [
     "dist",
     "template",
-    "!template/tsconfig.json",
+    "!template/frameworks/*/tsconfig.json",
     "bin.mjs",
     "CHANGELOG.md"
   ],
@@ -25,7 +25,7 @@
   },
   "scripts": {
     "clean": "rm -rf dist",
-    "build": "tsc && tsc -p template",
+    "build": "tsc && tsc -p template/frameworks/none",
     "build:watch": "tsc --incremental --watch --preserveWatchOutput"
   },
   "publishConfig": {

@@ -1,8 +1,7 @@
 /**
- * A transport or persistence that an app can be created with. Its code is in the template's `transports` or
- * `persistences` folder.
+ * What a person can choose
  */
-export interface Option {
+export interface Choice {
   /**
    * The name shown to people, such as `RabbitMQ`
    */
@@ -11,6 +10,53 @@ export interface Option {
    * A few words on what it is
    */
   description: string
+}
+
+/**
+ * What an app can be written with. Its code is in the template's `frameworks` folder, with a `transport.ts` and
+ * `persistence.ts` for each of those.
+ */
+export interface Framework extends Choice {
+  /**
+   * The packages that the app depends on for it
+   */
+  dependencies: string[]
+  /**
+   * The packages that the app is developed with for it
+   */
+  devDependencies: string[]
+  /**
+   * The app's own settings, on the developer's machine. Containers don't get them.
+   */
+  env: Record<string, string>
+  /**
+   * What it replaces in the template's `shared` files, by the name between `{{` and `}}`
+   */
+  shared: {
+    /**
+     * The files that configure the build
+     */
+    buildConfig: string
+    /**
+     * The file that runs the app
+     */
+    main: string
+    /**
+     * The arguments of `bus provision`
+     */
+    provision: string
+    /**
+     * The tests, which the image leaves out
+     */
+    tests: string
+  }
+}
+
+/**
+ * A transport or persistence that an app can be created with. Its code is in the `transports` or `persistences` folder
+ * of each framework.
+ */
+export interface Option extends Choice {
   /**
    * The package that the app depends on for it
    */
@@ -26,15 +72,36 @@ export interface Option {
 }
 
 /**
- * What can be chosen, by the name given to `--transport` or `--persistence`. The first is the default in a terminal.
+ * What can be chosen, by the name given to an option such as `--transport`. The first is the default in a terminal.
  */
-export type Options = Record<string, Option>
+export type Choices<T extends Choice = Choice> = Record<string, T>
+
+/**
+ * What an app is written with when `--framework` isn't given
+ */
+export const DEFAULT_FRAMEWORK = 'none'
+
+export const FRAMEWORKS: Choices<Framework> = {
+  none: {
+    label: 'None',
+    description: 'plain TypeScript',
+    dependencies: [],
+    devDependencies: [],
+    env: {},
+    shared: {
+      buildConfig: 'tsconfig.json',
+      main: 'dist/index.js',
+      provision: 'dist/bus.js --export busConfiguration',
+      tests: '**/*.test.ts'
+    }
+  }
+}
 
 const POSTGRES_ENV = {
   DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/postgres'
 }
 
-export const TRANSPORTS: Options = {
+export const TRANSPORTS: Choices<Option> = {
   postgres: {
     label: 'Postgres',
     description: 'queues in Postgres tables, with no broker to run',
@@ -71,7 +138,7 @@ export const TRANSPORTS: Options = {
   }
 }
 
-export const PERSISTENCES: Options = {
+export const PERSISTENCES: Choices<Option> = {
   postgres: {
     label: 'Postgres',
     description: 'a table per workflow',
