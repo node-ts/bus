@@ -2,6 +2,7 @@ export * from './define-workflow'
 export * from './error'
 export * from './message-workflow-mapping'
 export {
+  BeginTransactionOptions,
   InMemoryPersistence,
   OutgoingMessageStoredConcurrently,
   PersistedWorkflow,

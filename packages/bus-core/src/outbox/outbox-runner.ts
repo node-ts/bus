@@ -105,7 +105,9 @@ export class OutboxRunner {
     message: Message | undefined,
     work: (outbox: Outbox) => Promise<TResult>
   ): Promise<TResult> {
-    const transaction = await this.outboxPersistence?.beginTransaction()
+    const transaction = await this.outboxPersistence?.beginTransaction({
+      messageName: message?.$name
+    })
     const workflowStateSaves = transaction
       ? undefined
       : new BufferedWorkflowStateStore(this.persistence, () =>

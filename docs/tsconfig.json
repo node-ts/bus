@@ -22,5 +22,6 @@
     "types": ["node"]
   },
   "include": ["snippets/**/*.ts", ".vitepress/**/*.ts", ".vitepress/**/*.mts"],
-  "exclude": [".vitepress/cache", ".vitepress/dist"]
+  // The ORMs' types are large, so only test/tsconfig.json loads them, and type checks their snippets
+  "exclude": [".vitepress/cache", ".vitepress/dist", "snippets/orms"]
 }

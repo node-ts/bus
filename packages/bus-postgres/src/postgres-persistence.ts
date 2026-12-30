@@ -1,4 +1,5 @@
 import {
+  BeginTransactionOptions,
   ClaimOutgoingMessagesOptions,
   closeOrDestroy,
   DisposeOptions,
@@ -41,6 +42,7 @@ import {
   selectParkedMessages
 } from './postgres-parked-messages'
 import {
+  InboxRecord,
   PostgresPersistenceTransaction,
   TransactionOperations
 } from './postgres-persistence-transaction'
@@ -273,21 +275,42 @@ const claimOutgoingMessages = async (
 /**
  * Records that an endpoint handled a message. While another transaction that hasn't ended has recorded it, the insert
  * waits on the primary key until that transaction ends, then does nothing if it was committed.
- * @returns false if the endpoint had already handled the message
+ * @returns the record, or `undefined` if the endpoint had already handled the message
  */
 const insertIncomingMessage = async (
   postgres: Queryable,
   table: string,
   endpoint: string,
   messageId: string
-): Promise<boolean> => {
+): Promise<InboxRecord | undefined> => {
   // on conflict do nothing, since a unique violation would fail the statement and roll back the transaction
-  const result = await postgres.query(
+  const { rows } = await postgres.query<{ processed_at: string }>(
     `
     insert into ${table} (endpoint, message_id, processed_at)
     values ($1, $2, clock_timestamp())
-    on conflict (endpoint, message_id) do nothing;`,
+    on conflict (endpoint, message_id) do nothing
+    returning processed_at::text;`,
     [endpoint, messageId]
+  )
+  return rows.length === 1
+    ? { endpoint, messageId, processedAt: rows[0].processed_at }
+    : undefined
+}
+
+/**
+ * Removes one record of a handled message, unless another copy of the message has made its own since
+ * @returns whether it was there
+ */
+const deleteIncomingMessage = async (
+  postgres: Queryable,
+  table: string,
+  { endpoint, messageId, processedAt }: InboxRecord
+): Promise<boolean> => {
+  const result = await postgres.query(
+    `
+    delete from ${table}
+    where endpoint = $1 and message_id = $2 and processed_at = $3::timestamptz;`,
+    [endpoint, messageId, processedAt]
   )
   return result.rowCount === 1
 }
@@ -700,7 +723,9 @@ export class PostgresPersistence implements Persistence {
    * rolled back. Handlers read the client with `postgresTransaction(ctx)`.
    * @returns the transaction
    */
-  async beginTransaction(): Promise<PersistenceTransaction> {
+  async beginTransaction(
+    options?: BeginTransactionOptions
+  ): Promise<PersistenceTransaction> {
     const { client, stopLoggingErrors } = await checkOutTransactionClient(
       this.postgres,
       this.logger
@@ -727,12 +752,15 @@ export class PostgresPersistence implements Persistence {
           outgoingMessages
         ),
       recordIncomingMessage: async (endpoint, messageId) =>
-        insertIncomingMessage(client, this.inboxTable(), endpoint, messageId)
+        insertIncomingMessage(client, this.inboxTable(), endpoint, messageId),
+      removeIncomingMessage: async record =>
+        deleteIncomingMessage(client, this.inboxTable(), record)
     }
     return new PostgresPersistenceTransaction(
       client,
       this.logger,
       operations,
+      options?.messageName,
       stopLoggingErrors
     )
   }

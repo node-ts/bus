@@ -130,6 +130,7 @@ const guide: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Retries and dead letters', link: '/guide/recoverability' },
       { text: 'Transactional outbox', link: '/guide/outbox' },
+      { text: 'Using an ORM with the outbox', link: '/guide/outbox-orms' },
       { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
       { text: 'Long tasks', link: '/guide/long-running-processes' }
     ]
