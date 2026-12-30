@@ -247,7 +247,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param options the messages the bus handles, and whether to check its resources
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist
-   * @throws PostgresConnectionFailed if it can't connect
+   * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
     this.logger.info('Initializing postgres transport')
@@ -274,7 +274,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param options the messages the bus handles, and whether it's a dry run
    * @returns the schema, tables, index, queue and subscriptions, and the grants the transport needs at runtime
    * @throws InvalidSchemaName if `schemaName` is empty
-   * @throws PostgresConnectionFailed if it can't connect
+   * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async provision(
     options: TransportProvisionOptions

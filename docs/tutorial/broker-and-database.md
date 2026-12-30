@@ -147,24 +147,25 @@ Leave Sales running for the next page, or press Ctrl+C. `docker compose stop` st
 
 ## When it can't connect
 
-If the broker or the database can't be reached, the service ends at once, with an error that says which of the two it was, where it looked, and which setting to check. Try it with a wrong port. A variable in front of a command wins over `.env`:
+If the broker or the database can't be reached, the service ends at once, with an error that says which of the two it was, where it looked, which setting to check, and what went wrong. Try it with a wrong port. A variable in front of a command wins over `.env`:
 
 ```sh
 RABBITMQ_URL=amqp://guest:guest@localhost:5679 npm run dev -w sales
 ```
 
 ```text
-RabbitMqConnectionFailed [Error]: RabbitMqTransport can't connect …
-… to RabbitMQ at localhost:5679: connect ECONNREFUSED 127.0.0.1:5679
+Error: RabbitMqTransport can't connect to RabbitMQ at localhost:5679. …
+… Check its `connectionString` setting: connect ECONNREFUSED 127.0.0.1:5679
 ```
 
-It's one long line, cut in two here, above the stack of file names. Below the stack, `help` says which setting to check. This is what the end of the line means:
+It's one long line, cut in two here, above the stack of file names. The setting is in `transport.ts`, which reads it from `RABBITMQ_URL`. This is what the end of the line means:
 
 | It ends with                     | What's wrong                                                                                                              |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `ECONNREFUSED`                   | Nothing listens on that port. The port is wrong, or the container isn't running: `docker compose ps` shows both           |
 | `ENOTFOUND` or `EAI_AGAIN`       | There's no such host. On your machine it's `localhost`, and in a container it's the name of the service in `compose.yaml` |
 | `ACCESS_REFUSED`                 | RabbitMQ doesn't know the user or password in `RABBITMQ_URL`                                                              |
+| `Expected ConnectionOpenOk`      | The virtual host, which is what follows the port in `RABBITMQ_URL`, doesn't exist, or the user has no access to it        |
 | `password authentication failed` | The same for Postgres and `DATABASE_URL`                                                                                  |
 | `database "…" does not exist`    | The name at the end of `DATABASE_URL` is wrong                                                                            |
 
@@ -175,8 +176,8 @@ DATABASE_URL=postgres://postgres:wrong@localhost:5432/postgres npm run dev -w sa
 ```
 
 ```text
-PostgresConnectionFailed [Error]: PostgresPersistence can't connect …
-… to Postgres at localhost:5432: password authentication failed …
+error: PostgresPersistence can't connect to Postgres at localhost:5432. …
+… Check its `connection` setting: password authentication failed for user "postgres"
 ```
 
 ::: warning Changed the password in compose.yaml?

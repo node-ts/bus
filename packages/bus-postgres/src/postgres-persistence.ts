@@ -365,7 +365,7 @@ export class PostgresPersistence implements Persistence {
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
    * @throws ResourcesNotProvisioned if the schema, a table or an index doesn't exist
-   * @throws PostgresConnectionFailed if it can't connect
+   * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing postgres persistence...')
@@ -401,7 +401,7 @@ export class PostgresPersistence implements Persistence {
    * @returns the schema, tables and indexes, and the grants the persistence needs at runtime
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
-   * @throws PostgresConnectionFailed if it can't connect
+   * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async provision(
     options: PersistenceProvisionOptions

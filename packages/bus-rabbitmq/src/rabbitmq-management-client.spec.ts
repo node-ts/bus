@@ -1,5 +1,6 @@
 import { createServer, Server } from 'node:http'
 import { AddressInfo } from 'node:net'
+import { inspect } from 'node:util'
 import { RabbitMqManagementRequestFailed } from './error'
 import {
   RabbitMqManagementClient,
@@ -57,6 +58,22 @@ describe('resolveManagementSettings', () => {
 })
 
 describe('RabbitMqManagementClient', () => {
+  describe('when the management url is invalid', () => {
+    it('should not have it on the error, since it can have a password', () => {
+      let error: unknown
+      try {
+        new RabbitMqManagementClient(
+          'http://admin:secret#1@rabbitmq:15672',
+          'amqp://rabbitmq'
+        )
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toMatchObject({ code: 'ERR_INVALID_URL' })
+      expect(inspect(error, { showHidden: true })).not.toContain('secret')
+    })
+  })
+
   describe('when the management api accepts a request but never responds', () => {
     let server: Server
     let error: unknown

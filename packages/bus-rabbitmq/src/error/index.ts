@@ -1,4 +1,3 @@
-export * from './rabbitmq-connection-failed'
 export * from './rabbitmq-connection-recovery-failed'
 export * from './rabbitmq-management-request-failed'
 export * from './rabbitmq-management-url-missing'
