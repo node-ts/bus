@@ -5,7 +5,9 @@ import {
   Event,
   MessageAttributes
 } from '@node-ts/bus-messages'
+import { inspect } from 'node:util'
 import { handlerFor } from '../handler'
+import { OutgoingMessage } from '../outgoing-message'
 import {
   MessageTopicVerificationNotSupported,
   ResourcesNotProvisioned
@@ -13,11 +15,11 @@ import {
 import { Receiver } from '../receiver'
 import {
   defineSchedule,
+  InvalidSchedule,
   Occurrence,
   Schedule,
   ScheduleAlreadyRegistered,
   ScheduledMessageInvalid,
-  ScheduleNotRecognized,
   SchedulesNotSupported,
   ScheduleStoreTimedOut
 } from '../schedule'
@@ -108,6 +110,8 @@ class ReportPersistence extends InMemoryPersistence {
    * Whether it finds nothing, as if its rows were removed
    */
   isEmptied = false
+  numOpen = 0
+  mostOpen = 0
 
   async provision(options: PersistenceProvisionOptions) {
     this.provisioned = options
@@ -137,7 +141,23 @@ class ReportPersistence extends InMemoryPersistence {
 
   override async beginTransaction(options?: BeginTransactionOptions) {
     await this.record(`beginTransaction ${JSON.stringify(options)}`)
-    return super.beginTransaction()
+    const transaction = await super.beginTransaction()
+    this.mostOpen = Math.max(this.mostOpen, ++this.numOpen)
+    const end = (statement: 'commit' | 'rollback') => async () => {
+      await this.record(statement)
+      await transaction[statement]()
+      this.numOpen--
+    }
+    return {
+      ...transaction,
+      storeOutgoingMessages: async (messages: OutgoingMessage[]) => {
+        const duplicateIds = await transaction.storeOutgoingMessages(messages)
+        await this.record('storeOutgoingMessages')
+        return duplicateIds
+      },
+      commit: end('commit'),
+      rollback: end('rollback')
+    }
   }
 
   override async removeIncomingMessagesBefore(before: Date, limit: number) {
@@ -150,6 +170,14 @@ class ReportPersistence extends InMemoryPersistence {
     await this.before?.(call)
   }
 }
+
+/**
+ * Waits on the fake clock, which the bus' own `sleep()` doesn't
+ */
+const sleepOnTimer = async (ms: number): Promise<void> =>
+  new Promise(resolve => {
+    setTimeout(resolve, ms)
+  })
 
 const errorOf = async (promise: Promise<unknown>): Promise<unknown> =>
   promise.then(
@@ -225,11 +253,24 @@ describe('BusInstance', () => {
     it.each([undefined, null, {}, 'hourly'])(
       'should refuse %p as a schedule',
       value => {
-        expect(() =>
-          configure().withSchedule(value as unknown as Schedule)
-        ).toThrow(ScheduleNotRecognized)
+        const add = () => configure().withSchedule(value as unknown as Schedule)
+        expect(add).toThrow(InvalidSchedule)
+        expect(add).toThrow('look for a circular import')
       }
     )
+
+    it('should name a message that is passed as a schedule, but not what it holds', () => {
+      const message = CreateReport({ hour: at(1), secret: SECRET })
+      let error: unknown
+      try {
+        configure().withSchedule(message as unknown as Schedule)
+      } catch (e) {
+        error = e
+      }
+      const text = inspect(error, { depth: null, showHidden: true })
+      expect(text).toContain(CreateReport.NAME)
+      expect(text).not.toContain(SECRET)
+    })
 
     it('should refuse one once the bus is built', () => {
       const configuration = configure()
@@ -507,10 +548,84 @@ describe('BusInstance', () => {
       )
     })
 
-    it('should be sent by a scheduler', async () => {
-      await start(hourly, configure().asScheduler())
+    it('should be sent by a scheduler, also once it was stopped and started again', async () => {
+      const bus = await start(hourly, configure().asScheduler())
       await pass(HOUR)
-      expect(queue.hours).toEqual([at(1)])
+      const stopped = bus.stop()
+      await pass(1_000)
+      await stopped
+      await bus.start()
+      await pass(HOUR)
+      expect(queue.hours).toEqual([at(1), at(2)])
+    })
+
+    it('should give the message of another type another id', async () => {
+      const ids: (string | undefined)[] = []
+      for (const name of ['monthly', 'yearly']) {
+        jest.setSystemTime(STARTED_AT)
+        persistence = new ReportPersistence()
+        queue = new ReportQueue()
+        const bus = await start(
+          defineSchedule('due', {
+            every: HOUR,
+            send: () => defineCommand(`@node-ts/bus-core/${name}`)()()
+          }),
+          configure().withMiddleware({
+            outgoing: async ({ attributes }) => {
+              ids.push(attributes.messageId)
+            }
+          })
+        )
+        await pass(HOUR)
+        await dispose(bus)
+      }
+      expect(ids).toHaveLength(2)
+      expect(ids[0]).not.toEqual(ids[1])
+    })
+
+    it('should not send a message of another type than before', async () => {
+      let isOther = false
+      await start(
+        defineSchedule('fickle', {
+          every: HOUR,
+          publish: () =>
+            isOther
+              ? (CreateReport({
+                  hour: '',
+                  secret: SECRET
+                }) as unknown as ReturnType<typeof ReportDue>)
+              : ReportDue()
+        })
+      )
+      isOther = true
+      await pass(HOUR)
+      expect(queue.published).toEqual([])
+      expect(logger.holding(CreateReport.NAME)[0]).toContain("'fickle'")
+    })
+
+    it('should say that middleware dropped it, rather than that it was sent', async () => {
+      await start(
+        hourly,
+        configure().withMiddleware({ outgoing: async () => undefined })
+      )
+      await pass(HOUR)
+      expect(logger.holding("Sent a schedule's message")).toEqual([])
+      expect(
+        logger.holding("middleware dropped a schedule's message")
+      ).toHaveLength(1)
+    })
+
+    it('should remove old inbox records, without withOutbox()', async () => {
+      await start()
+      await pass(2 * HOUR)
+      expect(persistence.calls).toContain('removeIncomingMessagesBefore')
+    })
+
+    it('should warn that others cannot see what is kept in memory', async () => {
+      await start()
+      expect(
+        logger.holding('Schedules are kept in ReportPersistence')
+      ).toHaveLength(1)
     })
 
     it('should not log what it holds', async () => {
@@ -518,6 +633,209 @@ describe('BusInstance', () => {
       await pass(HOUR)
       expect(logger.holding("Sent a schedule's message")).toHaveLength(1)
       expect(logger.holding(SECRET)).toEqual([])
+    })
+  })
+
+  describe('when several schedules are due at once', () => {
+    const createReports = (count: number) =>
+      Array.from({ length: count }, (_, n) =>
+        defineSchedule(`report-${n}`, { every: HOUR, send: createReport })
+      )
+    const startAll = async (schedules: Schedule[]) => {
+      const bus = build(configure().withSchedule(...schedules))
+      await bus.initialize()
+      await bus.start()
+      return bus
+    }
+
+    it('should send two at a time', async () => {
+      await startAll(createReports(6))
+      persistence.before = async call =>
+        call === 'commit' ? sleepOnTimer(1_000) : undefined
+      await pass(30 * MINUTE + 10_000)
+      expect(queue.hours).toHaveLength(6)
+      expect(persistence.mostOpen).toEqual(2)
+    })
+
+    it('should wait for a random time first', async () => {
+      const { random } = Math
+      Math.random = () => 0.8
+      try {
+        await startAll(createReports(1))
+        await pass(30 * MINUTE + 150)
+        expect(queue.hours).toEqual([])
+        await pass(100)
+        expect(queue.hours).toEqual([at(1)])
+      } finally {
+        Math.random = random
+      }
+    })
+
+    it('should not have the others wait for a slow broker', async () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const send = queue.send.bind(queue)
+      let numSends = 0
+      Object.defineProperty(queue, 'send', {
+        value: async (...args: Parameters<typeof send>) => {
+          if (++numSends <= 2) {
+            await promise
+          }
+          await send(...args)
+        }
+      })
+      await startAll(createReports(4))
+      await pass(30 * MINUTE + 1_000)
+      expect(queue.hours).toHaveLength(2)
+      resolve()
+    })
+
+    it('should read a few at a time as it starts', async () => {
+      const bus = build(configure().withSchedule(...createReports(10)))
+      await bus.initialize()
+      persistence.before = async call =>
+        call === 'getWorkflowState' ? sleepOnTimer(1_000) : undefined
+      const started = bus.start()
+      await pass(2_500)
+      expect(bus.state).toEqual(BusState.Started)
+      await started
+    })
+
+    it('should read no more once it is stopped', async () => {
+      const bus = build(configure().withSchedule(...createReports(100)))
+      await bus.initialize()
+      persistence.before = async call =>
+        call === 'getWorkflowState' ? sleepOnTimer(1_000) : undefined
+      const started = bus.start()
+      await pass(1_500)
+      const from = Date.now()
+      await dispose(bus)
+      await started
+      expect(Date.now() - from).toBeLessThanOrEqual(2_000)
+    })
+  })
+
+  describe('when a schedule takes too long to send', () => {
+    const due = defineSchedule('due', {
+      every: HOUR,
+      publish: () => ReportDue()
+    })
+    const isSending = (call: string) => call.startsWith('beginTransaction')
+
+    describe('because middleware never returns', () => {
+      let release: (() => void)[]
+
+      beforeEach(async () => {
+        release = []
+        const bus = build(
+          configure()
+            .withMiddleware({
+              outgoing: async ({ message }, next) => {
+                if (message.$name === ReportDue.NAME) {
+                  await new Promise<void>(resolve => release.push(resolve))
+                }
+                await next()
+              }
+            })
+            .withSchedule(due, { ...due, id: 'also-due' }, hourly)
+        )
+        await bus.initialize()
+        await bus.start()
+      })
+
+      afterEach(() => release.forEach(resolve => resolve()))
+
+      it('should roll back, and keep sending the other schedules', async () => {
+        await pass(30 * MINUTE + 15_500)
+        expect(release).toHaveLength(2)
+        expect(persistence.numOpen).toEqual(0)
+        await pass(2 * HOUR)
+        expect(queue.hours).toEqual([at(1), at(2), at(3)])
+      })
+
+      it('should send nothing if it returns after all', async () => {
+        await pass(30 * MINUTE + 15_500)
+        release.splice(0).forEach(resolve => resolve())
+        await pass(100)
+        expect(queue.published).toEqual([])
+      })
+
+      it('should send it with the next try', async () => {
+        await pass(30 * MINUTE + 17_000)
+        expect(release).toHaveLength(4)
+        release.splice(0).forEach(resolve => resolve())
+        await pass(1_000)
+        expect(queue.published).toEqual([ReportDue.NAME, ReportDue.NAME])
+      })
+    })
+
+    it('should not send if the database only answers after that', async () => {
+      const created: Date[] = []
+      await start({
+        ...hourly,
+        createMessage: occurrence => {
+          created.push(occurrence.scheduledFor)
+          return createReport(occurrence)
+        }
+      })
+      created.length = 0
+      const { promise, resolve } = Promise.withResolvers<void>()
+      persistence.before = async call => (isSending(call) ? promise : undefined)
+      await pass(30 * MINUTE + 15_500)
+      persistence.before = undefined
+      resolve()
+      await pass(100)
+      expect(created).toEqual([])
+      expect(persistence.numOpen).toEqual(0)
+    })
+
+    it('should not commit if it was storing the message', async () => {
+      await start()
+      const { promise, resolve } = Promise.withResolvers<void>()
+      persistence.before = async call =>
+        call === 'storeOutgoingMessages' ? promise : undefined
+      await pass(30 * MINUTE + 15_500)
+      persistence.before = undefined
+      resolve()
+      await pass(100)
+      expect(persistence.calls).toContain('rollback')
+      expect(persistence.calls).not.toContain('commit')
+      expect(queue.hours).toEqual([])
+    })
+
+    describe('and the database never answers', () => {
+      let bus: BusInstance
+      let resolve: () => void
+
+      beforeEach(async () => {
+        const answered = Promise.withResolvers<void>()
+        resolve = answered.resolve
+        bus = await start(
+          hourly,
+          configure().withSchedule(due, { ...due, id: 'also-due' })
+        )
+        persistence.calls.length = 0
+        persistence.before = async call =>
+          isSending(call) || call === 'rollback' ? answered.promise : undefined
+        await pass(3 * HOUR)
+      })
+
+      it('should only hold two connections, and go on once one is free', async () => {
+        expect(persistence.calls.filter(isSending)).toHaveLength(2)
+        expect(queue.hours).toEqual([])
+        persistence.before = undefined
+        resolve()
+        await pass(MINUTE)
+        expect(queue.hours).toEqual([at(3)])
+        expect(queue.published).toHaveLength(2)
+      })
+
+      it('should still stop', async () => {
+        const stopped = bus.stop()
+        await pass(1_000)
+        await stopped
+        expect(bus.state).toEqual(BusState.Stopped)
+        resolve()
+      })
     })
   })
 

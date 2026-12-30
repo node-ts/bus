@@ -9,7 +9,8 @@ import { Persistence } from './persistence'
  *
  * The bus calls either `commit()` or `rollback()`, once, and nothing after that. Both end the transaction and release
  * what it holds, such as a database connection, even when they throw. Any call after that throws
- * `TransactionNotActive`.
+ * `TransactionNotActive`. For a schedule, `rollback()` may come while another call hasn't finished, such as one the
+ * database takes too long to answer.
  *
  * The handlers of a message run at the same time, so it must accept a call before the previous one has finished.
  *

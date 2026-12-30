@@ -1233,7 +1233,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
     const { scheduleRunner } = this
     if (scheduleRunner) {
-      await this.orStopped(call, async () => scheduleRunner.register())
+      await this.orStopped(call, async () =>
+        scheduleRunner.register(() => call !== this.startStopCalls)
+      )
       if (this.wasStoppedSince(call)) {
         return
       }

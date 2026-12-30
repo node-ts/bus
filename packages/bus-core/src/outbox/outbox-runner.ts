@@ -14,7 +14,12 @@ import {
   CommittedMessage,
   CommittedMessageSender
 } from './committed-message-sender'
-import { TransactionRollbackReason, TransactionRolledBack } from './error'
+import {
+  TransactionNotActive,
+  TransactionNotActiveReason,
+  TransactionRollbackReason,
+  TransactionRolledBack
+} from './error'
 import { Outbox, OutboxState } from './outbox'
 import { OutboxPersistence } from './outbox-persistence'
 import {
@@ -103,7 +108,9 @@ export class OutboxRunner {
    * @param message the message being handled, or `undefined` for a `transaction()`
    * @param work what to run, given its outbox
    * @param beginFlush called once the work has ended, and throws if nothing it did may be kept any more
-   * @param onCommitted called once the transaction is committed, before its messages are sent
+   * @param onEnded called once the transaction has ended. If it was committed, its messages are sent after that.
+   * @param givenUp rolls the transaction back once it's aborted, even if the work never ends. What the work still does is
+   * dropped, unless the transaction is being committed by then.
    * @returns what the work returns, once the outbox is flushed
    * @throws the error the work throws, or the persistence's error if the transaction can't be begun or committed
    */
@@ -111,7 +118,8 @@ export class OutboxRunner {
     message: Message | undefined,
     work: (outbox: Outbox) => Promise<TResult>,
     beginFlush = this.assertNotGivenUp,
-    onCommitted?: () => void
+    onEnded?: () => void,
+    givenUp?: AbortSignal
   ): Promise<TResult> {
     const transaction = await this.outboxPersistence?.beginTransaction({
       messageName: message?.$name,
@@ -125,6 +133,11 @@ export class OutboxRunner {
           this.unitOfWorkContext.currentScope()
         )
     const outbox = new Outbox(transaction, workflowStateSaves, this.logger)
+    outbox.onTransactionEnded = onEnded
+    givenUp?.addEventListener('abort', () => {
+      // It never rejects
+      void this.rollback(outbox)
+    })
     return this.storage.run(outbox, async () =>
       this.unitOfWorkContext.run(
         transaction ?? workflowStateSaves!,
@@ -142,7 +155,7 @@ export class OutboxRunner {
               )
               throw error
             }
-            await this.flushOutbox(outbox, message, beginFlush, onCommitted)
+            await this.flushOutbox(outbox, message, beginFlush)
             return result
           } finally {
             // Whatever failed, such as a message that couldn't be converted to store it, the transaction is never left
@@ -157,7 +170,9 @@ export class OutboxRunner {
   /**
    * Runs the work of a `transaction()`: in an outbox and transaction of its own, or joined to those already running
    * @param work what to run, given the persistence transaction
-   * @param beginFlush as for `runInOutbox()`. It isn't called if the work joined a transaction, and nor is `onCommitted`.
+   * @param beginFlush as for `runInOutbox()`. It isn't called if the work joined a transaction, and nor is `onEnded`.
+   * @param onEnded as for `runInOutbox()`
+   * @param givenUp as for `runInOutbox()`
    * @returns what the work returns, once the transaction is committed, or straight away if it joined one
    * @throws the error the work throws, the first refusal of a message it sent, or the persistence's error if the
    * transaction can't be begun or committed
@@ -165,7 +180,8 @@ export class OutboxRunner {
   async runInTransaction<TResult>(
     work: (transaction: PersistenceTransaction | undefined) => Promise<TResult>,
     beginFlush: () => void,
-    onCommitted?: () => void
+    onEnded?: () => void,
+    givenUp?: AbortSignal
   ): Promise<TResult> {
     const outbox = this.current()
     if (outbox?.transaction && outbox.state === OutboxState.Open) {
@@ -208,7 +224,8 @@ export class OutboxRunner {
         return result
       },
       beginFlush,
-      onCommitted
+      onEnded,
+      givenUp
     )
   }
 
@@ -231,8 +248,7 @@ export class OutboxRunner {
   private async flushOutbox(
     outbox: Outbox,
     message: Message | undefined,
-    beginFlush: () => void,
-    onCommitted: (() => void) | undefined
+    beginFlush: () => void
   ): Promise<void> {
     try {
       beginFlush()
@@ -276,12 +292,7 @@ export class OutboxRunner {
 
     if (outbox.transaction) {
       // Close the outbox before flushing so that any later sends go straight to the transport instead of being lost
-      await this.commitOutbox(
-        outbox,
-        outbox.transaction,
-        outbox.close(),
-        onCommitted
-      )
+      await this.commitOutbox(outbox, outbox.transaction, outbox.close())
       return
     }
 
@@ -404,8 +415,7 @@ export class OutboxRunner {
   private async commitOutbox(
     outbox: Outbox,
     transaction: PersistenceTransaction,
-    outboxedMessages: OutboxedMessage[],
-    onCommitted: (() => void) | undefined
+    outboxedMessages: OutboxedMessage[]
   ): Promise<void> {
     const { leaseMs, sendTimeoutMs } =
       DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
@@ -437,10 +447,18 @@ export class OutboxRunner {
               toStore.map(({ outgoingMessage }) => outgoingMessage)
             )
           : []
+      if (outbox.transactionEnded) {
+        // Given up on while the messages were being stored
+        throw new TransactionNotActive(
+          'commit',
+          this.persistence.constructor.name,
+          TransactionNotActiveReason.Ended
+        )
+      }
       // Ends the transaction, even when it throws
       outbox.transactionEnded = true
       await transaction.commit()
-      onCommitted?.()
+      outbox.onTransactionEnded?.()
       const notStoredIds = new Set(duplicateIds)
       committed = toStore.filter(
         ({ outgoingMessage: { id } }) => !notStoredIds.has(id)
@@ -498,5 +516,6 @@ export class OutboxRunner {
         error: serializeError(error)
       })
     }
+    outbox.onTransactionEnded?.()
   }
 }

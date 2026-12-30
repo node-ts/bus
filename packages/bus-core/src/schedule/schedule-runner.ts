@@ -8,13 +8,11 @@ import {
   WorkflowStateVersionConflict
 } from '../workflow/persistence'
 import { ScheduleStoreTimedOut } from './error'
-import { MAX_AHEAD_MS } from './max-ahead'
 import { OccurrenceSender } from './occurrence-sender'
-import { Occurrences } from './occurrences'
-import { occurrencesFor } from './occurrences-for'
+import { Occurrences, occurrencesFor } from './occurrences'
 import { Schedule } from './schedule'
 import { ScheduleState } from './schedule-state'
-import { ScheduleStore } from './schedule-store'
+import { MAX_AHEAD_MS, ScheduleStore } from './schedule-store'
 
 /**
  * How long the transaction of an occurrence may wait for this process, such as for middleware, before the database ends it.
@@ -23,8 +21,8 @@ import { ScheduleStore } from './schedule-store'
 export const SCHEDULE_TRANSACTION_TIMEOUT_MS: Milliseconds = 10_000
 
 /**
- * How long to wait for the database before trying again, on another connection. It's longer than another instance can hold
- * the schedule for, and than a broker has to take the message.
+ * How long to wait for the database before giving up on a try, whose transaction is then rolled back. It's longer than
+ * another instance can hold the schedule for, and than a broker has to take the message.
  */
 const CHECK_TIMEOUT_MS: Milliseconds = 15_000
 
@@ -36,10 +34,15 @@ const MAX_WAIT_MS: Milliseconds = 60_000
 
 /**
  * How many schedules are checked at a time, and the longest random wait before that. Many are often due at the same minute,
- * on every instance.
+ * on every instance. It's also how many connections schedules can hold when the database doesn't answer.
  */
 const CHECK_CONCURRENCY = 2
 const MAX_JITTER_MS: Milliseconds = 250
+
+/**
+ * How many schedules are read at a time as the bus starts, before it handles messages
+ */
+const REGISTER_CONCURRENCY = 5
 
 const FIRST_RETRY_MS: Milliseconds = 1_000
 const CONFLICT_RETRY_MS: Milliseconds = 5
@@ -70,7 +73,7 @@ export class ScheduleRunner {
   private readonly running: RunningSchedule[]
   private loops: Promise<void>[] = []
   private numFreeSlots = CHECK_CONCURRENCY
-  private readonly waitingForSlot: (() => void)[] = []
+  private readonly waitingForSlot: ((hasSlot: boolean) => void)[] = []
 
   constructor(
     schedules: readonly Schedule[],
@@ -92,17 +95,29 @@ export class ScheduleRunner {
   /**
    * Reads how far the schedules have got, and saves those that are new or due at other times now. The bus does this before it
    * reads a message, so that it doesn't start if it isn't allowed to.
+   * @param isStopped whether the bus was told to stop meanwhile, from when no other schedule is read
    * @throws ScheduleStoreTimedOut if the persistence doesn't answer
    * @throws the persistence's error
    */
-  async register(): Promise<void> {
-    for (const running of this.running) {
-      await this.inTime(running, async () => this.registerOne(running))
-      const { schedule, occurrences } = running
-      this.logger.info('Schedule started', {
-        schedule: schedule.id,
-        next: toText(occurrences.next(Date.now()))
-      })
+  async register(isStopped: () => boolean): Promise<void> {
+    const waiting = [...this.running]
+    const registerWaiting = async () => {
+      while (waiting.length && !isStopped()) {
+        const running = waiting.shift()!
+        try {
+          await this.inTime(running, async () => this.registerOne(running))
+        } catch (error) {
+          waiting.length = 0
+          throw error
+        }
+      }
+    }
+    const results = await Promise.allSettled(
+      Array.from({ length: REGISTER_CONCURRENCY }, registerWaiting)
+    )
+    const failure = results.find(({ status }) => status === 'rejected')
+    if (failure) {
+      throw (failure as PromiseRejectedResult).reason
     }
     if (this.persistence.durable === false) {
       this.logger.warn(
@@ -123,15 +138,18 @@ export class ScheduleRunner {
    * Waits for the messages that are being sent. The signal has to be aborted first.
    */
   async stop(): Promise<void> {
+    this.waitingForSlot.splice(0).forEach(resolve => resolve(false))
     await Promise.all(this.loops)
   }
 
   private async registerOne(running: RunningSchedule): Promise<void> {
+    const { schedule, occurrences } = running
     running.startedAt = Date.now()
-    running.doneUntil = await this.store.register(
-      running.schedule,
-      running.startedAt
-    )
+    running.doneUntil = await this.store.register(schedule, running.startedAt)
+    this.logger.info('Schedule started', {
+      schedule: schedule.id,
+      next: toText(occurrences.next(Date.now()))
+    })
   }
 
   /**
@@ -155,13 +173,14 @@ export class ScheduleRunner {
       }
       await sleepUnlessAborted(Math.random() * MAX_JITTER_MS, stopping)
       try {
-        await this.inSlot(async leaveSlot => {
-          if (!stopping.aborted) {
-            await this.inTime(running, async () =>
-              this.check(running, stopping, leaveSlot)
-            )
-          }
-        })
+        const leaveSlot = await this.takeSlot(stopping)
+        if (!leaveSlot) {
+          return
+        }
+        // It keeps the slot after its time is up, until the database has let go of its connection
+        await this.inTime(running, async givenUp =>
+          this.check(running, stopping, givenUp, leaveSlot).finally(leaveSlot)
+        )
         numConflicts = 0
         numFailures = 0
       } catch (error) {
@@ -203,20 +222,24 @@ export class ScheduleRunner {
 
   /**
    * Sends the latest occurrence that's due, if it's later than the last one sent
-   * @param leaveSlot called once it only waits for the broker, which mustn't hold up the other schedules
+   * @param givenUp aborted once it has taken too long, from when it sends nothing
+   * @param leaveSlot called once its transaction has ended. What it may still wait for, the broker or middleware, mustn't hold
+   * up the other schedules.
    */
   private async check(
     running: RunningSchedule,
     stopping: AbortSignal,
+    givenUp: AbortSignal,
     leaveSlot: () => void
   ): Promise<void> {
     const now = Date.now()
-    if (!this.isDue(running, now)) {
+    if (stopping.aborted || !this.isDue(running, now)) {
       return
     }
     const { schedule } = running
     const due = running.occurrences.latest(now)
     const state = await this.store.read(schedule)
+    givenUp.throwIfAborted()
     if (!state) {
       // Removed since. The occurrence is still due on the next check, and later than this.
       await this.store.register(schedule, running.doneUntil)
@@ -237,14 +260,22 @@ export class ScheduleRunner {
     if (stopping.aborted) {
       return
     }
-    const sent = await this.sender.send(schedule, state, due, leaveSlot)
+    const message = await this.sender.send(
+      schedule,
+      state,
+      due,
+      leaveSlot,
+      givenUp
+    )
     running.doneUntil = due
-    if (sent) {
-      this.logger.info("Sent a schedule's message", {
-        schedule: schedule.id,
-        scheduledFor: toText(due),
-        ...sent
-      })
+    if (message) {
+      const { isDropped, ...sent } = message
+      this.logger.info(
+        isDropped
+          ? "Outgoing middleware dropped a schedule's message"
+          : "Sent a schedule's message",
+        { schedule: schedule.id, scheduledFor: toText(due), ...sent }
+      )
     }
   }
 
@@ -260,51 +291,57 @@ export class ScheduleRunner {
   }
 
   /**
-   * Waits for the persistence for a limited time. Work that takes longer isn't cancelled, and does no harm if it finishes:
-   * only one transaction can record an occurrence.
+   * Waits for the persistence for a limited time, and then gives up on the work
+   * @param work what to do, given what's aborted once its time is up
    */
   private async inTime(
     { schedule }: RunningSchedule,
-    work: () => Promise<void>
+    work: (givenUp: AbortSignal) => Promise<void>
   ): Promise<void> {
+    const givenUp = new AbortController()
     const { inTime } = await settleWithin(
-      async () => this.workInProgress.runBusWork(work),
+      async () =>
+        this.workInProgress.runBusWork(async () => work(givenUp.signal)),
       CHECK_TIMEOUT_MS
     )
     if (!inTime) {
-      throw new ScheduleStoreTimedOut(schedule.id, CHECK_TIMEOUT_MS)
+      const error = new ScheduleStoreTimedOut(schedule.id, CHECK_TIMEOUT_MS)
+      givenUp.abort(error)
+      throw error
     }
   }
 
   /**
-   * Does work while fewer than `CHECK_CONCURRENCY` others do
-   * @param work what to do, given what lets the next one begin before it ends
+   * Waits until fewer than `CHECK_CONCURRENCY` others have a slot
+   * @returns what lets the next one begin, or `undefined` if the bus stops first
    */
-  private async inSlot(
-    work: (leaveSlot: () => void) => Promise<void>
-  ): Promise<void> {
+  private async takeSlot(
+    stopping: AbortSignal
+  ): Promise<(() => void) | undefined> {
+    if (stopping.aborted) {
+      return undefined
+    }
     if (this.numFreeSlots > 0) {
       this.numFreeSlots--
-    } else {
-      await new Promise<void>(resolve => this.waitingForSlot.push(resolve))
+    } else if (
+      !(await new Promise<boolean>(resolve =>
+        this.waitingForSlot.push(resolve)
+      ))
+    ) {
+      return undefined
     }
     let hasLeft = false
-    const leaveSlot = () => {
+    return () => {
       if (hasLeft) {
         return
       }
       hasLeft = true
       const next = this.waitingForSlot.shift()
       if (next) {
-        next()
+        next(true)
       } else {
         this.numFreeSlots++
       }
-    }
-    try {
-      await work(leaveSlot)
-    } finally {
-      leaveSlot()
     }
   }
 }

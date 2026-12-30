@@ -10,6 +10,18 @@ import { ScheduleStore } from './schedule-store'
 import { ScheduledMessages } from './scheduled-messages'
 
 /**
+ * The message of an occurrence
+ */
+interface OccurrenceMessage {
+  messageName: string
+  messageId: string
+  /**
+   * Whether outgoing middleware dropped it, by not calling `next()`
+   */
+  isDropped: boolean
+}
+
+/**
  * Sends the message of one occurrence, in a transaction that at most one instance can commit
  */
 export class OccurrenceSender {
@@ -31,17 +43,24 @@ export class OccurrenceSender {
   /**
    * Sends the message of an occurrence, unless another instance has
    * @param state the state of the schedule, as it was read
-   * @param onCommitted called once it's committed, before it's sent to the broker
-   * @returns the message that was sent, or `undefined` if another instance had sent it. One that's committed but couldn't be
-   * sent yet is stored, and a dispatcher sends it.
+   * @param onEnded called once its transaction has ended, before the message is sent to the broker
+   * @param givenUp aborted when it takes too long, which rolls the transaction back. Nothing is sent after that, unless it was
+   * being committed.
+   * @returns the message, and whether outgoing middleware dropped it, or `undefined` if another instance had sent it. One
+   * that's committed but couldn't be sent yet is stored, and a dispatcher sends it.
    * @throws WorkflowStateVersionConflict if the state was saved since it was read
    */
   async send(
     schedule: Schedule,
     state: ScheduleState,
     occurrence: Milliseconds,
-    onCommitted: () => void
-  ): Promise<{ messageName: string; messageId: string } | undefined> {
+    onEnded: () => void,
+    givenUp: AbortSignal
+  ): Promise<OccurrenceMessage | undefined> {
+    const assertNotGivenUp = () => {
+      this.assertNotGivenUp()
+      givenUp.throwIfAborted()
+    }
     const identity = [
       this.endpoint,
       schedule.id,
@@ -49,8 +68,8 @@ export class OccurrenceSender {
     ]
     return this.outboxRunner.runInTransaction(
       async transaction => {
-        // The database may only have begun it once the bus was disposed
-        this.assertNotGivenUp()
+        // The database may only have begun it after that, or answer after that below
+        assertNotGivenUp()
         // First, so that others wait for this transaction rather than call the function too. It isn't the message's id, or the
         // inbox would skip the message once it's received.
         const isFirst = await transaction!.recordIncomingMessage(
@@ -60,8 +79,10 @@ export class OccurrenceSender {
         if (!isFirst) {
           return undefined
         }
+        assertNotGivenUp()
         // The inbox forgets, so this is what a later start goes by
         await this.store.saveSent(schedule, state, occurrence, transaction!)
+        assertNotGivenUp()
         const message = await this.workInProgress.runUserCode(() =>
           this.messages.create(schedule, occurrence)
         )
@@ -70,10 +91,12 @@ export class OccurrenceSender {
         await (schedule.kind === 'send'
           ? this.messageSender.send(message as Command, { messageId })
           : this.messageSender.publish(message as Event, { messageId }))
-        return { messageName: message.$name, messageId }
+        const isDropped = !this.outboxRunner.current()!.messages.length
+        return { messageName: message.$name, messageId, isDropped }
       },
-      this.assertNotGivenUp,
-      onCommitted
+      assertNotGivenUp,
+      onEnded,
+      givenUp
     )
   }
 }

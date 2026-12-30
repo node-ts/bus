@@ -311,7 +311,8 @@ export class InMemoryPersistence implements Persistence {
         return this.recordInTransaction(
           pending,
           inboxKey(endpoint, messageId),
-          transactionEnded
+          transactionEnded,
+          () => assertActive('recordIncomingMessage')
         )
       },
       commit: async () => {
@@ -462,7 +463,8 @@ export class InMemoryPersistence implements Persistence {
   private async recordInTransaction(
     pending: PendingChanges,
     key: string,
-    transactionEnded: Promise<void>
+    transactionEnded: Promise<void>,
+    assertActive: () => void
   ): Promise<boolean> {
     while (true) {
       if (pending.incomingMessages.has(key) || this.incomingMessages.has(key)) {
@@ -474,6 +476,8 @@ export class InMemoryPersistence implements Persistence {
       }
       // Recorded when it was committed, or released when it was rolled back
       await heldByAnother
+      // It may have been rolled back while it waited, and then nothing would release what it records
+      assertActive()
     }
     pending.incomingMessages.add(key)
     this.heldIncomingMessages.set(key, transactionEnded)

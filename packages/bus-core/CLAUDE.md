@@ -130,7 +130,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - The state is a `WorkflowState` called `bus_schedules`, so persistences need nothing new. It's keyed by `endpointName` and id, and `definition` tells whether the times changed.
 - The message's id hashes its `$name` too: two services' schedulers can have the same name and schedule id.
 - **A time over a minute ahead of the clock says nothing**, whoever wrote it, in memory or stored: a wrong clock mustn't stop a schedule until it's caught up with.
-- Nothing may hold a schedule for good: the transaction gets `timeoutMs` (10 s), and each check a deadline (15 s, longer than that and than a send). At most two checks run at a time, after a random wait, since hundreds may be due at once on every instance.
+- Nothing may hold a schedule for good: the transaction gets `timeoutMs` (10 s), and each check a deadline (15 s, longer than that and than a send), after which it's rolled back and sends nothing. At most two checks run at a time, after a random wait, since hundreds may be due at once on every instance. A check keeps its slot until its transaction has ended, not until it returns: middleware may never, and a silent connection must not take the whole pool.
 - `ScheduledMessages` calls each function once before anything is touched, to know its `$name`, so its topic is provisioned and always checked.
 - **A bus without schedules does exactly what it did**: no state, query, permission or timer. Keep whatever you add behind `hasSchedules`.
 - Tests: `bus-instance-schedules.integration.ts` runs a bus on fake timers. Its read loop pauses on the real clock, so wait for a handler with `queue.idle()`. `createFrequentSchedule()` in bus-test makes one that's due every second.
