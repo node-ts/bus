@@ -23,16 +23,14 @@ import {
   TestRoundTripCommand
 } from './helpers'
 import { createTestRoundTripCommand } from './message-round-trip-cases'
-
-/**
- * Far enough ahead that a running bus never finds the suite's stored messages due, since it claims them at the
- * current time. The store tests claim at explicit times from here.
- */
-const STORE_TEST_EPOCH = Date.parse('2900-01-01T00:00:00.000Z')
-
-const LEASE_MS = 10_000
-
-const MAX_LEASE_MS = 3 * LEASE_MS
+import { outgoingMessageParkingTests } from './outgoing-message-parking-tests'
+import {
+  at,
+  createOutgoingMessage,
+  createReply,
+  LEASE_MS,
+  MAX_LEASE_MS
+} from './stored-messages'
 
 /**
  * How long a message stored with a lease is held for. Long enough that the suite's running bus never claims it.
@@ -43,40 +41,6 @@ const STORED_LEASE_MS = 60_000
  * How long a test waits for scheduled messages to be sent
  */
 const TIMEOUT_MS = 20_000
-
-const at = (offsetMs: number): Date => new Date(STORE_TEST_EPOCH + offsetMs)
-
-const createOutgoingMessage = (
-  dueAt: Date,
-  kind: OutgoingMessage['kind'] = 'send'
-): OutgoingMessage => {
-  const id = randomUUID()
-  return {
-    id,
-    kind,
-    message: {
-      $name: TestCommand.NAME,
-      $version: 1,
-      value: 'scheduled',
-      date: '2020-01-02T03:04:05.006Z',
-      nested: { 'dotted.key': 1, $dollarKey: [{ '%percent': true }] }
-    },
-    attributes: {
-      correlationId: randomUUID(),
-      messageId: id,
-      sentAt: '2026-01-01T00:00:00.000Z',
-      attributes: { tenant: 'a', count: 2, flag: true },
-      stickyAttributes: { workflowId: randomUUID() }
-    },
-    headers: { 'x-tenant': 'a', 'x-count': 3, 'x-flag': false },
-    dueAt
-  }
-}
-
-const createReply = (dueAt: Date): OutgoingMessage => ({
-  ...createOutgoingMessage(dueAt, 'reply'),
-  destination: 'requester-queue'
-})
 
 interface ReceivedRoundTrip {
   message: TestRoundTripCommand
@@ -91,6 +55,8 @@ interface ReceivedRoundTrip {
  * messages through buses that use the persistence, and checks each arrives once, when it's due, with its attributes,
  * headers and nested types. The first bus provisions with `bus.provision()`, and every bus then initializes without
  * provisioning, so `initialize()` only checks that what `provision()` created exists.
+ *
+ * If the persistence implements the methods that park messages, it checks those too.
  *
  * The suite stores messages due in the year 2900, and deletes them as it goes. Give it a persistence on its own
  * database or schema, since a running bus that shares the store with it could send its scheduled messages.
@@ -720,6 +686,16 @@ export const scheduledMessageRoundTripTests = (
       it('should send each message once', () => {
         expect([...receivedCommandIds].sort()).toEqual([...sentIds].sort())
       })
+    })
+
+    describe('and it can park messages', () => {
+      if (persistence.recordRefusedOutgoingMessages) {
+        // Replayed messages are due now, so a running bus would claim them
+        beforeAll(async () => bus.stop())
+        outgoingMessageParkingTests(persistence)
+      } else {
+        it.todo('should implement the methods that park messages')
+      }
     })
   })
 }

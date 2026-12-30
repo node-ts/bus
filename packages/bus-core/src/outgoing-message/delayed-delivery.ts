@@ -10,15 +10,20 @@ import {
 } from '../outbox/outboxed-message'
 import { Serializer } from '../serialization'
 import { BusDependencies } from '../service-bus/bus-dependencies'
+import { InvalidOperation } from '../service-bus/error'
 import { PeriodicTaskRunner } from '../util/periodic-task'
 import { Persistence } from '../workflow/persistence'
 import { isPersistenceShared } from '../workflow/persistence/persistence-users'
 import { assertDeliveryOptions } from './assert-delivery-options'
 import {
   DelayedDeliveryNotSupported,
-  DelayedDeliveryUnsupportedReason
+  DelayedDeliveryUnsupportedReason,
+  ParkingNotSupported
 } from './error'
+import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from './outgoing-message-dispatcher-options'
 import { isOutgoingMessageStore } from './outgoing-message-store'
+import { isParkingStore } from './parking-store'
+import { RefusalRecorder } from './refusal-recorder'
 import { ReplyDispatcher } from './reply-dispatcher'
 import { ScheduledMessageDispatcher } from './scheduled-message-dispatcher'
 import { SendOptions } from './send-options'
@@ -33,6 +38,10 @@ export interface DelayedDeliveryRole {
    * Whether dispatching is on, which `withDelayedDelivery({ dispatch: false })` turns off
    */
   dispatch: boolean
+  /**
+   * How many refusals park a stored message, which `withDelayedDelivery({ parkAfterRefusals })` sets
+   */
+  parkAfterRefusals?: number | undefined
   /**
    * Whether the bus can be started, which a send-only bus or one with a `Receiver` can't. Only a started bus dispatches.
    */
@@ -84,15 +93,30 @@ export class DelayedDelivery {
         outgoingMessage,
         timeoutMs
       ) => transportSender.sendStoredMessage(outgoingMessage, timeoutMs)
+      const { parkAfterRefusals } = options
+      // One for each dispatcher, so that replies, which requesters can make fail, don't hide sends in the logs
+      const createRefusalRecorder = () =>
+        parkAfterRefusals !== undefined && isParkingStore(persistence)
+          ? new RefusalRecorder(
+              persistence,
+              parkAfterRefusals,
+              dispatcherLogger,
+              DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.errorLogIntervalMs
+            )
+          : undefined
       this.scheduledMessageDispatcher = new ScheduledMessageDispatcher(
         persistence,
         sendMessage,
-        dispatcherLogger
+        dispatcherLogger,
+        DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+        createRefusalRecorder()
       )
       this.replyDispatcher = new ReplyDispatcher(
         persistence,
         sendMessage,
-        dispatcherLogger
+        dispatcherLogger,
+        DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+        createRefusalRecorder()
       )
       const cleanup = inboxCleanupFor(
         persistence,
@@ -230,6 +254,27 @@ export class DelayedDelivery {
         `Messages committed to the outbox that fail to send straight away are left in ${this.persistence.constructor.name} for a started bus to send, but this bus doesn't send them (it's send-only, has a receiver or has dispatching turned off), and ${this.persistence.constructor.name} isn't durable or used by another bus in this process, so they'd be lost. Use a durable persistence, such as PostgresPersistence from @node-ts/bus-postgres, that a started bus also uses.`,
         { persistence: this.persistence.constructor.name }
       )
+    }
+  }
+
+  /**
+   * Checks that the bus can park messages, if it's configured to. One with dispatching turned off needn't park them
+   * itself: it leaves sending to another bus, such as a scheduler, which may share its configuration.
+   * @throws ParkingNotSupported if the persistence can't park messages
+   * @throws InvalidOperation if the bus can't be started, so it never sends stored messages
+   */
+  assertParkingIsPossible(): void {
+    const { parkAfterRefusals, canStart, dispatch } = this.options
+    if (parkAfterRefusals === undefined) {
+      return
+    }
+    if (!canStart && dispatch) {
+      throw new InvalidOperation(
+        "withDelayedDelivery({ parkAfterRefusals }) can't work on a bus that's send-only or has a receiver, since it never sends the messages it stores. Set it on the bus that sends them, such as the scheduler, and leave it out here. If they share a configuration, add withDelayedDelivery({ dispatch: false }) to this bus."
+      )
+    }
+    if (!isParkingStore(this.persistence)) {
+      throw new ParkingNotSupported(this.persistence.constructor.name)
     }
   }
 

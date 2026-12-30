@@ -27,7 +27,8 @@ export class MessageNotSendable extends Error {
    * @param messageName the `$name` of the message
    * @param transportName the name of the transport, such as `SqsTransport`
    * @param problem what the broker would refuse and why, which ends the error's message. Name the attribute, or give the
-   * size and the limit. Leave values out, and quote and shorten names with `JSON.stringify(name.slice(0, 100))`.
+   * size and the limit. Leave values out, and quote and shorten names with `JSON.stringify(name.slice(0, 100))`. Leave out
+   * the text of the broker's error too, which can quote a value: give its code, and set the error as the `cause`.
    * @param help how to fix it. By default, it explains where the attributes of a message come from.
    * @example
    * new MessageNotSendable(

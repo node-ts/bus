@@ -1,3 +1,4 @@
+import { runFailed } from './failed/run-failed'
 import {
   CommandOutput,
   runGenerateMessageTypes
@@ -14,7 +15,8 @@ type Command = (
 const COMMANDS: { [name: string]: Command } = {
   'generate-message-types': runGenerateMessageTypes,
   provision: runProvision,
-  prune: runPrune
+  prune: runPrune,
+  failed: runFailed
 }
 
 const USAGE = `Usage: bus <command> [options]
@@ -23,6 +25,7 @@ Commands:
   generate-message-types  Generate the runtime types of messages, so Dates and class instances are restored
   provision               Create the queues, topics, tables and indexes a bus needs, at deploy time
   prune                   Find and remove the subscriptions and bindings a bus no longer needs, after a rollout
+  failed                  List, replay and remove the messages a bus stopped trying to send
 
 Run \`bus <command> --help\` for a command's options.`
 
