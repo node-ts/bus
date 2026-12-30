@@ -541,6 +541,32 @@ describe('BusInstance', () => {
       expect(logger.holding('Synchronise the clocks')).toHaveLength(1)
     })
 
+    it('should not miss a time that comes while it looks at the clock', async () => {
+      await start({ ...hourly, cron: '* * * * *' })
+      const due = STARTED_AT + MINUTE
+      const now = Date.now
+      let isFirstLook = true
+      // As when a timer fires a millisecond early, which those of Node.js do
+      Date.now = () => {
+        if (
+          isFirstLook &&
+          now() >= due &&
+          new Error().stack!.includes('schedule-runner')
+        ) {
+          isFirstLook = false
+          return due - 1
+        }
+        return now()
+      }
+      await pass(2 * MINUTE + 1_000)
+      Date.now = now
+      expect(isFirstLook).toEqual(false)
+      expect(queue.hours).toEqual([
+        '2027-03-01T00:31:00.000Z',
+        '2027-03-01T00:32:00.000Z'
+      ])
+    })
+
     it('should send the latest it slept through once', async () => {
       await start()
       jest.setSystemTime(STARTED_AT + 5 * HOUR)

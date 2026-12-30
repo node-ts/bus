@@ -144,9 +144,11 @@ export class ScheduleRunner {
     let numConflicts = 0
     let numFailures = 0
     while (!stopping.aborted) {
-      if (!this.isDue(running)) {
+      // One look at the clock for both, or a time that comes in between is missed
+      const now = Date.now()
+      if (!this.isDue(running, now)) {
         await sleepUnlessAborted(
-          Math.min(untilNext(running), MAX_WAIT_MS),
+          Math.min(running.occurrences.next(now) - now, MAX_WAIT_MS),
           stopping
         )
         continue
@@ -173,7 +175,8 @@ export class ScheduleRunner {
         const retryInMs = Math.min(
           FIRST_RETRY_MS * 2 ** numFailures++,
           MAX_WAIT_MS,
-          untilNext(running)
+          // None, if it has come since
+          Math.max(running.occurrences.next(now) - Date.now(), 0)
         )
         this.logger.error(
           isConflict
@@ -190,8 +193,7 @@ export class ScheduleRunner {
    * Gets whether an occurrence is due that this process doesn't know was sent. A time of its own that's ahead of the clock
    * came from a clock that was wrong and has been set since, so it says nothing.
    */
-  private isDue(running: RunningSchedule): boolean {
-    const now = Date.now()
+  private isDue(running: RunningSchedule, now: Milliseconds): boolean {
     if (isAhead(running.doneUntil, now) || isAhead(running.startedAt, now)) {
       running.doneUntil = now
       running.startedAt = now
@@ -208,11 +210,11 @@ export class ScheduleRunner {
     stopping: AbortSignal,
     leaveSlot: () => void
   ): Promise<void> {
-    if (!this.isDue(running)) {
+    const now = Date.now()
+    if (!this.isDue(running, now)) {
       return
     }
     const { schedule } = running
-    const now = Date.now()
     const due = running.occurrences.latest(now)
     const state = await this.store.read(schedule)
     if (!state) {
@@ -305,11 +307,6 @@ export class ScheduleRunner {
       leaveSlot()
     }
   }
-}
-
-const untilNext = ({ occurrences }: RunningSchedule): Milliseconds => {
-  const now = Date.now()
-  return occurrences.next(now) - now
 }
 
 const isAhead = (time: Milliseconds, now: Milliseconds): boolean =>
