@@ -25,11 +25,8 @@ export interface DeadLetterMessage {
  */
 export interface OtherDeadLettersReport {
   /**
-   * - `endpoint`: those of the service named in `endpoint`
-   * - `unknown`: those that don't say whose they are
-   * - `rest`: those of every other service, once there are more than can be listed
+   * The name of the other service's queue. It's left out for those that don't say whose they are.
    */
-  kind: 'endpoint' | 'unknown' | 'rest'
   endpoint?: string
   count: number
 }
@@ -62,7 +59,8 @@ export interface DeadLetterListReport {
   more: boolean
 
   /**
-   * Whether there may be some that couldn't be seen, such as because someone else was looking at them
+   * Whether there may be some that couldn't be seen, such as because someone else was looking at them. The command then
+   * exits with 1, unless `--check` found any.
    */
   incomplete: boolean
 
@@ -90,13 +88,14 @@ export interface DeadLetterChangeReport extends DeadLetterListReport {
   changed: string[]
 
   /**
-   * What was given with `--id`, or found first, and is gone or isn't this service's
+   * What was given with `--id`, or found first, and wasn't there to change. It's gone or isn't this service's, unless the
+   * report is `incomplete`: then someone else may be holding it.
    */
   notFound: string[]
 
   /**
    * The id of the one that was in hand when it failed. One that was being replayed can be in both the service's queue and
-   * the dead letter queue. The `messages` in none of these three are as they were.
+   * the dead letter queue. The `messages` in none of these three are still dead letters.
    */
   inDoubt?: string
 }

@@ -58,9 +58,11 @@ npx bus failed remove dist/bus-configuration.js --source dead-letters --id d309b
 
 An `--id` can also be the message's `messageId`, unless two dead letters have the same one.
 
-**The service can keep running.** A message that fails again isn't replayed twice.
+**The service can keep running.** A message that fails again isn't replayed twice. The command only looks at what was there when it began, and a few that came just after.
 
-**If it's interrupted**, no message is lost, but one can be both replayed and still a dead letter. Each id is printed just before it's changed, so **only the last id printed can be in doubt**, and those before it are done. Unless the command was killed, it also names that one as `In doubt`. See whether it was handled before you replay it again. `Ctrl+C` finishes the message in hand and puts the others back. Pressing it again ends the command at once.
+**If it says that there may be more**, it couldn't see everything, such as because someone else was looking on RabbitMQ or SQS. An id that it didn't find may then still be there, so don't take that for replayed. Run it again a little later.
+
+**If it's interrupted**, no message is lost, but one can be both replayed and still a dead letter. Each id is printed just before it's changed, so **only the last id printed can be in doubt**, and those before it are done. Unless the command was killed, it also names that one as `In doubt`. See whether it was handled before you replay it again. `Ctrl+C` finishes the message in hand and puts the others back, as does closing a pipe such as `| head`. Pressing it again ends the command at once. If RabbitMQ itself crashed, [more can be in doubt](#rabbitmq).
 
 **The body, attributes and headers of a message are never printed**, nor is the stack of its error. The error's message is, since you need it, but your code or a library wrote it, so it can quote the message. To see a message itself, use the broker's own tools.
 
@@ -85,13 +87,20 @@ An `--id` can also be the message's `messageId`, unless two dead letters have th
   ],
   "more": false,
   "incomplete": false,
-  "others": [{ "kind": "endpoint", "endpoint": "billing-service", "count": 3 }]
+  "others": [{ "endpoint": "billing-service", "count": 3 }]
 }
 ```
 
-`incomplete` means that there may be more, which someone else was looking at.
+`incomplete` means that there may be more, such as those someone else was looking at. What's in `notFound` may then still be there. In `others`, those without an `endpoint` don't say whose they are.
 
-`list --check` exits with `3` if this service has any, and with `1` if it found none but may have missed some. Run it now and then, such as after a deployment. For an alert, use [your broker's metric](/guide/scaling-and-monitoring#what-to-alert-on): on RabbitMQ and SQS, each check takes the messages from the queue and puts them back.
+| Exit code | Meaning                                                                                               |
+| --------- | ----------------------------------------------------------------------------------------------------- |
+| `0`       | It did what you asked, and saw all dead letters, or all that you gave an `--id` for. Some may be gone |
+| `1`       | It failed or was stopped part way, or the report is `incomplete`                                      |
+| `2`       | The options can't be used                                                                             |
+| `3`       | With `list --check`, this service has dead letters                                                    |
+
+Run `list --check` now and then, such as after a deployment. For an alert, use [your broker's metric](/guide/scaling-and-monitoring#what-to-alert-on): on RabbitMQ and SQS, each check takes the messages from the queue and puts them back.
 
 The same is on the bus:
 
@@ -105,7 +114,7 @@ It connects as the service does, but a service doesn't need to read its dead let
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RabbitMQ   | Nothing over AMQP. If you set [`managementUrl`](#rabbitmq), a user that can use the management API                                                                                                                                                                           |
 | Amazon SQS | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey` |
-| Redis      | The commands `XRANGE` and `XDEL`, for the ACL user                                                                                                                                                                                                                           |
+| Redis      | The commands `XRANGE` and `XREVRANGE`, for the ACL user                                                                                                                                                                                                                      |
 | Postgres   | `SELECT` and `DELETE` on `transport_dead_letters`                                                                                                                                                                                                                            |
 
 ## Whose message is it? {#shared-queues}
@@ -177,14 +186,15 @@ Below is what differs on each broker. In the commands, the service's queue is `r
 
 RabbitMQ only shows a message by handing it out. So the command takes every message in the queue, in blocks, and puts back those it doesn't change.
 
-- **While it runs, nobody else sees the messages**, in another `list` or in the management UI. With 100,000 of them, that's a few seconds.
+- **While it runs, nobody else sees the messages**, in the management UI for example. Another `bus failed` says that there may be more. With 100,000 of them, that's a few seconds.
+- **If RabbitMQ crashes** during a replay or just after it, or in a cluster the node that has the queue, messages that were just replayed or removed can be back in the dead letter queue. RabbitMQ doesn't say when it has stored that they're gone. So list them again, and check whether they were handled, before you replay any a second time.
 - **It changes the order of the queue.** Messages that are put back can end up behind others. The management UI's **Get messages** does that too, so don't go by a message's place in the queue. In the UI, only use an **Ack Mode** that says **requeue true**. The others delete what they show.
 
 ::: warning Looking can use up a delivery limit
 A quorum queue can have a [delivery limit](/transports/rabbitmq#shared-dead-letter-queues), and RabbitMQ deletes a dead letter that goes over it. The queue that the bus makes has one of 1,000,000. One made in another way has 20 on RabbitMQ 4, and a policy can lower either.
 
 - **Before 4.3**, each look counts. The command reads the limit first, for which it needs the transport's [`managementUrl`](/transports/rabbitmq#configuration), and refuses a queue with a limit under 1,000.
-- **From 4.3**, only a look that's cut off counts, such as by a lost connection. The command stops with `RabbitMqDeadLetterQueueUnsafe` before a dead letter gets near the limit. Without a `managementUrl` it can't read that, so it stops at a message that was cut off 3 times. That can also be one that RabbitMQ moved itself. Set `managementUrl` to go on.
+- **From 4.3**, only a look that's cut off counts, such as by a lost connection. The command stops with `RabbitMqDeadLetterQueueUnsafe` before a dead letter gets near the limit. Without a `managementUrl` it can't read that, so it stops at a message that was cut off 3 times. That can also be one that RabbitMQ moved itself, and the error has its `messageId`. Set `managementUrl` to go on. A queue with a limit of 1 or 2 always needs it.
 
 To raise the limit:
 
@@ -240,8 +250,9 @@ If **only one service uses the dead letter queue**, a [shovel](https://www.rabbi
 SQS only shows a message by handing it out, which hides it from others for a while.
 
 - **It hides the messages it reads for up to 5 minutes**, and shows them again when it ends. If it's killed, they come back after that time. Nothing is deleted.
-- **`list` can miss a message** that someone else is looking at, in the console for example. It then says that there may be more. Run it again a little later.
-- **A message is only changed within 4 minutes** of when it was read, while it's still hidden. If a replay takes longer, it stops with `SqsDeadLetterHeldTooLong`, and the rest are as they were. Run it again for those.
+- **It can miss a message** that someone else is looking at, in the console for example. It then says that there may be more. SQS' counts can be a minute behind, so it can also say that just after messages were replayed or removed. Run it again a little later.
+- **A message is only changed within 4 minutes** of when it was read, while it's still hidden. If a replay takes longer, it stops with `SqsDeadLetterHeldTooLong`, and the rest stay dead letters. Run it again for those. A look stops after 4 minutes too, and says that there may be more.
+- **It needs `sqs:DeleteMessage` to replay.** SQS can't tell beforehand whether that's missing, so each try without it leaves a copy in the service's queue, and says that one is in doubt.
 - **It refuses a FIFO queue**, and a dead letter queue that has a redrive policy itself, since looking could move its messages on. Use a redrive for those.
 
 All of this also works for a service on [AWS Lambda](/transports/sqs-lambda).

@@ -45,5 +45,5 @@ Options:
   -h, --help             Show this help
 
 Exit codes: 0 on success, 1 if the module can't be loaded, or the command fails or is stopped part way, 2 for invalid
-options, and 3 with --check when any message is found. With --check, it's 1 if no dead letter is found but someone else
-may be holding some.`
+options, and 3 with --check when any message is found. For dead letters, it's also 1 if there may be some that couldn't be
+seen, such as because someone else is looking at them. Run it again later then.`

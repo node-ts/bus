@@ -223,7 +223,10 @@ export const parseFailedOptions = (
     throw new FailedOptionsInvalid('Pass the messages to remove with --id')
   }
   if (action === 'replay') {
-    const hasFilter = !!(messageName ?? failedAfter ?? failedBefore)
+    // An empty name counts too, so that --all with a name from a variable that isn't set is refused
+    const hasFilter = [messageName, failedAfter, failedBefore].some(
+      filter => filter !== undefined
+    )
     if ([ids, hasFilter, values.all].filter(Boolean).length !== 1) {
       throw new FailedOptionsInvalid(
         source === 'stored'

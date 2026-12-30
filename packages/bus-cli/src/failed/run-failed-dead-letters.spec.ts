@@ -7,6 +7,7 @@ import {
   Logger,
   toFailureHeader,
   TransportDeadLetter,
+  TransportDeadLetters,
   TransportReadDeadLettersOptions
 } from '@node-ts/bus-core'
 import { Mock } from 'typemoq'
@@ -88,30 +89,30 @@ class TestQueue extends InMemoryQueue {
     super({ receiveTimeoutMs: 10, endpointName: 'billing' })
   }
 
-  override async *readDeadLetters(
-    options?: TransportReadDeadLettersOptions
-  ): AsyncGenerator<TransportDeadLetter<any>> {
-    if (this.broker.isIncomplete) {
-      options?.onIncomplete?.()
-    }
+  override readonly deadLetters: TransportDeadLetters = {
+    read: options => this.read(options),
+    replay: async deadLetter => {
+      this.broker.onReplay(deadLetter.id)
+      this.broker.replayed.push(deadLetter.id)
+      return this.take(deadLetter)
+    },
+    remove: async deadLetter => this.take(deadLetter)
+  }
+
+  private async *read({
+    onIncomplete
+  }: TransportReadDeadLettersOptions): AsyncGenerator<TransportDeadLetter> {
     try {
       yield* [...this.broker.stored]
     } finally {
       this.broker.releases++
+      if (this.broker.isIncomplete) {
+        onIncomplete?.()
+      }
     }
   }
 
-  override async replayDeadLetter(
-    deadLetter: TransportDeadLetter
-  ): Promise<boolean> {
-    this.broker.onReplay(deadLetter.id)
-    this.broker.replayed.push(deadLetter.id)
-    return this.removeDeadLetter(deadLetter)
-  }
-
-  override async removeDeadLetter({
-    id
-  }: TransportDeadLetter): Promise<boolean> {
+  private take({ id }: TransportDeadLetter): boolean {
     const { stored } = this.broker
     const index = stored.findIndex(deadLetter => deadLetter.id === id)
     if (index < 0) {
@@ -298,10 +299,7 @@ Left alone: 1 of shipping, 1 that doesn't say whose it is`
         dryRun: false,
         changed: ['a'],
         notFound: ['c', 'gone'],
-        others: [
-          { kind: 'endpoint', endpoint: 'shipping', count: 1 },
-          { kind: 'unknown', count: 1 }
-        ]
+        others: [{ endpoint: 'shipping', count: 1 }, { count: 1 }]
       })
       expect(errors).toContain('Replaying a')
       expect(text).not.toContain(ERROR_TEXT)
@@ -441,7 +439,143 @@ Left alone: 1 of shipping, 1 that doesn't say whose it is`
       const { exitCode, logs } = await runOn(sut, 'list', '--check')
       expect(exitCode).toEqual(1)
       expect(logs[0]).toContain('There may be more')
-      expect((await runOn(sut, 'list')).exitCode).toEqual(0)
+      expect((await runOn(sut, 'list')).exitCode).toEqual(1)
+    })
+  })
+
+  describe('when someone else may hold some', () => {
+    let sut: TestBroker
+
+    beforeEach(() => {
+      sut = new TestBroker([deadLetterOf('a'), deadLetterOf('b')])
+      sut.isIncomplete = true
+    })
+
+    it('should not say that what it did not find is gone', async () => {
+      for (const action of ['replay', 'remove']) {
+        const { exitCode, logs } = await runOn(
+          sut,
+          action,
+          '--id',
+          action === 'replay' ? 'a' : 'b',
+          '--id',
+          'held'
+        )
+        expect(exitCode).toEqual(1)
+        expect(logs.at(-1)).toContain('Not found, so not changed')
+        expect(logs.at(-1)).toContain('held')
+        expect(logs.at(-1)).not.toContain('gone or')
+        expect(logs.at(-1)).toContain('There may be more')
+      }
+      expect(sut.stored).toEqual([])
+    })
+
+    it('should not say so in a dry run, or when it found nothing', async () => {
+      for (const options of [['--dry-run'], []]) {
+        const { exitCode, logs } = await runOn(
+          sut,
+          'replay',
+          '--id',
+          'held',
+          ...options
+        )
+        expect(exitCode).toEqual(1)
+        expect(logs.at(-1)).toContain('Not found, so not changed')
+      }
+    })
+
+    it('should exit with 1 once it replayed all that it saw', async () => {
+      const { exitCode, logs } = await runOn(sut, 'replay', '--all', '--json')
+      expect(exitCode).toEqual(1)
+      expect(JSON.parse(logs[0])).toMatchObject({
+        changed: ['a', 'b'],
+        notFound: [],
+        incomplete: true
+      })
+    })
+
+    it('should exit with 0 when it found each id', async () => {
+      expect((await runOn(sut, 'list', '--id', 'a')).exitCode).toEqual(0)
+      expect((await runOn(sut, 'replay', '--id', 'a')).exitCode).toEqual(0)
+    })
+
+    it('should exit with 3 when checking and it saw some', async () => {
+      expect((await runOn(sut, 'list', '--check')).exitCode).toEqual(3)
+    })
+  })
+
+  describe('when what it was given is gone', () => {
+    it('should say so, and exit with 0', async () => {
+      const { exitCode, logs } = await runOn(
+        new TestBroker([deadLetterOf('a')]),
+        'replay',
+        '--id',
+        'a',
+        '--id',
+        'gone'
+      )
+      expect(exitCode).toEqual(0)
+      expect(logs.at(-1)).toContain(
+        "Not changed, since they're gone or aren't of this service: gone"
+      )
+    })
+  })
+
+  describe('when nobody reads what it prints any more', () => {
+    it('should stop after the one in hand, and tell the rest on stderr', async () => {
+      const listeners = process.stdout.listenerCount('error')
+      const sut = new TestBroker([deadLetterOf('a'), deadLetterOf('b')])
+      sut.onReplay = () =>
+        process.stdout.emit(
+          'error',
+          Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+        )
+      const { exitCode, logs, errors } = await runOn(sut, 'replay', '--all')
+      expect(exitCode).toEqual(1)
+      expect(sut.replayed).toEqual(['a'])
+      expect(logs.at(-1)).toEqual('Replaying a')
+      expect(errors.at(-1)).toContain('Replayed 1 dead letter.')
+      expect(errors.at(-1)).toContain('Stopped before the other 1')
+      expect(process.stdout.listenerCount('error')).toEqual(listeners)
+    })
+  })
+
+  describe('when there are very many', () => {
+    it('should replay each given id, also over the usual limit, and count what a list leaves out', async () => {
+      const ids = Array.from({ length: 150 }, (_, i) => `id-${i}`)
+      const sut = new TestBroker(ids.map(id => deadLetterOf(id)))
+      const listed = await runOn(sut, 'list', '--json')
+      expect(JSON.parse(listed.logs[0])).toMatchObject({ more: true })
+      const { exitCode } = await runOn(
+        sut,
+        'replay',
+        ...ids.flatMap(id => ['--id', id])
+      )
+      expect(exitCode).toEqual(0)
+      expect(sut.replayed).toEqual(ids)
+    })
+
+    it('should only name the 20 services with the most', async () => {
+      const sut = new TestBroker(
+        Array.from({ length: 25 }, (_, i) =>
+          Array.from({ length: i < 20 ? 2 : 1 }, (_value, j) =>
+            deadLetterOf(`${i}-${j}`, { endpoint: `service-${i}` })
+          )
+        ).flat()
+      )
+      const { logs } = await runOn(sut, 'list')
+      expect(logs[0].match(/ of service-/g)).toHaveLength(20)
+      expect(logs[0]).toContain(', 5 of other services')
+    })
+  })
+
+  describe('when several dead letters are the same', () => {
+    it('should replay one, and say that there are others', async () => {
+      const sut = new TestBroker([deadLetterOf('a'), deadLetterOf('a')])
+      const { logs } = await runOn(sut, 'replay', '--all')
+      expect(sut.replayed).toEqual(['a'])
+      expect(logs.at(-1)).toContain('Several dead letters are the same')
+      expect(logs.at(-1)).not.toContain('Stopped before')
     })
   })
 
@@ -461,7 +595,7 @@ Left alone: 1 of shipping, 1 that doesn't say whose it is`
           .withLogger(() => Mock.ofType<Logger>().object)
           .withTransport(
             Object.assign(new TestQueue(new TestBroker()), {
-              readDeadLetters: undefined
+              deadLetters: undefined
             }) as unknown as InMemoryQueue
           ),
         ['list']

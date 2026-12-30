@@ -79,8 +79,7 @@ const find = async (
     ),
     more,
     incomplete,
-    others: others.map(({ kind, endpoint: other, count }) => ({
-      kind,
+    others: others.map(({ endpoint: other, count }) => ({
       endpoint: other,
       count
     }))
@@ -143,12 +142,12 @@ const change = async (
   const before = formatBeforeDeadLetterChange(reportOf({}))
   if (dryRun) {
     output.log(json ? toJson(reportOf({})) : before)
-    return 0
+    return +listed.incomplete
   }
   if (!foundIds.length) {
     const nothing = reportOf({})
     output.log(json ? toJson(nothing) : formatAfterDeadLetterChange(nothing))
-    return 0
+    return +listed.incomplete
   }
   print(`${before}\n`)
 
@@ -165,14 +164,13 @@ const change = async (
   let report: DeadLetterChangeReport
   let failure: unknown
   try {
-    const changed = await (action === 'replay'
+    const { changed, notFound, incomplete } = await (action === 'replay'
       ? bus.replayDeadLetters(select)
       : bus.removeDeadLetters(select))
     report = reportOf({
       changed,
-      notFound: signal.aborted
-        ? missing
-        : [...missing, ...foundIds.filter(id => !changed.includes(id))]
+      notFound: [...missing, ...notFound],
+      incomplete: listed.incomplete || incomplete
     })
   } catch (error) {
     if (!isIncomplete(error)) {
@@ -187,35 +185,49 @@ const change = async (
     printFailure(`Could not ${action} every dead letter`, failure, output)
     return 1
   }
-  return signal.aborted && report.changed.length < foundIds.length ? 1 : 0
+  const isStopped = signal.aborted && report.changed.length < foundIds.length
+  return +(isStopped || report.incomplete)
 }
 
 /**
  * Has the first Ctrl+C stop after the dead letter in hand, and put back the rest. The next one ends the process as usual.
+ * It also stops once nobody reads what it prints, as after `| head`. The rest of that goes to stderr.
  */
 const stopOnInterrupt = async (
-  output: CommandOutput,
-  work: (signal: AbortSignal) => Promise<number>
+  printed: CommandOutput,
+  work: (signal: AbortSignal, output: CommandOutput) => Promise<number>
 ): Promise<number> => {
   const stopping = new AbortController()
+  const output: CommandOutput = {
+    log: message => printed.log(message),
+    error: message => printed.error(message)
+  }
   const removeListeners = () => {
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)
+    process.stdout.off('error', stopPrinting)
   }
   const stop = () => {
     removeListeners()
     output.error('Stopping, and putting back the other dead letters.')
     stopping.abort()
   }
+  const stopPrinting = ({ code }: NodeJS.ErrnoException) => {
+    if (code === 'EPIPE') {
+      output.log = output.error
+      stop()
+    }
+  }
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
+  process.stdout.on('error', stopPrinting)
   try {
-    return await work(stopping.signal)
-  } catch (error) {
-    if (stopping.signal.aborted && error === stopping.signal.reason) {
+    return await work(stopping.signal, output)
+  } catch (thrown) {
+    if (stopping.signal.aborted && thrown === stopping.signal.reason) {
       return 1
     }
-    throw error
+    throw thrown
   } finally {
     removeListeners()
   }
@@ -237,9 +249,9 @@ export const runOnDeadLetters = async (
     )
     return 1
   }
-  return stopOnInterrupt(output, async signal => {
+  return stopOnInterrupt(output, async (signal, stoppable) => {
     if (action !== 'list') {
-      return change(bus, action, options, output, signal)
+      return change(bus, action, options, stoppable, signal)
     }
     const report = await find(bus, options, signal)
     output.log(json ? toJson(report) : formatDeadLetterList(report))
@@ -248,10 +260,8 @@ export const runOnDeadLetters = async (
         'The text of errors is left out, since it can quote what is in a message. Pass --errors to have it.'
       )
     }
-    if (!check) {
-      return 0
-    }
-    // Finding none says nothing if someone else may hold them
-    return report.messages.length ? FAILED_CHECK_FAILED : +report.incomplete
+    return check && report.messages.length
+      ? FAILED_CHECK_FAILED
+      : +report.incomplete
   })
 }
