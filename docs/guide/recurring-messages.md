@@ -76,6 +76,7 @@ The times of `every` count from 1970 in UTC, not from when the process started, 
 
 What isn't:
 
+- **Many at once take a moment.** Each instance sends two at a time, so that hundreds that are due at the same minute don't take all its connections. If a slow database makes that take until a schedule's next time, only the next one is sent.
 - **Work can overlap.** The next message is sent on time even if the last is still being handled. If that does harm, make the interval longer, or have the handler take a lock, such as `pg_try_advisory_xact_lock` on Postgres.
 - **The clocks have to be about right.** Each instance goes by its own, so synchronise them, such as with NTP. A clock that's ahead sends early. The bus ignores a time that's more than a minute ahead of its own clock, whoever wrote it, and logs an error once.
 - **A failover to a database that missed the last commits can send a time again**, with the same message id. Synchronous replication prevents that.
