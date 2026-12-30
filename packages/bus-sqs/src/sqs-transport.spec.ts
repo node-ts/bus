@@ -568,12 +568,37 @@ describe('sqs-transport', () => {
           result.deadLettered.map(input => input.MessageAttributes)
         ).toEqual([
           { ...messageAttributes, [FAILURE_HEADER]: expect.anything() },
+          { ...messageAttributes, [FAILURE_HEADER]: expect.anything() },
           messageAttributes
         ])
       })
 
       it('should delete it from the service queue', () => {
         expect(result.deletedReceiptHandles).toEqual(['receipt-handle'])
+      })
+    })
+
+    describe('and SQS rejects the copy until its failure metadata is shorter', () => {
+      const body = 'x'.repeat(5_000)
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage(body), async input => {
+          if (failureOf(input)?.error.stack) {
+            throw namedError('InvalidParameterValue')
+          }
+        })
+      })
+
+      it('should still say why it failed, and whose it is', () => {
+        expect(result.deadLettered).toHaveLength(2)
+        const [full, short] = result.deadLettered.map(failureOf)
+        const { stack: _stack, message, ...error } = full!.error
+        expect(short).toEqual({
+          ...full,
+          error: { ...error, message: message.slice(0, 100) }
+        })
+        expect(short!.endpoint).toEqual('test')
       })
     })
 
@@ -594,7 +619,7 @@ describe('sqs-transport', () => {
             }
           }),
           async () => {
-            if (++sends === 1) {
+            if (++sends <= 2) {
               throw namedError('InvalidParameterValue')
             }
           }
@@ -602,7 +627,7 @@ describe('sqs-transport', () => {
       })
 
       it('should not copy the old failure metadata to the dead letter queue', () => {
-        expect(result.deadLettered[1].MessageAttributes).toEqual(
+        expect(result.deadLettered[2].MessageAttributes).toEqual(
           messageAttributes
         )
       })

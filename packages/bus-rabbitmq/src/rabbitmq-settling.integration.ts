@@ -457,6 +457,26 @@ describe('RabbitMqTransport settling', () => {
     })
   })
 
+  describe('when a sender listed more routing keys in CC', () => {
+    it('should not send its copies there', async () => {
+      const elsewhere = `${queueName}-elsewhere`
+      await channel.assertQueue(elsewhere)
+      await channel.purgeQueue(elsewhere)
+      await startBus({
+        policy: () => (handled.length < 3 ? retry(0) : deadLetter())
+      })
+      enqueue('bad', { CC: elsewhere })
+      const deadLettered = await nextMessage(deadLetterQueueName)
+
+      expect(timesHandled('bad')).toEqual(3)
+      expect(deadLettered.properties.headers).not.toHaveProperty('CC')
+      // Only what the sender sent
+      const { messageCount } = await channel.checkQueue(elsewhere)
+      await channel.deleteQueue(elsewhere)
+      expect(messageCount).toEqual(1)
+    })
+  })
+
   describe('when the properties of a message are too long to send again', () => {
     it('should retry and dead-letter it without them', async () => {
       await startBus({

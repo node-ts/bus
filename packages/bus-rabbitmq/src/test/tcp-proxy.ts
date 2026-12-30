@@ -55,9 +55,11 @@ export const REPLIES = {
   connectionOpened: Buffer.from([0, 10, 0, 41]),
   channelOpened: Buffer.from([0, 20, 0, 11]),
   prefetchSet: Buffer.from([0, 60, 0, 11]),
+  queueDeclared: Buffer.from([0, 50, 0, 11]),
   queueBound: Buffer.from([0, 50, 0, 21]),
   consumerAccepted: Buffer.from([0, 60, 0, 21]),
-  consumerCancelled: Buffer.from([0, 60, 0, 30])
+  consumerCancelled: Buffer.from([0, 60, 0, 30]),
+  cancelAccepted: Buffer.from([0, 60, 0, 31])
 }
 
 interface ProxiedConnection {

@@ -102,4 +102,104 @@ describe('RabbitMqManagementClient', () => {
       expect((error as Error).message).toContain('timeout')
     })
   })
+
+  describe('when the delivery limit of a queue is read', () => {
+    const quorum = { type: 'quorum', effective_policy_definition: {} }
+    let server: Server
+    let sut: RabbitMqManagementClient
+    let status = 200
+    let response: object
+    let path: string | undefined
+
+    beforeAll(async () => {
+      server = createServer((request, answer) => {
+        path = request.url
+        answer.statusCode = status
+        answer.end(JSON.stringify(response))
+      })
+      await new Promise<void>(resolve =>
+        server.listen(0, '127.0.0.1', () => resolve())
+      )
+      const { port } = server.address() as AddressInfo
+      sut = new RabbitMqManagementClient(
+        `http://127.0.0.1:${port}`,
+        'amqp://localhost/orders%2Fprod'
+      )
+    })
+
+    afterAll(async () => {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+
+    it.each<[string, string, object, number | undefined]>([
+      ['a classic queue', '3.13.7', { type: 'classic' }, Infinity],
+      ['a classic queue', '4.1.8', { type: 'classic' }, Infinity],
+      ['no limit', '3.13.7', quorum, Infinity],
+      [
+        'a limit of its own',
+        '3.13.7',
+        { ...quorum, arguments: { 'x-delivery-limit': 5 } },
+        5
+      ],
+      [
+        'a policy that lowers it',
+        '3.13.7',
+        {
+          type: 'quorum',
+          arguments: { 'x-delivery-limit': 1_000_000 },
+          effective_policy_definition: { 'delivery-limit': 5 }
+        },
+        5
+      ],
+      [
+        'a policy that would raise it',
+        '3.13.7',
+        {
+          type: 'quorum',
+          arguments: { 'x-delivery-limit': 5 },
+          effective_policy_definition: { 'delivery-limit': 1_000_000 }
+        },
+        5
+      ],
+      [
+        'only a policy',
+        '3.13.7',
+        {
+          type: 'quorum',
+          effective_policy_definition: { 'delivery-limit': 1_000_000 }
+        },
+        1_000_000
+      ],
+      ['the default', '4.1.8', { ...quorum, delivery_limit: 20 }, 20],
+      [
+        'the limit that applies, whatever its arguments say',
+        '4.3.9',
+        {
+          ...quorum,
+          delivery_limit: 5,
+          arguments: { 'x-delivery-limit': 1_000_000 }
+        },
+        5
+      ],
+      [
+        'no limit',
+        '4.1.8',
+        { ...quorum, delivery_limit: 'unlimited' },
+        Infinity
+      ],
+      ['nothing known yet', '3.13.7', { type: 'quorum' }, undefined],
+      ['nothing known yet', '4.1.8', { type: 'quorum' }, undefined],
+      ['a limit that is not known yet', '4.1.8', quorum, undefined]
+    ])('should read %s on %s', async (_, version, queue, limit) => {
+      response = queue
+      expect(await sut.getDeliveryLimit('a queue', version)).toEqual(limit)
+      expect(path).toEqual('/api/queues/orders%2Fprod/a%20queue')
+    })
+
+    it('should know nothing about a queue the management api does not find', async () => {
+      status = 404
+      expect(await sut.getDeliveryLimit('a queue', '4.3.9')).toBeUndefined()
+    })
+  })
 })

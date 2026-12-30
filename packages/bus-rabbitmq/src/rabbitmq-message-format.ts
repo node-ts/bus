@@ -6,7 +6,11 @@ import {
   TransportHeaders,
   TransportMessage
 } from '@node-ts/bus-core'
-import { MessageAttributeMap, MessageAttributes } from '@node-ts/bus-messages'
+import {
+  Message,
+  MessageAttributeMap,
+  MessageAttributes
+} from '@node-ts/bus-messages'
 import { ConsumeMessage, Options, Message as RabbitMqMessage } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { assertOptionsSendable } from './assert-sendable'
@@ -49,6 +53,20 @@ export interface OutgoingRabbitMqMessage {
    * @param again whether to do it even if it was done before, because the broker says the exchange doesn't exist
    */
   ensureExchange?: (again: boolean) => Promise<void> | undefined
+}
+
+/**
+ * Reads the `$name` of a received message, for errors
+ */
+export const messageNameOf = ({
+  content
+}: RabbitMqMessage): string | undefined => {
+  try {
+    const message = JSON.parse(content.toString()) as Message | null
+    return typeof message?.$name === 'string' ? message.$name : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**

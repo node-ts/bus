@@ -1,6 +1,6 @@
 # @node-ts/bus-cli
 
-The `bus` command line for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. `bus provision` creates the queues, topics, tables and indexes a bus needs at deploy time, `bus prune` removes the subscriptions it no longer needs, `bus failed` lists and replays the messages it stopped trying to send, and `bus generate-message-types` lets it restore Dates, Maps, Sets, bigints and class instances in your messages, with no decorators.
+The `bus` command line for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. `bus provision` creates the queues, topics, tables and indexes a bus needs at deploy time, `bus prune` removes the subscriptions it no longer needs, `bus failed` lists and replays dead letters and the messages it stopped trying to send, and `bus generate-message-types` lets it restore Dates, Maps, Sets, bigints and class instances in your messages, with no decorators.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-cli)](https://www.npmjs.com/package/@node-ts/bus-cli)
 
@@ -108,25 +108,32 @@ Run it with the version and exactly the environment the service runs with: an ou
 
 ## Failed messages
 
-A bus configured with `withDelayedDelivery({ parkAfterRefusals })` stops trying to send a stored message that its transport keeps refusing, and keeps it. `bus failed` lists those messages with their errors, replays them once the cause is fixed, or removes them. It never prints a message's body, attributes or address:
+`bus failed` lists the messages a service couldn't handle or send, with their errors, replays them once the cause is fixed, or removes them. It never prints a message's body, attributes or address:
+
+- `--source dead-letters`: those in the dead letter queue of its transport, on RabbitMQ, SQS, Redis or Postgres. A replay puts them back in the service's own queue. Those of other services in the same queue are only counted.
+- `--source stored`: those that a bus with `withDelayedDelivery({ parkAfterRefusals })` stopped trying to send, since its transport kept refusing them.
 
 ```sh
+npx bus failed list dist/bus-configuration.js --export busConfiguration --source dead-letters
+npx bus failed replay dist/bus-configuration.js --export busConfiguration --source dead-letters --failed-after 2026-12-30T03:00:00Z
 npx bus failed list dist/bus-configuration.js --export busConfiguration --source stored
 npx bus failed replay dist/bus-configuration.js --export busConfiguration --source stored --all
 npx bus failed remove dist/bus-configuration.js --export busConfiguration --source stored --id 0b0a3f6e
 ```
 
-| Option              | Default   | Description                                                                                                   |
-| ------------------- | --------- | ------------------------------------------------------------------------------------------------------------- |
-| `--source <source>` |           | Where the messages are. Required, and `stored`: those in the bus' persistence                                 |
-| `--export <name>`   | `default` | The export to use                                                                                             |
-| `--id <id>`         |           | Only the message with this id. Repeatable                                                                     |
-| `--name <name>`     |           | Only messages with this `$name` (`list` and `replay`)                                                         |
-| `--all`             |           | Replays messages of any name (`replay`)                                                                       |
-| `--limit <number>`  | `100`     | The most messages to list or replay. Replaying takes 100 at most, and no `--limit` with `--id`                |
-| `--dry-run`         |           | Only prints the messages that would be changed (`replay` and `remove`)                                        |
-| `--check`           |           | Exits with `3` if any message is found (`list`)                                                               |
-| `--json`            |           | Prints a JSON report, described by the exported `StoredFailedListReport` and `StoredFailedChangeReport` types |
+| Option                                            | Default   | Description                                                                                                                                                     |
+| ------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--source <source>`                               |           | Where the messages are, `dead-letters` or `stored`. Required                                                                                                    |
+| `--export <name>`                                 | `default` | The export to use                                                                                                                                               |
+| `--id <id>`                                       |           | Only the message with this id, or for dead letters this `messageId`. Repeatable                                                                                 |
+| `--name <name>`                                   |           | Only messages with this `$name` (`list` and `replay`)                                                                                                           |
+| `--failed-after <time>`, `--failed-before <time>` |           | Only dead letters that failed in this time, such as `2026-12-30T03:00:00Z` (`list` and `replay`)                                                                |
+| `--all`                                           |           | Replays messages of any name (`replay`)                                                                                                                         |
+| `--limit <number>`                                | `100`     | The most messages to list or replay. Replaying takes 100 stored messages or 1,000 dead letters at most, and no `--limit` with `--id`                            |
+| `--dry-run`                                       |           | Only prints the messages that would be changed (`replay` and `remove`)                                                                                          |
+| `--check`                                         |           | Exits with `3` if any message is found, and with `1` if there may be dead letters that it couldn't see (`list`)                                                 |
+| `--errors`                                        |           | Has the JSON include the message of dead letters' errors, which can quote what's in a message                                                                   |
+| `--json`                                          |           | Prints a JSON report, described by the exported `DeadLetterListReport`, `DeadLetterChangeReport`, `StoredFailedListReport` and `StoredFailedChangeReport` types |
 
 ## Learn more
 
@@ -134,4 +141,5 @@ npx bus failed remove dist/bus-configuration.js --export busConfiguration --sour
 - [Dates and classes in messages](https://node-ts.github.io/bus/guide/serializers), for how the bus uses the message types
 - [Provisioning](https://node-ts.github.io/bus/guide/provisioning): `bus provision`, its JSON report, and checking resources at startup
 - [Pruning old queues and subscriptions](https://node-ts.github.io/bus/guide/pruning): `bus prune`, when to run it, and its JSON report
-- [Parked messages](https://node-ts.github.io/bus/guide/delayed-delivery#parked-messages): what `bus failed` lists, and what to check before replaying or removing it
+- [Handling dead letters](https://node-ts.github.io/bus/guide/dead-letters): `bus failed --source dead-letters`, what to check before a replay, and what differs on each broker
+- [Parked messages](https://node-ts.github.io/bus/guide/delayed-delivery#parked-messages): what `bus failed --source stored` lists, and what to check before replaying or removing it

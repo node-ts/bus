@@ -1,4 +1,11 @@
-import { Bus, BusInstance, handlerFor, Logger, sleep } from '@node-ts/bus-core'
+import {
+  Bus,
+  BusInstance,
+  deadLetter,
+  handlerFor,
+  Logger,
+  sleep
+} from '@node-ts/bus-core'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -29,16 +36,22 @@ interface Result {
 /**
  * Runs the built `bus failed` in a process of its own, as an operator would
  */
-const runFailed = async (action: string, ...args: string[]): Promise<Result> =>
+const runFailedOn = async (
+  source: 'stored' | 'dead-letters',
+  action: string,
+  ...args: string[]
+): Promise<Result> =>
   promisify(execFile)(
     process.execPath,
     [
       BIN,
       'failed',
       action,
-      'test/parked-messages-bus.mts',
+      source === 'stored'
+        ? 'test/parked-messages-bus.mts'
+        : 'test/dead-letters-bus.mts',
       '--source',
-      'stored',
+      source,
       ...args
     ],
     {
@@ -57,6 +70,9 @@ const runFailed = async (action: string, ...args: string[]): Promise<Result> =>
       stderr: error.stderr
     })
   )
+
+const runFailed = async (action: string, ...args: string[]): Promise<Result> =>
+  runFailedOn('stored', action, ...args)
 
 const until = async (condition: () => boolean | Promise<boolean>) => {
   const deadline = Date.now() + 20_000
@@ -99,10 +115,14 @@ describe('bus failed', () => {
     await admin.query(`drop schema if exists "${schemaName}" cascade`)
   })
 
-  afterAll(async () => {
-    for (const bus of buses) {
+  const stopAll = async () => {
+    for (const bus of buses.splice(0)) {
       await bus.dispose()
     }
+  }
+
+  afterAll(async () => {
+    await stopAll()
     await admin.query(`drop schema if exists "${schemaName}" cascade`)
     await admin.end()
   })
@@ -162,6 +182,9 @@ describe('bus failed', () => {
       checkedAfter = await runFailed('list', '--check')
     })
 
+    // It handles the same messages as the next block's service
+    afterAll(stopAll)
+
     it('should list them with their error', () => {
       expect(listed.exitCode).toEqual(0)
       expect(listed.stdout).toContain('Found 2 parked messages')
@@ -199,13 +222,101 @@ describe('bus failed', () => {
     })
   })
 
+  describe('when a service could not handle messages', () => {
+    const errorText = 'The card was refused'
+    const results: Result[] = []
+    const handled: string[] = []
+    let isFixed = false
+    let listed: Result
+    let checked: Result
+    let removed: Result
+    let replayed: Result
+    let checkedAfter: Result
+
+    const run = async (action: string, ...args: string[]) => {
+      const result = await runFailedOn('dead-letters', action, ...args)
+      results.push(result)
+      return result
+    }
+
+    beforeAll(async () => {
+      const service = await start(
+        configureBus('dead-letters-service')
+          .withHandler(
+            handlerFor(RunTask, (_task, { messageId }) => {
+              if (!isFixed) {
+                throw new TypeError(errorText)
+              }
+              handled.push(messageId!)
+            })
+          )
+          .withRecoverability(() => deadLetter())
+          .build()
+      )
+      for (const messageId of ['task-1', 'task-2']) {
+        await service.send(new RunTask(SECRET), {
+          messageId,
+          attributes: { secret: SECRET }
+        })
+      }
+      await until(
+        async () => (await service.listDeadLetters()).deadLetters.length === 2
+      )
+
+      listed = await run('list')
+      checked = await run('list', '--json', '--check')
+      removed = await run('remove', '--id', 'task-2')
+      isFixed = true
+      replayed = await run('replay', '--all')
+      await until(() => handled.length > 0)
+      checkedAfter = await run('list', '--check')
+    })
+
+    afterAll(stopAll)
+
+    it('should list them with their error', () => {
+      expect(listed.exitCode).toEqual(0)
+      expect(listed.stdout).toContain(
+        'Found 2 dead letters of dead-letters-service'
+      )
+      expect(listed.stdout).toContain(`TypeError: ${errorText}`)
+    })
+
+    it('should exit with 3 when checking for them, and leave the text of errors out of the JSON', () => {
+      expect(checked.exitCode).toEqual(3)
+      expect(JSON.parse(checked.stdout)).toMatchObject({
+        source: 'dead-letters',
+        endpoint: 'dead-letters-service',
+        messages: [
+          { messageId: 'task-1', error: { name: 'TypeError' } },
+          { messageId: 'task-2' }
+        ]
+      })
+      expect(checked.stdout + checked.stderr).not.toContain(errorText)
+    })
+
+    it('should remove the one it is told to, and replay the other', () => {
+      expect(removed.exitCode).toEqual(0)
+      expect(removed.stdout).toContain('Removed 1 dead letter.')
+      expect(replayed.exitCode).toEqual(0)
+      expect(replayed.stdout).toContain('Replayed 1 dead letter.')
+      expect(handled).toEqual(['task-1'])
+      expect(checkedAfter.exitCode).toEqual(0)
+    })
+
+    it('should never print a body or attribute', () => {
+      const printed = results
+        .map(({ stdout, stderr }) => stdout + stderr)
+        .join()
+      expect(printed).toContain('task-1')
+      expect(printed).not.toContain(SECRET)
+    })
+  })
+
   describe('when the schema is not provisioned', () => {
     let result: Result
 
     beforeAll(async () => {
-      for (const bus of buses.splice(0)) {
-        await bus.dispose()
-      }
       await admin.query(`drop schema "${schemaName}" cascade`)
       result = await runFailed('list')
     })
