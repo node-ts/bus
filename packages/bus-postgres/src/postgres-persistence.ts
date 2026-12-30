@@ -5,6 +5,9 @@ import {
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
+  OutgoingMessageRefusal,
+  ParkedOutgoingMessage,
+  ParkedOutgoingMessagesQuery,
   PersistedWorkflow,
   Persistence,
   PersistenceDependencies,
@@ -24,6 +27,19 @@ import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
 import { assertStorable, isStorable } from './assert-storable'
 import { PostgresConfiguration } from './postgres-configuration'
+import {
+  describeFailureColumn,
+  ensureFailureColumnExists,
+  FAILURE_COLUMN_NAME,
+  isFailureColumnMissing,
+  withFailureColumn
+} from './postgres-failure-column'
+import {
+  deleteParkedMessages,
+  recordRefusals,
+  replayParkedMessages,
+  selectParkedMessages
+} from './postgres-parked-messages'
 import {
   PostgresPersistenceTransaction,
   TransactionOperations
@@ -360,7 +376,8 @@ export class PostgresPersistence implements Persistence {
 
   /**
    * Checks, unless `verifyResources` is off, that the schema, the outgoing messages and inbox tables and their
-   * indexes, and the table and indexes of each workflow exist, by looking their names up with `to_regclass`. It creates nothing.
+   * indexes, and the table and indexes of each workflow exist, by looking their names up with `to_regclass`. When the
+   * bus parks messages, it also checks the column that takes. It creates nothing.
    * @param options the workflows of the bus, and whether to check their tables exist
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
@@ -378,6 +395,13 @@ export class PostgresPersistence implements Persistence {
       const missingResources = await this.findMissingResources(
         options.workflows
       )
+      const table = this.outgoingMessagesTable()
+      if (
+        options.parking &&
+        (await isFailureColumnMissing(this.postgres, table))
+      ) {
+        missingResources.push(describeFailureColumn(table))
+      }
       if (missingResources.length) {
         throw new ResourcesNotProvisioned(
           'PostgresPersistence',
@@ -396,11 +420,15 @@ export class PostgresPersistence implements Persistence {
    * each workflow state a table with an `(id, version)` index and a partial index on each field its messages look it
    * up by. Each is only created if it doesn't exist, and it's safe to run from several processes at once.
    *
+   * The outgoing messages table of 2.0 lacks a column that parking messages needs. It's only added to an existing table
+   * for a bus that parks messages, since that locks the table for a moment.
+   *
    * It needs permission to create the schema (or to create in it, if it exists) and tables in it.
    * @param options the workflows of the bus, and whether it's a dry run
    * @returns the schema, tables and indexes, and the grants the persistence needs at runtime
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
+   * @throws OutgoingMessagesTableLocked if a column has to be added, and transactions that use the table don't end
    * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async provision(
@@ -425,6 +453,15 @@ export class PostgresPersistence implements Persistence {
           name: this.outgoingMessagesTable(),
           properties: { stores: 'outgoing messages' }
         },
+        ...(options.parking
+          ? [
+              {
+                type: 'postgres-column',
+                name: FAILURE_COLUMN_NAME,
+                properties: { table: this.outgoingMessagesTable() }
+              }
+            ]
+          : []),
         ...OUTGOING_MESSAGES_INDEXES.map(({ name, predicate }) => ({
           type: 'postgres-index',
           name,
@@ -487,6 +524,13 @@ export class PostgresPersistence implements Persistence {
       this.ensureSchemaExists(schemaName)
     )
     await this.ensureOutgoingMessagesTableExists()
+    if (options.parking) {
+      await ensureFailureColumnExists(
+        this.postgres,
+        this.logger,
+        this.outgoingMessagesTable()
+      )
+    }
     await this.ensureInboxTableExists()
     for (const { table, indexes } of workflowTables) {
       await this.ensureTableExists(table)
@@ -588,6 +632,40 @@ export class PostgresPersistence implements Persistence {
       from jsonb_to_recordset($1::jsonb) as claimed (id text, attempts integer)
       where outgoing.id = claimed.id and outgoing.attempts = claimed.attempts;`,
       [JSON.stringify(claims)]
+    )
+  }
+
+  async recordRefusedOutgoingMessages(
+    refusals: OutgoingMessageRefusal[],
+    parkAfterRefusals: number
+  ): Promise<string[]> {
+    const table = this.outgoingMessagesTable()
+    return withFailureColumn(table, async () =>
+      recordRefusals(this.postgres, table, refusals, parkAfterRefusals)
+    )
+  }
+
+  /**
+   * Reads parked messages. Like replaying and removing them, it can be called without `initialize()`.
+   * @throws ResourcesNotProvisioned if the table was provisioned before 2.1, and not since for a bus that parks messages
+   */
+  async listParkedOutgoingMessages(
+    query: ParkedOutgoingMessagesQuery
+  ): Promise<ParkedOutgoingMessage[]> {
+    return this.withParkedMessages(async table =>
+      selectParkedMessages(this.postgres, table, query)
+    )
+  }
+
+  async replayParkedOutgoingMessages(ids: string[]): Promise<string[]> {
+    return this.withParkedMessages(async table =>
+      replayParkedMessages(this.postgres, table, ids)
+    )
+  }
+
+  async removeParkedOutgoingMessages(ids: string[]): Promise<string[]> {
+    return this.withParkedMessages(async table =>
+      deleteParkedMessages(this.postgres, table, ids)
     )
   }
 
@@ -759,6 +837,21 @@ export class PostgresPersistence implements Persistence {
     )
   }
 
+  /**
+   * Runs a statement on parked messages, which may be the first that connects
+   */
+  private async withParkedMessages<TResult>(
+    statement: (table: string) => Promise<TResult>
+  ): Promise<TResult> {
+    assertValidSchemaName(this.configuration.schemaName)
+    const table = this.outgoingMessagesTable()
+    return withFailureColumn(table, async () =>
+      connectWith('PostgresPersistence', this.postgres, async () =>
+        statement(table)
+      )
+    )
+  }
+
   private outgoingMessagesTable(): string {
     return `${escapeIdentifier(this.configuration.schemaName)}.${escapeIdentifier(OUTGOING_MESSAGES_TABLE_NAME)}`
   }
@@ -775,7 +868,8 @@ export class PostgresPersistence implements Persistence {
         headers jsonb not null,
         due_at timestamptz not null,
         available_at timestamptz not null,
-        attempts integer not null default 0
+        attempts integer not null default 0,
+        ${FAILURE_COLUMN_NAME} jsonb
       );
     `
     this.logger.debug('Ensuring outgoing messages table exists', {

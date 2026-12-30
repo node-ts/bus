@@ -20,6 +20,15 @@ describe('InMemoryQueue', () => {
 })
 
 describe('InMemoryPersistence', () => {
+  it('should be able to park messages, which the suite below only tests if so', () => {
+    expect(new InMemoryPersistence()).toMatchObject({
+      recordRefusedOutgoingMessages: expect.any(Function),
+      listParkedOutgoingMessages: expect.any(Function),
+      replayParkedOutgoingMessages: expect.any(Function),
+      removeParkedOutgoingMessages: expect.any(Function)
+    })
+  })
+
   workflowStateRoundTripTests(new InMemoryPersistence())
   scheduledMessageRoundTripTests(new InMemoryPersistence())
   outboxTests(new InMemoryPersistence())

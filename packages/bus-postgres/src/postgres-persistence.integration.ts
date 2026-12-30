@@ -798,7 +798,7 @@ describe('PostgresPersistence', () => {
     })
   })
 
-  describe('when claiming from many outgoing messages of both kinds', () => {
+  describe('when claiming from many outgoing messages of both kinds, some of them parked', () => {
     const schemaName = 'workflows_claim_indexes'
     let claimPool: Pool
     let plans: { sends: string; replies: string }
@@ -843,6 +843,10 @@ describe('PostgresPersistence', () => {
         insert into "${schemaName}"."outgoing_messages"
           (id, kind, message, attributes, headers, due_at, available_at)
         select kind || i, kind, '{}', '{}', '{}', now(), now() - interval '1 hour'
+        from generate_series(1, 5000) as i, unnest(array['send', 'reply']) as kind;
+        insert into "${schemaName}"."outgoing_messages"
+          (id, kind, message, attributes, headers, due_at, available_at, attempts, failure)
+        select 'parked-' || kind || i, kind, '{}', '{}', '{}', now(), 'infinity', 300, '{"refusals": 300}'
         from generate_series(1, 5000) as i, unnest(array['send', 'reply']) as kind;
       `)
       await claimPool.query(`analyze "${schemaName}"."outgoing_messages"`)
@@ -966,6 +970,15 @@ describe('PostgresPersistence', () => {
       schemaName: roundTripSchemaName
     })
   )
+
+  it('should be able to park messages, which the suite below only tests if so', () => {
+    expect(sut).toMatchObject({
+      recordRefusedOutgoingMessages: expect.any(Function),
+      listParkedOutgoingMessages: expect.any(Function),
+      replayParkedOutgoingMessages: expect.any(Function),
+      removeParkedOutgoingMessages: expect.any(Function)
+    })
+  })
 
   scheduledMessageRoundTripTests(
     new PostgresPersistence({
