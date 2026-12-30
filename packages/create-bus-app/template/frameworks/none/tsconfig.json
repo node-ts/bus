@@ -3,11 +3,12 @@
   "extends": "./app/tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
-    "rootDir": ".",
-    // Apps get one transport.ts and one persistence.ts, next to the rest of
-    // their code
+    "rootDir": "../..",
+    // Apps get the shared code, one transport.ts and one persistence.ts, next to
+    // the rest of their code
     "rootDirs": [
       "app/src",
+      "../../shared/src",
       "transports/postgres",
       "transports/rabbitmq",
       "transports/sqs",
@@ -16,5 +17,5 @@
       "persistences/mongodb"
     ]
   },
-  "include": ["app/src", "transports", "persistences"]
+  "include": ["app/src", "../../shared/src", "transports", "persistences"]
 }

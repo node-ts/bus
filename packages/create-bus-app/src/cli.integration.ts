@@ -39,6 +39,18 @@ describe('runCli', () => {
   let cwd: string
   const read = (path: string) => readFileSync(join(cwd, path), 'utf8')
 
+  const expectNoPlaceholders = (app: string) => {
+    const files = readdirSync(join(cwd, app), {
+      recursive: true,
+      withFileTypes: true
+    }).filter(entry => entry.isFile())
+    for (const { parentPath, name } of files) {
+      expect(readFileSync(join(parentPath, name), 'utf8')).not.toMatch(
+        /\{\{|my-service|^ *# (services|environment|depends_on|app)$/m
+      )
+    }
+  }
+
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), 'create-bus-app-'))
   })
@@ -109,15 +121,7 @@ describe('runCli', () => {
       })
 
       it('should leave no placeholders', () => {
-        const files = readdirSync(join(cwd, 'apps/hotel'), {
-          recursive: true,
-          encoding: 'utf8'
-        }).filter(path => /\.\w+$/.test(path))
-        for (const file of files) {
-          expect(read(join('apps/hotel', file))).not.toMatch(
-            /\{\{|my-service|^ *# (services|environment|depends_on)$/m
-          )
-        }
+        expectNoPlaceholders('apps/hotel')
       })
 
       it('should end with the commands that run it', () => {
@@ -134,6 +138,100 @@ describe('runCli', () => {
             '  npm run send'
           ].join('\n')
         )
+      })
+    })
+
+    describe.each(['none', 'nestjs'])(
+      'with Redis as the transport and %s as the framework',
+      framework => {
+        beforeEach(() => {
+          run('hotel', '-f', framework, '-t', 'redis', '-p', 'postgres')
+        })
+
+        it('should depend on the Redis client, which yarn needs listed', () => {
+          const { dependencies } = JSON.parse(read('hotel/package.json'))
+          expect(dependencies.redis).toBeDefined()
+        })
+      }
+    )
+
+    describe('with NestJS as the framework', () => {
+      let result: ReturnType<typeof run>
+
+      beforeEach(() => {
+        result = run('hotel', '-f', 'nestjs', '-t', 'sqs', '-p', 'mongodb')
+      })
+
+      it('should create a Nest application, with the options written for it', () => {
+        expect(result.status).toEqual(0)
+        expect(existsSync(join(cwd, 'hotel/src/app.module.ts'))).toEqual(true)
+        expect(existsSync(join(cwd, 'hotel/src/env.ts'))).toEqual(false)
+        expect(read('hotel/src/transport.ts')).toContain(
+          "config.getOrThrow('AWS_REGION')"
+        )
+        expect(read('hotel/src/persistence.ts')).toContain(
+          "config.getOrThrow('MONGODB_URL')"
+        )
+      })
+
+      it('should depend on Nest', () => {
+        const { dependencies } = JSON.parse(read('hotel/package.json'))
+        expect(Object.keys(dependencies)).toEqual([
+          '@nestjs/common',
+          '@nestjs/config',
+          '@nestjs/core',
+          '@nestjs/platform-express',
+          '@node-ts/bus-core',
+          '@node-ts/bus-messages',
+          '@node-ts/bus-mongodb',
+          '@node-ts/bus-nestjs',
+          '@node-ts/bus-sqs',
+          'reflect-metadata',
+          'rxjs'
+        ])
+      })
+
+      it('should run and provision it in containers', () => {
+        expect(read('hotel/Dockerfile')).toContain('"dist/main.js"')
+        expect(read('hotel/compose.yaml')).toContain(
+          'npx bus provision dist/provision-bus.js\n'
+        )
+        expect(read('hotel/compose.yaml')).toContain("- '127.0.0.1:3000:3000'")
+      })
+
+      it('should leave no placeholders', () => {
+        expectNoPlaceholders('hotel')
+      })
+
+      it('should end with the commands that run it', () => {
+        expect(result.stdout).toContain(
+          'Created hotel, on NestJS, with Amazon SQS as its transport and MongoDB as its persistence.'
+        )
+        expect(result.stdout).toContain(
+          [
+            '  npm run start:dev',
+            '',
+            'Then, in another terminal, send it a command:',
+            '',
+            '  curl -X POST http://localhost:3000/rooms/room-1/reservations'
+          ].join('\n')
+        )
+      })
+    })
+
+    describe('with a framework that there is not', () => {
+      it('should list those that there are', () => {
+        const { status, stderr } = run(
+          'hotel',
+          '--framework=express',
+          '--transport=redis',
+          '--persistence=mongodb'
+        )
+        expect(status).toEqual(2)
+        expect(stderr).toContain(
+          'There\'s no framework "express". Choose one of: none, nestjs.'
+        )
+        expect(existsSync(join(cwd, 'hotel'))).toEqual(false)
       })
     })
 
@@ -227,6 +325,7 @@ describe('runCli', () => {
         const terminal = terminalAnswering(
           'My Hotel',
           'hotel',
+          'nestjs',
           '9',
           'rabbitmq',
           '2'
@@ -236,14 +335,14 @@ describe('runCli', () => {
         expect(terminal.output).toContain('"My Hotel" can\'t be the name')
         expect(terminal.output).toContain('Type a number from 1 to 4.')
         expect(terminal.output).toContain(
-          'Created hotel, with RabbitMQ as its transport and MongoDB as its persistence.'
+          'Created hotel, on NestJS, with RabbitMQ as its transport and MongoDB as its persistence.'
         )
       })
     })
 
     describe('and only Enter is pressed', () => {
       it('should use the defaults', async () => {
-        const terminal = terminalAnswering('', '', '')
+        const terminal = terminalAnswering('', '', '', '')
         await runCli([], terminal, cwd)
         expect(terminal.output).toContain(
           'Created my-service, with Postgres as its transport and Postgres as its persistence.'
@@ -253,7 +352,7 @@ describe('runCli', () => {
 
     describe('and some options are given', () => {
       it('should only ask for the rest', async () => {
-        const terminal = terminalAnswering('mongodb')
+        const terminal = terminalAnswering('none', 'mongodb')
         const exitCode = await runCli(['hotel', '-t', 'sqs'], terminal, cwd)
         expect(exitCode).toEqual(0)
         expect(terminal.output).not.toContain('Name of the service')
@@ -261,9 +360,22 @@ describe('runCli', () => {
       })
     })
 
+    describe('and everything but the framework is given', () => {
+      it('should ask nothing, and create a plain service', async () => {
+        const terminal = terminalAnswering()
+        const exitCode = await runCli(
+          ['hotel', '-t', 'sqs', '-p', 'postgres'],
+          terminal,
+          cwd
+        )
+        expect(exitCode).toEqual(0)
+        expect(terminal.output).toContain('Created hotel, with Amazon SQS')
+      })
+    })
+
     describe('and it is interrupted', () => {
       it('should create nothing', async () => {
-        const terminal = terminalAnswering('hotel', '1')
+        const terminal = terminalAnswering('hotel', '1', '1')
         const exitCode = await runCli([], terminal, cwd)
         expect(exitCode).toEqual(130)
         expect(terminal.output).toContain('Cancelled. Nothing was created.')

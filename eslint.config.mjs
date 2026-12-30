@@ -47,7 +47,8 @@ export default tseslint.config(
           './docs/tsconfig.json',
           './docs/esm/tsconfig.json',
           './docs/cjs/tsconfig.json',
-          './packages/create-bus-app/template/tsconfig.json',
+          './packages/create-bus-app/template/frameworks/none/tsconfig.json',
+          './packages/create-bus-app/template/frameworks/nestjs/tsconfig.json',
           './examples/tsconfig.eslint.json'
         ],
         tsconfigRootDir: import.meta.dirname

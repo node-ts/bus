@@ -1,0 +1,27 @@
+{
+  // Type checks the template in this repo. It isn't published.
+  "extends": "./app/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../..",
+    // Apps get the shared code, one transport.ts and one persistence.ts, next to
+    // the rest of their code
+    "rootDirs": [
+      "app/src",
+      "../../shared/src",
+      "transports/postgres",
+      "transports/rabbitmq",
+      "transports/sqs",
+      "transports/redis",
+      "persistences/postgres",
+      "persistences/mongodb"
+    ]
+  },
+  "include": [
+    "app/src",
+    "app/vitest.config.ts",
+    "../../shared/src",
+    "transports",
+    "persistences"
+  ]
+}
