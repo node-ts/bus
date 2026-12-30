@@ -25,13 +25,14 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { DelayedDeliveryOptions } from '../outgoing-message'
 import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
+import { DEFAULT_MAX_LEASE_RENEWAL_MS } from '../recoverability/message-lease'
 import {
   DefaultMessageSerializer,
   JsonSerializer,
   Serializer
 } from '../serialization'
-import { InMemoryQueue, Transport } from '../transport'
-import { ClassConstructor, CoreDependencies } from '../util'
+import { InMemoryQueue, LeaseRenewal, Transport } from '../transport'
+import { ClassConstructor, CoreDependencies, Milliseconds } from '../util'
 import { Persistence } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
@@ -43,6 +44,8 @@ import {
   BusAlreadyInitialized,
   ConcurrencyInvalid,
   InvalidOperation,
+  LeaseRenewalNotSupported,
+  MaxLeaseRenewalInvalid,
   TransportAlreadyInUse,
   UnhandledMessagesOptionsInvalid
 } from './error'
@@ -86,6 +89,8 @@ export class BusConfiguration {
   private middleware: BusMiddleware[] = []
   private recoverability: RecoverabilityPolicy = defaultRecoverability()
   private abandonedMessageLimit = 10
+  // Undefined until withMaxLeaseRenewal() is called
+  private maxLeaseRenewalMs: Milliseconds | undefined
   private discardUnhandled: UnhandledMessagesOptions['discard'] = false
   private delayedDelivery: Required<DelayedDeliveryOptions> = { dispatch: true }
   private scheduler = false
@@ -104,6 +109,8 @@ export class BusConfiguration {
    * @throws BusAlreadyInitialized if the bus has already been built
    * @throws ContainerNotRegistered if the constructor of a class handler or class workflow takes arguments and no
    * container is registered
+   * @throws LeaseRenewalNotSupported if `withMaxLeaseRenewal()` was called with more than 0, and the transport doesn't
+   * renew messages for the bus, or they come from a `Receiver`
    * @throws TransportAlreadyInUse if the transport is already used by another bus
    * @throws OutboxNotSupported if `withOutbox()` was called and the persistence doesn't support it
    * @throws MessageTypesConflict if the message types passed to `withMessageTypes()` define a `$name` or type
@@ -136,6 +143,8 @@ export class BusConfiguration {
     if (TRANSPORTS_IN_USE.has(transport)) {
       throw new TransportAlreadyInUse(transport.constructor.name)
     }
+
+    const leaseRenewal = this.leaseRenewalFor(transport)
 
     const serializer = this.serializer ?? new JsonSerializer()
     const messageTypes = mergeMessageTypes(this.messageTypes ?? [])
@@ -196,6 +205,7 @@ export class BusConfiguration {
       messageLifecycleContext,
       this.recoverability,
       this.abandonedMessageLimit,
+      this.maxLeaseRenewalMs ?? DEFAULT_MAX_LEASE_RENEWAL_MS,
       this.persistence,
       this.delayedDelivery,
       this.scheduler,
@@ -204,10 +214,34 @@ export class BusConfiguration {
       {
         autoProvision: this.autoProvision,
         verifyResources: this.verifyResources,
-        sentMessageNames: this.sentMessageNames
+        sentMessageNames: this.sentMessageNames,
+        leaseRenewal
       }
     )
     return this.busInstance
+  }
+
+  /**
+   * Works out whether the bus renews the leases of its transport
+   * @returns undefined if the bus doesn't receive from the transport
+   * @throws LeaseRenewalNotSupported if it was asked for, and the bus can't
+   */
+  private leaseRenewalFor(transport: Transport): LeaseRenewal | undefined {
+    if (this.sendOnly || this.scheduler) {
+      return undefined
+    }
+    if (this.maxLeaseRenewalMs && (this.receiver || !transport.renewLease)) {
+      throw new LeaseRenewalNotSupported(
+        transport.constructor.name,
+        !!this.receiver
+      )
+    }
+    if (this.receiver) {
+      return undefined
+    }
+    return this.maxLeaseRenewalMs
+      ? LeaseRenewal.Required
+      : LeaseRenewal.WhenPossible
   }
 
   /**
@@ -625,6 +659,37 @@ export class BusConfiguration {
     }
 
     this.concurrency = concurrency
+    return this
+  }
+
+  /**
+   * Sets how long the bus keeps a message from being delivered again while it's still being handled. SQS, PostgreSQL and
+   * Redis only hide a message for a while (30 seconds by default). The bus renews that time every third of it, until the
+   * message is settled or this long has passed since it was read.
+   *
+   * `ctx.signal` is then aborted with `MessageLeaseEnded`, a third of that time before the message is delivered again. It
+   * never shortens the transport's own time. Set it above how long your slowest handler takes. A message whose handler
+   * hangs is only tried again once it has passed.
+   *
+   * It has no effect on `InMemoryQueue`, RabbitMQ or Azure Service Bus, which hold messages in ways of their own.
+   * @param maxRenewalMs how long, in milliseconds, or 0 to renew nothing
+   * @default 300_000 (5 minutes)
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws MaxLeaseRenewalInvalid if it isn't a finite number of 0 or more
+   * @example
+   * // Handlers take up to 15 minutes
+   * Bus.configure().withMaxLeaseRenewal(15 * 60_000)
+   */
+  withMaxLeaseRenewal(maxRenewalMs: Milliseconds): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    if (!Number.isFinite(maxRenewalMs) || maxRenewalMs < 0) {
+      throw new MaxLeaseRenewalInvalid(maxRenewalMs)
+    }
+
+    this.maxLeaseRenewalMs = maxRenewalMs
     return this
   }
 

@@ -50,6 +50,7 @@ describe('Bus', () => {
       ['withPersistence', config => config.withPersistence({} as Persistence)],
       ['withOutbox', config => config.withOutbox()],
       ['withConcurrency', config => config.withConcurrency(2)],
+      ['withMaxLeaseRenewal', config => config.withMaxLeaseRenewal(0)],
       ['withContainer', config => config.withContainer({} as ContainerAdapter)],
       [
         'withMiddleware',

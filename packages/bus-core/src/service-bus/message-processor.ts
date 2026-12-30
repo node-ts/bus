@@ -17,6 +17,7 @@ import { serializeError } from '../util'
 export class MessageProcessor<TTransportMessage> {
   /**
    * @param leases the lease of each message the bus is handling right now, which a message's is in while it's processed
+   * @param createLease begins the lease of a message that was just read
    * @param hasReceiver whether messages come from a receiver, whose host is told which ones to retry
    */
   constructor(
@@ -45,6 +46,9 @@ export class MessageProcessor<TTransportMessage> {
       'admit' | 'release' | 'setAsideDelay' | 'limit'
     >,
     private readonly leases: Map<TransportMessage<unknown>, MessageLease>,
+    private readonly createLease: (
+      message: TransportMessage<TTransportMessage>
+    ) => MessageLease,
     private readonly hasReceiver: boolean,
     private readonly logger: Logger
   ) {}
@@ -67,19 +71,21 @@ export class MessageProcessor<TTransportMessage> {
         throw message.readError
       }
       Object.freeze(message)
+      // First, since its time is running
+      const lease = this.createLease(message)
+      this.leases.set(message, lease)
 
       this.logger.debug('Message read from transport', {
         ...describeMessage(message),
         failedAttempts: message.failedAttempts
       })
 
-      this.leases.set(message, new MessageLease())
       settlement = await this.messageHandlingContext.run(
         message,
         async () =>
           this.messageLifecycleContext.run(
             { messageReturnedToQueue: false, messageFailed: false },
-            async () => this.admitAndHandle(message)
+            async () => this.admitAndHandle(message, lease)
           ),
         true,
         message
@@ -95,6 +101,7 @@ export class MessageProcessor<TTransportMessage> {
       }
       return undefined
     } finally {
+      this.leases.get(message)?.stop()
       this.leases.delete(message)
       this.abandonedMessageGuard.release(message)
     }
@@ -115,10 +122,12 @@ export class MessageProcessor<TTransportMessage> {
    * middleware, which could be what stops the process.
    */
   private async admitAndHandle(
-    message: TransportMessage<TTransportMessage>
+    message: TransportMessage<TTransportMessage>,
+    lease: MessageLease
   ): Promise<Settlement> {
     const admission = await this.abandonedMessageGuard.admit(message)
     if (admission === 'setAside') {
+      lease.stop()
       return this.messageSettler.setAside(
         message,
         this.abandonedMessageGuard.setAsideDelay()
@@ -127,6 +136,7 @@ export class MessageProcessor<TTransportMessage> {
     // Not for one that's set aside, which comes back with the same count
     this.logAbandonedDeliveries(message)
     if (admission === 'deadLetter') {
+      lease.stop()
       return this.messageSettler.deadLetterAbandoned(message)
     }
 
@@ -140,6 +150,7 @@ export class MessageProcessor<TTransportMessage> {
       handlingFailure = { error }
     }
 
+    lease.stop()
     // Settled outside the incoming middleware, so the message is still deleted when a middleware doesn't call next()
     return this.messageSettler.settleMessage(message, handlingFailure)
   }

@@ -93,6 +93,7 @@ type BusInstanceArguments<TTransportMessage> = [
   messageLifecycleContext: MessageLifecycleContext,
   recoverability: RecoverabilityPolicy,
   abandonedMessageLimit: number,
+  maxLeaseRenewalMs: Milliseconds,
   persistence: Persistence,
   delayedDelivery: Required<DelayedDeliveryOptions>,
   scheduler: boolean,
@@ -100,7 +101,7 @@ type BusInstanceArguments<TTransportMessage> = [
   unitOfWorkContext: UnitOfWorkContext,
   provisioning: Pick<
     BusProvisionerOptions,
-    'autoProvision' | 'verifyResources' | 'sentMessageNames'
+    'autoProvision' | 'verifyResources' | 'sentMessageNames' | 'leaseRenewal'
   >
 ]
 
@@ -180,6 +181,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     messageLifecycleContext: MessageLifecycleContext,
     recoverability: RecoverabilityPolicy,
     abandonedMessageLimit: number,
+    maxLeaseRenewalMs: Milliseconds,
     private readonly persistence: Persistence,
     delayedDelivery: Required<DelayedDeliveryOptions>,
     private readonly scheduler: boolean,
@@ -187,7 +189,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     unitOfWorkContext: UnitOfWorkContext,
     provisioning: Pick<
       BusProvisionerOptions,
-      'autoProvision' | 'verifyResources' | 'sentMessageNames'
+      'autoProvision' | 'verifyResources' | 'sentMessageNames' | 'leaseRenewal'
     >
   ) {
     this.logger = dependencies.loggerFactory('@node-ts/bus-core:service-bus')
@@ -296,6 +298,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         DEFAULT_ISOLATION_TIMINGS
       ),
       this.leases,
+      message =>
+        new MessageLease(
+          message,
+          // A receiver's host holds its messages
+          receiver ? undefined : transport,
+          maxLeaseRenewalMs,
+          this.logger
+        ),
       !!receiver,
       this.logger
     )

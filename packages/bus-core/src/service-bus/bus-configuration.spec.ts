@@ -5,14 +5,18 @@ import {
   transpileModule
 } from 'typescript'
 import { Handler, handlerFor, HandlerNotRecognized } from '../handler'
+import { Receiver } from '../receiver'
 import { TestCommand, testCommandHandler, TestDefinedCommand } from '../test'
 import { TestEventClassHandler } from '../test/test-event-class-handler'
+import { InMemoryQueue } from '../transport'
 import { ClassConstructor } from '../util'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import {
   AbandonedMessageLimitInvalid,
   ConcurrencyInvalid,
+  LeaseRenewalNotSupported,
+  MaxLeaseRenewalInvalid,
   UnhandledMessagesOptionsInvalid
 } from './error'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
@@ -312,6 +316,73 @@ describe('BusConfiguration', () => {
         expect(error.help).toContain('process.env.BUS_CONCURRENCY ?? 1')
       }
     )
+  })
+
+  describe('when withMaxLeaseRenewal() is given anything but a number of 0 or more', () => {
+    it.each<[unknown, string]>([
+      [NaN, 'NaN'],
+      [-1, '-1'],
+      [Infinity, 'Infinity'],
+      ['4', "'4'"],
+      [undefined, 'undefined']
+    ])(
+      'should throw MaxLeaseRenewalInvalid naming the value for %p',
+      (maxRenewalMs, shown) => {
+        const error = errorOf(() =>
+          sut.withMaxLeaseRenewal(maxRenewalMs as number)
+        ) as MaxLeaseRenewalInvalid
+        expect(error).toBeInstanceOf(MaxLeaseRenewalInvalid)
+        expect(error.message).toContain(`but was given ${shown}`)
+      }
+    )
+  })
+
+  describe('when withMaxLeaseRenewal() is called', () => {
+    const receiver: Receiver = { receive: async () => [] }
+
+    it('should refuse a transport that does not renew messages', () => {
+      const error = errorOf(() =>
+        sut
+          .withTransport(new InMemoryQueue())
+          .withMaxLeaseRenewal(60_000)
+          .build()
+      ) as LeaseRenewalNotSupported
+      expect(error).toBeInstanceOf(LeaseRenewalNotSupported)
+      expect(error.message).toContain('InMemoryQueue')
+      expect(error.help).toContain('maxAutoLockRenewalDurationInMs')
+    })
+
+    it('should refuse a receiver', () => {
+      const queue = Object.assign(new InMemoryQueue(), {
+        leaseMs: 30_000,
+        renewLease: async () => true
+      })
+      const error = errorOf(() =>
+        sut
+          .withTransport(queue)
+          .withReceiver(receiver)
+          .withMaxLeaseRenewal(60_000)
+          .build()
+      ) as LeaseRenewalNotSupported
+      expect(error).toBeInstanceOf(LeaseRenewalNotSupported)
+      expect(error.message).toContain('Receiver')
+    })
+
+    it('should accept 0 with either', () => {
+      expect(() =>
+        sut
+          .withTransport(new InMemoryQueue())
+          .withReceiver(receiver)
+          .withMaxLeaseRenewal(0)
+          .build()
+      ).not.toThrow()
+    })
+
+    it('should accept a bus that only sends, which renews nothing', () => {
+      expect(() =>
+        sut.asSendOnly().withMaxLeaseRenewal(60_000).build()
+      ).not.toThrow()
+    })
   })
 
   describe('when withAbandonedMessageLimit() is given anything but a positive integer or Infinity', () => {
