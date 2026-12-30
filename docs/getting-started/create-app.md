@@ -15,7 +15,7 @@ description: Create a TypeScript service on a broker and a database with npm cre
    npm create @node-ts/bus-app
    ```
 
-   It asks for a name, a [transport](/transports) and a [persistence](/persistence), and creates the service in a new directory.
+   It asks for a name, a framework, a [transport](/transports) and a [persistence](/persistence), and creates the service in a new directory. The framework is none, for plain TypeScript, or [NestJS](#with-nestjs).
 
 2. **Run it**
 
@@ -45,13 +45,22 @@ description: Create a TypeScript service on a broker and a database with npm cre
 
 `npm run provision` creates the service's queues and tables. The service never does that itself, so run it again when you add a message, a handler or a workflow, and before each deploy. [Provisioning](/guide/provisioning) says why.
 
+## With NestJS
+
+Choose NestJS as the framework, or pass `--framework nestjs`, for a [Nest](https://nestjs.com) application that reserves the same rooms. It's what `nest new` creates, with [`BusModule`](/guide/nestjs) in its root module, a class handler, a workflow made of functions, and tests that run with Nest's testing module and Vitest. Two of the commands differ:
+
+- `npm run start:dev` runs it, and restarts it when you change the code.
+- `curl -X POST http://localhost:3000/rooms/room-1/reservations` asks it for a room, instead of `npm run send`. A controller sends the command.
+
+After you add a message, a handler or a workflow, run `npm run provision`, then type `rs` and Enter where `start:dev` runs, to restart it.
+
 ## Running it in containers
 
 ```sh
 docker compose up --build
 ```
 
-This runs everything in containers: the broker and database, a container that provisions, and then the service. Run `npm install` before it, since the image is built from `package-lock.json`. `npm run send` works here too. `docker compose down --volumes` removes the containers and what's in them. Docker Compose doesn't read `.env.local`, so what's only there doesn't reach the containers.
+This runs everything in containers: the broker and database, a container that provisions, and then the service. Run `npm install` before it, since the image is built from `package-lock.json`. `npm run send`, or `curl` with NestJS, works here too. `docker compose down --volumes` removes the containers and what's in them. Docker Compose doesn't read `.env.local`, so what's only there doesn't reach the containers.
 
 ## Settings
 
@@ -65,10 +74,11 @@ Without a terminal, such as in a script or when an agent runs it, give the direc
 npm create @node-ts/bus-app my-service -- --transport rabbitmq --persistence postgres
 ```
 
-npm needs the `--` before the options. The exit code is `0` once the service is created, `1` if it can't be, such as when the directory isn't empty, and `2` for an option that's wrong or missing. It never overwrites a file.
+npm needs the `--` before the options. For NestJS, add `--framework nestjs`. The exit code is `0` once the service is created, `1` if it can't be, such as when the directory isn't empty, and `2` for an option that's wrong or missing. It never overwrites a file.
 
 | Option                | Choices                                                                                                               |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `--framework`, `-f`   | `none` (the default) or `nestjs`                                                                                      |
 | `--transport`, `-t`   | `postgres`, `rabbitmq`, `sqs` (on [LocalStack](/transports/amazon-sqs#running-sqs-locally) in development) or `redis` |
 | `--persistence`, `-p` | `postgres` or `mongodb`                                                                                               |
 
@@ -80,6 +90,7 @@ The service uses npm. With another package manager, change the `Dockerfile` to i
 
 - [Tutorial](/tutorial), which builds three of these services that work together
 - [Handling messages](/getting-started/handling-messages)
+- [NestJS](/guide/nestjs)
 - [Workflows](/guide/workflows) and their [timeouts](/guide/workflows/timeouts)
 - [Testing](/guide/testing)
 - [Shutting down cleanly](/getting-started/shutting-down)

@@ -11,7 +11,13 @@ description: Run a bus in a NestJS application with @node-ts/bus-nestjs, with ha
 
 ## Installation
 
-It works with NestJS 11 and 12. `@node-ts/bus-messages` has the base classes for your messages, and `@node-ts/bus-rabbitmq` is the [transport](/transports) these examples use.
+For a new service, [create one](/getting-started/create-app#with-nestjs), which has the bus, a handler, a workflow, provisioning and tests set up:
+
+```sh
+npm create @node-ts/bus-app my-service -- --framework nestjs --transport rabbitmq --persistence postgres
+```
+
+To add the bus to an application you have, install it. It works with NestJS 11 and 12. `@node-ts/bus-messages` has the base classes for your messages, and `@node-ts/bus-rabbitmq` is the [transport](/transports) these examples use.
 
 ::: code-group
 
@@ -35,7 +41,7 @@ Import `BusModule.forRoot()` or `BusModule.forRootAsync()` once, in the root mod
 
 <<< @/snippets/nestjs.ts#app-module
 
-`BusModule` adds the handlers and workflows of every module and a container backed by Nest's, then builds the bus. The configuration it gives the factory logs through Nest's `Logger`, so the bus' logs follow the application's log levels. Call `withLogger()` in the factory to log elsewhere. The module is global, so feature modules don't import it again.
+`BusModule` adds the handlers and workflows of every module and a container backed by Nest's, then builds the bus. The configuration it gives the factory logs through Nest's `Logger`, so the bus' logs follow the application's log levels. Nest shows every level by default, and the bus logs several `debug` lines for each message: pass `logger: ['fatal', 'error', 'warn', 'log']` to `NestFactory.create()` to leave those out. Call `withLogger()` in the factory to log elsewhere. The module is global, so feature modules don't import it again.
 
 ## Handlers and workflows
 
@@ -119,6 +125,10 @@ Each bus needs a transport of its own. See [Several buses](/guide/multiple-buses
 The bus doesn't listen for `SIGINT` and `SIGTERM` itself, so call `enableShutdownHooks()`, or a `SIGTERM` ends the process without stopping it, and the messages it was handling are retried:
 
 <<< @/snippets/nestjs.ts#main
+
+Nest then ends the process with the same signal, so its exit code is 143 after a `SIGTERM`. For 0, call `enableShutdownHooks([], { useProcessExit: true })`. Nest ignores a second signal, so a handler that never finishes keeps the process running until it's killed.
+
+In development, run `nest start --watch --no-shell`. Without `--no-shell`, Nest starts the new process while the old one is still finishing its messages, so the new one fails with `EADDRINUSE`, and nothing is left running.
 
 Nest also runs `BusModule`'s `onApplicationBootstrap` before the root module's, so the bus may handle messages before the rest of the application has finished bootstrapping. For full control, set `lifecycle: 'manual'`, and initialize and start the bus yourself:
 
