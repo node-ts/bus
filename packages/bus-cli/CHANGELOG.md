@@ -1,5 +1,19 @@
 # @node-ts/bus-cli
 
+## 2.1.0
+
+### Minor Changes
+
+- 888bf79: `bus failed list`, `bus failed replay` and `bus failed remove` work on the stored messages a bus has parked (#410), without printing their bodies, attributes or addresses. `bus failed list --check` exits with `3` if there are any.
+- 6e2f087: Declare a message with a [Standard Schema](https://standardschema.dev), such as one from Zod, Valibot or ArkType: `defineCommand('my-app/place-order')(schema)`. The message is checked when it's created, which throws `MessageSchemaMismatch`, and when it's received, where one that doesn't match is dead-lettered at once with `ReceivedMessageSchemaMismatch`. Handlers get the schema's output, such as a `Date` from an ISO string, without generated message types. Create a message as a handler gets it in tests with `receivedMessage()`.
+
+  Update `@node-ts/bus-messages` and `@node-ts/bus-core` together: an older `@node-ts/bus-core` doesn't apply the schema.
+
+### Patch Changes
+
+- 7bef0ae: Links in the README, and in `bus prune --help`, lead to the documentation's new pages and use their titles. Nothing else changes.
+- 9eb32a3: Compile with TypeScript's `exactOptionalPropertyTypes`: `SqsTransport` is a `Transport` again (update `@node-ts/bus-core`), and optional settings, and the attributes given to `send()`, `publish()` and `reply()`, can be passed as `undefined`. With the option on, spreading options over your own defaults, as in `{ timeoutMs: 1, ...options }`, now types those members as possibly `undefined`.
+
 ## 2.0.0
 
 ### Minor Changes
