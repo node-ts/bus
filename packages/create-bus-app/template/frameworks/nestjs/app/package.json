@@ -1,0 +1,19 @@
+{
+  "name": "my-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.15.0 || >=26"
+  },
+  "scripts": {
+    "build": "nest build",
+    "start": "nest start --no-shell",
+    "start:dev": "nest start --watch --no-shell",
+    "start:debug": "nest start --debug --watch --no-shell",
+    "start:prod": "node dist/main.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "provision": "nest build && bus provision dist/provision-bus.js"
+  }
+}

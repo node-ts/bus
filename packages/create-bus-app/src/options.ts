@@ -1,8 +1,7 @@
 /**
- * A transport or persistence that an app can be created with. Its code is in the template's `transports` or
- * `persistences` folder.
+ * What a person can choose
  */
-export interface Option {
+export interface Choice {
   /**
    * The name shown to people, such as `RabbitMQ`
    */
@@ -11,10 +10,69 @@ export interface Option {
    * A few words on what it is
    */
   description: string
+}
+
+/**
+ * What an app can be written with. Its code is in the template's `frameworks` folder, with a `transport.ts` and
+ * `persistence.ts` for each of those.
+ */
+export interface Framework extends Choice {
+  /**
+   * The packages that the app depends on for it
+   */
+  dependencies: string[]
+  /**
+   * The packages that the app is developed with for it
+   */
+  devDependencies: string[]
+  /**
+   * The app's own settings, on the developer's machine. Containers don't get them.
+   */
+  env: Record<string, string>
+  /**
+   * What it replaces in the template's `shared` files, by the name between `{{` and `}}`
+   */
+  shared: {
+    /**
+     * The files that configure the build
+     */
+    buildConfig: string
+    /**
+     * The file that runs the app
+     */
+    main: string
+    /**
+     * The arguments of `bus provision`
+     */
+    provision: string
+    /**
+     * The tests, which the image leaves out
+     */
+    tests: string
+  }
+  /**
+   * The npm script that runs the app while it's developed
+   */
+  run: string
+  /**
+   * The command that asks the running app for something
+   */
+  send: string
+}
+
+/**
+ * A transport or persistence that an app can be created with. Its code is in the `transports` or `persistences` folder
+ * of each framework.
+ */
+export interface Option extends Choice {
   /**
    * The package that the app depends on for it
    */
   package: string
+  /**
+   * The peer dependencies of that package, which the app depends on too, since yarn doesn't install them by itself
+   */
+  peerDependencies?: string[]
   /**
    * The Docker Compose service that it runs on, which is a file in the template's `services` folder
    */
@@ -26,15 +84,69 @@ export interface Option {
 }
 
 /**
- * What can be chosen, by the name given to `--transport` or `--persistence`. The first is the default in a terminal.
+ * What can be chosen, by the name given to an option such as `--transport`. The first is the default in a terminal.
  */
-export type Options = Record<string, Option>
+export type Choices<T extends Choice = Choice> = Record<string, T>
+
+/**
+ * What an app is written with when `--framework` isn't given
+ */
+export const DEFAULT_FRAMEWORK = 'none'
+
+export const FRAMEWORKS: Choices<Framework> = {
+  none: {
+    label: 'None',
+    description: 'plain TypeScript',
+    dependencies: [],
+    devDependencies: [],
+    env: {},
+    shared: {
+      buildConfig: 'tsconfig.json',
+      main: 'dist/index.js',
+      provision: 'dist/bus.js --export busConfiguration',
+      tests: '**/*.test.ts'
+    },
+    run: 'dev',
+    send: 'npm run send'
+  },
+  nestjs: {
+    label: 'NestJS',
+    description: 'a Nest application, with the bus in its modules',
+    dependencies: [
+      '@nestjs/common',
+      '@nestjs/config',
+      '@nestjs/core',
+      '@nestjs/platform-express',
+      '@node-ts/bus-nestjs',
+      'reflect-metadata',
+      'rxjs'
+    ],
+    devDependencies: [
+      '@nestjs/cli',
+      '@nestjs/testing',
+      '@types/supertest',
+      'supertest',
+      // Vitest needs it, and yarn doesn't install what it only asks for
+      'vite',
+      'vitest'
+    ],
+    env: { PORT: '3000' },
+    shared: {
+      buildConfig: 'nest-cli.json tsconfig*.json',
+      main: 'dist/main.js',
+      provision: 'dist/provision-bus.js',
+      tests: '**/*.spec.ts'
+    },
+    run: 'start:dev',
+    send: 'curl -X POST http://localhost:3000/rooms/room-1/reservations'
+  }
+}
 
 const POSTGRES_ENV = {
   DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/postgres'
 }
 
-export const TRANSPORTS: Options = {
+export const TRANSPORTS: Choices<Option> = {
   postgres: {
     label: 'Postgres',
     description: 'queues in Postgres tables, with no broker to run',
@@ -66,12 +178,13 @@ export const TRANSPORTS: Options = {
     label: 'Redis',
     description: 'a stream per queue, on Redis or Valkey',
     package: '@node-ts/bus-redis',
+    peerDependencies: ['redis'],
     service: 'redis',
     env: { REDIS_URL: 'redis://localhost:6379' }
   }
 }
 
-export const PERSISTENCES: Options = {
+export const PERSISTENCES: Choices<Option> = {
   postgres: {
     label: 'Postgres',
     description: 'a table per workflow',

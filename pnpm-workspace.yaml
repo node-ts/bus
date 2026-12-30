@@ -19,3 +19,9 @@ allowBuilds:
 # docs/ uses a vitepress that depends on vite 6.4.6 or later by itself.
 overrides:
   'vite@<6.4.6': ^6.4.6
+# It imports vite's types without depending on it, so it would get those of the
+# vite that create-bus-app has, and not those of vitepress'
+packageExtensions:
+  vitepress-plugin-llms:
+    dependencies:
+      vite: ^6.4.6

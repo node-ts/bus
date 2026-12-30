@@ -522,14 +522,17 @@ workflows:
           image: valkey/valkey:8
       - azure-service-bus
       - created-apps:
-          # Also creates, compiles and tests the apps that no job runs
+          # Also creates, compiles and tests the plain apps that no job runs
           name: created-apps
           services: rabbitmq,postgres,localstack,mongodb
-          args: rabbitmq-postgres sqs-mongodb
+          args: --framework none rabbitmq-postgres sqs-mongodb postgres-postgres
       - created-apps:
+          # Also creates, compiles and tests a Nest app for each transport. It
+          # runs the one on SQS, since the AWS SDK reads its settings from the
+          # environment and not from Nest's configuration.
           name: created-apps-2
-          services: postgres,redis,mongodb
-          args: --only-run postgres-postgres redis-mongodb
+          services: postgres,redis,mongodb,localstack
+          args: --framework nestjs redis-mongodb nestjs-sqs-postgres
       - examples
       - docs
       - build:
