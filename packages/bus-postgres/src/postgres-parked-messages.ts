@@ -61,8 +61,8 @@ export const recordRefusals = async (
       update ${table} as outgoing
       set
         failure = jsonb_build_object('refusals', ${count}, 'error', refused.error, 'refusedAt', now())
-          || case when ${count} >= $2::integer then jsonb_build_object('parkedAt', now()) else '{}' end,
-        available_at = case when ${count} >= $2::integer then 'infinity' else outgoing.available_at end
+          || case when ${count} >= $2::bigint then jsonb_build_object('parkedAt', now()) else '{}' end,
+        available_at = case when ${count} >= $2::bigint then 'infinity' else outgoing.available_at end
       from jsonb_to_recordset($1::jsonb) as refused (id text, attempts integer, error jsonb)
       where outgoing.id = refused.id
         and outgoing.attempts = refused.attempts

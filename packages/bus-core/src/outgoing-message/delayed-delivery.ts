@@ -18,7 +18,10 @@ import {
   DelayedDeliveryNotSupported,
   DelayedDeliveryUnsupportedReason
 } from './error'
+import { DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS } from './outgoing-message-dispatcher-options'
 import { isOutgoingMessageStore } from './outgoing-message-store'
+import { isParkingStore } from './parking-store'
+import { RefusalRecorder } from './refusal-recorder'
 import { ReplyDispatcher } from './reply-dispatcher'
 import { ScheduledMessageDispatcher } from './scheduled-message-dispatcher'
 import { SendOptions } from './send-options'
@@ -33,6 +36,10 @@ export interface DelayedDeliveryRole {
    * Whether dispatching is on, which `withDelayedDelivery({ dispatch: false })` turns off
    */
   dispatch: boolean
+  /**
+   * How many refusals park a stored message, which `withDelayedDelivery({ parkAfterRefusals })` sets
+   */
+  parkAfterRefusals?: number | undefined
   /**
    * Whether the bus can be started, which a send-only bus or one with a `Receiver` can't. Only a started bus dispatches.
    */
@@ -84,15 +91,30 @@ export class DelayedDelivery {
         outgoingMessage,
         timeoutMs
       ) => transportSender.sendStoredMessage(outgoingMessage, timeoutMs)
+      const { parkAfterRefusals } = options
+      // One for each dispatcher, so that replies, which requesters can make fail, don't hide sends in the logs
+      const createRefusalRecorder = () =>
+        parkAfterRefusals !== undefined && isParkingStore(persistence)
+          ? new RefusalRecorder(
+              persistence,
+              parkAfterRefusals,
+              dispatcherLogger,
+              DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.errorLogIntervalMs
+            )
+          : undefined
       this.scheduledMessageDispatcher = new ScheduledMessageDispatcher(
         persistence,
         sendMessage,
-        dispatcherLogger
+        dispatcherLogger,
+        DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+        createRefusalRecorder()
       )
       this.replyDispatcher = new ReplyDispatcher(
         persistence,
         sendMessage,
-        dispatcherLogger
+        dispatcherLogger,
+        DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+        createRefusalRecorder()
       )
       const cleanup = inboxCleanupFor(
         persistence,
@@ -229,6 +251,28 @@ export class DelayedDelivery {
       this.logger.warn(
         `Messages committed to the outbox that fail to send straight away are left in ${this.persistence.constructor.name} for a started bus to send, but this bus doesn't send them (it's send-only, has a receiver or has dispatching turned off), and ${this.persistence.constructor.name} isn't durable or used by another bus in this process, so they'd be lost. Use a durable persistence, such as PostgresPersistence from @node-ts/bus-postgres, that a started bus also uses.`,
         { persistence: this.persistence.constructor.name }
+      )
+    }
+  }
+
+  /**
+   * Warns when the bus is configured to park messages, but never does: it doesn't send stored messages itself, or its
+   * persistence can't park them
+   */
+  warnIfNothingIsParked(): void {
+    if (this.options.parkAfterRefusals === undefined) {
+      return
+    }
+    const persistence = this.persistence.constructor.name
+    if (this.neverDispatches) {
+      this.logger.warn(
+        "withDelayedDelivery({ parkAfterRefusals }) does nothing on this bus, since it doesn't send stored messages (it's send-only, has a receiver or has dispatching turned off). Set it on the bus that sends them, such as the scheduler.",
+        { persistence }
+      )
+    } else if (!isParkingStore(this.persistence)) {
+      this.logger.warn(
+        `withDelayedDelivery({ parkAfterRefusals }) does nothing on this bus, because ${persistence} can't park messages. Those that the transport refuses are retried for as long as they're stored. Update the package it comes from, or implement recordRefusedOutgoingMessages(), listParkedOutgoingMessages(), replayParkedOutgoingMessages() and removeParkedOutgoingMessages() in it.`,
+        { persistence }
       )
     }
   }

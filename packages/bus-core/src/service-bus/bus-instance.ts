@@ -93,7 +93,7 @@ type BusInstanceArguments<TTransportMessage> = [
   recoverability: RecoverabilityPolicy,
   abandonedMessageLimit: number,
   persistence: Persistence,
-  delayedDelivery: Required<DelayedDeliveryOptions>,
+  delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean },
   scheduler: boolean,
   outbox: boolean,
   unitOfWorkContext: UnitOfWorkContext,
@@ -177,7 +177,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     recoverability: RecoverabilityPolicy,
     abandonedMessageLimit: number,
     private readonly persistence: Persistence,
-    delayedDelivery: Required<DelayedDeliveryOptions>,
+    delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean },
     private readonly scheduler: boolean,
     outbox: boolean,
     unitOfWorkContext: UnitOfWorkContext,
@@ -215,6 +215,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         sendOnly,
         scheduler,
         outbox: !!this.outboxPersistence,
+        parking: delayedDelivery.parkAfterRefusals !== undefined,
         concurrency,
         ...provisioning
       },
@@ -230,7 +231,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       transportSender,
       dependencies,
       {
-        dispatch: delayedDelivery.dispatch,
+        ...delayedDelivery,
         canStart: this.canStart,
         outbox,
         scheduler
@@ -416,6 +417,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
 
     this.delayedDelivery.warnIfOutboxIsNeverDispatched()
+    this.delayedDelivery.warnIfNothingIsParked()
     this.isInitialized = true
     this.logger.debug('Bus initialized', {
       sendOnly: this.sendOnly,
