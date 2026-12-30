@@ -120,6 +120,13 @@ To unit test such a handler, put `mongoTestSession(session)` on a fake context, 
 
 <<< @/snippets/mongodb-outbox-testing.ts
 
+## When MongoDB doesn't answer at shutdown
+
+`bus.dispose()` closes the client's connections once the bus' [time to close](/getting-started/shutting-down#what-dispose-waits-for) is up, even if MongoDB doesn't answer. The driver can't close a connection that it's still making, though. It gives up on that after 30 seconds, and the process keeps running until then. Nothing more is saved or sent in that time. If the process has to end sooner:
+
+- **Set `connectTimeoutMS`** in the connection string, such as `mongodb://localhost:27017/?connectTimeoutMS=5000`. The driver then always gives up on a new connection after 5 seconds, so keep it above what your network needs.
+- **Or call `process.exit()`** after `dispose()`, if your application [shuts down the bus itself](/getting-started/shutting-down#shutting-down-yourself).
+
 ## Provisioning
 
 The persistence creates nothing when the service starts. Create the collections and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. What exists is left as it is, and indexes are never dropped, so ones you add are safe. The resource types are `mongodb-collection` and `mongodb-index`. Deploy credentials need the `createCollection`, `createIndex` and `listCollections` actions on the database.

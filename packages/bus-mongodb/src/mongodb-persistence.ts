@@ -33,7 +33,6 @@ import {
   MongoBulkWriteError,
   MongoClient
 } from 'mongodb'
-import { ClientSockets } from './client-sockets'
 import { hasDriverErrorCode } from './driver-error'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
@@ -108,6 +107,8 @@ const CLOSE_GRACE_MS = 500
  * Closes the connections of a client whose `close()` waits for a server that doesn't answer. Nothing in the driver's API does
  * that, and it waits for a minute or more, which would keep the process running. MongoDB aborts the transactions it's left
  * with itself, after a minute by default.
+ *
+ * It can't close a connection that the driver is still making, which ends by itself after `connectTimeoutMS`.
  */
 const destroyConnections = (client: MongoClient): void => {
   const { topology } = client as unknown as {
@@ -133,7 +134,6 @@ export class MongodbPersistence implements Persistence {
   readonly durable = true
   private logger: Logger
   private database: Db
-  private sockets: ClientSockets | undefined
   constructor(
     private readonly configuration: MongodbConfiguration,
     private client: MongoClient = new MongoClient(configuration.connection)
@@ -247,19 +247,17 @@ export class MongodbPersistence implements Persistence {
 
   /**
    * Closes the client, which rejects the operations that are waiting for an answer
-   * @param options once its signal is aborted, it doesn't wait for the client to tell the server that its sessions ended
+   * @param options once its signal is aborted, it doesn't wait for the client to tell the server that its sessions ended. If
+   * MongoDB doesn't answer, a connection that the driver is still making then keeps the process running for up to its
+   * `connectTimeoutMS`, 30 seconds by default.
    */
   async dispose(options?: DisposeOptions): Promise<void> {
     this.logger.info('Disposing Mongodb persistence...')
     await closeOrDestroy(
-      async () => this.client.close().finally(() => this.sockets?.destroy()),
+      async () => this.client.close(),
       () => {
         // Leaves time for the driver to abort the transactions of handlers that aren't waited for
-        setTimeout(() => {
-          destroyConnections(this.client)
-          // close() still waits for a request that a connection is being made for, such as to abort a transaction
-          this.sockets?.destroy()
-        }, CLOSE_GRACE_MS)
+        setTimeout(() => destroyConnections(this.client), CLOSE_GRACE_MS)
       },
       options?.signal
     )
@@ -702,7 +700,6 @@ export class MongodbPersistence implements Persistence {
    * Connects the client, which is a no-op once it's connected
    */
   private async connect(): Promise<void> {
-    this.sockets ??= new ClientSockets(this.client)
     await this.client.connect()
     this.database = this.client.db(this.configuration.databaseName)
   }
