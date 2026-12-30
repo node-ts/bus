@@ -7,15 +7,16 @@ import {
   loadBusConfiguration
 } from '../provision/load-bus-configuration'
 import {
-  FailedChangeReport,
-  FailedListReport,
-  FailedReportMessage
+  StoredFailedChangeReport,
+  StoredFailedListReport,
+  StoredFailedMessage
 } from './failed-report'
 import { FAILED_USAGE } from './failed-usage'
 import {
   formatAfterChange,
   formatBeforeChange,
-  formatListReport
+  formatListReport,
+  toJson
 } from './format-failed-report'
 import {
   FailedOptions,
@@ -31,24 +32,17 @@ export const FAILED_CHECK_FAILED = 3
 /**
  * Only takes the fields that are reported, so nothing else a persistence returns is printed
  */
-const toReportMessage = ({
-  id,
-  messageName,
-  kind,
-  dueAt,
-  parkedAt,
-  refusals,
-  attempts,
-  error
-}: ParkedOutgoingMessage): FailedReportMessage => ({
-  id,
-  messageName,
-  kind,
-  dueAt: dueAt.toISOString(),
-  parkedAt: parkedAt.toISOString(),
-  refusals,
-  attempts,
-  error: { name: error.name, message: error.message }
+const toReportMessage = (
+  message: ParkedOutgoingMessage
+): StoredFailedMessage => ({
+  id: message.id,
+  messageName: message.messageName,
+  kind: message.kind,
+  dueAt: message.dueAt.toISOString(),
+  parkedAt: message.parkedAt.toISOString(),
+  refusals: message.refusals,
+  attempts: message.attempts,
+  error: { name: message.error.name, message: message.error.message }
 })
 
 /**
@@ -56,8 +50,8 @@ const toReportMessage = ({
  */
 const find = async (
   bus: BusInstance,
-  { source, ids, messageName, limit }: FailedOptions
-): Promise<FailedListReport> => {
+  { ids, messageName, limit }: FailedOptions
+): Promise<StoredFailedListReport> => {
   // One more, to know whether there are more
   const found = await bus.listParkedMessages({
     ids,
@@ -66,7 +60,7 @@ const find = async (
   })
   return {
     formatVersion: 1,
-    source,
+    source: 'stored',
     messages: found.slice(0, limit).map(toReportMessage),
     more: found.length > limit
   }
@@ -87,57 +81,34 @@ const change = async (
     limit: ids?.length ?? options.limit
   })
   const foundIds = listed.messages.map(({ id }) => id)
-  const requested = ids ?? foundIds
-  const withChanged = (changed: string[]): FailedChangeReport => ({
+  const reportOf = (changed: string[]): StoredFailedChangeReport => ({
     ...listed,
     action,
     dryRun,
     changed,
-    notFound: requested.filter(
+    notFound: (ids ?? foundIds).filter(
       id => !(dryRun ? foundIds : changed).includes(id)
     )
   })
-  const print = (report: FailedChangeReport, format: () => string) =>
-    output.log(json ? JSON.stringify(report, undefined, 2) : format())
-
-  const before = withChanged([])
+  const before = formatBeforeChange(reportOf([]), modulePath)
   if (dryRun) {
-    print(before, () => formatBeforeChange(before, modulePath))
+    output.log(json ? toJson(reportOf([])) : before)
     return
   }
   let changed: string[] = []
   if (foundIds.length > 0) {
-    const text = formatBeforeChange(before, modulePath)
     // The JSON report on stdout stays parseable
     if (json) {
-      output.error(text)
+      output.error(before)
     } else {
-      output.log(`${text}\n`)
+      output.log(`${before}\n`)
     }
     changed = await (action === 'replay'
       ? bus.replayParkedMessages({ ids: foundIds })
       : bus.removeParkedMessages({ ids: foundIds }))
   }
-  const after = withChanged(changed)
-  print(after, () => formatAfterChange(after))
-}
-
-/**
- * Lists the messages
- * @returns whether it found any
- */
-const list = async (
-  bus: BusInstance,
-  options: FailedOptions,
-  output: CommandOutput
-): Promise<boolean> => {
-  const report = await find(bus, options)
-  output.log(
-    options.json
-      ? JSON.stringify(report, undefined, 2)
-      : formatListReport(report, options.modulePath)
-  )
-  return report.messages.length > 0
+  const after = reportOf(changed)
+  output.log(json ? toJson(after) : formatAfterChange(after))
 }
 
 /**
@@ -168,7 +139,7 @@ export const runFailed = async (
     output.log(FAILED_USAGE)
     return 0
   }
-  const { action, modulePath, exportName, check } = options
+  const { action, modulePath, exportName, check, json } = options
   try {
     const loaded = await loadBusConfiguration(modulePath, exportName, cwd, load)
     const bus = 'build' in loaded ? loaded.build() : loaded
@@ -180,8 +151,9 @@ export const runFailed = async (
         return 1
       }
       if (action === 'list') {
-        const hasFound = await list(bus, options, output)
-        return check && hasFound ? FAILED_CHECK_FAILED : 0
+        const report = await find(bus, options)
+        output.log(json ? toJson(report) : formatListReport(report, modulePath))
+        return check && report.messages.length > 0 ? FAILED_CHECK_FAILED : 0
       }
       await change(bus, action, options, output)
       return 0

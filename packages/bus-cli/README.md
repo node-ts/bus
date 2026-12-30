@@ -116,17 +116,17 @@ npx bus failed replay dist/bus-configuration.js --export busConfiguration --sour
 npx bus failed remove dist/bus-configuration.js --export busConfiguration --source stored --id 0b0a3f6e
 ```
 
-| Option              | Default   | Description                                                                                       |
-| ------------------- | --------- | ------------------------------------------------------------------------------------------------- |
-| `--source <source>` |           | Where the messages are. Required, and `stored`: those in the bus' persistence                     |
-| `--export <name>`   | `default` | The export to use                                                                                 |
-| `--id <id>`         |           | Only the message with this id. Repeatable                                                         |
-| `--name <name>`     |           | Only messages with this `$name` (`list` and `replay`)                                             |
-| `--all`             |           | Replays messages of any name (`replay`)                                                           |
-| `--limit <number>`  | `100`     | The most messages to list or replay. Replaying takes 100 at most                                  |
-| `--dry-run`         |           | Only prints the messages that would be changed (`replay` and `remove`)                            |
-| `--check`           |           | Exits with `3` if any message is found (`list`)                                                   |
-| `--json`            |           | Prints a JSON report, described by the exported `FailedListReport` and `FailedChangeReport` types |
+| Option              | Default   | Description                                                                                                   |
+| ------------------- | --------- | ------------------------------------------------------------------------------------------------------------- |
+| `--source <source>` |           | Where the messages are. Required, and `stored`: those in the bus' persistence                                 |
+| `--export <name>`   | `default` | The export to use                                                                                             |
+| `--id <id>`         |           | Only the message with this id. Repeatable                                                                     |
+| `--name <name>`     |           | Only messages with this `$name` (`list` and `replay`)                                                         |
+| `--all`             |           | Replays messages of any name (`replay`)                                                                       |
+| `--limit <number>`  | `100`     | The most messages to list or replay. Replaying takes 100 at most, and no `--limit` with `--id`                |
+| `--dry-run`         |           | Only prints the messages that would be changed (`replay` and `remove`)                                        |
+| `--check`           |           | Exits with `3` if any message is found (`list`)                                                               |
+| `--json`            |           | Prints a JSON report, described by the exported `StoredFailedListReport` and `StoredFailedChangeReport` types |
 
 ## Learn more
 

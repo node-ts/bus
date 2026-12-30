@@ -1,48 +1,25 @@
 /**
- * Where `bus failed` reads messages from. `stored` is the messages in the bus' persistence that it parked, because the
- * transport kept refusing them.
+ * A stored message that a bus parked, as `bus failed --source stored` reports it. The fields are those of
+ * `ParkedOutgoingMessage` in @node-ts/bus-core, with ISO 8601 timestamps. It never holds the message's body, its
+ * attributes or an address.
  */
-export type FailedMessageSource = 'stored'
-
-/**
- * A message that failed, as `bus failed` reports it. It never holds the message's body, its attributes or an address.
- */
-export interface FailedReportMessage {
+export interface StoredFailedMessage {
   /**
    * Identifies the message, to pass as `--id`. It's its `messageId`.
    */
   id: string
-
-  /**
-   * The `$name` of the message
-   */
   messageName: string
-
-  /**
-   * Whether it's sent as a command, published as an event, or sent as a reply
-   */
   kind: 'send' | 'publish' | 'reply'
-
-  /**
-   * When it was due to be sent, as an ISO 8601 timestamp
-   */
   dueAt: string
-
-  /**
-   * When it was parked, as an ISO 8601 timestamp
-   */
   parkedAt: string
-
   /**
    * How many times the transport refused it
    */
   refusals: number
-
   /**
    * How many times it's been claimed to be sent, which includes the tries that failed in any other way
    */
   attempts: number
-
   /**
    * What the transport refused it with last
    */
@@ -50,24 +27,21 @@ export interface FailedReportMessage {
 }
 
 /**
- * The JSON `bus failed list --json` prints. Fields are only added to it, never renamed or removed, unless
- * `formatVersion` changes.
+ * The JSON `bus failed list --source stored --json` prints. Fields are only added to it, never renamed or removed,
+ * unless `formatVersion` changes. Another source has a type of its own.
  */
-export interface FailedListReport {
-  /**
-   * The version of this format
-   */
+export interface StoredFailedListReport {
   formatVersion: 1
 
   /**
-   * Where the messages were read from
+   * Where the messages were read from, which is the persistence of the bus
    */
-  source: FailedMessageSource
+  source: 'stored'
 
   /**
    * The messages, ordered by `id`, up to `--limit`
    */
-  messages: FailedReportMessage[]
+  messages: StoredFailedMessage[]
 
   /**
    * Whether there are more than `--limit`
@@ -76,13 +50,10 @@ export interface FailedListReport {
 }
 
 /**
- * The JSON `bus failed replay --json` and `bus failed remove --json` print. Fields are only added to it, never renamed
- * or removed, unless `formatVersion` changes.
+ * The JSON `bus failed replay --source stored --json` and `bus failed remove --source stored --json` print. Fields are
+ * only added to it, never renamed or removed, unless `formatVersion` changes.
  */
-export interface FailedChangeReport extends FailedListReport {
-  /**
-   * What the command does with the messages
-   */
+export interface StoredFailedChangeReport extends StoredFailedListReport {
   action: 'replay' | 'remove'
 
   /**
@@ -96,7 +67,8 @@ export interface FailedChangeReport extends FailedListReport {
   changed: string[]
 
   /**
-   * The ids given with `--id`, or found first, that weren't parked, or no longer were when they were to be changed
+   * The ids given with `--id`, or found first, that weren't changed: they aren't parked, or something else was changing
+   * them
    */
   notFound: string[]
 }

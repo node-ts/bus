@@ -9,7 +9,10 @@ import {
 import { Mock } from 'typemoq'
 import { CommandOutput } from '../generate-message-types/run-generate-message-types'
 import { ImportModule } from '../provision/load-bus-configuration'
-import { FailedChangeReport, FailedListReport } from './failed-report'
+import {
+  StoredFailedChangeReport,
+  StoredFailedListReport
+} from './failed-report'
 import { runFailed } from './run-failed'
 
 const SECRET = 'a-secret-value'
@@ -152,7 +155,7 @@ describe('runFailed', () => {
     it('should list them as JSON', async () => {
       const { logs } = await runOn(sut, 'list', '--json', '--id', 'b')
       expect(logs.join()).not.toContain(SECRET)
-      expect(JSON.parse(logs[0]) as FailedListReport).toEqual({
+      expect(JSON.parse(logs[0]) as StoredFailedListReport).toEqual({
         formatVersion: 1,
         source: 'stored',
         messages: [
@@ -175,6 +178,11 @@ describe('runFailed', () => {
       const { logs } = await runOn(sut, 'list', '--limit', '2')
       expect(logs[0]).toContain('Found 2 parked messages')
       expect(logs[0]).toContain('there are more')
+    })
+
+    it('should say to check those it replays before the rest', async () => {
+      const { logs } = await runOn(sut, 'replay', '--all', '--limit', '2')
+      expect(logs[1]).toContain('Check that these are sent before')
     })
 
     it('should exit with 3 when checking', async () => {
@@ -204,7 +212,7 @@ describe('runFailed', () => {
       expect(logs[0]).toContain('Replaying 1 parked message')
       expect(logs[1]).toContain('Replayed 1 parked message.')
       expect(logs[1]).toContain('due now, but not sent yet')
-      expect(logs[1]).toContain('Not parked, so left as they are: gone')
+      expect(logs[1]).toMatch(/aren't parked, or something else .*: gone$/)
     })
 
     it('should replay those with a name', async () => {
@@ -220,7 +228,7 @@ describe('runFailed', () => {
       )
       expect(sut.replayed).toEqual(['a', 'b'])
       expect(logs).toHaveLength(1)
-      expect(JSON.parse(logs[0]) as FailedChangeReport).toMatchObject({
+      expect(JSON.parse(logs[0]) as StoredFailedChangeReport).toMatchObject({
         formatVersion: 1,
         source: 'stored',
         action: 'replay',
@@ -245,17 +253,32 @@ describe('runFailed', () => {
         return listed
       }
       const { logs } = await runOn(sut, 'replay', '--all', '--json')
-      expect(JSON.parse(logs[0]) as FailedChangeReport).toMatchObject({
+      expect(JSON.parse(logs[0]) as StoredFailedChangeReport).toMatchObject({
         changed: ['b', 'c'],
         notFound: ['a']
       })
     })
 
-    it('should remove those with an id, and warn about timeouts', async () => {
+    it('should remove those with an id', async () => {
       const { exitCode, logs } = await runOn(sut, 'remove', '--id', 'b')
       expect(exitCode).toEqual(0)
       expect(sut.removed).toEqual(['b'])
-      expect(logs[1]).toContain('the workflow never gets it')
+      expect(logs[1]).toContain('Removed 1 parked message.')
+    })
+
+    it.each([
+      ['removes them', []],
+      ['removes them and prints JSON', ['--json']],
+      ['only prints them', ['--dry-run']]
+    ])('should warn about timeouts before it %s', async (_name, options) => {
+      const { logs, errors } = await runOn(
+        sut,
+        'remove',
+        ...['--id', 'b', ...options]
+      )
+      const [first] = errors.length ? errors : logs
+      expect(first).toMatch(/^(Removing|Would remove) 1/)
+      expect(first).toContain('the workflow never gets it')
     })
 
     it.each([
@@ -289,6 +312,16 @@ describe('runFailed', () => {
       expect(logs[0]).toContain('a\\u001b[2J')
       expect(logs[0]).toContain('one\\u000atwo')
     })
+
+    it('should escape those that JSON does not, without changing the text', async () => {
+      const sut = new ParkedPersistence()
+      const message = '\u009b2J \u202e \u2028 \u{e0041} é'
+      await sut.park([{ id: 'a' }], { name: 'Error', message })
+      const { logs } = await runOn(sut, 'list', '--json')
+      expect(logs[0]).toContain('\\u009b2J \\u202e \\u2028 \\udb40\\udc41 é')
+      const { messages } = JSON.parse(logs[0]) as StoredFailedListReport
+      expect(messages[0].error.message).toEqual(message)
+    })
   })
 
   describe('when the arguments can not be used', () => {
@@ -311,6 +344,19 @@ describe('runFailed', () => {
       [
         'more to replay than allowed',
         ['replay', 'bus.js', ...source, '--all', '--limit=101'],
+        '100 messages at most'
+      ],
+      [
+        'a limit with ids to replay',
+        ['replay', 'bus.js', ...source, '--id=a', '--limit=1'],
+        "--limit can't be used with --id"
+      ],
+      [
+        'more to remove than allowed',
+        [
+          ...['remove', 'bus.js', ...source],
+          ...Array.from({ length: 101 }, (_, i) => `--id=${i}`)
+        ],
         '100 messages at most'
       ],
       ['nothing to remove', ['remove', 'bus.js', ...source], '--id'],

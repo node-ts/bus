@@ -1,14 +1,11 @@
 import { parseArgs } from 'node:util'
-import { FailedMessageSource } from './failed-report'
-
-const SOURCES: FailedMessageSource[] = ['stored']
 
 const DEFAULT_LIMIT = 100
 
 /**
- * The most messages `bus.replayParkedMessages()` takes at once
+ * The most messages the bus replays or removes at once
  */
-const MAX_REPLAYED = 100
+const MAX_CHANGED = 100
 
 const COMMON_OPTIONS = {
   source: { type: 'string' },
@@ -50,7 +47,6 @@ export type FailedAction = keyof typeof OPTIONS
  */
 export interface FailedOptions {
   action: FailedAction
-  source: FailedMessageSource
   modulePath: string
   exportName: string
   /**
@@ -131,10 +127,9 @@ export const parseFailedOptions = (
         : 'Pass the module that exports the bus configuration'
     )
   }
-  const source = SOURCES.find(known => known === values.source)
-  if (!source) {
+  if (values.source !== 'stored') {
     throw new FailedOptionsInvalid(
-      `Pass where the messages are with --source: ${SOURCES.join(', ')}`
+      'Pass where the messages are with --source: stored'
     )
   }
   const givenIds = values.id as string[] | undefined
@@ -153,15 +148,19 @@ export const parseFailedOptions = (
         'Pass the messages to replay with one of --id, --name and --all'
       )
     }
-    if (Math.max(limit, ids?.length ?? 0) > MAX_REPLAYED) {
+    if (ids && values.limit !== undefined) {
       throw new FailedOptionsInvalid(
-        `Replay ${MAX_REPLAYED} messages at most, and check that they're sent before you replay more`
+        "--limit can't be used with --id, which replays each message it's given"
       )
     }
   }
+  if (action !== 'list' && Math.max(limit, ids?.length ?? 0) > MAX_CHANGED) {
+    throw new FailedOptionsInvalid(
+      `Pass ${MAX_CHANGED} messages at most to ${action}${action === 'replay' ? ", and check that they're sent before you replay more" : ''}`
+    )
+  }
   return {
     action,
-    source,
     modulePath: positionals[0],
     exportName: values.export as string,
     ids,
