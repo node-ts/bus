@@ -1,7 +1,13 @@
+import { RequestTracker } from '../health/request-tracker'
 import { Logger } from '../logger'
-import { serializeError } from '../util'
+import { Milliseconds, serializeError } from '../util'
 import { OutgoingMessage } from './outgoing-message'
 import type { OutgoingMessageDispatcherOptions } from './outgoing-message-dispatcher-options'
+
+/**
+ * How long a claim may take before the store counts as not answering. It isn't given up on.
+ */
+const CLAIM_ANSWER_MS: Milliseconds = 10_000
 
 /**
  * Decides when a dispatcher checks its store: every `pollIntervalMs`, and sooner when this process stores a message
@@ -31,6 +37,13 @@ export class DispatchLoop {
   private pauseMs: number
   private lastErrorLoggedAt = -Infinity
   private errorsSinceLastLog = 0
+  /**
+   * Whether the store can be claimed from, for `bus.health()`
+   */
+  readonly claims = new RequestTracker({
+    reason: 'Stored messages could not be claimed from the persistence',
+    answerWithinMs: CLAIM_ANSWER_MS
+  })
 
   /**
    * @param dispatch checks the store and sends what's due. It must not throw.
@@ -72,6 +85,13 @@ export class DispatchLoop {
   }
 
   /**
+   * When it last paused
+   */
+  get pausedSince(): Date {
+    return new Date(this.pausedAt)
+  }
+
+  /**
    * Checks the store straight away, then each time it's due. Does nothing if it's already running.
    */
   start(): void {
@@ -80,6 +100,7 @@ export class DispatchLoop {
     }
     this.running = true
     this.stopping = false
+    this.claims.reset()
     this.loop = this.run()
   }
 
@@ -123,7 +144,7 @@ export class DispatchLoop {
   ): Promise<OutgoingMessage[] | undefined> {
     let claimed: OutgoingMessage[]
     try {
-      claimed = await claimMessages()
+      claimed = await this.claims.track(claimMessages)
     } catch (error) {
       if (this.paused) {
         this.logWhilePaused(`Failed to claim ${this.sendsKind} again`, {

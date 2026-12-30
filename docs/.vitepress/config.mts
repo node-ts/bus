@@ -151,6 +151,7 @@ const guide: DefaultTheme.SidebarItem[] = [
     text: 'Running in production',
     items: [
       { text: 'Deploying', link: '/guide/deploying' },
+      { text: 'Health checks', link: '/guide/health-checks' },
       { text: 'Provisioning', link: '/guide/provisioning' },
       { text: 'Pruning old queues and subscriptions', link: '/guide/pruning' },
       { text: 'Shutting down cleanly', link: '/getting-started/shutting-down' },

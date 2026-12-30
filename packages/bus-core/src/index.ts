@@ -1,6 +1,7 @@
 export * from './container'
 export * from './error'
 export * from './handler'
+export * from './health'
 export * from './logger'
 export * from './middleware'
 export * from './outbox'

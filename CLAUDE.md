@@ -48,7 +48,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-cli`: `bus provision`, `bus prune`, `bus failed` and `bus generate-message-types`.
 - `create-bus-app`: `npm create @node-ts/bus-app`, which creates a service from its template.
 - `examples/` holds projects that run with the packages from npm. They aren't in the pnpm workspace.
-- `bus-test`: the conformance suites every adapter runs: `transportTests`, `transportConnectionTests` and `transportLeaseTests`, `messageTopicTests` for transports with `hasMessageTopics`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests`, `inboxTests` and `recurringMessageTests`.
+- `bus-test`: the conformance suites every adapter runs: `transportTests`, `transportConnectionTests` and `transportLeaseTests`, `messageTopicTests` for transports with `hasMessageTopics`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests`, `inboxTests`, `recurringMessageTests` and `persistenceConnectionTests`.
 
 The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold an adapter.
 
@@ -58,6 +58,7 @@ The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold a
 - **Nothing is created at runtime** by default. Adapters create queues, topics and tables in `provision()`; `initialize()` only checks, with read-only calls.
 - **A bus that's missing something it needs fails at startup**, such as a topic, subscription, table or message types, with an error that names it and the fix (`ResourcesNotProvisioned`). It doesn't warn and run without it: in a rolling deploy, the old version then keeps running.
 - **The bus decides what happens to a failed message.** Transports only carry out `deleteMessage`, `returnMessage` and `fail`.
+- **`bus.health()` only says what the bus and its adapters already know**: it asks nobody, starts no timer and never throws, and an outage changes `status` but never `live` or `ready`. Results hold no host, user, name or error text.
 - **Sending a command that has no handler is allowed**, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped, and one whose exchange is missing rejects with `ResourcesNotProvisioned`. Redis and PostgreSQL drop it with a warning. Don't make a transport reject it (#434).
 - **A request's sender chooses** its return address, `correlationId` and sticky attributes. Errors and logs about them never hold their values, and nothing they contain may end the process or stop other messages.
 - **There's no global message type registry.** Each bus gets its generated types from `withMessageTypes()`. Without it, the compiler rejects handlers and workflows with fields JSON can't restore; once it's called, everything the bus handles needs an entry.

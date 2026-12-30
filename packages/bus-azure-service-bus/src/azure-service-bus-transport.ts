@@ -7,6 +7,7 @@ import {
 } from '@azure/service-bus'
 import {
   closeOrDestroy,
+  ConnectionHealth,
   CoreDependencies,
   createMessageFailure,
   DisposeOptions,
@@ -203,6 +204,17 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   async connect(options: TransportConnectionOptions): Promise<void> {
     this.concurrency = options.concurrency
     this.clients.getClient()
+  }
+
+  /**
+   * Says whether the link that receives from the queue is open. It's `unknown` on a bus that only sends, since it connects
+   * when it first sends.
+   *
+   * It takes the client about two minutes to notice that Service Bus stopped answering without closing the connection.
+   * @returns the state of the connection
+   */
+  connectionHealth(): ConnectionHealth {
+    return this.receiver?.health ?? { status: 'unknown' }
   }
 
   /**

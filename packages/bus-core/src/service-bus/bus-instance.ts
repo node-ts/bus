@@ -3,6 +3,8 @@ import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import { BusSender, HandlerRegistry } from '../handler'
 import { HandlerDispatcher } from '../handler/handler-dispatcher'
+import { BusHealth } from '../health'
+import { HealthReporter } from '../health/health-reporter'
 import { Logger } from '../logger'
 import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
@@ -160,6 +162,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly provisioner: BusProvisioner
   private readonly delayedDelivery: DelayedDelivery
   private readonly parkedMessages: ParkedMessages
+  private readonly healthReporter: HealthReporter
   /**
    * Settles once every lifecycle step that was called has finished. It never rejects.
    */
@@ -303,6 +306,19 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.logger
     )
     this.parkedMessages = new ParkedMessages(persistence, this.logger)
+    this.healthReporter = new HealthReporter(
+      transport,
+      persistence,
+      this.delayedDelivery,
+      () => ({
+        state: this.state,
+        isInitialized: this.isInitialized,
+        isDisposed: this.isDisposed,
+        isClosed: this.isClosed
+      }),
+      this.leases,
+      { canStart: this.canStart, scheduler, concurrency }
+    )
     this.outboxRunner = new OutboxRunner(
       persistence,
       this.outboxPersistence,
@@ -1132,6 +1148,24 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   /**
+   * Reports how the bus is doing, for health probes and alerts. It's worked out from what the bus already knows, so it
+   * asks the broker and database nothing, takes microseconds, and can be called at any time, even before `initialize()`
+   * and after `dispose()`. It never throws.
+   *
+   * Use `live` for a liveness probe, `ready` for a readiness probe and `status` for alerts. An outage only changes
+   * `status`: a restart wouldn't fix it, and an API in the same process can still serve what doesn't need the bus.
+   * @returns the health of the bus, with the details of its transport and persistence
+   * @example
+   * createServer(({ url }, response) => {
+   *   const { live, ready } = bus.health()
+   *   response.writeHead((url === '/live' ? live : ready) ? 200 : 503).end()
+   * }).listen(8080)
+   */
+  health(): BusHealth {
+    return this.healthReporter.report()
+  }
+
+  /**
    * Whether `start()` can be called on the bus: false for a send-only bus, and for a bus with a `Receiver`, whose
    * messages are passed in with `receive()`. Code that runs the bus' lifecycle, such as a framework integration,
    * reads it to know whether to call `start()` after `initialize()`.
@@ -1205,6 +1239,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       }
     }
 
+    this.healthReporter.starting()
     if (this.scheduler) {
       // A scheduler doesn't read from a queue, and only sends scheduled messages
       this.internalState = BusState.Started
@@ -1326,7 +1361,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    */
   private async handleNextMessage(): Promise<boolean> {
     try {
-      const message = await this.transport.readNextMessage()
+      const message = await this.healthReporter.trackRead(async () =>
+        this.transport.readNextMessage()
+      )
       if (message) {
         await this.messageProcessor.handleReceivedMessage(message)
         return true

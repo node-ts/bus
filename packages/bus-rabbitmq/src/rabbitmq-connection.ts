@@ -1,4 +1,9 @@
-import { Logger, Milliseconds, serializeError } from '@node-ts/bus-core'
+import {
+  ConnectionHealth,
+  Logger,
+  Milliseconds,
+  serializeError
+} from '@node-ts/bus-core'
 import {
   Channel,
   ChannelModel,
@@ -7,7 +12,7 @@ import {
   RecoveringChannelModel
 } from 'amqplib'
 import { EventEmitter } from 'events'
-import { ignoreIllegalOperation } from './broker-error'
+import { codeOf, ignoreIllegalOperation } from './broker-error'
 import { RabbitMqConnectionRecoveryFailed } from './error'
 import { explainError } from './explain-error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
@@ -102,6 +107,10 @@ export class RabbitMqConnection {
   private hasStartedClosing = false
   private gaveUpWith: RabbitMqConnectionRecoveryFailed | undefined
   /**
+   * When and why it was lost, until it's made again
+   */
+  private lost: { since: Date; code?: string | undefined } | undefined
+  /**
    * How many times it reconnected, to tell whether it did during a wait
    */
   private reconnectCount = 0
@@ -137,6 +146,33 @@ export class RabbitMqConnection {
   }
 
   /**
+   * What's wrong with it, or `undefined` if nothing is
+   */
+  get problem(): ConnectionHealth | undefined {
+    if (this.failure) {
+      return {
+        status: 'failed',
+        ...this.lost,
+        reason: 'Gave up on the connection to RabbitMQ'
+      }
+    }
+    return (
+      this.lost && {
+        status: 'down',
+        ...this.lost,
+        reason: 'Lost the connection to RabbitMQ'
+      }
+    )
+  }
+
+  /**
+   * Whether it was made, and isn't closing. It may have been lost since.
+   */
+  get isOpened(): boolean {
+    return !!this.connection && !this.isClosing
+  }
+
+  /**
    * Whether a lost channel or consumer can still be recovered on it
    */
   get isRecoverable(): boolean {
@@ -151,6 +187,7 @@ export class RabbitMqConnection {
   async open(watcher: RabbitMqConnectionWatcher): Promise<void> {
     this.hasStartedClosing = false
     this.gaveUpWith = undefined
+    this.lost = undefined
     this.sockets = new AbortController()
     try {
       this.connection = await this.connect(watcher)
@@ -234,6 +271,7 @@ export class RabbitMqConnection {
       return
     }
     this.gaveUpWith = new RabbitMqConnectionRecoveryFailed(error)
+    this.setLost(error)
     this.logger.error(
       'Unable to recover the connection to RabbitMQ. No more messages will be sent or received',
       { error: serializeError(error) }
@@ -275,6 +313,13 @@ export class RabbitMqConnection {
       this.delays.add(done)
       signal?.addEventListener('abort', done)
     })
+  }
+
+  private setLost(error: unknown): void {
+    this.lost = {
+      since: this.lost?.since ?? new Date(),
+      code: codeOf(error) ?? this.lost?.code
+    }
   }
 
   private endDelays(): void {
@@ -329,11 +374,12 @@ export class RabbitMqConnection {
         error: serializeError(error)
       })
     )
-    connection.on('disconnect', error =>
+    connection.on('disconnect', error => {
+      this.setLost(error)
       this.logger.warn('Lost connection to RabbitMQ, reconnecting', {
         error: serializeError(error)
       })
-    )
+    })
     connection.on('reconnect-scheduled', ({ attempt, delay, error }) =>
       this.logger.debug('Reconnecting to RabbitMQ', {
         attempt,
@@ -342,6 +388,7 @@ export class RabbitMqConnection {
       })
     )
     connection.on('connect', () => {
+      this.lost = undefined
       this.logger.info('Reconnected to RabbitMQ')
       // What was being waited for may have been fixed with the connection
       this.reconnectCount++

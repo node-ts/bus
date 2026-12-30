@@ -1,3 +1,4 @@
+import { ConnectionHealth } from '../../health'
 import {
   ClaimOutgoingMessagesOptions,
   OutgoingMessage,
@@ -154,6 +155,20 @@ export interface Persistence {
    * @param dependencies what the persistence needs from the bus that's preparing it
    */
   prepare(dependencies: PersistenceDependencies): void
+
+  /**
+   * If provided, says what the persistence knows of its connection, for `bus.health()`. It mustn't ask the database, wait
+   * or throw, since health probes call it. Give a fixed text as `reason`, never an error's, which can quote a host or
+   * user.
+   *
+   * Return `down` once the connection is lost, with when that was as `since`, until the database answers again, `up` if it
+   * works, and `unknown` if there's nothing to go by. Never `failed`, which only a transport can be.
+   *
+   * A bus that sends stored messages also counts the claims that reject or take 10 seconds, so this adds what's known
+   * sooner, or on a bus that doesn't.
+   * @returns the state of the connection
+   */
+  connectionHealth?(): ConnectionHealth
 
   /**
    * If provided, initializes the persistence implementation. This is where database connections are started. It

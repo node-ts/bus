@@ -1,5 +1,6 @@
 import {
   closeOrDestroy,
+  ConnectionHealth,
   CoreDependencies,
   createMessageFailure,
   DisposeOptions,
@@ -363,6 +364,15 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private isCheckingConnections = false
   private lastReclaimAt = 0
   private lastConsumerCleanupAt = 0
+  private startedAt: Date | undefined
+  /**
+   * When Redis last answered a read of the queue since the transport started
+   */
+  private lastReadAt: Date | undefined
+  /**
+   * When a connection was lost, and why, until all of them can be used
+   */
+  private lost: { since: Date; code?: string | undefined } | undefined
 
   /**
    * @param configuration the queue, how to connect, and how messages are received and dead-lettered
@@ -425,6 +435,45 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     await this.open(client)
     this.client = client
     this.startWatchdog()
+  }
+
+  /**
+   * Says whether its connections can be used, and whether it can read the queue. It's `failed` once a connection is closed
+   * for good, which needs a `reconnectStrategy` that gives up: the default one never does.
+   *
+   * While every worker is handling a message, nothing reads the queue, so then it only goes by the connections.
+   * @returns the state of the connections
+   */
+  connectionHealth(): ConnectionHealth {
+    if (!this.client) {
+      return { status: 'unknown' }
+    }
+    const answeredAt = this.lastReadAt
+    const clients = [this.client, ...(this.isStarted ? [this.reader] : [])]
+    if (clients.some(client => !client?.isOpen)) {
+      return {
+        status: 'failed',
+        ...this.lost,
+        answeredAt,
+        reason: 'Gave up on a connection to Redis'
+      }
+    }
+    if (clients.some(client => !client?.isReady)) {
+      return {
+        status: 'down',
+        ...this.lost,
+        answeredAt,
+        reason: 'Lost a connection to Redis'
+      }
+    }
+    if (this.isStarted && !answeredAt) {
+      return {
+        status: 'down',
+        since: this.startedAt,
+        reason: 'Redis has not answered a read of the queue yet'
+      }
+    }
+    return { status: 'up', answeredAt }
   }
 
   /**
@@ -634,6 +683,8 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     const reader = this.createReader()
     await this.open(reader)
     this.reader = reader
+    this.startedAt = new Date()
+    this.lastReadAt = undefined
     this.isStarted = true
     this.hasStarted = true
   }
@@ -1060,6 +1111,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       'XREADGROUP',
       'receiving'
     )
+    this.lastReadAt = new Date()
     if (!reply) {
       return []
     }
@@ -1284,6 +1336,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
    */
   private createMainClient(): RedisClient {
     const client = createRedisClient(this.configuration.connection ?? {})
+    this.watchHealth(client)
     // A client without an error listener crashes the process when its connection fails. node-redis reconnects.
     client.on('error', error =>
       this.logger.warn('Redis connection error', {
@@ -1310,12 +1363,41 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
         )
       }
     })
+    this.watchHealth(reader)
     reader.on('error', error =>
       this.logger.warn('Redis connection error while receiving', {
         error: serializeError(error)
       })
     )
     return reader
+  }
+
+  /**
+   * Keeps when a connection was lost. Only one that's ready again ends that, not one that's replaced.
+   */
+  private watchHealth(client: RedisClient): void {
+    client.on('error', (error: { code?: unknown } | undefined) => {
+      // One that was closed or replaced may still fail
+      if (this.isInUse(client) && !client.isReady) {
+        this.connectionLost(error?.code)
+      }
+    })
+    client.on('ready', () => {
+      if ([this.client, this.reader].every(used => !used || used.isReady)) {
+        this.lost = undefined
+      }
+    })
+  }
+
+  private isInUse(client: RedisClient): boolean {
+    return client === this.client || client === this.reader
+  }
+
+  private connectionLost(code?: unknown): void {
+    this.lost = {
+      since: this.lost?.since ?? new Date(),
+      code: typeof code === 'string' ? code : this.lost?.code
+    }
   }
 
   private startWatchdog(): void {
@@ -1384,6 +1466,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     const replacement =
       role === 'client' ? this.createMainClient() : this.createReader()
     this[role] = replacement
+    this.connectionLost()
     client.destroy()
     replacement.connect().catch(error => {
       // A replacement closed by dispose() or stop(), or replaced in turn, fails to connect as expected
