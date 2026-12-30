@@ -15,7 +15,7 @@ Give the schedule an id, the times and a function that creates the message:
 
 <<< @/snippets/recurring-messages.ts#cron
 
-Or an interval of a minute or more, in milliseconds:
+Or an interval, in milliseconds, from a minute to 366 days:
 
 <<< @/snippets/recurring-messages.ts#every
 
@@ -31,7 +31,7 @@ Run [`bus provision`](/guide/provisioning) before you deploy the first version w
 
 - It isn't async. Read what the work needs in the handler, which is retried if that fails.
 - **It mustn't have side effects.** The bus also calls it when it's provisioned and initialized, to learn which message it creates.
-- It always returns the same type of message. Define a schedule for each type.
+- It always returns the same type of message. Define a schedule for each type. The compiler checks that too, but can't for a type parameter: in a generic function of your own that calls `defineSchedule()`, type this one as `() => Command`.
 
 If the function throws, or the transport would refuse its message, the bus doesn't initialize, and `ScheduledMessageInvalid` names the schedule.
 
@@ -71,21 +71,25 @@ The times of `every` count from 1970 in UTC, not from when the process started, 
 
 - **Each time is sent for once.** One instance records it in the database and stores the message, in one transaction, then sends it as the [outbox](/guide/outbox) does. If its process is killed after that, the message is sent from the database within about 30 seconds.
 - **It's delivered at least once**, like any message. One that the broker got just before a process was killed can arrive again, with the same [message id](/guide/message-attributes/message-id). With `withOutbox()`, the [inbox](/guide/outbox#the-inbox) skips the copy.
-- **After downtime, only the latest time that was missed is sent.** A service that was down for a weekend sends one nightly report, not three. A schedule that was just added sends nothing for the time before.
+- **After downtime, only the latest time that was missed is sent.** A service that was down for a weekend sends one nightly report, not three. A new schedule sends nothing for the time before.
 - **A failure doesn't lose the time.** If the database can't be reached or the function throws, the bus logs an error and tries again, for longer and longer, up to a minute, until the next time is due.
 
 What isn't:
 
 - **Many at once take a moment.** Each instance sends two at a time, so that hundreds that are due at the same minute don't take all its connections. If a slow database makes that take until a schedule's next time, only the next one is sent.
 - **Work can overlap.** The next message is sent on time even if the last is still being handled. If that does harm, make the interval longer, or have the handler take a lock, such as `pg_try_advisory_xact_lock` on Postgres.
-- **The clocks have to be about right.** Each instance goes by its own, so synchronise them, such as with NTP. A clock that's ahead sends early. The bus ignores a time that's more than a minute ahead of its own clock, whoever wrote it, and logs an error once.
+- **The clocks have to be about right.** Each instance goes by its own, so synchronise them, such as with NTP. A clock that's ahead sends early. The bus ignores a time that's more than a minute ahead of its own clock, whoever wrote it, and logs an error if it read that time from the database.
 - **A failover to a database that missed the last commits can send a time again**, with the same message id. Synchronous replication prevents that.
 
-A handler that takes minutes needs a transport that [renews its lease](/guide/long-running-processes), and should stop when `ctx.signal` is aborted.
+A handler that takes minutes needs a transport that [renews its lease](/guide/long-running-processes), for 5 minutes unless you raise that, and should stop when `ctx.signal` is aborted.
 
 ### When a process hangs
 
 A process that hangs, or whose host is gone, while it sends holds that schedule until the database ends its transaction. On Postgres that takes 10 seconds. On MongoDB it takes 60 to 90 seconds, unless you lower the server's `transactionLifetimeLimitSeconds`. The times in between are skipped, other than the latest.
+
+If the process runs, but its outgoing middleware or the database doesn't answer, the bus gives up on that try after 15 seconds, rolls its transaction back and tries again. Nothing is sent for the try it gave up on.
+
+A connection that went silent can't be rolled back, and stays in use until it's closed, such as by [TCP keepalive](/persistence/postgres#when-the-database-stops-answering). Schedules hold two at most, so that handlers keep the others. While both are silent, that instance sends no schedule's message, and other instances do.
 
 ## Where to declare it
 
@@ -98,18 +102,23 @@ Every started instance of that bus sends, whether or not it uses `withOutbox()`.
 ### What it needs
 
 - A persistence with transactions. `build()` throws `SchedulesNotSupported` for one without. [Postgres](/persistence/postgres) has to be 9.6 or later, and [MongoDB](/persistence/mongodb#transactions) a replica set or sharded cluster. `InMemoryPersistence` works for development: each process then sends every time, and forgets what it sent when it stops.
+- On Postgres, the version of `@node-ts/bus-postgres` that supports this, so upgrade it together with `@node-ts/bus-core`. An older one works, but ignores the 10 seconds above, so a process that hangs can stop a schedule on every instance.
+- A bus that sends what's stored. With `withDelayedDelivery({ dispatch: false })` on this bus and no other that dispatches, a message that the broker refuses at first stays in the database.
 - The table or collection, and the topic or exchange of the message. `bus provision` creates them. `initialize()` checks both, unless it's configured with `withResourceVerification(false)`, so on SQS the service needs `sns:GetTopicAttributes` on the topic. `bus provision --permissions` prints everything it needs.
 
 ## Changing a schedule
 
-| Change                         | What happens                                                                             |
-| ------------------------------ | ---------------------------------------------------------------------------------------- |
-| Its times                      | It's sent at the new ones from the deploy on. Those missed before that aren't            |
-| Its message or function        | The next message is the new one. Deploy the handler first, or in the same version        |
-| Its id, or the bus' queue name | It's another schedule, that starts now. The time in between can be sent twice or skipped |
-| Removing it                    | It stops once no old instance runs. Its row stays, and does nothing                      |
+| Change                         | What happens                                                                               |
+| ------------------------------ | ------------------------------------------------------------------------------------------ |
+| Its times                      | It's sent at the new ones from the deploy on. Those missed before that aren't              |
+| Its message or function        | The next message is the new one. Deploy the handler first, or in the same version          |
+| Its id, or the bus' queue name | It's another schedule, that starts now. The time in between can be sent twice or skipped   |
+| Removing it                    | It stops once no old instance runs. Its row stays                                          |
+| Adding it again                | With the same times, the latest one it missed meanwhile is sent at once, as after downtime |
 
 During a rolling deploy, instances of both versions send, each at the times it knows. A time that both have is sent for once.
+
+One case can lose a time: an old instance sends while the new version, with other times, already runs, and the service is then down at the first of the new times. That one isn't sent afterwards.
 
 ## Looking at them
 
@@ -126,7 +135,9 @@ or on MongoDB:
 db.bus_schedules.find()
 ```
 
-To run one now, send its message yourself. To pause one, deploy without it, or have its handler check a setting.
+To run one now, send its message yourself. To pause one, have its handler check a setting, and do nothing while it's off. Don't remove the schedule for that: once it's added again, the latest time that passed meanwhile is sent at once. For a monthly one, that can be weeks late.
+
+`bus.health()` doesn't tell whether a schedule's message could be sent. The bus logs an error if it couldn't.
 
 ## Testing
 
@@ -137,7 +148,7 @@ To run one now, send its message yourself. To pause one, deploy without it, or h
 ## Limits
 
 - Schedules are part of the code. For ones that users create, keep them in a table of your own, and have the handler of a schedule that runs each minute send what's due.
-- The shortest interval is a minute.
+- An interval is from a minute to 366 days, and an id has 200 characters at most.
 - `bus provision --strict` can't tell what a schedule's function returns, but doesn't need to: the bus calls it.
 
 ## See also

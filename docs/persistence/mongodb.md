@@ -77,7 +77,7 @@ Keys in the state are percent-encoded when stored (`$` as `%24`, `.` as `%2E` an
 With [`withOutbox()`](/guide/outbox), each message is handled in a transaction, in a `ClientSession` of the persistence's client. The transaction is started on the server, with a cheap read, before any handler runs. It reads one snapshot of the data and is committed with majority write concern, and a commit whose result is unknown, such as after a network error, is tried again for up to 2 minutes, as the driver's `withTransaction()` does.
 
 ::: warning A replica set is required
-MongoDB only runs transactions on a replica set, or on a sharded cluster through mongos. A replica set of one member is enough, and MongoDB Atlas clusters are replica sets already. On a standalone server, a bus configured with `withOutbox()` throws `ReplicaSetRequired` from `initialize()`. Load-balanced mode (`loadBalanced=true`, such as behind a serverless or load-balanced proxy) isn't supported with `withOutbox()`: it pins a transaction to one connection, which can't run the operations that the handlers of a message send at the same time.
+MongoDB only runs transactions on a replica set, or on a sharded cluster through mongos. A replica set of one member is enough, and MongoDB Atlas clusters are replica sets already. On a standalone server, a bus configured with `withOutbox()` or [`withSchedule()`](/guide/recurring-messages) throws `ReplicaSetRequired` from `initialize()`. Load-balanced mode (`loadBalanced=true`, such as behind a serverless or load-balanced proxy) isn't supported with `withOutbox()`: it pins a transaction to one connection, which can't run the operations that the handlers of a message send at the same time.
 :::
 
 <<< @/snippets/mongodb-outbox.ts#configure

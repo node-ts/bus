@@ -82,7 +82,7 @@ A workflow state can't be stored under the name of one of these tables, of the [
 
 ## Transactions
 
-With [`withOutbox()`](/guide/outbox), each message is handled in a transaction on a client checked out of the pool, which it holds until the transaction is committed or rolled back. Give the pool's `max` more connections than the bus' concurrency, and don't query the pool from handlers, which can deadlock once every connection is held. A copy of a message that's being handled, waiting on the [inbox](/guide/outbox#the-inbox) for the first copy's transaction to end, holds a connection and one of the bus' concurrency slots while it waits.
+With [`withOutbox()`](/guide/outbox), each message is handled in a transaction on a client checked out of the pool, which it holds until the transaction is committed or rolled back. Give the pool's `max` more connections than the bus' concurrency, and two more than that if it has [schedules](/guide/recurring-messages), and don't query the pool from handlers, which can deadlock once every connection is held. A copy of a message that's being handled, waiting on the [inbox](/guide/outbox#the-inbox) for the first copy's transaction to end, holds a connection and one of the bus' concurrency slots while it waits.
 
 Transactions are begun with `begin isolation level read committed`, whatever the database's default. At repeatable read or serializable, a copy that waited on the inbox would fail with a serialization error rather than being skipped, and the message would be retried.
 
