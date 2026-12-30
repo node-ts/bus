@@ -1,5 +1,19 @@
 # @node-ts/bus-test
 
+## 2.1.0
+
+### Minor Changes
+
+- 888bf79: `scheduledMessageRoundTripTests()` also checks how a persistence parks, lists, replays and removes messages, if it implements that (#410).
+
+### Patch Changes
+
+- 9eb32a3: Compile with TypeScript's `exactOptionalPropertyTypes`: `SqsTransport` is a `Transport` again (update `@node-ts/bus-core`), and optional settings, and the attributes given to `send()`, `publish()` and `reply()`, can be passed as `undefined`. With the option on, spreading options over your own defaults, as in `{ timeoutMs: 1, ...options }`, now types those members as possibly `undefined`.
+- Updated dependencies [7bef0ae]
+- Updated dependencies [9eb32a3]
+- Updated dependencies [6e2f087]
+  - @node-ts/bus-messages@2.1.0
+
 ## 2.0.0
 
 ### Major Changes

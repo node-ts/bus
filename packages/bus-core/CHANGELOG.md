@@ -1,5 +1,31 @@
 # @node-ts/bus-core
 
+## 2.1.0
+
+### Minor Changes
+
+- 6e2f087: Declare a message with a [Standard Schema](https://standardschema.dev), such as one from Zod, Valibot or ArkType: `defineCommand('my-app/place-order')(schema)`. The message is checked when it's created, which throws `MessageSchemaMismatch`, and when it's received, where one that doesn't match is dead-lettered at once with `ReceivedMessageSchemaMismatch`. Handlers get the schema's output, such as a `Date` from an ISO string, without generated message types. Create a message as a handler gets it in tests with `receivedMessage()`.
+
+  Update `@node-ts/bus-messages` and `@node-ts/bus-core` together: an older `@node-ts/bus-core` doesn't apply the schema.
+
+- 888bf79: Park stored messages that can't be sent (#410). With `withDelayedDelivery({ parkAfterRefusals: 300 })`, the bus stops trying to send a delayed or outbox message once its transport has refused it that often, because its queue doesn't exist, it's too large or its address isn't one the transport sends to. The message is kept with its error, and an outage never parks one. List, replay and remove them with `bus.listParkedMessages()`, `bus.replayParkedMessages()` and `bus.removeParkedMessages()`, or with `bus failed` from `@node-ts/bus-cli`.
+
+  It's off by default. On Postgres it needs a new column: set it, run `bus provision` with that configuration, and then start the service with it. `initialize()` fails if the column is missing, the persistence can't park messages, or the bus is send-only or has a receiver, so it never sends them. Buses on 2.0 can share the database.
+
+- 6a2a509: The bus logs an error, which names the message, when a handler ends the outbox's Postgres transaction, such as with `commit` or an ORM's own `transaction()` (#380). Nothing fails that didn't before, but from 3.0 it will. [Using an ORM with the outbox](https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own) shows what to do for each library. Update both packages, or the error only has the message's id.
+
+  `Persistence.beginTransaction()` is given the name of the message, to use in logs.
+
+### Patch Changes
+
+- 7bef0ae: Links in the README, and in `bus prune --help`, lead to the documentation's new pages and use their titles. Nothing else changes.
+- 9eb32a3: Compile with TypeScript's `exactOptionalPropertyTypes`: `SqsTransport` is a `Transport` again (update `@node-ts/bus-core`), and optional settings, and the attributes given to `send()`, `publish()` and `reply()`, can be passed as `undefined`. With the option on, spreading options over your own defaults, as in `{ timeoutMs: 1, ...options }`, now types those members as possibly `undefined`.
+- 74ef20a: The default logger prints the error that a handler threw, with its stack, when a message fails and is retried. It used to print `[Object]`, and only the stack of the bus' own error (#252).
+- Updated dependencies [7bef0ae]
+- Updated dependencies [9eb32a3]
+- Updated dependencies [6e2f087]
+  - @node-ts/bus-messages@2.1.0
+
 ## 2.0.0
 
 ### Major Changes

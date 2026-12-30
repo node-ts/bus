@@ -1,5 +1,21 @@
 # @node-ts/bus-mongodb
 
+## 2.1.0
+
+### Minor Changes
+
+- 888bf79: Park stored messages that can't be sent (#410). With `withDelayedDelivery({ parkAfterRefusals: 300 })`, the bus stops trying to send a delayed or outbox message once its transport has refused it that often, because its queue doesn't exist, it's too large or its address isn't one the transport sends to. The message is kept with its error, and an outage never parks one. List, replay and remove them with `bus.listParkedMessages()`, `bus.replayParkedMessages()` and `bus.removeParkedMessages()`, or with `bus failed` from `@node-ts/bus-cli`.
+
+  It's off by default. On Postgres it needs a new column: set it, run `bus provision` with that configuration, and then start the service with it. `initialize()` fails if the column is missing, the persistence can't park messages, or the bus is send-only or has a receiver, so it never sends them. Buses on 2.0 can share the database.
+
+### Patch Changes
+
+- b26fcee: Released together with the other packages, without changes.
+- Updated dependencies [7bef0ae]
+- Updated dependencies [9eb32a3]
+- Updated dependencies [6e2f087]
+  - @node-ts/bus-messages@2.1.0
+
 ## 2.0.0
 
 ### Major Changes
