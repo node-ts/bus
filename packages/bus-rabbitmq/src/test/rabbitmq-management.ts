@@ -121,6 +121,24 @@ export const setDeliveryLimit = async (
   })
 
 /**
+ * Waits until the management API knows the delivery limit of a queue, which takes it seconds after the queue is declared
+ */
+export const untilDeliveryLimitIsKnown = async (
+  virtualHost: string,
+  queueName: string
+): Promise<void> => {
+  while (
+    !(
+      await request<{ effective_policy_definition?: object }>(
+        `/queues/${virtualHost}/${queueName}`
+      )
+    ).effective_policy_definition
+  ) {
+    await sleep(100)
+  }
+}
+
+/**
  * Creates a user with every permission on the default vhost, and its name as its password
  */
 export const createUser = async (username: string): Promise<void> => {

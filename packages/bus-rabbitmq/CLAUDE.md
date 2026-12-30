@@ -67,9 +67,13 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 **Looking at dead letters** (#381, `rabbitmq-dead-letter-reader.ts`)
 
 - A quorum queue deletes a dead letter that's returned more often than its limit allows, and a policy can lower that without AMQP showing it. Before 4.3 every return counts, so the limit is read from the management API and has to be 1,000 or more. From 4.3 a `nack` doesn't count, but a closed channel does.
-- **To put messages back: cancel the consumer, wait for the answer, `nack`, and only then close.** Without the cancel, the broker delivers them to it again, and closing the channel counts for all of them. A list of one deleted 50 dead letters at the 21st look.
-- Look past the ack before saying that a message was replayed: an ack on a channel that has closed does nothing, and shows no error. Reading an answer on the same channel (`prefetch`) proves it.
-- Other operators and a frozen broker: `readDeadLetters` is `incomplete` when someone else consumes, or fewer were found than counted.
+- **To put messages back on a quorum queue: cancel the consumer, wait for the answer, `nack`, and only then close.** Without the cancel, the broker delivers them to it again, and closing the channel counts for all of them. A list of one deleted 50 dead letters at the 21st look.
+- **Someone else must see a consumer for as long as one holds dead letters**, or they take the rest for all there are. A quorum queue counts a cancelled consumer until it holds nothing, but a classic one doesn't. So there, close the channel with its consumer: that returns everything at once. Which type it is shows in the count after a cancel, as the management API may not be configured. A new block's consumer starts before the last one is cancelled.
+- Look past the ack before saying that a message was replayed: an ack on a channel that has closed does nothing, and shows no error. Reading an answer on the same channel (`prefetch`) proves it, though not that the queue has stored it: after a crash of the queue's node, those can be back, which the docs and errors say.
+- `read` is `incomplete` when someone else consumes, fewer were found than counted, or one that came meanwhile was delivered before. A broker that doesn't answer is an error (`RabbitMqDeadLettersNotReturned`), also while messages are put back.
+- From 4.3, `x-delivery-count` can be what a sender wrote until a look is cut off, but goes on from the last queue's if the broker moved the message. `assertMayReturn` tells them apart, so that a forged one doesn't stop the command.
+- Blocks start small, since nobody knows how large the messages are. Only delivery tags are kept.
+- A copy leaves out `CC` and `BCC` (`copy-headers.ts`), or the broker would also send it there.
 
 **Deliveries that didn't finish** (#372). bus-core decides what they lead to; the transport only reports `abandonedDeliveries` and implements `setAside`.
 

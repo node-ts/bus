@@ -1,10 +1,10 @@
 /**
  * Thrown when the channel that holds the dead letters closed while they were listed, replayed or removed, such as when the
- * connection was lost. RabbitMQ puts back all it held, so none is lost.
+ * connection was lost, or RabbitMQ stopped answering. It puts back all that the channel held, so none is lost.
  */
 export class RabbitMqDeadLettersInterrupted extends Error {
   readonly help =
-    'Check that RabbitMQ is reachable and the dead letter queue still exists, then run it again.'
+    'Check that RabbitMQ is reachable and the dead letter queue still exists. Then list the dead letters again before replaying any: if RabbitMQ crashed, those that were just replayed or removed can be back.'
 
   /**
    * @param queueName the dead letter queue

@@ -12,13 +12,12 @@ import {
   serializeError,
   Transport,
   TransportConnectionOptions,
-  TransportDeadLetter,
+  TransportDeadLetters,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
-  TransportReadDeadLettersOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
 import {
@@ -94,12 +93,17 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   private consumer: RabbitMqConsumer
   private publisher: RabbitMqPublisher
   private copier: RabbitMqMessageCopier
-  private deadLetterReader: RabbitMqDeadLetterReader
 
   /**
    * The name of the service queue, from `queueName`
    */
   readonly endpointName: string
+
+  /**
+   * Reads, replays and removes the dead letters of this service. Services can share the queue, and AMQP can't show a message
+   * without taking it. So nobody else sees the dead letters until a look ends, and on a quorum queue their order can change.
+   */
+  readonly deadLetters: TransportDeadLetters
 
   constructor(private readonly configuration: RabbitMqTransportConfiguration) {
     this.endpointName = configuration.queueName
@@ -111,6 +115,18 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.persistentMessages = configuration.persistentMessages ?? true
     this.limits = limitsOf(configuration)
     this.stopPeriod = new StopPeriod(this.limits.stopTimeoutMs)
+    this.deadLetters = new RabbitMqDeadLetterReader(
+      this.definition,
+      () => this.connection,
+      () => this.publisher,
+      () => {
+        const { managementUrl, connectionString } = configuration
+        return managementUrl
+          ? this.createManagementClient(managementUrl, connectionString)
+          : undefined
+      },
+      this.limits
+    )
   }
 
   prepare(coreDependencies: CoreDependencies): void {
@@ -167,18 +183,6 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.stopPeriod,
       this.limits,
       this.logger
-    )
-    this.deadLetterReader = new RabbitMqDeadLetterReader(
-      this.definition,
-      this.connection,
-      this.publisher,
-      () => {
-        const { managementUrl, connectionString } = this.configuration
-        return managementUrl
-          ? this.createManagementClient(managementUrl, connectionString)
-          : undefined
-      },
-      this.limits
     )
     try {
       await this.connection.open(this.publisher)
@@ -309,38 +313,6 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       },
       this.logger
     ).prune(options)
-  }
-
-  /**
-   * Reads the dead letter queue, which services can share. AMQP can't show a message without taking it, so nobody else sees
-   * the dead letters until the loop ends, and on a quorum queue their order can change.
-   * @param options is told if someone else may be looking, so that not all of them can be seen
-   * @throws RabbitMqManagementUrlMissing if RabbitMQ is older than 4.3 and there's no `managementUrl`
-   * @throws RabbitMqDeadLetterQueueUnsafe if looking could make RabbitMQ delete dead letters
-   * @throws ResourcesNotProvisioned if the dead letter queue doesn't exist
-   */
-  readDeadLetters(
-    options: TransportReadDeadLettersOptions
-  ): AsyncIterable<TransportDeadLetter> {
-    return this.deadLetterReader.read(options)
-  }
-
-  /**
-   * Copies a dead letter to the service queue without its failure and counts, and acks it once RabbitMQ confirms the copy
-   * @throws EndpointNotFound if the service queue doesn't exist
-   * @throws RabbitMqMessageNotConfirmed if RabbitMQ refuses the copy, or doesn't confirm it within 30 seconds
-   * @throws RabbitMqDeadLettersInterrupted if the connection was lost
-   */
-  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetterReader.replay(deadLetter)
-  }
-
-  /**
-   * Deletes a dead letter
-   * @throws RabbitMqDeadLettersInterrupted if the connection was lost
-   */
-  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetterReader.remove(deadLetter)
   }
 
   /**

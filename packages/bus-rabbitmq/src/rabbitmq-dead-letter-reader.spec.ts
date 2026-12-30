@@ -10,35 +10,84 @@ import { RabbitMqTopologyDefinition } from './rabbitmq-topology'
 
 type OnMessage = (message: ConsumeMessage | null) => void
 
+const MEGABYTE = 1024 * 1024
+
 /**
- * A channel to a queue with one dead letter
+ * A channel to a queue with a number of dead letters, for one look
  */
 class FakeChannel extends EventEmitter {
   readonly acked: ConsumeMessage[] = []
+  readonly prefetched: number[] = []
   readonly connection = { serverProperties: { version: '4.3.1' } }
   onMessage: OnMessage = () => undefined
+  private sent = 0
+  private consumers = 0
+
+  /**
+   * @param stored how many it sends
+   * @param counted how many it says there are before it sent any
+   * @param content the content of each
+   */
+  constructor(
+    private readonly stored = 1,
+    private readonly counted = stored,
+    private readonly content = Buffer.from('{}')
+  ) {
+    super()
+  }
 
   async checkQueue() {
-    return { messageCount: 1, consumerCount: 0 }
+    return {
+      messageCount: this.sent ? this.stored - this.sent : this.counted,
+      consumerCount: this.consumers
+    }
   }
 
   async consume(_queue: string, onMessage: OnMessage) {
     this.onMessage = onMessage
-    onMessage({
-      content: Buffer.from('{}'),
-      fields: { deliveryTag: 1 },
-      properties: { headers: {}, messageId: 'message-1' }
-    } as unknown as ConsumeMessage)
+    this.consumers++
+    const count = Math.min(this.prefetched.at(-1)!, this.stored - this.sent)
+    for (let i = 0; i < count; i++) {
+      onMessage({
+        content: this.content,
+        fields: { deliveryTag: ++this.sent },
+        properties: { headers: {}, messageId: 'message-1' }
+      } as unknown as ConsumeMessage)
+    }
   }
 
   ack(message: ConsumeMessage) {
     this.acked.push(message)
   }
 
+  async prefetch(count: number) {
+    this.prefetched.push(count)
+  }
+
+  async close() {
+    this.sent = 0
+    this.consumers = 0
+  }
+
   nack() {}
-  async prefetch() {}
   async cancel() {}
-  async close() {}
+}
+
+const createReader = (channel: FakeChannel, publisher?: RabbitMqPublisher) => {
+  const connection = Mock.ofType<RabbitMqConnection>()
+  connection
+    .setup(async c => c.openCheckChannel())
+    .returns(async () => channel as unknown as Channel)
+  return new RabbitMqDeadLetterReader(
+    {
+      queueName: 'service',
+      deadLetterQueueName: 'dead-letter'
+    } as RabbitMqTopologyDefinition,
+    () => connection.object,
+    () => publisher!,
+    () => undefined,
+    { stopTimeoutMs: 100, replayTimeoutMs: 1_000 } as RabbitMqLimits
+  )
 }
 
 describe('RabbitMqDeadLetterReader', () => {
@@ -50,10 +99,6 @@ describe('RabbitMqDeadLetterReader', () => {
 
     beforeAll(async () => {
       channel = new FakeChannel()
-      const connection = Mock.ofType<RabbitMqConnection>()
-      connection
-        .setup(async c => c.openCheckChannel())
-        .returns(async () => channel as unknown as Channel)
       publisher = Mock.ofType<RabbitMqPublisher>()
       publisher
         .setup(async p => p.publishCopy(It.isAny(), It.isAny()))
@@ -62,16 +107,7 @@ describe('RabbitMqDeadLetterReader', () => {
           isWritten = isNeeded!()
           // It resolves whether it wrote the copy or not
         })
-      const sut = new RabbitMqDeadLetterReader(
-        {
-          queueName: 'service',
-          deadLetterQueueName: 'dead-letter'
-        } as RabbitMqTopologyDefinition,
-        connection.object,
-        publisher.object,
-        () => undefined,
-        { stopTimeoutMs: 100, replayTimeoutMs: 1_000 } as RabbitMqLimits
-      )
+      const sut = createReader(channel, publisher.object)
       for await (const deadLetter of sut.read({})) {
         error = await sut.replay(deadLetter).catch((thrown: unknown) => thrown)
         break
@@ -89,6 +125,34 @@ describe('RabbitMqDeadLetterReader', () => {
 
     it('should fail', () => {
       expect(error).toBeInstanceOf(RabbitMqDeadLettersInterrupted)
+    })
+  })
+
+  describe('when the messages are large', () => {
+    it('should only take as many at once as fit in memory', async () => {
+      const channel = new FakeChannel(30, 30, Buffer.alloc(8 * MEGABYTE))
+      let count = 0
+      for await (const _ of createReader(channel).read({})) {
+        count++
+      }
+      expect(count).toEqual(30)
+      // The last is to know the type of the queue
+      expect(channel.prefetched).toEqual([10, 4, 4, 4, 4, 4, 1])
+    })
+  })
+
+  describe('when somebody took some since they were counted', () => {
+    it('should say that it did not see all', async () => {
+      const incomplete: string[] = []
+      let count = 0
+      const sut = createReader(new FakeChannel(2, 3))
+      for await (const _ of sut.read({
+        onIncomplete: () => incomplete.push('incomplete')
+      })) {
+        count++
+      }
+      expect(count).toEqual(2)
+      expect(incomplete).not.toEqual([])
     })
   })
 })
