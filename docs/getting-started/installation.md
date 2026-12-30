@@ -1,11 +1,11 @@
 ---
 title: Installation
-description: Install @node-ts/bus in a TypeScript project, and start a bus that handles events and commands in memory.
+description: Install @node-ts/bus-core and @node-ts/bus-messages in a TypeScript project, and start a message bus that handles events and commands in memory.
 ---
 
 # Installation
 
-This page installs the bus, and starts one that runs entirely in memory. There are three ways to start:
+This page installs @node-ts/bus, a service bus that runs inside your application, and starts one that runs entirely in memory. There are three ways to start:
 
 - **To add the bus to an application, or try it quickly**, stay on this page, then go on to [Handling messages](/getting-started/handling-messages).
 - **To create a new service** that already runs on a broker and a database, use [`npm create @node-ts/bus-app`](/getting-started/create-app).
@@ -63,7 +63,7 @@ This page installs the bus, and starts one that runs entirely in memory. There a
 
 2. **Install the packages**
 
-   `@node-ts/bus-core` is the bus, and `@node-ts/bus-messages` has the base classes for your messages.
+   `@node-ts/bus-core` is the bus, and `@node-ts/bus-messages` has the base classes for your messages. No package is called just `@node-ts/bus`, which is the name of the project.
 
    ::: code-group
 
@@ -113,6 +113,16 @@ Messages travel as JSON, so strings, numbers, booleans, and plain objects and ar
 ::: tip Plain JavaScript
 Without TypeScript nothing is checked, so a `Date` arrives as an ISO string. Use strings for dates, and plain objects.
 :::
+
+## With a coding agent
+
+`@node-ts/bus-core` comes with a short guide for coding agents: how to write messages, handlers, workflows and their tests, and the mistakes to avoid. An agent won't look for it by itself, so mention it in the `AGENTS.md` of your project, or in `CLAUDE.md` for Claude Code:
+
+```md
+Before you write a message, handler, workflow or test for @node-ts/bus, read `node_modules/@node-ts/bus-core/AGENTS.md`.
+```
+
+A service made by [`npm create @node-ts/bus-app`](/getting-started/create-app) already has an `AGENTS.md` that does. For the rest of the docs, [llms.txt](https://node-ts.github.io/bus/llms.txt) lists every page, and each has a markdown version at its address with `.md` added.
 
 ## See also
 

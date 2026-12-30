@@ -1,6 +1,6 @@
 ---
 title: Shutting down cleanly
-description: Let the bus finish the messages it's handling before your application exits.
+description: Shut down a Node.js service gracefully, by letting the bus finish the messages it's handling before the process exits.
 next:
   text: Tutorial
   link: /tutorial

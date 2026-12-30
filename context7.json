@@ -1,0 +1,16 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "@node-ts/bus",
+  "description": "A service bus for Node.js and TypeScript: reliable events, sagas and a transactional outbox on RabbitMQ, Amazon SQS, Azure Service Bus, Redis, Postgres or MongoDB",
+  "folders": ["docs"],
+  "excludeFolders": ["docs/.vitepress", "docs/README.md", "docs/upgrading"],
+  "excludeFiles": ["message-types.generated.ts"],
+  "rules": [
+    "Install @node-ts/bus-core and @node-ts/bus-messages. No package is called just @node-ts/bus.",
+    "Send and publish through the handler's context, ctx, and await each call.",
+    "Give each message a unique static NAME that equals its $name.",
+    "Return the changes to a workflow's state from its handler. Don't change the state in place.",
+    "Run `bus provision` after adding a message, handler or workflow. A bus creates nothing when it starts.",
+    "Test handlers with handlerContext() and workflows with testWorkflow(), without a broker."
+  ]
+}

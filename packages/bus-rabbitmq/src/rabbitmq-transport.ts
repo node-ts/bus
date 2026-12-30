@@ -52,6 +52,9 @@ import { RabbitMqTopologyKeeper } from './rabbitmq-topology-keeper'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import { StopPeriod } from './stop-period'
 
+/**
+ * How a `RabbitMqTransport` reconnects unless its `connectionRecovery` says otherwise. It never gives up.
+ */
 export const DEFAULT_CONNECTION_RECOVERY: Required<RabbitMqConnectionRecoveryConfiguration> =
   {
     enabled: true,

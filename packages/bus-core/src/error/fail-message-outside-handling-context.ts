@@ -1,3 +1,6 @@
+/**
+ * Thrown when `failMessage()` is called while the bus it's called on isn't handling a message
+ */
 export class FailMessageOutsideHandlingContext extends Error {
   constructor(
     readonly help = `Calling .failMessage() with a message indicates that the message received from the

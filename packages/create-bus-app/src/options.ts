@@ -38,6 +38,10 @@ export interface Framework extends Choice {
      */
     buildConfig: string
     /**
+     * The file that configures the bus
+     */
+    busFile: string
+    /**
      * The file that runs the app
      */
     main: string
@@ -102,6 +106,7 @@ export const FRAMEWORKS: Choices<Framework> = {
     env: {},
     shared: {
       buildConfig: 'tsconfig.json',
+      busFile: 'src/bus.ts',
       main: 'dist/index.js',
       provision: 'dist/bus.js --export busConfiguration',
       tests: '**/*.test.ts'
@@ -133,6 +138,7 @@ export const FRAMEWORKS: Choices<Framework> = {
     env: { PORT: '3000' },
     shared: {
       buildConfig: 'nest-cli.json tsconfig*.json',
+      busFile: 'src/app.module.ts',
       main: 'dist/main.js',
       provision: 'dist/provision-bus.js',
       tests: '**/*.spec.ts'

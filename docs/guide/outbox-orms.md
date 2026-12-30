@@ -1,5 +1,6 @@
 ---
 title: Using an ORM with the outbox
+titleTemplate: ':title: Drizzle, Prisma, TypeORM | @node-ts/bus'
 description: Save data with Drizzle, Kysely, Knex, TypeORM, MikroORM or Prisma in the same Postgres transaction as the messages a handler sends.
 ---
 

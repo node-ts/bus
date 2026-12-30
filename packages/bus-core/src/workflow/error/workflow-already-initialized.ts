@@ -1,3 +1,6 @@
+/**
+ * Thrown when the workflows of a bus are initialized a second time
+ */
 export class WorkflowAlreadyInitialized extends Error {
   constructor() {
     super(

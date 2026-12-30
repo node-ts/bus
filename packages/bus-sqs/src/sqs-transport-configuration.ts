@@ -4,6 +4,9 @@ import {
   resolveTopicName as defaultResolveTopicName
 } from './queue-resolvers'
 
+/**
+ * The settings of an `SqsTransport`: the account, region and queue it uses, and how it receives messages
+ */
 export interface SqsTransportConfiguration extends Omit<
   TransportConfiguration,
   'queueName'

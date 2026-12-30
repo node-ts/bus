@@ -1,3 +1,6 @@
+/**
+ * Thrown by `InMemoryPersistence` when it's asked for the state of a workflow that no bus using it has registered
+ */
 export class WorkflowStateNotInitialized extends Error {
   readonly help: string
 

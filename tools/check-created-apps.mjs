@@ -24,6 +24,7 @@
 //                       when the usual ones are taken
 import { spawn } from 'node:child_process'
 import {
+  accessSync,
   appendFileSync,
   mkdtempSync,
   readFileSync,
@@ -292,6 +293,10 @@ const check = async (combination, options) => {
   const name = nameOf(combination)
   const startedAt = Date.now()
   await run('npm', ['install'], options)
+  // The app's own AGENTS.md leads to it
+  accessSync(
+    join(options.cwd, 'node_modules', '@node-ts', 'bus-core', 'AGENTS.md')
+  )
   await run('npm', ['test'], options)
   if (combination.framework !== DEFAULT_FRAMEWORK) {
     // The plain apps compile their tests too, and every option is run on them

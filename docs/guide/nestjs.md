@@ -1,5 +1,6 @@
 ---
 title: NestJS
+titleTemplate: ':title module for events and sagas | @node-ts/bus'
 description: Run a bus in a NestJS application with @node-ts/bus-nestjs, with handlers and workflows as providers and the bus started and stopped by Nest's lifecycle.
 ---
 

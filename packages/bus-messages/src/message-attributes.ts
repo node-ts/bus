@@ -1,11 +1,21 @@
 type Uuid = string
 
+/**
+ * The metadata that can travel with a message: strings, numbers and booleans, by name
+ */
 export interface MessageAttributeMap {
   [key: string]: string | number | boolean | undefined
 }
 
+/**
+ * The attributes of one message, such as `{ tenantId: string }`
+ */
 export type Attributes<AttributesType extends MessageAttributeMap> =
   AttributesType
+
+/**
+ * The attributes of a message that are copied to every message sent while it's handled
+ */
 export type StickyAttributes<StickyAttributesType extends MessageAttributeMap> =
   StickyAttributesType
 

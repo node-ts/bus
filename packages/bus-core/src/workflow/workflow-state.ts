@@ -1,5 +1,8 @@
 import { WORKFLOW_STATE } from './is-workflow-state-class'
 
+/**
+ * Where a workflow instance is in its life, which the bus keeps in the `$status` of its state
+ */
 export enum WorkflowStatus {
   /**
    * The workflow is still active and has not yet finished
@@ -54,6 +57,9 @@ export abstract class WorkflowState {
   abstract readonly $name: string
 }
 
+/**
+ * A workflow's state class, which the bus constructs with no arguments
+ */
 export type WorkflowStateConstructor<
   TWorkflowState extends WorkflowState = WorkflowState
 > = new () => TWorkflowState

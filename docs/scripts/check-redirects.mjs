@@ -62,6 +62,11 @@ const stubTarget = file => {
         `${file} redirects to ${refresh} but its canonical link is ${canonical}`
       )
     }
+    if (content.includes('noindex')) {
+      throw new Error(
+        `${file} has a noindex tag, so search engines drop the old address instead of passing it on to the new page`
+      )
+    }
   }
   return refresh
 }

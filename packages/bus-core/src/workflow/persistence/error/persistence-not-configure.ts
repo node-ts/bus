@@ -1,3 +1,6 @@
+/**
+ * Says that a bus has no persistence. The bus doesn't throw it, since it uses `InMemoryPersistence` by default.
+ */
 export class PersistenceNotConfigured extends Error {
   readonly help: string
 
