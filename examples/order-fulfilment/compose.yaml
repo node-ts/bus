@@ -1,0 +1,80 @@
+# `docker compose up --build` runs the whole shop in containers
+services:
+  # Its management UI is at http://localhost:15672 (guest/guest)
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    environment:
+      # After a restart, retries that fell due arrive within seconds instead of
+      # minutes. Set it on your own broker too.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit dead_letter_worker_publisher_confirm_timeout 5000
+    ports:
+      - '127.0.0.1:5672:5672'
+      - '127.0.0.1:15672:15672'
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  postgres:
+    image: postgres:18
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '127.0.0.1:5432:5432'
+    healthcheck:
+      # Over TCP, since the server that runs while the image sets itself up only
+      # listens on a socket
+      test: ['CMD', 'pg_isready', '-h', 'localhost', '-U', 'postgres']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # Creates the queues and tables that the services need, then exits
+  provision:
+    build:
+      context: .
+      target: build
+    command: npm run provision
+    environment: &environment
+      RABBITMQ_URL: 'amqp://guest:guest@rabbitmq:5672'
+      DATABASE_URL: 'postgres://postgres:postgres@postgres:5432/postgres'
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # Each service is an image and a container of its own, so it's deployed and scaled by itself
+  sales: &service
+    build:
+      context: .
+      args:
+        SERVICE: sales
+    # Lets a second Ctrl+C, or a handler that hangs, end the container
+    init: true
+    # It finishes what it's doing before it ends, which can take longer than the
+    # 10 seconds that Docker gives it by default
+    stop_grace_period: 30s
+    environment: *environment
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+
+  billing:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: billing
+
+  shipping:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: shipping

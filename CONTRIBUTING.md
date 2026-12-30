@@ -95,6 +95,7 @@ pnpm docs:check-readmes   # the package READMEs match the snippets, and their li
 
 - Every page follows the template in [docs/README.md](./docs/README.md): frontmatter with a `title` and `description`, a one-paragraph intro, the content, and a "See also" section. Use only the components listed there. A new page goes in the section of the sidebar it belongs to, in `docs/.vitepress/config.mts`.
 - Every TypeScript snippet is a file in `docs/snippets`, embedded with `<<< @/snippets/file.ts#region`, so that it's type checked against the packages. Don't write TypeScript inline in a page.
+- The [tutorial](./docs/tutorial.md) builds [`examples/order-fulfilment`](./examples/order-fulfilment), and its pages show that example's own files. `pnpm check:examples` follows the pages and the examples' READMEs as a reader would, so a file, command or output that's wrong fails CI. [docs/README.md](./docs/README.md#the-tutorial) says how it reads them.
 - The API reference (`/api/`) is generated from the packages' JSDoc at build time. A `{@link}` that doesn't resolve fails the build; missing JSDoc is only a warning.
 - GitHub Pages can't send redirects, so old URLs keep working through stub pages: the build writes one at each old path in `docs/redirects.json`, which sends the browser on to the new page. When you move or remove a page, add its old path there. Paths with no page and no stub get the 404 page, which links home.
 
@@ -148,6 +149,8 @@ When the domain lapses, the redirect stops, and links to bus.node-ts.com stop wo
    ```
 
    This consumes the pending changesets, bumps each affected package's `version`, and updates its `CHANGELOG.md`. When a new version falls outside a range another package declares on it (for example a bus-core major and the adapters' `^2.0.0` peer range), the range is raised and that package gets at least a patch bump. `workspace:^` ranges are left alone and resolved at publish time.
+
+   After a major, also raise the `@node-ts` ranges in the `package.json` files in `examples` and `docs/tutorial/steps`. The `examples` job, which installs this branch's versions, fails until they include it.
 
    A new major of the packages in new services needs a `major` changeset for `@node-ts/create-bus-app` too, since nothing bumps it for its `devDependencies`. `pnpm check:packages`, which CI runs, fails without one.
 

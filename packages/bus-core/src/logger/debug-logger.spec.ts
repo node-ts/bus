@@ -1,4 +1,6 @@
+import { format } from 'node:util'
 import { IMock, It, Mock, Times } from 'typemoq'
+import { serializeError } from '../util'
 import { DebugLogger } from './debug-logger'
 
 type ConsoleOutput = Pick<Console, 'warn' | 'error'>
@@ -111,6 +113,69 @@ describe('DebugLogger', () => {
     it('should not also write to the console', () => {
       consoleOutput.verify(c => c.warn(It.isAny(), It.isAny()), Times.never())
       consoleOutput.verify(c => c.error(It.isAny(), It.isAny()), Times.never())
+    })
+  })
+
+  describe('when a log has errors that Node.js would print as [Object]', () => {
+    class OrderRefused extends Error {
+      readonly order = { product: 'secret product' }
+      readonly customer = 'secret customer'
+
+      constructor(message: string) {
+        super(message)
+        // After the stack was made, which says "Error"
+        this.name = 'OrderRefused'
+      }
+    }
+
+    const reworded = new TypeError('before')
+    reworded.message = 'after'
+    const meta = {
+      messageName: 'place-order',
+      error: serializeError(
+        Object.assign(new Error('Message handling failed'), {
+          rejections: [new OrderRefused('out of stock'), reworded],
+          details: { items: [{ name: 'secret name', message: 'secret text' }] }
+        })
+      )
+    }
+    const original = structuredClone(meta)
+    let printed: string[]
+
+    beforeAll(() => {
+      setPatterns(undefined)
+      consoleOutput = Mock.ofType<ConsoleOutput>()
+      const toConsole: string[] = []
+      consoleOutput
+        .setup(c => c.error(It.isAny(), It.isAny()))
+        .callback((...log: unknown[]) => toConsole.push(format(...log)))
+      new DebugLogger(LOGGER_NAME, consoleOutput.object).error('failed', meta)
+      setPatterns(LOGGER_NAME)
+      const toStderr = captureStderr(() =>
+        new DebugLogger(LOGGER_NAME).error('failed', meta)
+      )
+      printed = [...toConsole, toStderr]
+    })
+
+    it('should print their name, message and stack', () => {
+      expect(printed).toHaveLength(2)
+      for (const log of printed) {
+        expect(log).toMatch(
+          /^ +OrderRefused: out of stock\n +at .*debug-logger\.spec\.ts/m
+        )
+        expect(log).toMatch(
+          /^ +TypeError: after\n +at .*debug-logger\.spec\.ts/m
+        )
+        expect(log).toContain("messageName: 'place-order'")
+      }
+    })
+
+    it('should not print anything else that is as deep', () => {
+      printed.forEach(log => expect(log).not.toContain('secret'))
+    })
+
+    it('should not change the log', () => {
+      expect(meta).toEqual(original)
     })
   })
 

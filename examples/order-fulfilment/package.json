@@ -1,0 +1,24 @@
+{
+  "name": "order-fulfilment",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "messages",
+    "sales",
+    "billing",
+    "shipping"
+  ],
+  "scripts": {
+    "provision": "npm run provision --workspaces --if-present",
+    "order": "npm run order --workspace sales",
+    "test": "npm test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@node-ts/bus-cli": "^2.0.0",
+    "@types/node": "^24.19.0",
+    "typescript": "^6.0.3"
+  }
+}

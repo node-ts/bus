@@ -57,7 +57,7 @@ This saga, or [workflow](/guide/workflows), ships an order once it's paid for, o
 
 <<< @/snippets/order-saga.ts
 
-For a service on a message broker, such as RabbitMQ or Amazon SQS, and a database, run [`npm create @node-ts/bus-app`](/getting-started/create-app).
+For a service on a message broker, such as RabbitMQ or Amazon SQS, and a database, run [`npm create @node-ts/bus-app`](/getting-started/create-app). To build a system of three services step by step, follow the [tutorial](/tutorial).
 
 </div>
 

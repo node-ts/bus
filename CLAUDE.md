@@ -19,6 +19,7 @@ pnpm check:packages        # after build: publint, attw, ESM and CJS entries mat
 pnpm check:bundles         # after build: esbuild bundles of the packages run, as ESM and CJS
 pnpm check:message-types   # after build: fails if a message-types.generated.ts is out of date
 pnpm check:created-apps    # after build: what create-bus-app creates compiles, and its tests pass
+pnpm check:examples        # after build: follows the tutorial and the examples' READMEs, in Docker
 pnpm test:unit             # *.spec.ts
 pnpm test:integration      # *.integration.ts, needs the infra below
 
@@ -46,6 +47,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-nestjs`: `BusModule` for NestJS.
 - `bus-cli`: `bus provision`, `bus prune` and `bus generate-message-types`.
 - `create-bus-app`: `npm create @node-ts/bus-app`, which creates a service from its template.
+- `examples/` holds projects that run with the packages from npm. They aren't in the pnpm workspace.
 - `bus-test`: the conformance suites every adapter runs: `transportTests` and `transportConnectionTests`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests` and `inboxTests`.
 
 The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold an adapter.
@@ -109,6 +111,7 @@ They apply to every API and change; [CONTRIBUTING.md](./CONTRIBUTING.md#design-p
 
 - A PR that changes user-visible behaviour adds or updates its page in `docs/`, following the template and using only the components in `docs/README.md` (`docs/guide/messages/events.md`), with a sidebar entry in `docs/.vitepress/config.mts` for a new page. A moved or removed page gets an entry in `docs/redirects.json`.
 - TypeScript snippets live in `docs/snippets` and are embedded with `<<< @/snippets/x.ts#region`, never inline. After `pnpm build`, run `pnpm docs:typecheck` and `pnpm docs:build` (which fails on dead links). CI runs them and `pnpm docs:check-redirects`.
+- The tutorial's files are those of `examples/order-fulfilment`, or of `docs/tutorial/steps` for a file that a later page changes. `tools/check-examples.mjs` does what its pages and the examples' READMEs say, and checks the output they show, so follow the notation in `docs/README.md`. An example keeps to what `create-bus-app` creates, and has no link to the rest of the repo, so that its folder can be copied out.
 - Package READMEs are published to npm and follow their template in `docs/README.md` (`packages/bus-rabbitmq/README.md`): install, a minimal example, an adapter's configuration table and links to `https://node-ts.github.io/bus/<page>`. No Development, support or community sections, and no READMEs inside `src/`. Their TypeScript comes from `docs/snippets` through a `<!-- <<< @/snippets/x.ts#region -->` marker: run `pnpm docs:sync-readmes` after changing a snippet, then `pnpm docs:check-readmes`. A README change needs a `patch` changeset.
 
 ### Commits and releases

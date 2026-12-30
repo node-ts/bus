@@ -1,0 +1,35 @@
+# `docker compose up -d --wait` runs the broker and the database
+services:
+  # Its management UI is at http://localhost:15672 (guest/guest)
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    environment:
+      # After a restart, retries that fell due arrive within seconds instead of
+      # minutes. Set it on your own broker too.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit dead_letter_worker_publisher_confirm_timeout 5000
+    ports:
+      - '127.0.0.1:5672:5672'
+      - '127.0.0.1:15672:15672'
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  postgres:
+    image: postgres:18
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '127.0.0.1:5432:5432'
+    healthcheck:
+      # Over TCP, since the server that runs while the image sets itself up only
+      # listens on a socket
+      test: ['CMD', 'pg_isready', '-h', 'localhost', '-U', 'postgres']
+      interval: 2s
+      timeout: 5s
+      retries: 30

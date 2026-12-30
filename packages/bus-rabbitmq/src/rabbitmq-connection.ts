@@ -9,6 +9,7 @@ import {
 import { EventEmitter } from 'events'
 import { ignoreIllegalOperation } from './broker-error'
 import { RabbitMqConnectionRecoveryFailed } from './error'
+import { explainError } from './explain-error'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import { settleBy } from './settle-by'
@@ -38,6 +39,33 @@ const assertConnectionOpen = async (
   if (isClosed) {
     throw new Error('RabbitMQ closed the connection as it was opened')
   }
+}
+
+/**
+ * How amqplib's error starts when RabbitMQ refuses the virtual host. It leaves out the reason that RabbitMQ gave.
+ */
+const VIRTUAL_HOST_REFUSED = 'Expected ConnectionOpenOk'
+
+/**
+ * Says which setting to check when the transport can't connect, without the user and password in it
+ */
+const summarizeFailure = (connectionString: string, error: unknown): string => {
+  const failure = "RabbitMqTransport can't connect to RabbitMQ"
+  const url = URL.canParse(connectionString)
+    ? new URL(connectionString)
+    : undefined
+  // With a password such as `123/x`, the URL ends at the slash, and what's before it would be shown as the port
+  if (!url || `${url.pathname}${url.search}${url.hash}`.includes('@')) {
+    return `${failure}. Check that its \`connectionString\` setting is a valid URL, with characters such as # and / in the password percent-encoded`
+  }
+  const { hostname, port, protocol } = url
+  const at = hostname
+    ? ` at ${hostname}:${port || (protocol === 'amqps:' ? 5671 : 5672)}`
+    : ''
+  const { message } = (error ?? {}) as { message?: unknown }
+  return typeof message === 'string' && message.startsWith(VIRTUAL_HOST_REFUSED)
+    ? `${failure}${at}. Check that the virtual host in its \`connectionString\` setting exists, and that the user has access to it`
+    : `${failure}${at}. Check its \`connectionString\` setting`
 }
 
 /**
@@ -117,12 +145,21 @@ export class RabbitMqConnection {
   /**
    * Connects. If the broker can't be reached, it fails instead of trying again.
    * @param watcher what to tell about the connection
+   * @throws the error of amqplib or Node.js if it can't connect, with what to check in its message and `help`
    */
   async open(watcher: RabbitMqConnectionWatcher): Promise<void> {
     this.hasStartedClosing = false
     this.gaveUpWith = undefined
     this.sockets = new AbortController()
-    this.connection = await this.connect(watcher)
+    try {
+      this.connection = await this.connect(watcher)
+    } catch (error) {
+      explainError(error, () => ({
+        summary: summarizeFailure(this.configuration.connectionString, error),
+        help: 'Check that RabbitMQ is running, and the host, port, user, password and virtual host in the `connectionString` setting of RabbitMqTransport'
+      }))
+      throw error
+    }
   }
 
   /**

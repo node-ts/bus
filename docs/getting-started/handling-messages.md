@@ -64,7 +64,8 @@ To test a handler that reads attributes, pass them to `messageAttributes()`, suc
 
 ## See also
 
-- [Creating a service](/getting-started/create-app), to do this on a broker and a database
+- [Tutorial](/tutorial), to go from here to a broker, a database and several services
+- [Creating a service](/getting-started/create-app), to start with a service that's on a broker and a database already
 - [Messages](/guide/messages), for commands, events and messages declared without a class
 - [Testing](/guide/testing), for class handlers, workflows and integration tests
 - [Message attributes](/guide/message-attributes), for the metadata that travels with a message

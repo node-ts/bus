@@ -1,0 +1,31 @@
+{
+  "name": "sqs-lambda-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc",
+    "bundle": "esbuild src/function.ts --bundle --platform=node --target=node24 --format=esm --main-fields=module,main --outfile=dist/function/index.mjs",
+    "provision": "npm run build && bus provision dist/bus.js --export busConfiguration",
+    "deploy": "npm run build && npm run bundle && node dist/deploy.js",
+    "send": "npm run build && node dist/send-sample.js"
+  },
+  "dependencies": {
+    "@node-ts/bus-core": "^2.0.0",
+    "@node-ts/bus-messages": "^2.0.0",
+    "@node-ts/bus-sqs": "^2.0.0",
+    "@node-ts/bus-sqs-lambda": "^2.0.0"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-lambda": "^3.1142.0",
+    "@node-ts/bus-cli": "^2.0.0",
+    "@types/aws-lambda": "^8.10.164",
+    "@types/node": "^24.19.0",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.2",
+    "typescript": "^6.0.3"
+  }
+}

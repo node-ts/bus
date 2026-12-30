@@ -1,4 +1,5 @@
 import { RabbitMqManagementRequestFailed } from './error'
+import { removeInvalidUrl } from './explain-error'
 
 /**
  * How long a request to the management API may take, including reading its response
@@ -43,6 +44,19 @@ export interface RabbitMqManagementSettings {
 }
 
 /**
+ * Parses a URL that can have a password in it
+ * @throws the error of Node.js if it's invalid, without the URL
+ */
+const parseUrl = (url: string): URL => {
+  try {
+    return new URL(url)
+  } catch (error) {
+    removeInvalidUrl(error)
+    throw error
+  }
+}
+
+/**
  * Works out how to reach the management API. The user and password come from `managementUrl` when it has a user,
  * otherwise from the AMQP `connectionString`, and default to `guest` as amqplib's do. The vhost is the path of the
  * connection string, as amqplib reads it, which is `/` when there's none.
@@ -53,8 +67,8 @@ export const resolveManagementSettings = (
   managementUrl: string,
   connectionString: string
 ): RabbitMqManagementSettings => {
-  const management = new URL(managementUrl)
-  const connection = new URL(connectionString)
+  const management = parseUrl(managementUrl)
+  const connection = parseUrl(connectionString)
   const credentialsFrom = management.username ? management : connection
   const hasCredentials =
     credentialsFrom.username !== '' || credentialsFrom.password !== ''
