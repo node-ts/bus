@@ -81,7 +81,17 @@ A message the transport refuses is tried every 5 minutes until someone deletes i
 
 <<< @/snippets/delayed-delivery.ts#parking
 
-Tries end up 5 minutes apart, so 300 refusals take about a day. Don't go below 100, about 8 hours: a requester whose queue is missing needs time to be deployed again. If several buses share the persistence, set it on each one that sends stored messages, or on the [scheduler](#running-a-dedicated-scheduler). A bus that doesn't send them only logs a warning. On Postgres, [run `bus provision`](/persistence/postgres#parked-messages) before you turn it on.
+Tries end up 5 minutes apart, so 300 refusals take about a day. Don't go below 100, about 8 hours: a requester whose queue is missing needs time to be deployed again. If several buses share the persistence, set it on each one that sends stored messages, or on the [scheduler](#running-a-dedicated-scheduler).
+
+To turn it on with Postgres, set it in the configuration, [run `bus provision`](/persistence/postgres#parked-messages) with that configuration, and only then start the service with it. Provisioning without it set doesn't add the column it needs.
+
+`initialize()` fails if parking can't work:
+
+- with `ParkingNotSupported` if the persistence can't park messages. `PostgresPersistence`, `MongodbPersistence` and `InMemoryPersistence` can.
+- with `ResourcesNotProvisioned` if the Postgres column is missing.
+- with `InvalidOperation` on a [send-only bus or one with a receiver](#send-only-buses-and-lambda), which never sends what it stores.
+
+With `dispatch: false`, it does nothing, so services can share their configuration with their scheduler. Check that the scheduler has it.
 
 ### What gets parked
 
@@ -101,7 +111,7 @@ A good message is parked too if its fault lasts longer than the limit, such as w
 - a queue in another AWS account no longer allows access, since SQS can answer that with the same error as for a missing queue, or
 - the bus' own transport is set up wrongly, such as with another region, so it refuses good addresses.
 
-It isn't lost: fix the cause, then replay it. The bus logs an error when it parks messages, at most once a minute for replies and once for the rest, with the latest one and how many there were.
+It isn't lost: fix the cause, then replay it. The bus logs `Parked stored messages` as an error, at most once a minute for replies and once for the rest, with the latest one and how many there were (`parkedSinceLastLog`). Together, these logs count every message the bus knows it parked. If it can't tell, because the database didn't answer, it warns with `Failed to count that the transport refused stored messages`.
 
 ### Listing, replaying and removing them
 
@@ -113,11 +123,11 @@ npx bus failed replay dist/bus-configuration.js --source stored --id 0b0a3f6e
 npx bus failed remove dist/bus-configuration.js --source stored --id 0b0a3f6e
 ```
 
-- **`list`** prints each message's id, `$name`, kind, times, refusals and last error, but never its body, attributes or address. `--name` and `--id` choose which, and `--limit` how many. `--check` exits with `3` if it finds any, for a scheduled job that alerts.
+- **`list`** prints each message's id, `$name`, kind, times, refusals and last error, but never its body, attributes or address, or what the broker's error said, which can quote them. `--name` and `--id` choose which, and `--limit` how many. `--check` exits with `3` if it finds any, for a scheduled job that alerts.
 - **`replay`** makes messages due again: those with an `--id`, a `--name`, or `--all`. It prints them first, and replays exactly those, 100 at most. A started bus then sends them as they were stored, within about a second. It doesn't wait for that, so list them again later. One that's still refused is parked again after as many refusals as before.
-- **`remove`** deletes the messages with the ids you give, without sending them.
+- **`remove`** deletes the messages with the ids you give, 100 at most, without sending them.
 
-`replay` and `remove` only touch messages that are parked, and take `--dry-run`. `--json` prints a report instead, described by the `FailedListReport` and `FailedChangeReport` types `@node-ts/bus-cli` exports. Fields may be added to it, and are only renamed or removed with a new `formatVersion`:
+`replay` and `remove` only touch messages that are parked, and take `--dry-run`. `--json` prints a report instead, described by the `StoredFailedListReport` and `StoredFailedChangeReport` types `@node-ts/bus-cli` exports. Fields may be added to it, and are only renamed or removed with a new `formatVersion`:
 
 ```json
 {
@@ -149,6 +159,30 @@ The same is on the bus, which doesn't need to be initialized for it:
 There's no metric for parked messages. To have one, observe a gauge from one process:
 
 <<< @/snippets/delayed-delivery.ts#parked-gauge
+
+### Fixing what's wrong
+
+A replay sends the message exactly as it was stored, so fix the cause first:
+
+| Error                  | What to do                                                                                                                                                                                                                                                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `EndpointNotFound`     | Look up the queue (below), and deploy or provision the service that reads it, or give the bus access to it. If that service is gone for good, remove the reply                                                                                                                                                           |
+| `MessageNotSendable`   | The error names the part of the message and the limit. If the broker allows a higher one, raise it there and in the transport's configuration. If it only has a code of the broker's, the broker's own text is the `cause` in the bus' `Failed to send` logs. If the message itself is wrong, send another and remove it |
+| `ReturnAddressInvalid` | Look up the address (below). If it's right, fix this bus' transport, such as its region or endpoint. If not, remove the reply                                                                                                                                                                                            |
+
+The list leaves out the address of a reply, since whoever sent the request chose it. To see which queue is missing, look it up by `id` in the persistence, on Postgres:
+
+```sql
+SELECT id, destination
+FROM "workflows"."outgoing_messages"
+WHERE id = '0b0a3f6e';
+```
+
+or on MongoDB:
+
+```js
+db.outgoingmessages.find({ _id: '0b0a3f6e' }, { destination: 1 })
+```
 
 ### Before you replay or remove a message
 

@@ -81,9 +81,9 @@ Deploy credentials need to create the schema, or the `CREATE` privilege on it if
 
 ### Parked messages
 
-An outgoing messages table provisioned before 2.1 has no `failure` column. `bus provision` adds it once the bus is configured with [`parkAfterRefusals`](/guide/delayed-delivery#parked-messages), so provision before the new configuration starts. Otherwise `initialize()` throws `ResourcesNotProvisioned`. The plan lists it as a `postgres-column`. Buses on 2.0 can go on using the table.
+An outgoing messages table provisioned before 2.1 has no `failure` column. `bus provision` adds it once the bus is configured with [`parkAfterRefusals`](/guide/delayed-delivery#parked-messages), so set it, provision with it, and then start the service with it. Otherwise `initialize()` throws `ResourcesNotProvisioned`. The plan lists it as a `postgres-column`. Buses on 2.0 can go on using the table.
 
-- Only the table's owner can add a column, so run it with the role that provisioned the table.
+- Only the table's owner can add a column, so run it with the role that provisioned the table. Any other fails with Postgres' `42501`.
 - Adding it takes an instant, but has to wait for open transactions that use the table, such as those of handlers with the [outbox](/guide/outbox), and other messages wait behind it. So it gives up after 2 seconds and tries 5 times, then fails with `OutgoingMessagesTableLocked`. Run it again when no long handler is running.
 
 ### Runtime permissions
