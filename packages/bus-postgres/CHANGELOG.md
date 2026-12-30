@@ -1,5 +1,27 @@
 # @node-ts/bus-postgres
 
+## 2.1.0
+
+### Minor Changes
+
+- 888bf79: Park stored messages that can't be sent (#410). With `withDelayedDelivery({ parkAfterRefusals: 300 })`, the bus stops trying to send a delayed or outbox message once its transport has refused it that often, because its queue doesn't exist, it's too large or its address isn't one the transport sends to. The message is kept with its error, and an outage never parks one. List, replay and remove them with `bus.listParkedMessages()`, `bus.replayParkedMessages()` and `bus.removeParkedMessages()`, or with `bus failed` from `@node-ts/bus-cli`.
+
+  It's off by default. On Postgres it needs a new column: set it, run `bus provision` with that configuration, and then start the service with it. `initialize()` fails if the column is missing, the persistence can't park messages, or the bus is send-only or has a receiver, so it never sends them. Buses on 2.0 can share the database.
+
+- 6a2a509: The bus logs an error, which names the message, when a handler ends the outbox's Postgres transaction, such as with `commit` or an ORM's own `transaction()` (#380). Nothing fails that didn't before, but from 3.0 it will. [Using an ORM with the outbox](https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own) shows what to do for each library. Update both packages, or the error only has the message's id.
+
+  `Persistence.beginTransaction()` is given the name of the message, to use in logs.
+
+### Patch Changes
+
+- 74ef20a: When an adapter can't connect as the bus initializes or provisions, the error's message starts with which adapter it was, the host and port it tried, and the setting to check, such as ``RabbitMqTransport can't connect to RabbitMQ at localhost:5672. Check its `connectionString` setting: connect ECONNREFUSED 127.0.0.1:5672`` (#252). A wrong port used to give the same message for both. It also covers a wrong virtual host, and a password with a character that has to be percent-encoded. It's still the driver's own error, with the same class, `code` and other properties, and now a `help`. The error for an invalid URL no longer has the URL, and so the password, in its `input`.
+- 6a2a509: Retry a message whose handler commits the outbox's Postgres transaction early and then fails (#380). Its inbox record was kept, so the retry was skipped as already handled, and the message was lost. What the failed attempt wrote is kept too, so the retry writes it again.
+- 9eb32a3: Compile with TypeScript's `exactOptionalPropertyTypes`: `SqsTransport` is a `Transport` again (update `@node-ts/bus-core`), and optional settings, and the attributes given to `send()`, `publish()` and `reply()`, can be passed as `undefined`. With the option on, spreading options over your own defaults, as in `{ timeoutMs: 1, ...options }`, now types those members as possibly `undefined`.
+- Updated dependencies [7bef0ae]
+- Updated dependencies [9eb32a3]
+- Updated dependencies [6e2f087]
+  - @node-ts/bus-messages@2.1.0
+
 ## 2.0.0
 
 ### Major Changes

@@ -1,5 +1,18 @@
 # @node-ts/create-bus-app
 
+## 2.1.0
+
+### Minor Changes
+
+- 0ec97d8: `npm create @node-ts/bus-app` can create a NestJS application: choose NestJS when it asks for a framework, or pass `--framework nestjs`. Without `--framework`, a command that gives the directory, transport and persistence creates the same plain TypeScript service as before.
+
+  A service on Redis now lists `redis` in its `package.json`, with either framework, so that it works when installed with yarn.
+
+### Patch Changes
+
+- b26fcee: New services start on version 2.1 of the `@node-ts` packages.
+- 7bef0ae: Links in the README, and in `bus prune --help`, lead to the documentation's new pages and use their titles. Nothing else changes.
+
 ## 2.0.0
 
 ### Minor Changes
