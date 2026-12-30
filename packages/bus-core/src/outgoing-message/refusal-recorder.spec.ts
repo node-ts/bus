@@ -94,6 +94,79 @@ describe('RefusalRecorder', () => {
     })
   })
 
+  describe('when the store parks messages, but its answer is lost', () => {
+    const logger = new RecordingLogger()
+
+    beforeAll(async () => {
+      const store = createStore()
+      const record = store.recordRefusedOutgoingMessages.bind(store)
+      store.recordRefusedOutgoingMessages = async (...args) => {
+        await record(...args)
+        throw new Error('Connection lost')
+      }
+      const sut = createDispatcher({
+        store,
+        logger: logger.factory('test'),
+        parkAfterRefusals: 1,
+        send: async () => {
+          throw new MessageNotSendable('test', 'TestTransport', 'too large')
+        }
+      })
+      await store.storeOutgoingMessages([
+        createStoredMessage('refused', new TestCommand())
+      ])
+      sut.start()
+      await sleep(50)
+      await sut.stop()
+    })
+
+    it('should log that they are parked, and not that they were not counted', () => {
+      expect(logger.holding('Parked stored messages')).toHaveLength(1)
+      expect(logger.holding('Failed to count')).toEqual([])
+    })
+  })
+
+  describe('when many messages are parked at once', () => {
+    const logger = new RecordingLogger()
+    const count = 50
+    const parkedCounts = () =>
+      logger
+        .holding('Parked stored messages')
+        .map(log => Number(/parkedSinceLastLog: (\d+)/.exec(log)![1]))
+    let countsOnceIntervalEnded: number[]
+
+    beforeAll(async () => {
+      const store = createStore()
+      const sut = createDispatcher({
+        store,
+        replies: true,
+        logger: logger.factory('test'),
+        options: { errorLogIntervalMs: 200 },
+        parkAfterRefusals: 1,
+        send: async () => {
+          throw new EndpointNotFound('TestTransport')
+        }
+      })
+      await store.storeOutgoingMessages(
+        Array.from({ length: count }, (_, i) =>
+          createStoredMessage(`refused-${i}`, new TestCommand(), {
+            kind: 'reply'
+          })
+        )
+      )
+      sut.start()
+      await sleep(500)
+      countsOnceIntervalEnded = parkedCounts()
+      await sut.stop()
+    })
+
+    it('should log how many there were, without waiting for another or a stop', () => {
+      expect(countsOnceIntervalEnded.reduce((a, b) => a + b, 0)).toEqual(count)
+      expect(countsOnceIntervalEnded.length).toBeLessThanOrEqual(3)
+      expect(parkedCounts()).toEqual(countsOnceIntervalEnded)
+    })
+  })
+
   describe('when a dispatcher stops while a refusal is being recorded', () => {
     let isRecorded = false
     let wasRecordedOnceStopped: boolean

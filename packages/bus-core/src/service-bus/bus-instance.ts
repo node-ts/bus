@@ -416,6 +416,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (this.scheduler && !this.delayedDelivery.canDispatch) {
       throw new DelayedDeliveryNotSupported(this.persistence.constructor.name)
     }
+    this.delayedDelivery.assertParkingIsPossible()
 
     await this.provisioner.initializeResources()
     if (!this.isInterrupted) {
@@ -423,7 +424,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
 
     this.delayedDelivery.warnIfOutboxIsNeverDispatched()
-    this.delayedDelivery.warnIfNothingIsParked()
     this.isInitialized = true
     this.logger.debug('Bus initialized', {
       sendOnly: this.sendOnly,
@@ -549,9 +549,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
   /**
    * Deletes parked messages without sending them. A workflow whose timeout is removed never gets it.
-   * @param selection the ids of the messages
+   * @param selection the ids of the messages, 100 at most
    * @returns the ids of those that were parked and are now deleted. The others are left alone.
    * @throws ParkingNotSupported if the persistence can't park messages
+   * @throws ParkedMessagesOptionsInvalid if there are more than 100 ids
    * @throws ResourcesNotProvisioned if the persistence was provisioned by a version that couldn't park messages
    * @throws InvalidOperation if the bus has been disposed
    */

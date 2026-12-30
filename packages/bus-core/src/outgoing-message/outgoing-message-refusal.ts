@@ -6,13 +6,13 @@ import type { OutgoingMessageClaim } from './outgoing-message-claim'
  */
 export interface OutgoingMessageRefusalError {
   /**
-   * The class of the error, truncated to 200 characters
-   * @example EndpointNotFound
+   * Which refusal it is: `EndpointNotFound`, `MessageNotSendable` or `ReturnAddressInvalid`
    */
   name: string
 
   /**
-   * The error's message, truncated to 1,000 characters
+   * What's wrong, in up to 1,000 characters. It never holds the text of a broker or driver, which could quote what's in
+   * the message, but may name the broker's error code.
    */
   message: string
 }

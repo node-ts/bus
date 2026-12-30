@@ -11,13 +11,13 @@ import { isParkingStore, ParkingStore } from './parking-store'
 const DEFAULT_LIST_LIMIT = 100
 
 /**
- * The most messages replayed at once. Each may still hang until it times out, and only a few are sent at a time, so
- * more would hold up the messages that are sent after them.
+ * The most messages replayed or removed at once. Each that's replayed may still hang until it times out, and only a few
+ * are sent at a time, so more would hold up the messages that are sent after them.
  */
-const MAX_REPLAYED = 100
+const MAX_CHANGED = 100
 
 /**
- * Lets an operator act on the messages that are parked in a bus' persistence
+ * Lets an operator act on the messages that are parked in a bus' persistence, as the methods of `BusInstance` describe
  */
 export class ParkedMessages {
   constructor(
@@ -25,14 +25,9 @@ export class ParkedMessages {
     private readonly logger: Logger
   ) {}
 
-  /**
-   * Reads a page of them, as `BusInstance.listParkedMessages()` describes
-   */
   async list({
-    ids,
-    messageName,
     limit = DEFAULT_LIST_LIMIT,
-    after
+    ...query
   }: ListParkedMessagesOptions): Promise<ParkedOutgoingMessage[]> {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new ParkedMessagesOptionsInvalid(
@@ -40,33 +35,18 @@ export class ParkedMessages {
         'Pass a limit of 1 or more, or leave it out to get up to 100.'
       )
     }
-    return this.store().listParkedOutgoingMessages({
-      ids,
-      messageName,
-      limit,
-      after
-    })
+    return this.store().listParkedOutgoingMessages({ ...query, limit })
   }
 
-  /**
-   * Makes them due again, as `BusInstance.replayParkedMessages()` describes
-   */
-  async replay({ ids }: ParkedMessagesSelection): Promise<string[]> {
-    if (ids.length > MAX_REPLAYED) {
-      throw new ParkedMessagesOptionsInvalid(
-        `${ids.length} messages were to be replayed at once, and the most is ${MAX_REPLAYED}`,
-        `Replay up to ${MAX_REPLAYED} messages, and check that they're sent before you replay more.`
-      )
-    }
+  async replay(selection: ParkedMessagesSelection): Promise<string[]> {
+    const ids = idsOf(selection)
     const replayed = await this.store().replayParkedOutgoingMessages(ids)
     this.logger.info('Replayed parked messages', { messageIds: replayed })
     return replayed
   }
 
-  /**
-   * Deletes them, as `BusInstance.removeParkedMessages()` describes
-   */
-  async remove({ ids }: ParkedMessagesSelection): Promise<string[]> {
+  async remove(selection: ParkedMessagesSelection): Promise<string[]> {
+    const ids = idsOf(selection)
     const removed = await this.store().removeParkedOutgoingMessages(ids)
     this.logger.info('Removed parked messages', { messageIds: removed })
     return removed
@@ -78,4 +58,17 @@ export class ParkedMessages {
     }
     return this.persistence
   }
+}
+
+/**
+ * @throws ParkedMessagesOptionsInvalid if there are too many
+ */
+const idsOf = ({ ids }: ParkedMessagesSelection): string[] => {
+  if (ids.length > MAX_CHANGED) {
+    throw new ParkedMessagesOptionsInvalid(
+      `${ids.length} ids were given, and the most is ${MAX_CHANGED}`,
+      `Change up to ${MAX_CHANGED} messages at once. Check that those you replayed are sent before you replay more.`
+    )
+  }
+  return ids
 }

@@ -20,28 +20,53 @@ export interface FailureLogContext {
 export class FailureLog {
   private lastLoggedAt = -Infinity
   private failuresSinceLastLog = 0
+  private latest:
+    { error: unknown; outgoingMessage: OutgoingMessage } | undefined
+  private timer: NodeJS.Timeout | undefined
 
   /**
    * @param intervalMs the least time between logs
    * @param write writes the log
+   * @param logsRest whether failures that were held back are logged once the interval ends, for those that don't
+   * repeat. Call `flush()` to log them sooner. Otherwise they're counted in the next failure's log.
    */
   constructor(
     private readonly intervalMs: number,
     private readonly write: (
       context: FailureLogContext,
       outgoingMessage: OutgoingMessage
-    ) => void
+    ) => void,
+    private readonly logsRest = false
   ) {}
 
   /**
    * Counts a failure, and logs it if none was logged in the last interval
+   * @param count how many messages failed at once, of which this is the last
    */
-  failed(error: unknown, outgoingMessage: OutgoingMessage): void {
-    this.failuresSinceLastLog++
-    const now = Date.now()
-    if (now - this.lastLoggedAt < this.intervalMs) {
+  failed(error: unknown, outgoingMessage: OutgoingMessage, count = 1): void {
+    this.failuresSinceLastLog += count
+    this.latest = { error, outgoingMessage }
+    const sinceLastLogMs = Date.now() - this.lastLoggedAt
+    if (sinceLastLogMs >= this.intervalMs) {
+      this.flush()
+    } else if (this.logsRest) {
+      this.timer ??= setTimeout(
+        () => this.flush(),
+        this.intervalMs - sinceLastLogMs
+      ).unref()
+    }
+  }
+
+  /**
+   * Logs the failures that were held back, if there are any
+   */
+  flush(): void {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    if (!this.latest) {
       return
     }
+    const { error, outgoingMessage } = this.latest
     this.write(
       {
         failuresSinceLastLog: this.failuresSinceLastLog,
@@ -52,7 +77,8 @@ export class FailureLog {
       },
       outgoingMessage
     )
-    this.lastLoggedAt = now
+    this.lastLoggedAt = Date.now()
     this.failuresSinceLastLog = 0
+    this.latest = undefined
   }
 }

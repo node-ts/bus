@@ -21,7 +21,12 @@ import {
   TestEvent,
   testMessageTypes
 } from '../test'
-import { InMemoryQueue, MessageNotSendable } from '../transport'
+import { TestCommand3 } from '../test/test-command-3'
+import {
+  InMemoryQueue,
+  MessageNotSendable,
+  ReturnAddressInvalid
+} from '../transport'
 import { sleep } from '../util'
 import {
   InMemoryPersistence,
@@ -38,10 +43,13 @@ jest.setTimeout(40_000)
 
 const LIMIT = 2
 const GONE = 'queue-that-is-gone'
+const FORBIDDEN = 'other-broker'
+const SECRET = 'a-secret-value'
 
 /**
- * An in-memory queue that records every try to send a message, refuses `TestCommand2`, and can fail them all as a
- * broker that's down would. Like any in-memory queue, it only finds its own address.
+ * An in-memory queue that records every try to send a message, refuses `TestCommand2`, `TestCommand3` with an error of
+ * its broker, and replies to `FORBIDDEN`, and can fail them all as a broker that's down would. Like any in-memory queue,
+ * it only finds its own address.
  */
 class FailingQueue extends InMemoryQueue {
   readonly tries: string[] = []
@@ -60,6 +68,14 @@ class FailingQueue extends InMemoryQueue {
     if (command.$name === TestCommand2.NAME) {
       throw new MessageNotSendable(command.$name, 'FailingQueue', 'too large')
     }
+    if (command.$name === TestCommand3.NAME) {
+      // As the SQS transport of 2.0 does, with what AWS says
+      const text = `Value ${SECRET} is invalid`
+      throw Object.assign(
+        new MessageNotSendable(command.$name, 'FailingQueue', text),
+        { cause: Object.assign(new Error(text), { name: 'InvalidParameter' }) }
+      )
+    }
     await super.send(command, attributes)
     this.sent.push(attributes!.messageId!)
   }
@@ -70,6 +86,9 @@ class FailingQueue extends InMemoryQueue {
     attributes?: MessageAttributes
   ): Promise<void> {
     this.attempt(attributes)
+    if (address === FORBIDDEN) {
+      throw new ReturnAddressInvalid('FailingQueue', 'Use its own address')
+    }
     await super.sendToAddress(address, message, attributes)
     this.sent.push(attributes!.messageId!)
   }
@@ -116,7 +135,7 @@ describe('BusInstance parking', () => {
 
   const configure = (
     persistence: Persistence,
-    queue = new FailingQueue(),
+    queue: InMemoryQueue = new FailingQueue(),
     logger = new RecordingLogger()
   ): BusConfiguration =>
     Bus.configure()
@@ -217,9 +236,15 @@ describe('BusInstance parking', () => {
     const persistence = new ShortLeasePersistence()
     const queue = new FailingQueue()
     const logger = new RecordingLogger()
-    const secret = 'a-secret-value'
-    let triesOnceParked: number
-    let triesLater: number
+    const refusedIds = [
+      'forbidden',
+      'invalid-by-broker',
+      'too-large',
+      'undeliverable'
+    ]
+    let listed: ParkedOutgoingMessage[]
+    let triesOnceParked: number[]
+    let triesLater: number[]
 
     beforeAll(async () => {
       await start(
@@ -229,15 +254,16 @@ describe('BusInstance parking', () => {
       )
       const attributes = {
         messageId: 'too-large',
-        attributes: { secret },
-        stickyAttributes: { secret }
+        attributes: { SECRET },
+        stickyAttributes: { SECRET }
       }
       await persistence.storeOutgoingMessages([
         createStoredMessage('too-large', new TestCommand2(), { attributes }),
-        createReply('undeliverable', `${GONE}/${secret}`)
+        createStoredMessage('invalid-by-broker', new TestCommand3()),
+        createReply('undeliverable', `${GONE}/${SECRET}`),
+        createReply('forbidden', FORBIDDEN)
       ])
-      const refusedTries = () =>
-        queue.triesOf('too-large') + queue.triesOf('undeliverable')
+      const refusedTries = () => refusedIds.map(id => queue.triesOf(id))
       for (let i = 0; i < 3; i++) {
         await persistence.storeOutgoingMessages([
           createStoredMessage(`good-${i}`, new TestCommand()),
@@ -245,10 +271,13 @@ describe('BusInstance parking', () => {
         ])
         await until(() => queue.sent.length === 2 * (i + 1))
       }
-      await until(async () => (await parkedIds(persistence)).length === 2)
+      await until(async () => (await parkedIds(persistence)).length === 4)
       triesOnceParked = refusedTries()
       await sleep(2_500)
       triesLater = refusedTries()
+      listed = await persistence.listParkedOutgoingMessages({ limit: 10 })
+      // What wasn't logged yet is logged as it stops
+      await disposeBuses()
     })
 
     afterAll(disposeBuses)
@@ -258,22 +287,45 @@ describe('BusInstance parking', () => {
     })
 
     it('should park them after the limit, and not try them again', () => {
-      expect(triesOnceParked).toEqual(2 * LIMIT)
+      expect(listed.map(({ id }) => id)).toEqual(refusedIds)
+      expect(triesOnceParked).toEqual(refusedIds.map(() => LIMIT))
       expect(triesLater).toEqual(triesOnceParked)
+    })
+
+    it("should store what each was refused with, without the broker's text", () => {
+      expect(listed.map(({ error }) => error)).toEqual([
+        {
+          name: 'ReturnAddressInvalid',
+          message: expect.stringContaining("isn't an address it sends to")
+        },
+        {
+          name: 'MessageNotSendable',
+          message: `FailingQueue can't send ${TestCommand3.NAME}: its broker refused it (InvalidParameter)`
+        },
+        {
+          name: 'MessageNotSendable',
+          message: `FailingQueue can't send ${TestCommand2.NAME}: too large`
+        },
+        {
+          name: 'EndpointNotFound',
+          message: expect.stringContaining('found no queue')
+        }
+      ])
     })
 
     it('should log each kind as an error, with what to run', () => {
       const logs = logger.holding('Parked stored messages')
-      expect(logs).toHaveLength(2)
-      logs.forEach(log => expect(log).toMatch(/^error .*bus failed list/))
-      expect(logs.join()).toContain("messageId: 'too-large'")
-      expect(logs.join()).toContain("messageId: 'undeliverable'")
-      expect(logs.join()).toContain('too large')
-    })
-
-    it('should never log an attribute or address', () => {
-      expect(logger.holding(secret)).toEqual([])
-      expect(logger.holding(GONE)).toEqual([])
+      logs.forEach(log => {
+        expect(log).toMatch(/^error .*bus failed list/)
+        expect(log).not.toContain(SECRET)
+        expect(log).not.toContain(GONE)
+      })
+      for (const kind of ['send', 'reply']) {
+        const counts = logs
+          .filter(log => log.includes(`kind: '${kind}'`))
+          .map(log => Number(/parkedSinceLastLog: (\d+)/.exec(log)![1]))
+        expect(counts.reduce((sum, count) => sum + count)).toEqual(2)
+      }
     })
   })
 
@@ -411,6 +463,9 @@ describe('BusInstance parking', () => {
         await rejection(sut.listParkedMessages({ limit: 0 })),
         await rejection(
           sut.replayParkedMessages({ ids: Array.from({ length: 101 }, String) })
+        ),
+        await rejection(
+          sut.removeParkedMessages({ ids: Array.from({ length: 101 }, String) })
         )
       ]
       await sut.dispose()
@@ -434,6 +489,7 @@ describe('BusInstance parking', () => {
 
     it('should reject options it can not use, and once the bus is disposed', () => {
       expect(errors).toEqual([
+        expect.any(ParkedMessagesOptionsInvalid),
         expect.any(ParkedMessagesOptionsInvalid),
         expect.any(ParkedMessagesOptionsInvalid),
         expect.any(InvalidOperation)
@@ -467,21 +523,17 @@ describe('BusInstance parking', () => {
   })
 
   describe('when the persistence can not park messages', () => {
-    const queue = new FailingQueue()
-    const logger = new RecordingLogger()
+    const queue = new LifecycleQueue()
     let errors: unknown[]
 
     beforeAll(async () => {
-      const persistence = new PersistenceOf20()
-      const bus = await start(
-        configure(persistence, queue, logger).withDelayedDelivery({
-          parkAfterRefusals: 1
-        })
-      )
-      await persistence.storeOutgoingMessages([createReply('refused', GONE)])
-      await until(() => queue.triesOf('refused') > 5)
+      const bus = configure(new PersistenceOf20(), queue)
+        .withDelayedDelivery({ parkAfterRefusals: 1 })
+        .build()
+      buses.push(bus)
       errors = await Promise.all(
         [
+          bus.initialize(),
           bus.listParkedMessages(),
           bus.replayParkedMessages({ ids: ['refused'] }),
           bus.removeParkedMessages({ ids: ['refused'] })
@@ -491,49 +543,63 @@ describe('BusInstance parking', () => {
 
     afterAll(disposeBuses)
 
-    it('should say so when an operator asks for them', () => {
-      expect(errors).toEqual(
-        Array.from({ length: 3 }, () => expect.any(ParkingNotSupported))
-      )
+    it('should fail to initialize or change them, naming the setting', () => {
+      expect(errors).toHaveLength(4)
+      errors.forEach(error => {
+        expect(error).toBeInstanceOf(ParkingNotSupported)
+        expect(error).toMatchObject({
+          message: expect.stringMatching(
+            /^PersistenceOf20 .*parkAfterRefusals/
+          ),
+          help: expect.stringContaining('withPersistence()')
+        })
+      })
     })
 
-    it('should warn once, and keep trying', () => {
-      const logs = logger.holding('parkAfterRefusals')
-      expect(logs).toHaveLength(1)
-      expect(logs[0]).toMatch(/^warn .*PersistenceOf20 can't park messages/)
+    it('should not connect anything first', () => {
+      expect(queue.steps).toEqual([])
     })
   })
 
-  describe.each<[string, (bus: BusConfiguration) => BusConfiguration]>([
-    ['is send-only', bus => bus.asSendOnly()],
-    [
-      'has dispatching turned off, in a later call',
-      bus => bus.withDelayedDelivery({ dispatch: false })
-    ],
-    [
-      'has a receiver',
-      bus => bus.withReceiver({ receive: async () => [] } as never)
-    ]
-  ])('when parking is configured on a bus that %s', (_name, change) => {
-    const logger = new RecordingLogger()
-
-    beforeAll(async () => {
-      const configuration = Bus.configure()
-        .withLogger(logger.factory)
-        .withPersistence(new InMemoryPersistence())
-        .withDelayedDelivery({ parkAfterRefusals: 300 })
-      const bus = change(configuration).build()
+  describe('when parking is configured on a bus that never sends stored messages', () => {
+    const initialize = async (
+      change: (bus: BusConfiguration) => BusConfiguration
+    ): Promise<void> => {
+      const bus = change(
+        Bus.configure()
+          .withLogger(() => Mock.ofType<Logger>().object)
+          .withPersistence(new InMemoryPersistence())
+          .withDelayedDelivery({ parkAfterRefusals: 300 })
+      ).build()
       buses.push(bus)
       await bus.initialize()
-    })
+    }
+    const receiver = { receive: async () => [] } as never
 
     afterAll(disposeBuses)
 
-    it('should warn once that it does nothing', () => {
-      const logs = logger.holding('parkAfterRefusals')
-      expect(logs).toHaveLength(1)
-      expect(logs[0]).toMatch(/^warn .*doesn't send stored messages/)
+    it.each<[string, (bus: BusConfiguration) => BusConfiguration]>([
+      ['is send-only', bus => bus.asSendOnly()],
+      ['has a receiver', bus => bus.withReceiver(receiver)]
+    ])('should fail to initialize one that %s', async (_name, change) => {
+      const initializing = initialize(change)
+      await expect(initializing).rejects.toBeInstanceOf(InvalidOperation)
+      await expect(initializing).rejects.toThrow(/parkAfterRefusals.*scheduler/)
     })
+
+    // It says another bus sends them, whose configuration it may share
+    it.each<[string, (bus: BusConfiguration) => BusConfiguration]>([
+      ['', bus => bus],
+      [' and a receiver', bus => bus.withReceiver(receiver)]
+    ])(
+      'should initialize one with dispatching turned off%s',
+      async (_name, change) =>
+        expect(
+          initialize(bus =>
+            change(bus.withDelayedDelivery({ dispatch: false }))
+          )
+        ).resolves.toBeUndefined()
+    )
   })
 
   describe('when a bus provisions and initializes its persistence', () => {

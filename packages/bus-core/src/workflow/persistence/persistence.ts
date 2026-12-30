@@ -128,7 +128,7 @@ export interface PersistenceProvisionOptions {
  * A persistence that also implements `recordRefusedOutgoingMessages`, `listParkedOutgoingMessages`,
  * `replayParkedOutgoingMessages` and `removeParkedOutgoingMessages` can park stored messages that the transport keeps
  * refusing, with `withDelayedDelivery({ parkAfterRefusals })`. Implement all four or none: with only some of them, the
- * bus treats it as if it had none. Without them, those messages are retried for as long as they're stored.
+ * bus treats it as if it had none. Without them, `initialize()` of a bus with that setting throws `ParkingNotSupported`.
  */
 export interface Persistence {
   /**

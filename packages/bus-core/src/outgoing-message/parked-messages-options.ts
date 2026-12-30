@@ -1,30 +1,17 @@
+import type { ParkedOutgoingMessagesQuery } from './outgoing-message-refusal'
+
 /**
  * Which parked messages `bus.listParkedMessages()` returns
  */
-export interface ListParkedMessagesOptions {
-  /**
-   * Only messages with these ids
-   * @default undefined, which is any
-   */
-  ids?: string[] | undefined
-
-  /**
-   * Only messages with this `$name`
-   * @default undefined, which is any
-   */
-  messageName?: string | undefined
-
+export interface ListParkedMessagesOptions extends Omit<
+  ParkedOutgoingMessagesQuery,
+  'limit'
+> {
   /**
    * The most messages to return
    * @default 100
    */
   limit?: number | undefined
-
-  /**
-   * Continues after the message with this id, which is the last one of the page before
-   * @default undefined, which starts from the first
-   */
-  after?: string | undefined
 }
 
 /**
@@ -32,7 +19,7 @@ export interface ListParkedMessagesOptions {
  */
 export interface ParkedMessagesSelection {
   /**
-   * The `id` of each message, as `bus.listParkedMessages()` returns it
+   * The `id` of each message, as `bus.listParkedMessages()` returns it. 100 at most.
    */
   ids: string[]
 }

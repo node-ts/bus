@@ -1,5 +1,4 @@
 import { Logger } from '../logger'
-import { describeError } from '../recoverability/describe-error'
 import {
   EndpointNotFound,
   MessageNotSendable,
@@ -8,21 +7,48 @@ import {
 import { isInstanceOf } from '../util/error-text'
 import { FailureLog } from './failure-log'
 import { OutgoingMessage } from './outgoing-message'
-import type {
-  OutgoingMessageRefusal,
-  OutgoingMessageRefusalError
-} from './outgoing-message-refusal'
+import type { OutgoingMessageRefusalError } from './outgoing-message-refusal'
 import type { ParkingStore } from './parking-store'
 
 /**
- * The errors with which a transport says that the message itself, or its address, is at fault. Nothing else counts as a
- * refusal: a timeout, a refused connection, a missing topic or an error the bus doesn't know can all end by themselves
- * or be fixed for every message at once, and a message that's parked meanwhile would wait for an operator.
+ * The errors with which a transport says that the message itself, or its address, is at fault, by the name they're stored
+ * with. Nothing else counts as a refusal: a timeout, a refused connection, a missing topic or an error the bus doesn't
+ * know can all end by themselves or be fixed for every message at once, and a message that's parked meanwhile would wait
+ * for an operator.
  */
-const REFUSALS = [EndpointNotFound, MessageNotSendable, ReturnAddressInvalid]
+const REFUSALS = { EndpointNotFound, MessageNotSendable, ReturnAddressInvalid }
 
-const isRefusal = (error: unknown): boolean =>
-  REFUSALS.some(refusal => isInstanceOf(error, refusal))
+const MAX_MESSAGE_LENGTH = 1_000
+
+/**
+ * What an error code looks like, as opposed to a text that could quote the message
+ */
+const PLAIN_CODE = /^(?!Error$)[\w.-]{1,64}$/
+
+/**
+ * Describes a refusal to store and show to operators, or returns `undefined` for any other error. The text of a broker or
+ * driver can quote what's in the message, so only its code is used, which is its name in some. Adapters of 2.0 put that
+ * text in the `problem` of an error that has it as its `cause`.
+ */
+const describeRefusal = (
+  error: unknown
+): OutgoingMessageRefusalError | undefined => {
+  const name = Object.entries(REFUSALS).find(([, type]) =>
+    isInstanceOf(error, type)
+  )?.[0]
+  if (!name) {
+    return undefined
+  }
+  let { message } = error as Error
+  if (isInstanceOf(error, MessageNotSendable) && error.cause) {
+    const cause = error.cause as { code?: unknown; name?: unknown }
+    const code = [cause.code, cause.name].find(
+      text => typeof text === 'string' && PLAIN_CODE.test(text)
+    )
+    message = `${error.transportName} can't send ${error.messageName}: its broker refused it${code ? ` (${String(code)})` : ''}`
+  }
+  return { name, message: message.slice(0, MAX_MESSAGE_LENGTH) }
+}
 
 interface Refused {
   outgoingMessage: OutgoingMessage
@@ -48,7 +74,7 @@ export class RefusalRecorder {
    * @param logIntervalMs the least time between two logs of parked messages, and between two of writes that failed
    */
   constructor(
-    private readonly store: Pick<ParkingStore, 'recordRefusedOutgoingMessages'>,
+    private readonly store: ParkingStore,
     private readonly parkAfterRefusals: number,
     logger: Logger,
     logIntervalMs: number
@@ -64,11 +90,12 @@ export class RefusalRecorder {
             kind,
             parkAfterRefusals
           }
-        )
+        ),
+      true
     )
     this.failedToRecord = new FailureLog(logIntervalMs, context =>
       logger.warn(
-        "Failed to count that the transport refused stored messages, so they aren't parked yet. They're kept, and each is retried when its lease ends. This is the latest one.",
+        "Failed to count that the transport refused stored messages. They're kept, and each is retried when its lease ends, unless it was parked before this failed. `bus failed list <module> --source stored` from @node-ts/bus-cli shows whether it was. This is the latest one.",
         context
       )
     )
@@ -79,19 +106,20 @@ export class RefusalRecorder {
    * doesn't wait for the store.
    */
   failed(error: unknown, outgoingMessage: OutgoingMessage): void {
-    if (!isRefusal(error)) {
+    const refusal = describeRefusal(error)
+    if (!refusal) {
       return
     }
-    const { name, message } = describeError(error)
-    this.notRecorded.push({ outgoingMessage, error: { name, message } })
+    this.notRecorded.push({ outgoingMessage, error: refusal })
     this.recording ??= this.recordAll()
   }
 
   /**
-   * Waits for every refusal counted so far to be recorded
+   * Waits for every refusal counted so far to be recorded, and logs the parked messages that weren't logged yet
    */
   async finish(): Promise<void> {
     await this.recording
+    this.parked.flush()
   }
 
   private async recordAll(): Promise<void> {
@@ -104,26 +132,40 @@ export class RefusalRecorder {
   }
 
   private async record(refused: Refused[]): Promise<void> {
-    try {
-      const parkedIds = new Set(
-        await this.store.recordRefusedOutgoingMessages(
-          refused.map(({ outgoingMessage, error }): OutgoingMessageRefusal => ({
-            id: outgoingMessage.id,
-            attempts: outgoingMessage.attempts ?? 1,
-            error
-          })),
-          this.parkAfterRefusals
-        )
-      )
-      refused
-        .filter(({ outgoingMessage }) => parkedIds.has(outgoingMessage.id))
-        .forEach(({ outgoingMessage, error }) =>
-          this.parked.failed(error, outgoingMessage)
-        )
-    } catch (error) {
-      refused.forEach(({ outgoingMessage }) =>
-        this.failedToRecord.failed(error, outgoingMessage)
-      )
+    const claims = refused.map(
+      ({ outgoingMessage: { id, attempts }, error }) => ({
+        id,
+        attempts: attempts ?? 1,
+        error
+      })
+    )
+    let failure: { error: unknown } | undefined
+    const parkedIds = await this.store
+      .recordRefusedOutgoingMessages(claims, this.parkAfterRefusals)
+      .catch(async (error: unknown) => {
+        failure = { error }
+        // They may be parked, such as when only the store's answer was lost. Nothing else would log those.
+        const parked = await this.store
+          .listParkedOutgoingMessages({
+            ids: claims.map(({ id }) => id),
+            limit: claims.length
+          })
+          .catch(() => [])
+        return parked.map(({ id }) => id)
+      })
+    const isParked = ({ outgoingMessage }: Refused) =>
+      parkedIds.includes(outgoingMessage.id)
+    const parked = refused.filter(isParked)
+    const rest = refused.filter(refusal => !isParked(refusal))
+    const latestParked = parked.at(-1)
+    if (latestParked) {
+      const { error, outgoingMessage } = latestParked
+      this.parked.failed(error, outgoingMessage, parked.length)
+    }
+    const latest = rest.at(-1)
+    if (failure && latest) {
+      const { outgoingMessage } = latest
+      this.failedToRecord.failed(failure.error, outgoingMessage, rest.length)
     }
   }
 }

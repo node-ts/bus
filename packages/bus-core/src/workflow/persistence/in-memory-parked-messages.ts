@@ -8,18 +8,6 @@ import {
 } from '../../outgoing-message'
 
 /**
- * How often the transport has refused a stored message, and with what
- */
-interface StoredRefusals {
-  refusals: number
-  error: OutgoingMessageRefusalError
-  /**
-   * When it was parked, if it is
-   */
-  parkedAt?: Date
-}
-
-/**
  * A stored outgoing message and when its lease ends, if it's been claimed
  */
 export interface StoredOutgoingMessage {
@@ -30,7 +18,14 @@ export interface StoredOutgoingMessage {
    */
   availableAt: number
   attempts: number
-  failure?: StoredRefusals
+  /**
+   * How often the transport has refused it, and with what
+   */
+  failure?: {
+    refusals: number
+    error: OutgoingMessageRefusalError
+    parkedAt?: Date
+  }
 }
 
 type StoredOutgoingMessages = Map<string, StoredOutgoingMessage>
@@ -48,8 +43,7 @@ const parkedIds = (stored: StoredOutgoingMessages, ids: string[]): string[] =>
   })
 
 /**
- * Counts refusals of claimed messages, and parks those that reach the limit
- * @returns the ids of the messages it parked
+ * Counts refusals of claimed messages, parks those that reach the limit, and returns their ids
  */
 export const recordRefusals = (
   stored: StoredOutgoingMessages,
@@ -104,8 +98,7 @@ export const listParkedMessages = (
     .slice(0, limit)
 
 /**
- * Makes parked messages claimable straight away, and forgets their refusals
- * @returns the ids of those that were parked
+ * Makes parked messages claimable straight away, forgets their refusals, and returns the ids of those that were parked
  */
 export const replayParkedMessages = (
   stored: StoredOutgoingMessages,
@@ -121,8 +114,7 @@ export const replayParkedMessages = (
 }
 
 /**
- * Deletes parked messages
- * @returns the ids of those that were parked
+ * Deletes parked messages, and returns the ids of those that were parked
  */
 export const removeParkedMessages = (
   stored: StoredOutgoingMessages,
