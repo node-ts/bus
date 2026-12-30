@@ -21,7 +21,13 @@
 //   --port-offset <n>   Add this to the ports the apps' containers publish, for
 //                       when the usual ones are taken
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -83,23 +89,26 @@ const workDir = mkdtempSync(join(tmpdir(), 'created-apps-'))
 /**
  * Runs the app, sends it a command, and waits until its workflow has timed out. Then stops it, and expects it to end by
  * itself.
- * @param send asks the running app for a room
+ * @param ask asks the running app for a room, given a function that waits until it has started that many times
  * @param stop stops the app, given the process group that runs it
  * @returns what it logged
  */
-const runUntilReleased = async (command, args, options, send, stop) => {
+const runUntilReleased = async (command, args, options, ask, stop) => {
   // In a process group of its own, all of which gets the signal, as it does in
   // a terminal
   const child = spawn(command, args, { ...options, detached: true })
   let output = ''
   const closed = new Promise(resolve => child.on('close', resolve))
-  const waiting = Promise.withResolvers()
+  const starts = [Promise.withResolvers(), Promise.withResolvers()]
+  const started = times => starts[times - 1].promise
   const released = new Promise(resolve => {
     const onData = data => {
       output += data
-      if (/Waiting for messages|successfully started/.test(output)) {
-        waiting.resolve()
-      }
+      const { length } =
+        output.match(
+          /Waiting for messages|application successfully started/g
+        ) ?? []
+      starts.slice(0, length).forEach(({ resolve }) => resolve())
       if (/Reserved room-1/.test(output) && /Released room-1/.test(output)) {
         resolve(true)
       }
@@ -125,7 +134,9 @@ const runUntilReleased = async (command, args, options, send, stop) => {
   try {
     await within(
       Promise.race([
-        waiting.promise.then(send).then(() => released),
+        started(1)
+          .then(() => ask(started))
+          .then(() => released),
         closed.then(code => {
           throw new Error(`${command} exited ${code}:\n${output}`)
         })
@@ -191,8 +202,19 @@ const runApp = async (combination, options) => {
     await compose('up', '-d', '--wait', ...services)
     await expectNotProvisioned(framework.shared.main, options)
     await run('npm', ['run', 'provision'], options)
-    await runUntilReleased('npm', ['run', framework.run], options, ask, pid =>
-      process.kill(-pid, 'SIGINT')
+    // Nest's watches the code, and has to end the old process before it starts
+    // the new one, or that finds its port taken
+    const restartAndAsk = async started => {
+      appendFileSync(join(options.cwd, 'src', 'main.ts'), '// Changed\n')
+      await started(2)
+      await ask()
+    }
+    await runUntilReleased(
+      'npm',
+      ['run', framework.run],
+      options,
+      combination.framework === 'nestjs' ? restartAndAsk : ask,
+      pid => process.kill(-pid, 'SIGINT')
     )
     console.log(`  npm run ${framework.run} works`)
 
