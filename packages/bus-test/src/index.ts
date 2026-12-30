@@ -1,4 +1,5 @@
 export * from './crashing-service'
+export * from './frozen-service'
 export * from './helpers'
 export * from './inbox-tests'
 export * from './message-round-trip-tests'

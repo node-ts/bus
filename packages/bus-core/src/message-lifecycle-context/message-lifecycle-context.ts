@@ -17,6 +17,11 @@ type Context = {
    * `withOutbox()`, so its work is kept and a copy with the same `messageId` is skipped as already handled
    */
   inboxRecordCommitted?: boolean
+  /**
+   * Flags that what the message's handlers saved and sent is being kept, or has been, so the message is settled even if
+   * the bus is disposed without waiting for that
+   */
+  hasFlushBegun?: boolean
 }
 
 interface Store {
@@ -58,6 +63,13 @@ export class MessageLifecycleContext {
   bindToCurrent(): () => Context | undefined {
     const store = this.storage.getStore()
     return () => store?.message
+  }
+
+  /**
+   * Notes that what the handlers of the message being handled saved and sent begins to be kept
+   */
+  noteFlushBegan(): void {
+    this.set({ ...this.get(), hasFlushBegun: true })
   }
 
   /**

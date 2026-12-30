@@ -2,17 +2,13 @@ import { Logger } from '../logger'
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { Milliseconds, serializeError } from '../util'
+import { MAX_TIMER_MS } from '../util/max-timer-ms'
 import { MessageLeaseEnded, MessageLeaseEndReason } from './error'
 
 /**
  * How long the bus renews a message's lease for, unless `withMaxLeaseRenewal()` is called
  */
 export const DEFAULT_MAX_LEASE_RENEWAL_MS: Milliseconds = 300_000
-
-/**
- * The longest timer Node.js supports. It runs a longer one straight away.
- */
-const MAX_TIMER_MS: Milliseconds = 2 ** 31 - 1
 
 /**
  * One delivery of a message, for as long as it's being handled. It renews the time that the transport holds the message

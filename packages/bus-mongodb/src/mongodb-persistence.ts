@@ -99,6 +99,27 @@ interface InboxDocument {
 }
 
 /**
+ * How long the driver still gets to close its client once the time to wait for it is up
+ */
+const CLOSE_GRACE_MS = 500
+
+/**
+ * Closes the connections of a client whose `close()` waits for a server that doesn't answer. Nothing in the driver's API does
+ * that, and it waits for a minute or more, which would keep the process running. MongoDB aborts the transactions it's left
+ * with itself, after a minute by default.
+ */
+const destroyConnections = (client: MongoClient): void => {
+  const { topology } = client as unknown as {
+    topology?: {
+      closeCheckedOutConnections?: () => void
+      close?: () => void
+    }
+  }
+  topology?.closeCheckedOutConnections?.()
+  topology?.close?.()
+}
+
+/**
  * Stores workflow state, and messages sent with `deliverAfter` or `deliverAt`, in MongoDB.
  *
  * It supports `withOutbox()`, which needs MongoDB to run as a replica set or a sharded cluster: each message is handled
@@ -230,7 +251,10 @@ export class MongodbPersistence implements Persistence {
     this.logger.info('Disposing Mongodb persistence...')
     await closeOrDestroy(
       async () => this.client.close(),
-      () => undefined,
+      () => {
+        // Leaves time for the driver to abort the transactions of handlers that aren't waited for
+        setTimeout(() => destroyConnections(this.client), CLOSE_GRACE_MS)
+      },
       options?.signal
     )
     this.logger.info('Mongodb persistence disposed')

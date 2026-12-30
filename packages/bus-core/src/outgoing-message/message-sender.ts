@@ -49,6 +49,7 @@ export class MessageSender {
   /**
    * @param messagesBeingHandled the messages the bus is handling right now, so a reply is only sent while its request is
    * being handled
+   * @param limitSend waits for a send made outside a message handling context for no longer than the bus has to stop
    * @param readsItsQueue whether the bus reads its queue, so replies can come back to it. A send-only bus and a
    * scheduler don't.
    */
@@ -85,6 +86,10 @@ export class MessageSender {
       TransportSender,
       'dispatchToTransport'
     >,
+    private readonly limitSend: (
+      send: () => Promise<void>,
+      messageName: string
+    ) => Promise<void>,
     private readonly unrestoredValueWarning: UnrestoredValueWarning,
     private readonly readsItsQueue: boolean,
     private readonly logger: Logger
@@ -317,9 +322,13 @@ export class MessageSender {
         if (isDelayed(outgoingMessage)) {
           await this.delayedDelivery.storeAndSettle([outgoingMessage])
         } else {
+          const send = async () =>
+            this.transportSender.dispatchToTransport(outgoingMessage)
           await settleDispatched(
             [outgoingMessage],
-            this.transportSender.dispatchToTransport(outgoingMessage)
+            this.messageHandlingContext.get()
+              ? send()
+              : this.limitSend(send, outgoingMessage.message.$name)
           )
         }
       })

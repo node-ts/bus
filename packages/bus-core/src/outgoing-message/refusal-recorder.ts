@@ -65,6 +65,7 @@ interface Refused {
 export class RefusalRecorder {
   private notRecorded: Refused[] = []
   private recording: Promise<void> | undefined
+  private hasGivenUp = false
   private readonly parked: FailureLog
   private readonly failedToRecord: FailureLog
 
@@ -107,7 +108,7 @@ export class RefusalRecorder {
    */
   failed(error: unknown, outgoingMessage: OutgoingMessage): void {
     const refusal = describeRefusal(error)
-    if (!refusal) {
+    if (!refusal || this.hasGivenUp) {
       return
     }
     this.notRecorded.push({ outgoingMessage, error: refusal })
@@ -122,8 +123,16 @@ export class RefusalRecorder {
     this.parked.flush()
   }
 
+  /**
+   * Writes nothing more, since the bus is disposed without waiting for it. What isn't counted by then is refused again
+   * later.
+   */
+  giveUp(): void {
+    this.hasGivenUp = true
+  }
+
   private async recordAll(): Promise<void> {
-    while (this.notRecorded.length > 0) {
+    while (this.notRecorded.length > 0 && !this.hasGivenUp) {
       const refused = this.notRecorded
       this.notRecorded = []
       await this.record(refused)

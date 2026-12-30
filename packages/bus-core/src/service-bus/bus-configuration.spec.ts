@@ -17,6 +17,7 @@ import {
   ConcurrencyInvalid,
   LeaseRenewalNotSupported,
   MaxLeaseRenewalInvalid,
+  ShutdownTimeoutInvalid,
   UnhandledMessagesOptionsInvalid
 } from './error'
 import { UnhandledMessagesOptions } from './unhandled-messages-options'
@@ -335,6 +336,32 @@ describe('BusConfiguration', () => {
         expect(error.message).toContain(`but was given ${shown}`)
       }
     )
+  })
+
+  describe('when withShutdownTimeout() is given anything but what a timer can wait for', () => {
+    it.each<[unknown, string]>([
+      [NaN, 'NaN'],
+      [0, '0'],
+      [-1, '-1'],
+      [Infinity, 'Infinity'],
+      // Node.js runs a timer this long straight away
+      [2 ** 31, '2147483648'],
+      ['4', "'4'"],
+      [undefined, 'undefined']
+    ])(
+      'should throw ShutdownTimeoutInvalid naming the value for %p',
+      (timeoutMs, shown) => {
+        const error = errorOf(() =>
+          sut.withShutdownTimeout(timeoutMs as number)
+        ) as ShutdownTimeoutInvalid
+        expect(error).toBeInstanceOf(ShutdownTimeoutInvalid)
+        expect(error.message).toContain(`but was given ${shown}`)
+      }
+    )
+
+    it('should accept the longest one', () => {
+      expect(() => sut.withShutdownTimeout(2 ** 31 - 1)).not.toThrow()
+    })
   })
 
   describe('when withMaxLeaseRenewal() is called', () => {

@@ -9,6 +9,8 @@ import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { serializeError } from '../util'
+import { isInstanceOf } from '../util/error-text'
+import { BusShuttingDown } from './error'
 
 /**
  * Takes one received message, from the transport or a receiver, through its contexts, the incoming middleware and its
@@ -18,6 +20,7 @@ export class MessageProcessor<TTransportMessage> {
   /**
    * @param leases the lease of each message the bus is handling right now, which a message's is in while it's processed
    * @param createLease begins the lease of a message that was just read
+   * @param assertNotGivenUp throws if the bus has been disposed without waiting for the messages it was handling
    * @param hasReceiver whether messages come from a receiver, whose host is told which ones to retry
    */
   constructor(
@@ -27,7 +30,7 @@ export class MessageProcessor<TTransportMessage> {
     >,
     private readonly messageLifecycleContext: Pick<
       MessageLifecycleContext,
-      'run'
+      'get' | 'run'
     >,
     private readonly middlewarePipeline: Pick<
       MiddlewarePipeline,
@@ -49,6 +52,7 @@ export class MessageProcessor<TTransportMessage> {
     private readonly createLease: (
       message: TransportMessage<TTransportMessage>
     ) => MessageLease,
+    private readonly assertNotGivenUp: () => void,
     private readonly hasReceiver: boolean,
     private readonly logger: Logger
   ) {}
@@ -151,8 +155,20 @@ export class MessageProcessor<TTransportMessage> {
     }
 
     lease.stop()
+    if (!this.messageLifecycleContext.get().hasFlushBegun) {
+      try {
+        this.assertNotGivenUp()
+      } catch (error) {
+        // Left as it is, so that it's delivered again
+        return { outcome: 'retried', error }
+      }
+    }
     // Settled outside the incoming middleware, so the message is still deleted when a middleware doesn't call next()
-    return this.messageSettler.settleMessage(message, handlingFailure)
+    return this.messageSettler.settleMessage(
+      message,
+      handlingFailure,
+      isInstanceOf(lease.signal.reason, BusShuttingDown)
+    )
   }
 
   private logAbandonedDeliveries(message: TransportMessage<unknown>): void {

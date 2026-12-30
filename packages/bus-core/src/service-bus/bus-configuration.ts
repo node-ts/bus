@@ -36,6 +36,7 @@ import {
 } from '../serialization'
 import { InMemoryQueue, LeaseRenewal, Transport } from '../transport'
 import { ClassConstructor, CoreDependencies, Milliseconds } from '../util'
+import { MAX_TIMER_MS } from '../util/max-timer-ms'
 import { Persistence } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
@@ -49,6 +50,7 @@ import {
   InvalidOperation,
   LeaseRenewalNotSupported,
   MaxLeaseRenewalInvalid,
+  ShutdownTimeoutInvalid,
   TransportAlreadyInUse,
   UnhandledMessagesOptionsInvalid
 } from './error'
@@ -94,6 +96,7 @@ export class BusConfiguration {
   private abandonedMessageLimit = 10
   // Undefined until withMaxLeaseRenewal() is called
   private maxLeaseRenewalMs: Milliseconds | undefined
+  private shutdownTimeoutMs: Milliseconds | undefined
   private discardUnhandled: UnhandledMessagesOptions['discard'] = false
   private delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean } = {
     dispatch: true
@@ -211,6 +214,7 @@ export class BusConfiguration {
       this.recoverability,
       this.abandonedMessageLimit,
       this.maxLeaseRenewalMs ?? DEFAULT_MAX_LEASE_RENEWAL_MS,
+      this.shutdownTimeoutMs,
       this.persistence,
       this.delayedDelivery,
       this.scheduler,
@@ -695,6 +699,43 @@ export class BusConfiguration {
     }
 
     this.maxLeaseRenewalMs = maxRenewalMs
+    return this
+  }
+
+  /**
+   * Limits how long the bus takes to stop. `stop()` and `dispose()` share this time, added up. The time between them isn't
+   * counted, and `start()` gives it back.
+   *
+   * Shortly before it's up (a fifth of it, and 5 seconds at most), `ctx.signal` is aborted with `BusShuttingDown`, so that
+   * handlers can stop. When it's up, `stop()` resolves, and `dispose()` closes the connections. What a handler still saves
+   * or sends after that is dropped, and its message is delivered again. A send outside a handler, once the bus was told to
+   * stop, rejects with `SendTimedOutAtShutdown` when the time is up.
+   *
+   * Without it, the bus waits for handlers for as long as they take, and then for up to 25 seconds in `stop()`, and again in
+   * `dispose()`, for its broker and database. Set it 5 seconds below what your platform gives a process to end, which is
+   * 30 seconds by default on Kubernetes and ECS, and 10 for `docker stop`.
+   * @param timeoutMs how long, in milliseconds
+   * @default no limit
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws ShutdownTimeoutInvalid if it isn't a number above 0 that a timer can wait for (about 24 days)
+   * @example
+   * // Kubernetes kills the process after 30 seconds
+   * Bus.configure().withShutdownTimeout(25_000)
+   */
+  withShutdownTimeout(timeoutMs: Milliseconds): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    if (
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs <= 0 ||
+      timeoutMs > MAX_TIMER_MS
+    ) {
+      throw new ShutdownTimeoutInvalid(timeoutMs, MAX_TIMER_MS)
+    }
+
+    this.shutdownTimeoutMs = timeoutMs
     return this
   }
 

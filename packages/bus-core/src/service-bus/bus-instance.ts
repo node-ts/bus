@@ -50,7 +50,9 @@ import { UnrestoredValueWarning } from '../serialization/unrestored-value-warnin
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { Milliseconds, serializeError, sleep } from '../util'
+import { MAX_TIMER_MS } from '../util/max-timer-ms'
 import { setTimeout } from '../util/node-builtins'
+import { settleWithin } from '../util/settle-within'
 import {
   Persistence,
   PersistenceNotConfigured,
@@ -64,15 +66,22 @@ import { WorkflowRegistry } from '../workflow/registry'
 import { BusDependencies } from './bus-dependencies'
 import { BusState } from './bus-state'
 import { ClosePeriod } from './close-period'
-import { InvalidBusState, InvalidOperation } from './error'
+import { BusShuttingDown, InvalidBusState, InvalidOperation } from './error'
 import { InterruptSignals } from './interrupt-signals'
 import { MessageProcessor } from './message-processor'
+import { ShutdownBudget } from './shutdown-budget'
 
 /**
  * The least time between two reads of an application loop that both come back empty, so a transport that returns
  * straight away when it has no messages doesn't spin
  */
 const EMPTY_QUEUE_SLEEP_MS = 500
+
+/**
+ * How much longer than `withShutdownTimeout()` the transport and persistence each get to close, once they're told that the
+ * time is up
+ */
+const CLOSE_GRACE_MS: Milliseconds = 500
 
 /**
  * How long after a signal stopped the bus it warns that it hasn't been disposed. It's under the 10 seconds `docker stop`
@@ -98,6 +107,7 @@ type BusInstanceArguments<TTransportMessage> = [
   recoverability: RecoverabilityPolicy,
   abandonedMessageLimit: number,
   maxLeaseRenewalMs: Milliseconds,
+  shutdownTimeoutMs: Milliseconds | undefined,
   persistence: Persistence,
   delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean },
   scheduler: boolean,
@@ -151,6 +161,15 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * The lease of each message the bus is handling right now
    */
   private readonly leases = new Map<TransportMessage<unknown>, MessageLease>()
+  /**
+   * The time the bus has to stop. Each `start()` has one of its own.
+   */
+  private shutdownBudget: ShutdownBudget
+  private hasLoggedTimeout = false
+  /**
+   * How many calls of `transaction()` are running
+   */
+  private numTransactions = 0
   private readonly interruptSignals: InterruptSignals
   /**
    * Whether a signal told the bus to dispose itself
@@ -187,6 +206,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     recoverability: RecoverabilityPolicy,
     abandonedMessageLimit: number,
     maxLeaseRenewalMs: Milliseconds,
+    private readonly shutdownTimeoutMs: Milliseconds | undefined,
     private readonly persistence: Persistence,
     delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean },
     private readonly scheduler: boolean,
@@ -198,6 +218,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     >
   ) {
     this.logger = dependencies.loggerFactory('@node-ts/bus-core:service-bus')
+    this.shutdownBudget = this.createShutdownBudget()
+    const assertNotGivenUp = () => this.shutdownBudget.assertNotGivenUp()
     this.interruptSignals = new InterruptSignals(
       dependencies.interruptSignals,
       () => this.isInitialized && !sendOnly,
@@ -258,6 +280,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.delayedDelivery,
       messageLifecycleContext,
       unitOfWorkContext,
+      assertNotGivenUp,
       this.logger
     )
     this.messageSender = new MessageSender(
@@ -268,6 +291,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.delayedDelivery,
       this.outboxRunner,
       transportSender,
+      async (send, messageName) =>
+        this.shutdownBudget.limitSend(send, messageName),
       new UnrestoredValueWarning(dependencies, this.logger),
       !sendOnly && !scheduler,
       this.logger
@@ -305,14 +330,20 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         DEFAULT_ISOLATION_TIMINGS
       ),
       this.leases,
-      message =>
-        new MessageLease(
+      message => {
+        const lease = new MessageLease(
           message,
           // A receiver's host holds its messages
           receiver ? undefined : transport,
           maxLeaseRenewalMs,
           this.logger
-        ),
+        )
+        if (this.shutdownBudget.isEnding) {
+          lease.abort(new BusShuttingDown())
+        }
+        return lease
+      },
+      assertNotGivenUp,
       !!receiver,
       this.logger
     )
@@ -691,6 +722,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws OutboxNotEnabled if the bus wasn't configured with `withOutbox()`
    * @throws InvalidOperation if the bus hasn't been initialized, or has been disposed
    * @throws the error the work throws, once the transaction has been rolled back
+   * @throws ShutdownTimeoutPassed if the work ends after `dispose()` stopped waiting for it, which it only does with
+   * `withShutdownTimeout()`, in which case nothing was kept or sent
    * @throws MessageNotSendable if the transport's broker would refuse a message the work sent, once the work has finished
    * and the transaction has been rolled back
    * @throws the persistence's error if the transaction can't be begun or committed, in which case nothing was kept
@@ -712,13 +745,18 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
     this.assertInitialized('running a transaction')
     const { workInProgress } = this.dependencies
-    return workInProgress.runBusWork(async () =>
-      this.outboxRunner.runInTransaction(async transaction =>
-        workInProgress.runUserCode(async () =>
-          work(this.createTransactionContext(transaction))
+    this.numTransactions++
+    try {
+      return await workInProgress.runBusWork(async () =>
+        this.outboxRunner.runInTransaction(async transaction =>
+          workInProgress.runUserCode(async () =>
+            work(this.createTransactionContext(transaction))
+          )
         )
       )
-    )
+    } finally {
+      this.numTransactions--
+    }
   }
 
   /**
@@ -781,17 +819,21 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * and one that waits for an earlier `stop()` is cancelled.
    *
    * Like `dispose()`, it waits for your code for as long as it takes, and then gives the broker and database 25 seconds
-   * to answer. After that it logs an error and resolves, with the bus still `stopping`.
+   * to answer. With `withShutdownTimeout()`, all of that has to be done in that time. Once it's up, it logs an error and
+   * resolves, with the bus still `stopping`. It closes nothing, so what's still running can finish and is kept. A `start()`
+   * then waits for that.
    *
    * If the bus is already stopping, such as because a signal arrived, it waits for that. If it's stopped, or was never
    * started, there's nothing to do.
    * @throws the error of the transport if it fails to stop
    */
   async stop(): Promise<void> {
+    // Even if there's nothing to stop, since what the application sends from now on is limited too
+    this.shutdownBudget.begin()
     if (this.state === BusState.Stopped) {
       return
     }
-    const closePeriod = new ClosePeriod(this.dependencies.workInProgress)
+    const closePeriod = this.beginClosePeriod()
     try {
       await this.waitFor(
         this.state === BusState.Stopping ? this.lastStop : this.stopInTurn(),
@@ -814,6 +856,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * answer, or the bus closes their connections anyway. The messages it was settling are logged, and delivered again. It
    * doesn't wait for a `transaction()` or `receive()` that's called later.
    *
+   * With `withShutdownTimeout()`, it closes the connections once that time is up, even while your code is running. What that
+   * code still saves and sends is dropped, and its messages are delivered again. That relies on the transport and
+   * persistence to stop waiting when they're told to, as the bus' own do. One that doesn't is left behind.
+   *
    * Don't await it inside a handler or middleware, which it waits for.
    *
    * Calling it again returns the same promise, or tries again if it rejected.
@@ -830,7 +876,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private async disposeOnce(): Promise<void> {
     this.logger.info('Disposing bus instance...')
     this.isDisposed = true
-    const closePeriod = new ClosePeriod(this.dependencies.workInProgress)
+    const closePeriod = this.beginClosePeriod()
     if ([BusState.Started, BusState.Starting].includes(this.state)) {
       // Waited for as the last step. What's open is closed even if it can't be stopped.
       this.stopInTurn().catch(error =>
@@ -840,15 +886,22 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       )
     }
     try {
-      await this.waitFor(
+      const isDone = await this.waitFor(
         Promise.all([this.lastStep, closePeriod.workEnded]),
         closePeriod
       )
+      if (!isDone) {
+        this.giveUp()
+      }
       this.isClosed = true
       try {
-        await this.transport.dispose?.({ signal: closePeriod.signal })
+        await this.closeInTime(async () =>
+          this.transport.dispose?.({ signal: closePeriod.signal })
+        )
       } finally {
-        await this.disposePersistence(closePeriod.signal)
+        await this.closeInTime(async () =>
+          this.disposePersistence(closePeriod.signal)
+        )
       }
     } finally {
       closePeriod.end()
@@ -858,22 +911,83 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.logger.info('Bus instance disposed')
   }
 
+  private createShutdownBudget(): ShutdownBudget {
+    return new ShutdownBudget(this.shutdownTimeoutMs, () =>
+      this.leases.forEach(lease => lease.abort(new BusShuttingDown()))
+    )
+  }
+
+  private beginClosePeriod(): ClosePeriod {
+    return new ClosePeriod(
+      this.dependencies.workInProgress,
+      this.shutdownBudget
+    )
+  }
+
   /**
-   * Waits for work, unless the broker and database don't answer in time
+   * Waits for work, unless the time is up first, which it logs
+   * @returns whether the work was done in time
    */
   private async waitFor(
     work: Promise<unknown>,
     closePeriod: ClosePeriod
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (await closePeriod.allows(work)) {
+      return true
+    }
+    const unsettledMessages = [...this.leases.keys()].map(describeMessage)
+    if (!closePeriod.isUserCodeRunning) {
+      this.logger.error(
+        'The broker or database did not answer in time, so the bus stops waiting for it. The messages it was still settling are delivered again if it never does',
+        { unsettledMessages }
+      )
+    } else if (!this.hasLoggedTimeout) {
+      // Once, since a dispose() that follows a stop() gives up for the same reason
+      this.hasLoggedTimeout = true
+      this.logger.error(
+        "Handlers, middleware or the work of a transaction() didn't end in the time set with withShutdownTimeout(), so the bus stops waiting for them. Once it's disposed, nothing they still do is saved or sent, and their messages are delivered again. Have handlers stop on ctx.signal, or raise the time, and the time your platform gives the process to end.",
+        {
+          unsettledMessages,
+          numTransactions: this.numTransactions,
+          shutdownTimeoutMs: this.shutdownTimeoutMs
+        }
+      )
+    }
+    return false
+  }
+
+  /**
+   * Leaves what's still in progress behind, before the connections it uses are closed
+   */
+  private giveUp(): void {
+    this.shutdownBudget.giveUp()
+    this.delayedDelivery.giveUp()
+    // With a connection pool of the application's own, they would still be renewed
+    this.leases.forEach(lease => lease.stop())
+  }
+
+  /**
+   * Closes a transport or persistence, which is told when to stop waiting. With `withShutdownTimeout()`, one that then still
+   * waits is left behind, such as RabbitMQ's while the broker blocks what was sent.
+   */
+  private async closeInTime(close: () => Promise<void>): Promise<void> {
+    if (!this.shutdownBudget.isLimited) {
+      await close()
       return
     }
-    this.logger.error(
-      'The broker or database did not answer in time, so the bus stops waiting for it. The messages it was still settling are delivered again if it never does',
-      {
-        unsettledMessages: [...this.leases.keys()].map(describeMessage)
-      }
+    const { inTime } = await settleWithin(
+      close,
+      Math.min(
+        Math.max(this.shutdownBudget.leftMs, 0) + CLOSE_GRACE_MS,
+        MAX_TIMER_MS
+      )
     )
+    if (!inTime) {
+      this.logger.error(
+        "The transport or persistence didn't close in the time set with withShutdownTimeout(), so the bus stops waiting for it. Messages that were sent and not confirmed yet may be lost.",
+        { shutdownTimeoutMs: this.shutdownTimeoutMs }
+      )
+    }
   }
 
   /**
@@ -974,6 +1088,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     if (this.wasStoppedSince(call)) {
       return
     }
+    this.shutdownBudget = this.createShutdownBudget()
+    this.hasLoggedTimeout = false
     this.logger.info('Bus starting...')
 
     if (this.scheduler) {

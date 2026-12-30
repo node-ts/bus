@@ -37,6 +37,7 @@ export class OutboxRunner {
 
   /**
    * @param outboxPersistence the persistence, when the bus is configured with `withOutbox()`
+   * @param assertNotGivenUp throws if the bus has been disposed without waiting for the work, whose outbox is then dropped
    */
   constructor(
     private readonly persistence: Persistence,
@@ -52,9 +53,10 @@ export class OutboxRunner {
     >,
     private readonly messageLifecycleContext: Pick<
       MessageLifecycleContext,
-      'isFailedOrReturned'
+      'isFailedOrReturned' | 'noteFlushBegan'
     >,
     private readonly unitOfWorkContext: UnitOfWorkContext,
+    private readonly assertNotGivenUp: () => void,
     private readonly logger: Logger
   ) {
     this.committedMessageSender =
@@ -200,6 +202,8 @@ export class OutboxRunner {
    * With `withOutbox()`, the messages are stored in the outbox's transaction, which is committed before any is sent.
    * Without it, the workflow state the handlers saved is saved first, then the messages are sent.
    * @param message the message being handled, or `undefined` for the outbox of a `transaction()`
+   * @throws ShutdownTimeoutPassed if the bus has been disposed without waiting for the work. That's only checked here:
+   * once a flush has begun, it's finished, and the message is settled.
    * @throws TransactionRolledBack if work given to `transaction()` threw while it was joined to the outbox's
    * transaction
    * @throws the persistence's error if the transaction can't be committed, or the workflow state can't be saved,
@@ -209,6 +213,21 @@ export class OutboxRunner {
     outbox: Outbox,
     message: Message | undefined
   ): Promise<void> {
+    try {
+      this.assertNotGivenUp()
+    } catch (error) {
+      outbox.discard(
+        message
+          ? OutgoingMessageDropReason.HandlerFailed
+          : OutgoingMessageDropReason.TransactionWorkFailed,
+        error
+      )
+      throw error
+    }
+    if (message) {
+      this.messageLifecycleContext.noteFlushBegan()
+    }
+
     if (outbox.joinedWorkError) {
       outbox.discard(
         OutgoingMessageDropReason.TransactionWorkFailed,

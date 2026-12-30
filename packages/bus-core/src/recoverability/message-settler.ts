@@ -21,7 +21,8 @@ import {
 import {
   deadLetter,
   isRecoverabilityAction,
-  RecoverabilityAction
+  RecoverabilityAction,
+  retry
 } from './recoverability-action'
 import { RecoverabilityPolicy } from './recoverability-policy'
 
@@ -158,11 +159,14 @@ export class MessageSettler<TTransportMessage> {
    * Deletes, returns or dead-letters a message once its handling has finished
    * @param message the message that was handled
    * @param handlingFailure what the incoming middleware or handlers threw, if anything
+   * @param isShuttingDown whether its handlers were told to stop because the bus is. If they fail then, the recoverability
+   * policy isn't asked: the message goes back at once, without counting an attempt where the transport can do that.
    * @returns how the message was settled
    */
   async settleMessage(
     message: TransportMessage<TTransportMessage>,
-    handlingFailure: { error: unknown } | undefined
+    handlingFailure: { error: unknown } | undefined,
+    isShuttingDown = false
   ): Promise<Settlement> {
     const { messageReturnedToQueue, messageFailed } =
       this.messageLifecycleContext.get()
@@ -175,11 +179,15 @@ export class MessageSettler<TTransportMessage> {
       HandlerNotRegistered
     )
     if (handlingFailure && !isUnhandled) {
-      this.logger.error('Message was unsuccessfully handled', {
-        ...description,
-        failedAttempts: this.failedAttemptsOf(message),
-        error: serializeError(handlingFailure.error)
-      })
+      this.logger[isShuttingDown ? 'warn' : 'error'](
+        'Message was unsuccessfully handled',
+        {
+          ...description,
+          failedAttempts: this.failedAttemptsOf(message),
+          isShuttingDown,
+          error: serializeError(handlingFailure.error)
+        }
+      )
     }
 
     if (messageFailed) {
@@ -203,7 +211,12 @@ export class MessageSettler<TTransportMessage> {
     const error = handlingFailure
       ? handlingFailure.error
       : new ReturnMessageRequested(messageName)
-    const action = this.decideRecoverability(message, error)
+    if (isShuttingDown && this.transport.setAside && !this.hasReceiver) {
+      return this.setAside(message, 0)
+    }
+    const action = isShuttingDown
+      ? retry(0)
+      : this.decideRecoverability(message, error)
     if (action.action === 'deadLetter') {
       await this.deadLetterMessage(message, error)
       return { outcome: 'deadLettered' }

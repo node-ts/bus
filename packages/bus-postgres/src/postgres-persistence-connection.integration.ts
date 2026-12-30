@@ -1,5 +1,6 @@
 import { Logger } from '@node-ts/bus-core'
-import { UnreliableServer } from '@node-ts/bus-test'
+import { runUntilKilled, UnreliableServer } from '@node-ts/bus-test'
+import { join } from 'node:path'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
 import { PostgresPersistence } from './postgres-persistence'
@@ -10,6 +11,8 @@ const connectionString =
 const { hostname, port } = new URL(connectionString)
 
 const schemaName = 'persistence_connection_tests'
+
+jest.setTimeout(30_000)
 
 describe('PostgresPersistence', () => {
   describe('when Postgres stops answering', () => {
@@ -62,6 +65,21 @@ describe('PostgresPersistence', () => {
       outOfTime.abort()
       await Promise.all([disposing, waiting])
       await server.allClosed()
+    })
+
+    it('should end the process of a bus that is disposed while a handler waits for its transaction', async () => {
+      const exit = await runUntilKilled(
+        join(__dirname, 'test/frozen-service.mts'),
+        {
+          SCHEMA_NAME: schemaName,
+          CONNECTION_STRING: connection.connectionString
+        },
+        child => {
+          server.mode = 'frozen'
+          child.send('frozen')
+        }
+      )
+      expect(exit).toEqual(0)
     })
 
     it('should stop waiting for a pool that was passed in', async () => {
