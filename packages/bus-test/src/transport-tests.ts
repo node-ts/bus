@@ -54,6 +54,10 @@ const SETTLE_WAIT_MS = 1_000
  */
 const MAX_ATTEMPTS = 5
 /**
+ * How many messages the suite's bus handles at once
+ */
+const CONCURRENCY = 10
+/**
  * The delay the suite's recoverability policy retries a `TestRetryLaterMessage` with, and the least that must pass before
  * it's delivered again, as a transport may round a delay to the nearest its broker supports
  */
@@ -151,6 +155,9 @@ export interface TransportTestOptions {
  * The suite also sends a message that has no handler to that address. The transport must deliver it to the bus, and
  * return and dead-letter it when the bus asks, like any message that fails.
  *
+ * Its bus has a concurrency of 10. The suite sends 50 messages at once, which must each arrive once, and has one of 10
+ * that are handled together fail, which must be the only one that's delivered again.
+ *
  * Finally, it checks that nothing logged for messages that fail, by the bus or the transport and at any level, holds
  * their body, attributes, correlation id or return address, which whoever sent them chose.
  */
@@ -240,6 +247,7 @@ export const transportTests = (
         .withSerializer(new TestSerializer())
         .withLogger(logger.factory)
         .withTransport(transport)
+        .withConcurrency(CONCURRENCY)
         .withHandler(
           handlerFor(TestUnparseableMessage, () => {
             unparseableMessageReceiptAttempts++
@@ -703,6 +711,66 @@ export const transportTests = (
         })
         expect(deadMessages[0].failure!.error.stack).toContain(
           'TestUnrecoverableError'
+        )
+      })
+    })
+
+    describe('when 50 messages are sent at once', () => {
+      const ids = Array.from({ length: 50 }, () => randomUUID()).sort()
+      const received: string[] = []
+
+      beforeAll(async () => {
+        const allReceived = Promise.all(
+          ids.map(async id => once(testLimitsEmitter, id))
+        )
+        ids.forEach(id => testLimitsEmitter.on(id, () => received.push(id)))
+        await Promise.all(
+          ids.map(async id => bus.send(new TestLimitsCommand(id)))
+        )
+        await allReceived
+        await sleep(SETTLE_WAIT_MS)
+      })
+
+      it('should receive each of them once', () => {
+        expect(received.sort()).toEqual(ids)
+      })
+    })
+
+    describe(`when one of ${CONCURRENCY} messages that are handled together fails`, () => {
+      const ids = Array.from({ length: CONCURRENCY }, () => randomUUID())
+      const [failingId, ...otherIds] = ids
+      const handled: string[] = []
+
+      beforeAll(async () => {
+        const events = new EventEmitter()
+        const allStarted = once(events, 'all-started')
+        const retried = once(events, 'retried')
+        ids.forEach(id =>
+          limitsHandlers.set(id, async () => {
+            handled.push(id)
+            if (handled.length > CONCURRENCY) {
+              events.emit('retried')
+              return
+            }
+            if (handled.length === CONCURRENCY) {
+              events.emit('all-started')
+            }
+            await allStarted
+            if (id === failingId) {
+              throw new Error('Failed the first time')
+            }
+          })
+        )
+        await Promise.all(
+          ids.map(async id => bus.send(new TestLimitsRequest(id)))
+        )
+        await retried
+        await sleep(SETTLE_WAIT_MS)
+      })
+
+      it('should only receive that one again', () => {
+        expect(handled.sort()).toEqual(
+          [failingId, failingId, ...otherIds].sort()
         )
       })
     })

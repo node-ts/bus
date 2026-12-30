@@ -122,6 +122,24 @@ const findValueProblem = (
 }
 
 /**
+ * Gets how many bytes of the most that SNS accepts a message uses
+ * @param body the serialized message
+ * @param attributes the SNS message attributes it's published with
+ */
+export const getPublishedSize = (
+  body: string,
+  attributes: SnsMessageAttributeMap
+): number =>
+  Object.entries(attributes).reduce(
+    (size, [name, { DataType, StringValue }]) =>
+      size +
+      Buffer.byteLength(name) +
+      Buffer.byteLength(DataType!) +
+      Buffer.byteLength(StringValue!),
+    Buffer.byteLength(body)
+  )
+
+/**
  * Checks SNS accepts a message, so that one it always refuses isn't stored and retried for ever
  * @param messageName the `$name` of the message
  * @param body the serialized message
@@ -142,17 +160,13 @@ export const assertPublishable = (
       "The transport publishes a message with its $name as the subject. Shorten the static NAME of the message's class, and its $name."
     )
   }
-  let size = Buffer.byteLength(body)
   for (const [name, attribute] of Object.entries(attributes)) {
     const problem = findNameProblem(name) ?? findValueProblem(name, attribute)
     if (problem) {
       throw notSendable(messageName, problem)
     }
-    size +=
-      Buffer.byteLength(name) +
-      Buffer.byteLength(attribute.DataType!) +
-      Buffer.byteLength(attribute.StringValue!)
   }
+  const size = getPublishedSize(body, attributes)
   if (size > maxMessageSize) {
     throw notSendable(
       messageName,

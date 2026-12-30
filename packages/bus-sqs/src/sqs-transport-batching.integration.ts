@@ -1,0 +1,426 @@
+import {
+  PublishBatchCommandInput,
+  PublishBatchCommandOutput,
+  PublishCommandInput,
+  SNSClient
+} from '@aws-sdk/client-sns'
+import { DeleteQueueCommand, SQSClient } from '@aws-sdk/client-sqs'
+import {
+  Bus,
+  BusConfiguration,
+  BusInstance,
+  handlerFor,
+  MessageNotSendable
+} from '@node-ts/bus-core'
+import { defineCommand, defineEvent } from '@node-ts/bus-messages'
+import { silentLogger } from '@node-ts/bus-test'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
+import { SqsTransport } from './sqs-transport'
+import { SqsTransportConfiguration } from './sqs-transport-configuration'
+
+const endpoint = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566'
+const { AWS_REGION, AWS_ACCOUNT_ID } = process.env
+
+jest.setTimeout(30_000)
+
+const TestBatchedEvent = defineEvent('@node-ts/bus-sqs/test-batched-event')<{
+  i: number
+  text?: string
+}>()
+
+const TestBatchingCommand = defineCommand(
+  '@node-ts/bus-sqs/test-batching-command'
+)<{ size: number }>()
+
+/**
+ * Called with each request before it's sent. It can change the request, answer it by returning an output, or throw.
+ */
+type Intercept = (
+  command: string,
+  input: object,
+  send: () => Promise<object>
+) => Promise<object | undefined> | object | undefined
+
+const awsError = (name: string, httpStatusCode: number) =>
+  Object.assign(new Error(name), {
+    name,
+    $fault: 'client',
+    $metadata: { httpStatusCode }
+  })
+
+const range = (length: number) => Array.from({ length }, (_, i) => i)
+
+describe('SqsTransport', () => {
+  const runId = randomUUID()
+  const plainSqs = new SQSClient({ endpoint, region: AWS_REGION })
+  const queueUrls: (string | undefined)[] = []
+  let numTransports = 0
+  /**
+   * The publishes of the last transport
+   */
+  let requests: { command: string; input: object }[]
+
+  const commands = () => requests.map(({ command }) => command)
+
+  const createTransport = (
+    intercept?: Intercept,
+    configuration: Partial<SqsTransportConfiguration> = {}
+  ) => {
+    const recorded: typeof requests = []
+    requests = recorded
+    const queueName = `batching-${numTransports++}-${runId}`
+    const sns = new SNSClient({ endpoint, region: AWS_REGION })
+    sns.middlewareStack.add(
+      (next, context) => async args => {
+        const { commandName } = context as { commandName: string }
+        const command = commandName.replace('Command', '')
+        if (command.startsWith('Publish')) {
+          recorded.push({ command, input: args.input })
+        }
+        const output = await intercept?.(command, args.input, async () => {
+          const result = await next(args)
+          return result.output
+        })
+        return output
+          ? { output: output as { $metadata: object }, response: {} }
+          : next(args)
+      },
+      { step: 'initialize' }
+    )
+    return new SqsTransport(
+      {
+        awsRegion: AWS_REGION,
+        awsAccountId: AWS_ACCOUNT_ID,
+        queueName,
+        deadLetterQueueName: `${queueName}-dead-letter`,
+        resolveTopicName: name => `${queueName}-${name.split('/').at(-1)!}`,
+        waitTimeSeconds: 1,
+        ...configuration
+      },
+      new SQSClient({ endpoint, region: AWS_REGION }),
+      sns
+    )
+  }
+
+  const createBus = async (
+    transport: SqsTransport,
+    configure = (configuration: BusConfiguration) => configuration
+  ): Promise<BusInstance> => {
+    const bus = configure(
+      Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(transport)
+        .withConcurrency(10)
+        .withAutoProvision()
+    ).build()
+    await bus.initialize()
+    queueUrls.push(transport.queueUrl, transport.deadLetterQueueUrl)
+    return bus
+  }
+
+  /**
+   * Collects the `i` of each event that's handled
+   */
+  const createInbox = () => {
+    const received: number[] = []
+    const events = new EventEmitter()
+    return {
+      received,
+      handler: handlerFor(TestBatchedEvent, ({ i }) => {
+        received.push(i)
+        events.emit('received')
+      }),
+      hasReceived: async (count: number) => {
+        while (received.length < count) {
+          await once(events, 'received')
+        }
+      }
+    }
+  }
+
+  const publishAtOnce = async (bus: BusInstance, count: number) =>
+    Promise.allSettled(
+      range(count).map(async i => bus.publish(TestBatchedEvent({ i })))
+    )
+
+  const failuresOf = (outcomes: PromiseSettledResult<void>[]) =>
+    outcomes.flatMap((outcome, i) =>
+      outcome.status === 'rejected'
+        ? [{ i, error: outcome.reason as Error }]
+        : []
+    )
+
+  afterAll(async () => {
+    for (const QueueUrl of queueUrls) {
+      await plainSqs.send(new DeleteQueueCommand({ QueueUrl }))
+    }
+  })
+
+  describe('when 100 events are published at once', () => {
+    describe.each([
+      [
+        'outside a handler',
+        async (bus: BusInstance) => {
+          await publishAtOnce(bus, 100)
+        }
+      ],
+      [
+        'in a handler',
+        async (bus: BusInstance) => bus.send(TestBatchingCommand({ size: 100 }))
+      ]
+    ])('%s', (_, publish) => {
+      const inbox = createInbox()
+      let bus: BusInstance
+
+      beforeAll(async () => {
+        bus = await createBus(createTransport(), configuration =>
+          configuration.withHandler(
+            inbox.handler,
+            handlerFor(TestBatchingCommand, async ({ size }, _, ctx) => {
+              for (const i of range(size)) {
+                await ctx.publish(TestBatchedEvent({ i }))
+              }
+            })
+          )
+        )
+        await bus.start()
+        await publish(bus)
+        await inbox.hasReceived(100)
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should publish them in 10 requests', () => {
+        // In a handler, the command to it is a request too
+        const published = commands().filter(name => name === 'PublishBatch')
+        expect(published).toHaveLength(10)
+      })
+
+      it('should deliver each of them once', () => {
+        expect(inbox.received.sort((a, b) => a - b)).toEqual(range(100))
+      })
+    })
+  })
+
+  describe('when events are published one after another', () => {
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = await createBus(createTransport(), configuration =>
+        configuration.withHandler(createInbox().handler)
+      )
+      for (const i of range(3)) {
+        await bus.publish(TestBatchedEvent({ i }))
+      }
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should publish each by itself', () => {
+      expect(commands()).toEqual(Array(3).fill('Publish'))
+    })
+  })
+
+  describe('when events published at once are too large for one request', () => {
+    let bus: BusInstance
+    let outcomes: PromiseSettledResult<void>[]
+
+    beforeAll(async () => {
+      bus = await createBus(createTransport(), configuration =>
+        configuration.withHandler(createInbox().handler)
+      )
+      outcomes = await Promise.allSettled(
+        range(6).map(async i =>
+          bus.publish(TestBatchedEvent({ i, text: 'x'.repeat(100_000) }))
+        )
+      )
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should publish as many together as fit', () => {
+      expect(commands()).toEqual(Array(3).fill('PublishBatch'))
+      expect(failuresOf(outcomes)).toEqual([])
+    })
+  })
+
+  describe('when one of 10 events published at once fails', () => {
+    const FAILING = 3
+
+    /**
+     * Answers a batch without having sent one of its entries
+     * @param code what SNS says is wrong with it, or undefined to answer without a word about it
+     */
+    const failOne =
+      (code: string | undefined, publishAlone?: () => void): Intercept =>
+      async (command, input, send) => {
+        if (command === 'Publish') {
+          publishAlone?.()
+        }
+        if (command !== 'PublishBatch') {
+          return undefined
+        }
+        const [failed] = (
+          input as PublishBatchCommandInput
+        ).PublishBatchRequestEntries!.splice(FAILING, 1)
+        const output = (await send()) as PublishBatchCommandOutput
+        return {
+          ...output,
+          Failed: code
+            ? [{ Id: failed.Id, Code: code, SenderFault: false }]
+            : []
+        }
+      }
+
+    describe.each([
+      ['and then works', 'InternalError'],
+      ['without SNS saying so, and then works', undefined]
+    ])('%s', (_, code) => {
+      const inbox = createInbox()
+      let bus: BusInstance
+      let outcomes: PromiseSettledResult<void>[]
+
+      beforeAll(async () => {
+        bus = await createBus(createTransport(failOne(code)), configuration =>
+          configuration.withHandler(inbox.handler)
+        )
+        outcomes = await publishAtOnce(bus, 10)
+        await bus.start()
+        await inbox.hasReceived(10)
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should publish only that one again', () => {
+        const [batch, alone] = requests
+        expect(batch.command).toEqual('PublishBatch')
+        expect(
+          JSON.parse((alone.input as PublishCommandInput).Message!)
+        ).toMatchObject({ i: FAILING })
+      })
+
+      it('should deliver each of them once', () => {
+        expect(failuresOf(outcomes)).toEqual([])
+        expect(inbox.received.sort((a, b) => a - b)).toEqual(range(10))
+      })
+    })
+
+    describe('and is refused for good', () => {
+      let bus: BusInstance
+      let outcomes: PromiseSettledResult<void>[]
+
+      beforeAll(async () => {
+        bus = await createBus(
+          createTransport(
+            failOne('InvalidParameter', () => {
+              throw awsError('InvalidParameterException', 400)
+            })
+          ),
+          configuration => configuration.withHandler(createInbox().handler)
+        )
+        outcomes = await publishAtOnce(bus, 10)
+      })
+
+      afterAll(async () => bus.dispose())
+
+      it('should reject only that one, with the error it has by itself', () => {
+        expect(failuresOf(outcomes)).toEqual([
+          { i: FAILING, error: expect.any(MessageNotSendable) as Error }
+        ])
+      })
+    })
+  })
+
+  describe('when SNS throttles a batch', () => {
+    let bus: BusInstance
+    let outcomes: PromiseSettledResult<void>[]
+
+    beforeAll(async () => {
+      bus = await createBus(
+        createTransport(command => {
+          if (command.startsWith('Publish')) {
+            throw awsError('ThrottledException', 429)
+          }
+          return undefined
+        }),
+        configuration => configuration.withHandler(createInbox().handler)
+      )
+      outcomes = await publishAtOnce(bus, 10)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should reject each of them without making more requests', () => {
+      expect(failuresOf(outcomes).map(({ error }) => error.name)).toEqual(
+        Array(10).fill('ThrottledException')
+      )
+      expect(commands()).toEqual(['PublishBatch'])
+    })
+  })
+
+  describe('when the topic of a batch does not exist', () => {
+    let bus: BusInstance
+    let errors: Error[]
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(createTransport())
+        .asSendOnly()
+        .build()
+      await bus.initialize()
+      errors = failuresOf(await publishAtOnce(bus, 3)).map(({ error }) => error)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should reject each with an error of its own that says how to fix it', () => {
+      expect(new Set(errors).size).toEqual(3)
+      errors.forEach(error => {
+        expect(error.name).toEqual('NotFoundException')
+        expect(error.message).toContain('Then run `bus provision`')
+      })
+    })
+  })
+
+  describe('when the bus is disposed right after events are published', () => {
+    let outcomes: PromiseSettledResult<void>[]
+
+    beforeAll(async () => {
+      const bus = await createBus(createTransport(), configuration =>
+        configuration.withHandler(createInbox().handler)
+      )
+      const publishing = publishAtOnce(bus, 10)
+      await bus.dispose()
+      outcomes = await publishing
+    })
+
+    it('should still publish them', () => {
+      expect(failuresOf(outcomes)).toEqual([])
+      expect(commands()).toEqual(['PublishBatch'])
+    })
+  })
+
+  describe('when the topic is a FIFO one', () => {
+    beforeAll(async () => {
+      const bus = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(
+          createTransport(() => ({}), {
+            resolveTopicName: () => 'batching.fifo'
+          })
+        )
+        .withResourceVerification(false)
+        .asSendOnly()
+        .build()
+      await bus.initialize()
+      await publishAtOnce(bus, 3)
+      await bus.dispose()
+    })
+
+    it('should publish each by itself', () => {
+      expect(commands()).toEqual(Array(3).fill('Publish'))
+    })
+  })
+})
