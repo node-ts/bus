@@ -101,6 +101,12 @@ export const findLongProperties = (properties: object): string[] =>
     .map(([name]) => name)
 
 /**
+ * The headers in which a sender lists more routing keys. The broker reads them on a copy too, and would send that to
+ * other queues than the one it's for.
+ */
+const ROUTING_HEADERS = ['CC', 'BCC']
+
+/**
  * How deep a header's tables and arrays can be nested. amqplib encodes them recursively, so thousands of levels run it
  * out of stack.
  */
@@ -159,11 +165,15 @@ const listDropped = (listed: string[], name: string): void => {
 }
 
 /**
- * Leaves out the headers that can't be sent again, and names them in `droppedHeaders`
+ * Leaves out the headers that a copy can't have: those that route it elsewhere, and those that can't be sent again, which
+ * it names in `droppedHeaders`
  */
-const withoutUnencodableHeaders = (
-  headers: Headers
+const toCopyHeaders = (
+  received: Headers
 ): { headers: Headers; dropped: string[] } => {
+  const headers = Object.fromEntries(
+    Object.entries(received).filter(([name]) => !ROUTING_HEADERS.includes(name))
+  )
   const dropped = Object.keys(headers).filter(
     name => !isShortString(name) || !canEncode(headers[name])
   )
@@ -204,19 +214,19 @@ export const pendingFailureOf = (
 }
 
 /**
- * Leaves out the headers of a retried message that the broker wrote, and those that can't be sent again. RabbitMQ 3.13
+ * Leaves out the headers of a retried message that the broker wrote, and those that a copy can't have. RabbitMQ 3.13
  * silently drops a retry whose `x-death` says that the service queue dead-lettered it before, as a cycle.
  * @param headers the headers the copy should have
  * @returns the headers to copy it with, or undefined if they can't fit
  */
 export const fitRetryHeaders = (received: Headers): Headers | undefined => {
-  const { headers } = withoutUnencodableHeaders(withoutBrokerHeaders(received))
+  const { headers } = toCopyHeaders(withoutBrokerHeaders(received))
   return headersFit(headers) ? headers : undefined
 }
 
 /**
- * Makes the headers of a dead letter fit, by leaving out those that can't be sent again, then the least useful first: what the broker wrote, the error's
- * stack, the end of its name and message, then the sender's own headers from the largest. It never leaves out the
+ * Makes the headers of a dead letter fit, by leaving out those that a copy can't have, then the least useful first: what the
+ * broker wrote, the error's stack, the end of its name and message, then the sender's own headers from the largest. It never leaves out the
  * failure, or what a replay needs.
  * @param received the headers of the message, without those the dead letter shouldn't have
  * @param failure why the message failed
@@ -226,7 +236,7 @@ export const fitDeadLetterHeaders = (
   received: Headers,
   failure: MessageFailure
 ): { headers: Headers; dropped: string[] } | undefined => {
-  const encodable = withoutUnencodableHeaders(received)
+  const encodable = toCopyHeaders(received)
   let headers = { ...encodable.headers }
   let fittedFailure = failure
   const dropped = [...encodable.dropped]
