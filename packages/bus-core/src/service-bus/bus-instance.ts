@@ -103,7 +103,10 @@ type BusInstanceArguments<TTransportMessage> = [
   unitOfWorkContext: UnitOfWorkContext,
   provisioning: Pick<
     BusProvisionerOptions,
-    'autoProvision' | 'verifyResources' | 'sentMessageNames'
+    | 'autoProvision'
+    | 'verifyResources'
+    | 'verifySentMessages'
+    | 'sentMessageNames'
   >
 ]
 
@@ -188,7 +191,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     unitOfWorkContext: UnitOfWorkContext,
     provisioning: Pick<
       BusProvisionerOptions,
-      'autoProvision' | 'verifyResources' | 'sentMessageNames'
+      | 'autoProvision'
+      | 'verifyResources'
+      | 'verifySentMessages'
+      | 'sentMessageNames'
     >
   ) {
     this.logger = dependencies.loggerFactory('@node-ts/bus-core:service-bus')
@@ -375,6 +381,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
    * `withAutoProvision()` or `withResourceVerification(false)`
+   * @throws MessageTopicVerificationNotSupported if `withResourceVerification({ sentMessages: true })` was called and the
+   * transport can't check the topics of messages
    */
   async initialize(): Promise<void> {
     await this.inTurn(async () => {

@@ -1,5 +1,6 @@
 import {
   AuthorizationErrorException,
+  GetTopicAttributesCommand,
   PublishCommand,
   SNSClient
 } from '@aws-sdk/client-sns'
@@ -57,6 +58,7 @@ describe('SqsTransport', () => {
       $metadata: {}
     })
     let bus: BusInstance
+    let transport: SqsTransport
     let error: ResourcesNotProvisioned
 
     beforeAll(async () => {
@@ -64,15 +66,20 @@ describe('SqsTransport', () => {
       sns.middlewareStack.add(
         (next, { commandName }) =>
           async args => {
-            if (commandName === PublishCommand.name) {
+            if (
+              [PublishCommand.name, GetTopicAttributesCommand.name].includes(
+                commandName!
+              )
+            ) {
               throw refusal
             }
             return next(args)
           },
         { step: 'initialize' }
       )
+      transport = createTransport(sns)
       bus = Bus.configure()
-        .withTransport(createTransport(sns))
+        .withTransport(transport)
         .withLogger(() => Mock.ofType<Logger>().object)
         .asSendOnly()
         .build()
@@ -94,5 +101,37 @@ describe('SqsTransport', () => {
     it('should have the error of SNS as its cause', () => {
       expect(error.cause).toBe(refusal)
     })
+
+    it('should count the topic as missing when the bus checks it', async () => {
+      expect(
+        await transport.findMissingMessageTopics([TestCommand.NAME])
+      ).toEqual([
+        expect.stringContaining("isn't allowed to check it with sns:GetTop")
+      ])
+    })
+  })
+
+  describe('when a bus that checks the messages it sends plans its permissions', () => {
+    it.each([
+      [true, ['sns:Publish', 'sns:GetTopicAttributes']],
+      [false, ['sns:Publish']]
+    ])(
+      'should only include checking the topics if it does (%s)',
+      async (sentMessages, actions) => {
+        const bus = Bus.configure()
+          .withTransport(createTransport())
+          .withLogger(() => Mock.ofType<Logger>().object)
+          .withSentMessages(TestCommand)
+          .withResourceVerification({ sentMessages })
+          .asSendOnly()
+          .build()
+        const [{ runtimePermissions }] = await bus.provision({ dryRun: true })
+        await bus.dispose()
+        const { Statement } = runtimePermissions!.document as {
+          Statement: { Action: string[] }[]
+        }
+        expect(Statement.flatMap(({ Action }) => Action)).toEqual(actions)
+      }
+    )
   })
 })

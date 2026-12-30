@@ -14,7 +14,7 @@ import {
   TRANSPORT_NAME
 } from './azure-service-bus-topology'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
-import { isEntityMissing } from './client-error'
+import { isAccessDenied, isEntityMissing } from './client-error'
 import { AzureServiceBusTierNotSupported } from './error'
 import { mapWithConcurrency } from './map-with-concurrency'
 
@@ -116,6 +116,41 @@ export class AzureServiceBusProvisioner {
       await this.createTopic(topicName)
       this.knownTopics.add(topicName)
     }
+  }
+
+  /**
+   * Finds which messages have no topic. Getting an empty batch opens a link to the topic, which only needs the Send
+   * right, and sends nothing.
+   * @returns a description of each topic that doesn't exist, or that the service isn't allowed to send to
+   */
+  async findMissingTopics(messageNames: string[]): Promise<string[]> {
+    const topicNames = new Set(
+      messageNames.map(name => this.topology.resolveTopicName(name))
+    )
+    const checks = await mapWithConcurrency(
+      [...topicNames],
+      ADMINISTRATION_CONCURRENCY,
+      async topicName => {
+        const sender = this.clients.getClient().createSender(topicName)
+        try {
+          await sender.createMessageBatch({ abortSignal: this.clients.closed })
+          return []
+        } catch (error) {
+          if (isEntityMissing(error)) {
+            return [`Service Bus topic ${topicName}`]
+          }
+          if (isAccessDenied(error)) {
+            return [
+              `Service Bus topic ${topicName} (or the service isn't allowed to send to it)`
+            ]
+          }
+          throw error
+        } finally {
+          await sender.close().catch(() => undefined)
+        }
+      }
+    )
+    return checks.flat()
   }
 
   /**

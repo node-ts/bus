@@ -11,7 +11,12 @@ import {
 import { isWorkflowStateClass } from '../workflow/is-workflow-state-class'
 import { Persistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry'
-import { PruneIncomplete, PruneRefused } from './error'
+import {
+  MessageTopicVerificationNotSupported,
+  PruneIncomplete,
+  PruneRefused,
+  ResourcesNotProvisioned
+} from './error'
 import { ProvisioningPlan, ProvisionOptions } from './provisioning-plan'
 import { PruneOptions, PruningPlan } from './pruning-plan'
 
@@ -42,6 +47,11 @@ export interface BusProvisionerOptions {
    */
   verifyResources: boolean
   /**
+   * Whether to check the topics of the messages the bus sends too, as `withResourceVerification({ sentMessages: true })`
+   * asks for
+   */
+  verifySentMessages: boolean
+  /**
    * The `$name` of each message listed with `withSentMessages()`, or `undefined` if it wasn't called
    */
   sentMessageNames: string[] | undefined
@@ -63,6 +73,7 @@ export class BusProvisioner {
       | 'endpointName'
       | 'hasMessageTopics'
       | 'connect'
+      | 'findMissingMessageTopics'
       | 'initialize'
       | 'provision'
       | 'prune'
@@ -130,6 +141,31 @@ export class BusProvisioner {
         autoProvision
       })
     }
+    if (verifyResources && this.options.verifySentMessages) {
+      await this.verifyMessageTopics()
+    }
+  }
+
+  /**
+   * Checks that the topic or exchange of each message `provision()` creates one for exists. Buses of 2.0 can run with one
+   * missing, so it's only done when it's asked for.
+   * @throws ResourcesNotProvisioned naming each one that's missing
+   * @throws MessageTopicVerificationNotSupported if the transport can't check them
+   */
+  private async verifyMessageTopics(): Promise<void> {
+    if (!this.transport.hasMessageTopics) {
+      return
+    }
+    const adapterName = this.transport.constructor.name
+    if (!this.transport.findMissingMessageTopics) {
+      throw new MessageTopicVerificationNotSupported(adapterName)
+    }
+    const missing = await this.transport.findMissingMessageTopics(
+      this.getMessageNames()
+    )
+    if (missing.length) {
+      throw new ResourcesNotProvisioned(adapterName, missing)
+    }
   }
 
   /**
@@ -172,6 +208,8 @@ export class BusProvisioner {
           sendOnly: this.options.sendOnly || this.options.scheduler,
           // A scheduler sends the stored messages of every service that shares its persistence
           sendsAnyMessage: this.options.scheduler,
+          verifyMessageTopics:
+            this.options.verifyResources && this.options.verifySentMessages,
           dryRun
         })
       )

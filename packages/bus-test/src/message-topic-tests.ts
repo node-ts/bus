@@ -20,6 +20,10 @@ const TestUnprovisionedEvent = defineEvent(
   '@node-ts/bus-test/test-unprovisioned-event'
 )<{ value: string }>()
 
+const TestProvisionedEvent = defineEvent(
+  '@node-ts/bus-test/test-provisioned-event'
+)()
+
 const SECRET = 'a-value-that-must-not-be-logged'
 
 const POLL_INTERVAL_MS = 50
@@ -32,6 +36,8 @@ const POLL_INTERVAL_MS = 50
  *   - sending one rejects with `ResourcesNotProvisioned`, which names the message and `withSentMessages()`, and holds
  *     nothing of what's in the message
  *   - one that was stored in the outbox stays there, isn't parked, and the same error is logged
+ *   - with `withResourceVerification({ sentMessages: true })`, a bus that lists one doesn't start, whether it only sends or
+ *     not, and starts once it's provisioned
  * @param createTransport Creates a transport. It's called for each bus, and they can all use the same queue.
  */
 export const messageTopicTests = (createTransport: () => Transport): void => {
@@ -84,6 +90,58 @@ export const messageTopicTests = (createTransport: () => Transport): void => {
       it('should not hold what is in the message', () => {
         const everything = inspect(error, { depth: null, showHidden: true })
         expect(everything).not.toContain(SECRET)
+      })
+    })
+
+    describe('and the bus lists it, and checks the messages it sends', () => {
+      const verified = () =>
+        configure().withResourceVerification({ sentMessages: true })
+
+      it.each([
+        [
+          'a bus that only sends',
+          () => verified().withSentMessages(TestUnprovisionedEvent).asSendOnly()
+        ],
+        [
+          'a bus that receives',
+          () =>
+            verified()
+              .withSentMessages(TestUnprovisionedEvent)
+              .withHandler(handlerFor(TestCommand, () => undefined))
+        ]
+      ])('should not start %s, naming the topic', async (_name, create) => {
+        // Everything but the topic of the listed message
+        const provisioned = configure()
+          .withHandler(handlerFor(TestCommand, () => undefined))
+          .build()
+        await provisioned.provision()
+        await provisioned.dispose()
+
+        bus = create().build()
+        const error: unknown = await bus.initialize().catch((e: unknown) => e)
+        await bus.dispose()
+        expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+        const { missingResources, help } = error as ResourcesNotProvisioned
+        expect(missingResources).toEqual([
+          expect.stringContaining('test-unprovisioned-event')
+        ])
+        expect(help).toContain('bus provision')
+      })
+
+      it('should start once every topic is provisioned', async () => {
+        const create = () =>
+          verified()
+            .withSentMessages(TestProvisionedEvent)
+            .withHandler(handlerFor(TestCommand, () => undefined))
+            .build()
+        const provisioned = create()
+        await provisioned.provision()
+        await provisioned.dispose()
+
+        bus = create()
+        await expect(bus.initialize()).resolves.toBeUndefined()
+        await bus.publish(TestProvisionedEvent())
+        await bus.dispose()
       })
     })
 

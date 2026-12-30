@@ -18,7 +18,7 @@ export class RabbitMqResourceCheckRefused extends Error {
     super(
       `RabbitMQ refused to let RabbitMqTransport check the ${kind} ${name} exists, since its user has no permission on it`
     )
-    this.help = `Grant the runtime permissions that \`bus provision --dry-run --permissions\` prints, which include read or write permission on every exchange and queue the transport checks. Or turn the checks off with withResourceVerification(false), so the transport trusts that its exchanges and queues exist.`
+    this.help = `Grant the runtime permissions that \`bus provision --dry-run --permissions\` prints, which include read or write permission on every exchange and queue the transport checks.${kind === 'exchange' ? ' They only include the exchanges of messages the bus knows about: list what else it sends with withSentMessages(), and run `bus provision` again.' : ''} Or turn the checks off with withResourceVerification(false), so the transport trusts that its exchanges and queues exist.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

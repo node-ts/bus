@@ -16,6 +16,12 @@ export const isEntityMissing = (error: unknown): boolean =>
   isServiceBusError(error) && error.code === 'MessagingEntityNotFound'
 
 /**
+ * Whether Service Bus refused a request because the credentials don't have the right for it
+ */
+export const isAccessDenied = (error: unknown): boolean =>
+  isServiceBusError(error) && error.code === 'UnauthorizedAccess'
+
+/**
  * Whether Service Bus rejected a message as larger than it allows
  */
 export const isMessageTooLarge = (error: unknown): boolean =>

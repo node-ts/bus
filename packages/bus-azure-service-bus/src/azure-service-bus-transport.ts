@@ -46,7 +46,11 @@ import {
   TRANSPORT_NAME
 } from './azure-service-bus-topology'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
-import { isEntityMissing, isMessageTooLarge } from './client-error'
+import {
+  isAccessDenied,
+  isEntityMissing,
+  isMessageTooLarge
+} from './client-error'
 import {
   AzureServiceBusMessageTooLarge,
   AzureServiceBusOperationTimedOut
@@ -264,6 +268,16 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
   }
 
   /**
+   * Finds which messages have no topic, by opening a link to send to each, which only needs the Send right. It sends
+   * nothing.
+   * @param messageNames the `$name` of each message to check
+   * @returns a description of each topic that doesn't exist
+   */
+  async findMissingMessageTopics(messageNames: string[]): Promise<string[]> {
+    return this.provisioner.findMissingTopics(messageNames)
+  }
+
+  /**
    * Creates a topic for each message, and unless the transport only sends, the dead letter queue, the service queue
    * (forwarding its dead letters to the dead letter queue) and a subscription on each topic the service handles that
    * forwards into the service queue, including the topics of custom handlers, which it doesn't create. An entity that
@@ -305,7 +319,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * name
    * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
    * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
-   * @throws ResourcesNotProvisioned if the topic doesn't exist
+   * @throws ResourcesNotProvisioned if the topic doesn't exist, or the service isn't allowed to send to it
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
   async publish<TEvent extends Event>(
@@ -323,7 +337,7 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @param sendOptions native headers from outgoing middleware, written as for `publish`
    * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
    * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
-   * @throws ResourcesNotProvisioned if the topic doesn't exist
+   * @throws ResourcesNotProvisioned if the topic doesn't exist, or the service isn't allowed to send to it
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
   async send<TCommand extends Command>(
@@ -573,10 +587,15 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
         }
       )
     } catch (error) {
-      if (isEntityMissing(error)) {
+      // The roles bus.provision() plans are only for the topics it knows, so for others Service Bus can refuse the service
+      // instead
+      const isDenied = isAccessDenied(error)
+      if (isDenied || isEntityMissing(error)) {
         throw new ResourcesNotProvisioned(
           TRANSPORT_NAME,
-          [`Service Bus topic ${topicName}`],
+          [
+            `Service Bus topic ${topicName}${isDenied ? " (or the service isn't allowed to send to it)" : ''}`
+          ],
           message.$name,
           { cause: error }
         )

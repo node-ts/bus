@@ -1,5 +1,6 @@
 import {
   CreateTopicCommand,
+  GetTopicAttributesCommand,
   SNSClient,
   SubscribeCommand
 } from '@aws-sdk/client-sns'
@@ -18,7 +19,7 @@ import {
   serializeError,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
-import { isQueueMissing } from './aws-error'
+import { isAccessDenied, isQueueMissing, isTopicMissing } from './aws-error'
 import { checkSubscription, SubscriptionCheck } from './check-subscription'
 import { SqsResourceNames } from './sqs-resource-names'
 import { SqsResources } from './sqs-topology'
@@ -96,6 +97,40 @@ export class SqsProvisioner {
     if (missingResources.length) {
       throw new ResourcesNotProvisioned('SqsTransport', missingResources)
     }
+  }
+
+  /**
+   * Finds which messages have no topic, with `GetTopicAttributes`
+   * @returns a description of each topic that doesn't exist, or that the service isn't allowed to check
+   */
+  async findMissingTopics(messageNames: string[]): Promise<string[]> {
+    const topicArns = new Set(
+      messageNames.map(name => this.names.topicArn(this.names.topicName(name)))
+    )
+    const checks = await mapWithConcurrency(
+      [...topicArns],
+      VERIFY_CONCURRENCY,
+      async topicArn => {
+        try {
+          await this.sns.send(
+            new GetTopicAttributesCommand({ TopicArn: topicArn })
+          )
+          return []
+        } catch (error) {
+          if (isTopicMissing(error)) {
+            return [`SNS topic ${topicArn}`]
+          }
+          // The runtime policy only covers the topics that were provisioned, so for others SNS says this instead
+          if (isAccessDenied(error)) {
+            return [
+              `SNS topic ${topicArn} (or the service isn't allowed to check it with sns:GetTopicAttributes)`
+            ]
+          }
+          throw error
+        }
+      }
+    )
+    return checks.flat()
   }
 
   /**

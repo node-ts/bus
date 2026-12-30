@@ -824,6 +824,15 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
+   * Finds which messages have no SNS topic. It needs `sns:GetTopicAttributes` on the topics.
+   * @param messageNames the `$name` of each message to check
+   * @returns a description of each topic that doesn't exist, or that the service isn't allowed to check
+   */
+  async findMissingMessageTopics(messageNames: string[]): Promise<string[]> {
+    return this.provisioner.findMissingTopics(messageNames)
+  }
+
+  /**
    * Creates an SNS topic for each message, and unless the transport only sends, the dead letter queue, the service
    * queue with its `VisibilityTimeout` and `RedrivePolicy`, a subscription of the service queue to each topic it
    * handles (including the topics of custom handlers, which it doesn't create), and the queue's access policy (`queuePolicy`, or one that lets any SNS topic in the account send to
