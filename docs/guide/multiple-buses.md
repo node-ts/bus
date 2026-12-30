@@ -24,6 +24,8 @@ A transport instance holds one queue and one connection, so each bus needs its o
 
 A serializer or a persistence can be shared, since each bus passes its own message types to them. A shared persistence is disposed when the last bus that uses it is disposed.
 
+A [schedule](/guide/recurring-messages#where-to-declare-it) isn't shared: declared on two buses, its message is sent by both.
+
 <<< @/snippets/multiple-buses.ts#shared
 
 ## Shutting down

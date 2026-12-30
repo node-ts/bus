@@ -172,7 +172,7 @@ Importing the module runs its statements, and those of the modules it imports, s
 
 ## Checking resources at startup
 
-`initialize()` creates nothing. It checks that what the bus receives through exists, such as its queues and subscriptions, and its tables and indexes, with read-only calls such as SQS's `GetQueueUrl` or Postgres' `to_regclass`, and throws `ResourcesNotProvisioned` naming each missing resource, so a service that was deployed before its infrastructure fails straight away rather than when the first message arrives. A send-only bus checks little or nothing on its transport, such as only the Postgres transport's tables. The topics or exchanges of messages a bus only sends aren't checked, [unless you ask for it](#checking-the-messages-a-bus-sends). Each adapter's page lists the permissions the check needs. They're included in the permissions `--permissions` prints.
+`initialize()` creates nothing. It checks that what the bus receives through exists, such as its queues and subscriptions, and its tables and indexes, with read-only calls such as SQS's `GetQueueUrl` or Postgres' `to_regclass`, and throws `ResourcesNotProvisioned` naming each missing resource, so a service that was deployed before its infrastructure fails straight away rather than when the first message arrives. A send-only bus checks little or nothing on its transport, such as only the Postgres transport's tables. The topics or exchanges of messages a bus only sends aren't checked, [unless you ask for it](#checking-the-messages-a-bus-sends) or a [schedule](/guide/recurring-messages) sends them. Each adapter's page lists the permissions the check needs. They're included in the permissions `--permissions` prints.
 
 If the service's credentials can't be given those permissions, turn the check off:
 
@@ -186,7 +186,7 @@ To have a service refuse to start when the topic or exchange of a message it sen
 
 <<< @/snippets/provisioning.ts#verify-sent-messages
 
-`initialize()` then checks the topic or exchange of every message the bus handles, lists with `withSentMessages()` or has a message type for, on a send-only bus too, and names each one that's missing. It's off by default, since a service may run today without a topic that it never sends to, and on SQS it needs the `sns:GetTopicAttributes` permission on each of those topics. Run `bus provision --permissions` with it on to get a policy that has it, and give the service that policy before you deploy the change. Services that [`create-bus-app`](/getting-started/create-app) creates have it on.
+`initialize()` then checks the topic or exchange of every message the bus handles, lists with `withSentMessages()` or has a message type for, on a send-only bus too, and names each one that's missing. It's off by default, since a service may run today without a topic that it never sends to, and on SQS it needs the `sns:GetTopicAttributes` permission on each of those topics. Run `bus provision --permissions` with it on to get a policy that has it, and give the service that policy before you deploy the change. Services that [`create-bus-app`](/getting-started/create-app) creates have it on. The topic of a [schedule](/guide/recurring-messages)'s message is checked either way, since it's sure to be sent.
 
 When the service isn't allowed to check a topic, it doesn't start either, and the error says that it was refused rather than that the topic is missing: `SqsTopicCheckRefused`, `RabbitMqResourceCheckRefused` or `AzureServiceBusTopicCheckRefused`.
 

@@ -87,7 +87,7 @@ An interface with JSDoc on every field. The README repeats these docs.
   - In `afterAll`, drop what the test created and `dispose()` the bus.
   - At the end of the top-level `describe`, call `workflowStateRoundTripTests(new <Name>Persistence(configuration))` from `@node-ts/bus-test`, with an instance of its own, to check workflow state with Dates and nested classes survives the round trip.
   - Then call `scheduledMessageRoundTripTests(...)` with an instance on its own schema or database (the test's own running bus would otherwise send the suite's messages), and drop it in `afterAll`.
-  - If it implements `beginTransaction()`, call `outboxTests(...)` and `inboxTests(...)` the same way, and test the accessor writing business data in a handler's transaction (`bus-postgres/src/postgres-transaction.integration.ts`).
+  - If it implements `beginTransaction()`, call `outboxTests(...)` and `inboxTests(...)` the same way, and `recurringMessageTests(...)` with a function that creates a persistence for a store (`bus-postgres/src/postgres-schedules.integration.ts`), and test the accessor writing business data in a handler's transaction (`bus-postgres/src/postgres-transaction.integration.ts`).
 
 - `src/<name>-persistence-connection.integration.ts`, like bus-postgres', if it stores outgoing messages: `persistenceConnectionTests({ host, port }, address => new <Name>Persistence(…), confidential)`, which stops and freezes the database behind a proxy.
 

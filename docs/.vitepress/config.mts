@@ -132,6 +132,7 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Transactional outbox', link: '/guide/outbox' },
       { text: 'Using an ORM with the outbox', link: '/guide/outbox-orms' },
       { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
+      { text: 'Recurring messages', link: '/guide/recurring-messages' },
       { text: 'Long tasks', link: '/guide/long-running-processes' }
     ]
   },

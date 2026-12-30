@@ -70,3 +70,4 @@ To share a client with the rest of your application, pass your `MongoClient` as 
 - [Workflows](https://node-ts.github.io/bus/guide/workflows)
 - [Delayed delivery](https://node-ts.github.io/bus/guide/delayed-delivery): messages sent with `deliverAfter` or `deliverAt` are kept in an `outgoingmessages` collection until they're due
 - [Transactional outbox](https://node-ts.github.io/bus/guide/outbox): `withOutbox()` handles each message in a MongoDB transaction, which needs a replica set, and handlers write their own data in it with `mongoSession(ctx)`
+- [Recurring messages](https://node-ts.github.io/bus/guide/recurring-messages): `withSchedule()` sends a message at the times of a cron expression or at an interval, and a `bus_schedules` collection keeps track of what was sent, in a transaction, which needs a replica set

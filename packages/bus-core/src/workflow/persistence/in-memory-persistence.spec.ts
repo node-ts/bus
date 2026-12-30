@@ -486,6 +486,30 @@ describe('InMemoryPersistence', () => {
         })
       })
 
+      describe('and another transaction is rolled back while it waits to record it', () => {
+        let error: unknown
+        let recordedByNext: boolean
+
+        beforeEach(async () => {
+          const other = await sut.beginTransaction()
+          const recording = other.recordIncomingMessage('endpoint', 'id')
+          await other.rollback()
+          await transaction.rollback()
+          error = await recording.catch((e: unknown) => e)
+          const next = await sut.beginTransaction()
+          recordedByNext = await next.recordIncomingMessage('endpoint', 'id')
+          await next.rollback()
+        })
+
+        it('should not record it', () => {
+          expect(error).toBeInstanceOf(TransactionNotActive)
+        })
+
+        it('should let the next transaction record it', () => {
+          expect(recordedByNext).toEqual(true)
+        })
+      })
+
       describe('and old records are removed after it is committed', () => {
         let recordedAfterOlderRemoved: boolean
         let recordedAfterAllRemoved: boolean

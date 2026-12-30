@@ -1,5 +1,8 @@
 {
   "extends": "./tsconfig.json",
+  // ts-jest loads these in each worker, before what a test imports. Without a
+  // list, that's the whole repo, which takes most of a worker's memory.
+  "files": ["test/setup.ts"],
   "compilerOptions": {
     "types": ["node", "jest"]
   }

@@ -57,6 +57,7 @@ export const messageTypes: MessageTypes = {
       'bus-docs/snippets/messages-without-a-class#PaymentRefunded',
     'my-app/accounts/refund-payment':
       'bus-docs/snippets/messages-without-a-class#RefundPayment',
+    'my-app/cleanup-due': 'bus-docs/snippets/recurring-messages#CleanupDue',
     'my-app/credit/check-credit':
       'bus-docs/snippets/messages/credit#CheckCredit',
     'my-app/credit/credit-check-state':
@@ -75,6 +76,8 @@ export const messageTypes: MessageTypes = {
       'bus-docs/snippets/messages/fulfilment#EmailReceipt',
     'my-app/email/receipt-emailed':
       'bus-docs/snippets/messages/fulfilment#ReceiptEmailed',
+    'my-app/generate-report':
+      'bus-docs/snippets/recurring-messages#GenerateReport',
     'my-app/orders/cancel-order':
       'bus-docs/snippets/messages/payment#CancelOrder',
     'my-app/orders/credit-check-timed-out':
@@ -252,6 +255,12 @@ export const messageTypes: MessageTypes = {
     },
     'bus-docs/snippets/messages/videos#VideoEncodingStarted': {
       class: VideoEncodingStarted,
+      fields: {}
+    },
+    'bus-docs/snippets/recurring-messages#CleanupDue': {
+      fields: {}
+    },
+    'bus-docs/snippets/recurring-messages#GenerateReport': {
       fields: {}
     },
     'bus-docs/snippets/workflows/credit-check-state#CreditCheckState': {

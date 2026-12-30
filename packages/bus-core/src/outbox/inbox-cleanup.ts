@@ -4,7 +4,7 @@ import { INBOX_RETENTION_MS } from './inbox-retention'
 import { isOutboxPersistence, OutboxPersistence } from './outbox-persistence'
 
 /**
- * How often a started bus configured with `withOutbox()`, or a scheduler, removes inbox records older than
+ * How often a started bus configured with `withOutbox()` or `withSchedule()`, or a scheduler, removes inbox records older than
  * `INBOX_RETENTION_MS`
  */
 export const INBOX_CLEANUP_INTERVAL_MS = 60 * 60_000
@@ -43,7 +43,7 @@ const inboxCleanup = (persistence: OutboxPersistence): PeriodicTask => ({
 })
 
 /**
- * The inbox cleanup a started bus runs, if it's configured with `withOutbox()` or is a scheduler, which
+ * The inbox cleanup a started bus runs, if it's configured with `withOutbox()` or `withSchedule()`, or is a scheduler, which
  * cleans up for buses that record messages but don't dispatch, such as those a receiver passes messages to
  */
 export const inboxCleanupFor = (
