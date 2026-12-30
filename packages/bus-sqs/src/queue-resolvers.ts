@@ -38,3 +38,9 @@ export const resolveQueueArn = (
 ) => `arn:aws:sqs:${awsRegion}:${awsAccountId}:${queueName}`
 
 export const resolveDeadLetterQueueName = () => `dlq`
+
+/**
+ * Whether a queue or topic is a FIFO one, whose messages are sent and deleted one at a time to keep their order
+ * @param name its name, ARN or URL
+ */
+export const isFifo = (name: string) => name.endsWith('.fifo')

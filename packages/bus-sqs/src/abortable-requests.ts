@@ -28,14 +28,22 @@ export class AbortableRequests {
             : signal
         })
       )
-      this.pending.add(response)
-      try {
-        return await response
-      } finally {
-        this.pending.delete(response)
-      }
+      return this.track(response)
     }
     return Object.create(client, { send: { value: send } }) as TClient
+  }
+
+  /**
+   * Has `settled()` also wait for work that hasn't sent its requests yet
+   * @param work resolves or rejects once its requests are answered
+   */
+  async track<T>(work: Promise<T>): Promise<T> {
+    this.pending.add(work)
+    try {
+      return await work
+    } finally {
+      this.pending.delete(work)
+    }
   }
 
   /**

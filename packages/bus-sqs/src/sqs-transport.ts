@@ -1,4 +1,4 @@
-import { PublishCommand, SNSClient } from '@aws-sdk/client-sns'
+import { SNSClient } from '@aws-sdk/client-sns'
 import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
@@ -42,6 +42,7 @@ import {
   assertPublishable,
   assertReplySendable,
   DEFAULT_MAX_MESSAGE_SIZE,
+  getPublishedSize,
   isRefusedBySns,
   toNotSendable
 } from './assert-sendable'
@@ -55,7 +56,8 @@ import {
 } from './aws-error'
 import { SqsTransportDisposed, SqsVisibilityTimeoutUnknown } from './error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
-import { resolveQueueUrl } from './queue-resolvers'
+import { isFifo, resolveQueueUrl } from './queue-resolvers'
+import { SnsPublisher } from './sns-publisher'
 import {
   fromMessageAttributeMap,
   parseSnsEnvelope,
@@ -108,10 +110,6 @@ const RETURN_ADDRESS_HELP =
 const HOW_TO_PROVISION =
   'Unless the bus handles the message, lists it with withSentMessages() or has message types for it, add it to withSentMessages() where the bus is configured. Then run `bus provision` from @node-ts/bus-cli with deploy credentials'
 
-/**
- * What the name and URL of every FIFO queue end with
- */
-const FIFO_SUFFIX = '.fifo'
 type Seconds = number
 type Milliseconds = number
 
@@ -186,6 +184,7 @@ export class SqsTransport implements Transport<SQSMessage> {
   private readonly pendingRequests = new AbortableRequests()
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
+  private readonly publisher: SnsPublisher
   /**
    * The clients the transport created for its own region, which it destroys when it's disposed
    */
@@ -257,7 +256,16 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
     this.sqs = this.pendingRequests.through(sqs)
     this.sns = this.pendingRequests.through(sns)
+    this.publisher = new SnsPublisher(
+      this.sns,
+      this.pendingRequests,
+      this.maxMessageSize
+    )
     this.names = new SqsResourceNames(sqsConfiguration)
+  }
+
+  private get maxMessageSize(): number {
+    return this.sqsConfiguration.maxMessageSize ?? DEFAULT_MAX_MESSAGE_SIZE
   }
 
   /**
@@ -481,12 +489,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     attributeMap: SnsMessageAttributeMap
   ): string {
     const body = this.coreDependencies.messageSerializer.serialize(message)
-    assertPublishable(
-      message.$name,
-      body,
-      attributeMap,
-      this.sqsConfiguration.maxMessageSize ?? DEFAULT_MAX_MESSAGE_SIZE
-    )
+    assertPublishable(message.$name, body, attributeMap, this.maxMessageSize)
     return body
   }
 
@@ -712,7 +715,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageAttributes: sqsMessage.MessageAttributes,
       // Standard queues reject a deduplication id. The message id, unlike the message's own deduplication id, is new
       // each time a message is replayed, so SQS doesn't drop the copy when it's dead-lettered again.
-      ...(this.names.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
+      ...(isFifo(this.names.deadLetterQueueUrl)
         ? {
             MessageGroupId: sqsMessage.Attributes?.MessageGroupId,
             MessageDeduplicationId: sqsMessage.MessageId
@@ -1052,13 +1055,6 @@ export class SqsTransport implements Transport<SQSMessage> {
 
     const topicName = this.names.topicName(message.$name)
     const topicArn = this.names.topicArn(topicName)
-    const command = new PublishCommand({
-      TopicArn: topicArn,
-      Subject: message.$name,
-      Message: body,
-      MessageAttributes: attributeMap
-    })
-
     this.logger.debug('Sending message to SNS', {
       messageName: message.$name,
       messageId: messageAttributes.messageId,
@@ -1066,7 +1062,15 @@ export class SqsTransport implements Transport<SQSMessage> {
     })
 
     try {
-      await this.sns.send(command)
+      await this.publisher.publish(
+        {
+          TopicArn: topicArn,
+          Subject: message.$name,
+          Message: body,
+          MessageAttributes: attributeMap
+        },
+        getPublishedSize(body, attributeMap)
+      )
     } catch (error) {
       if (isRefusedBySns(error)) {
         throw toNotSendable(message.$name, 'SNS', error)
