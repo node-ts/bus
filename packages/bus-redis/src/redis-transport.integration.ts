@@ -317,6 +317,8 @@ describe('RedisTransport', () => {
           })
         )
         .withConcurrency(options.concurrency ?? 1)
+        // Some of these handlers outlast the timeout on purpose. The lease tests cover renewing it.
+        .withMaxLeaseRenewal(0)
         .withAutoProvision()
         .withMiddleware({
           incoming: async (context, next) => {
