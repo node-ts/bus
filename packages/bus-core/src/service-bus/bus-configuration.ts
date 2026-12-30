@@ -708,7 +708,8 @@ export class BusConfiguration {
    * Shortly before it's up (a fifth of it, and 5 seconds at most), `ctx.signal` is aborted with `BusShuttingDown`, so that
    * handlers can stop. When it's up, `stop()` resolves, and `dispose()` closes the connections. What a handler still saves
    * or sends after that is dropped, and its message is delivered again. A send outside a handler, once the bus was told to
-   * stop, rejects with `SendTimedOutAtShutdown` when the time is up.
+   * stop, rejects with `SendTimedOutAtShutdown` when the time is up. If `stop()` used up all of it, a send has 1 second until
+   * `start()` is called.
    *
    * Without it, the bus waits for handlers for as long as they take, and then for up to 25 seconds in `stop()`, and again in
    * `dispose()`, for its broker and database. Set it 5 seconds below what your platform gives a process to end, which is
