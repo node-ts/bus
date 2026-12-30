@@ -1,6 +1,7 @@
 import { Logger, MessageSerializer } from '@node-ts/bus-core'
 import {
   runUntilKilled,
+  ServerAddress,
   transportConnectionTests,
   UnreliableServer
 } from '@node-ts/bus-test'
@@ -76,20 +77,31 @@ describe('RabbitMqTransport', () => {
     })
   })
 
-  transportConnectionTests(
-    broker,
-    server => {
-      const url = new URL(connectionString)
-      url.hostname = server.host
-      url.port = String(server.port)
-      // Otherwise it takes minutes to notice that RabbitMQ stopped answering
-      url.searchParams.set('heartbeat', '2')
-      return new RabbitMqTransport({
-        queueName,
-        deadLetterQueueName,
-        connectionString: url.toString()
+  const createTransport = (server: ServerAddress) => {
+    const url = new URL(connectionString)
+    url.hostname = server.host
+    url.port = String(server.port)
+    // Otherwise it takes minutes to notice that RabbitMQ stopped answering
+    url.searchParams.set('heartbeat', '2')
+    return new RabbitMqTransport({
+      queueName,
+      deadLetterQueueName,
+      connectionString: url.toString()
+    })
+  }
+
+  describe('when it has not connected', () => {
+    // The shared tests leave out a transport that has no connectionHealth()
+    it('should not know its health', () => {
+      expect(createTransport(broker).connectionHealth()).toEqual({
+        status: 'unknown'
       })
-    },
-    { countsAbandonedDeliveries: true, confidential: ['guest'] }
-  )
+    })
+  })
+
+  transportConnectionTests(broker, createTransport, {
+    countsAbandonedDeliveries: true,
+    noticesFrozenBroker: true,
+    confidential: ['guest']
+  })
 })

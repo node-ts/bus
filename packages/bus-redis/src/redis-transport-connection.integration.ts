@@ -169,8 +169,18 @@ describe('RedisTransport', () => {
     })
   })
 
+  describe('when it has not connected', () => {
+    // The shared tests leave out a transport that has no connectionHealth()
+    it('should not know its health', () => {
+      expect(createTransport(redisAddress).connectionHealth()).toEqual({
+        status: 'unknown'
+      })
+    })
+  })
+
   transportConnectionTests(redisAddress, createTransport, {
     keepsConnecting: true,
-    countsAbandonedDeliveries: true
+    countsAbandonedDeliveries: true,
+    noticesFrozenBroker: true
   })
 })

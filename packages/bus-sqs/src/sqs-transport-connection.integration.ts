@@ -6,7 +6,11 @@ import {
   SQSClient
 } from '@aws-sdk/client-sqs'
 import { Bus, handlerFor, Logger } from '@node-ts/bus-core'
-import { CrashTestCommand, transportConnectionTests } from '@node-ts/bus-test'
+import {
+  CrashTestCommand,
+  ServerAddress,
+  transportConnectionTests
+} from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { Agent } from 'node:http'
 import { setTimeout } from 'node:timers/promises'
@@ -90,28 +94,42 @@ describe('SqsTransport', () => {
     })
   })
 
+  const createTransport = (server: ServerAddress) => {
+    const client = {
+      region,
+      endpoint: `http://${server.host}:${server.port}`,
+      useQueueUrlAsEndpoint: false,
+      // The idle connections that a client keeps don't keep a process running, so only those of requests count
+      requestHandler: { httpAgent: new Agent({ keepAlive: false }) }
+    }
+    return new SqsTransport(
+      {
+        awsRegion: region,
+        awsAccountId: process.env.AWS_ACCOUNT_ID,
+        queueName,
+        deadLetterQueueName,
+        visibilityTimeout: 3,
+        waitTimeSeconds: 1
+      },
+      new SQSClient(client),
+      new SNSClient(client)
+    )
+  }
+
+  describe('when it has not connected', () => {
+    // The shared tests leave out a transport that has no connectionHealth()
+    it('should not know its health', () => {
+      expect(
+        createTransport({ host: hostname, port: 1 }).connectionHealth()
+      ).toEqual({
+        status: 'unknown'
+      })
+    })
+  })
+
   transportConnectionTests(
     { host: hostname, port: Number(port || 4566) },
-    server => {
-      const client = {
-        region,
-        endpoint: `http://${server.host}:${server.port}`,
-        useQueueUrlAsEndpoint: false,
-        // The idle connections that a client keeps don't keep a process running, so only those of requests count
-        requestHandler: { httpAgent: new Agent({ keepAlive: false }) }
-      }
-      return new SqsTransport(
-        {
-          awsRegion: region,
-          awsAccountId: process.env.AWS_ACCOUNT_ID,
-          queueName,
-          deadLetterQueueName,
-          visibilityTimeout: 3,
-          waitTimeSeconds: 1
-        },
-        new SQSClient(client),
-        new SNSClient(client)
-      )
-    }
+    createTransport,
+    { noticesFrozenBroker: true }
   )
 })

@@ -36,38 +36,44 @@ describe('AzureServiceBusTransport', () => {
     await deleteAllEntities(administrationClient)
   })
 
-  transportConnectionTests(
-    broker,
-    ({ host, port }) => {
-      const connectionString = emulatorConnectionString(String(port), host)
-      const proxiedAdministrationClient = new ServiceBusAdministrationClient(
-        connectionString
-      )
-      // The idle connections that a client keeps don't keep a process running, so only those of requests count
-      proxiedAdministrationClient.pipeline.addPolicy({
-        name: 'withoutKeepAlive',
-        sendRequest: async (request, next) => {
-          request.agent = agent
-          return next(request)
-        }
+  const createTransport = ({ host, port }: ServerAddress) => {
+    const connectionString = emulatorConnectionString(String(port), host)
+    const proxiedAdministrationClient = new ServiceBusAdministrationClient(
+      connectionString
+    )
+    // The idle connections that a client keeps don't keep a process running, so only those of requests count
+    proxiedAdministrationClient.pipeline.addPolicy({
+      name: 'withoutKeepAlive',
+      sendRequest: async (request, next) => {
+        request.agent = agent
+        return next(request)
+      }
+    })
+    return new AzureServiceBusTransport(
+      {
+        connectionString,
+        queueName: 'bus-asb-connection-test',
+        deadLetterQueueName: 'bus-asb-connection-test-dead-letter',
+        lockDuration: 'PT5S'
+      },
+      undefined,
+      proxiedAdministrationClient
+    )
+  }
+
+  describe('when it has not connected', () => {
+    // The shared tests leave out a transport that has no connectionHealth()
+    it('should not know its health', () => {
+      expect(createTransport(broker).connectionHealth()).toEqual({
+        status: 'unknown'
       })
-      return new AzureServiceBusTransport(
-        {
-          connectionString,
-          queueName: 'bus-asb-connection-test',
-          deadLetterQueueName: 'bus-asb-connection-test-dead-letter',
-          lockDuration: 'PT5S'
-        },
-        undefined,
-        proxiedAdministrationClient
-      )
-    },
-    {
-      // The client only notices after about two minutes
-      noticesFrozenBroker: false,
-      confidential: ['RootManageSharedAccessKey', 'SAS_KEY_VALUE']
-    }
-  )
+    })
+  })
+
+  transportConnectionTests(broker, createTransport, {
+    // Without noticesFrozenBroker, since the client only notices after about two minutes
+    confidential: ['RootManageSharedAccessKey', 'SAS_KEY_VALUE']
+  })
 
   describe('when the queue does not exist', () => {
     it('should not be ready until it does', async () => {

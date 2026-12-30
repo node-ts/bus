@@ -41,8 +41,18 @@ describe('PostgresTransport', () => {
     })
   }
 
+  describe('when it has not connected', () => {
+    // The shared tests leave out a transport that has no connectionHealth()
+    it('should not know its health', () => {
+      expect(createTransport(broker).connectionHealth()).toEqual({
+        status: 'unknown'
+      })
+    })
+  })
+
   transportConnectionTests(broker, createTransport, {
     countsAbandonedDeliveries: true,
+    noticesFrozenBroker: true,
     confidential: [schemaName, new URL(connectionString).password]
   })
 

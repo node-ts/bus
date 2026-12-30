@@ -26,9 +26,8 @@ export interface TransportConnectionTestOptions {
    */
   countsAbandonedDeliveries?: boolean | undefined
   /**
-   * Whether the transport notices within a minute that its broker stopped answering. If it doesn't, test what it reports
-   * then in another way.
-   * @default true
+   * Whether `connectionHealth()` reports within a minute that the broker stopped answering
+   * @default false
    */
   noticesFrozenBroker?: boolean | undefined
   /**
@@ -49,8 +48,8 @@ export interface TransportConnectionTestOptions {
  *   - `dispose()` settles and closes every connection once its signal is aborted, whatever the transport is waiting for,
  *     and that all of it then rejects or settles
  *   - a message that couldn't be settled is delivered again
- *   - `bus.health()` reports when the broker goes away or stops answering, and when it's back, without a restart, and that
- * the bus stays live and ready meanwhile
+ *   - with `connectionHealth()`, `bus.health()` reports when the broker goes away, and with `noticesFrozenBroker` when it
+ * stops answering, and when it's back, without a restart, and that the bus stays live and ready meanwhile
  *   - with `countsAbandonedDeliveries`, that delivery is counted apart from failed attempts, until the message is retried
  * @param broker where the broker listens
  * @param createTransport Creates a transport that connects to the address it's given instead, which is a new one each time.
@@ -64,7 +63,7 @@ export const transportConnectionTests = (
   {
     keepsConnecting = false,
     countsAbandonedDeliveries = false,
-    noticesFrozenBroker = true,
+    noticesFrozenBroker = false,
     confidential = []
   }: TransportConnectionTestOptions = {}
 ): void => {
@@ -279,7 +278,10 @@ export const transportConnectionTests = (
     ])(
       'should report when the broker %s, stay live and ready, and recover by itself',
       async (_, mode) => {
-        expect(transport.connectionHealth?.()).toBeDefined()
+        // It's optional, and whether it's there is only known once a transport is created
+        if (!transport.connectionHealth) {
+          return
+        }
         expect(bus.health()).toMatchObject({ live: true, ready: false })
         await bus.initialize()
         await bus.start()
