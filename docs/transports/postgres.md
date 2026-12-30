@@ -64,7 +64,11 @@ Messages are received roughly in the order they became visible, but a retried or
 
 Sending a message also sends a Postgres notification for each queue it reaches, which the receiving service listens for, so it receives the message straight away. Postgres sends notifications when the transaction commits. The queue is also checked about every `pollIntervalMs`, which receives messages whose delay has passed, and any sent while the listening connection was down. If that connection is lost, the transport keeps polling and reconnects with a backoff of up to 30 seconds.
 
-An idle process checks its queue once each poll, however many workers it has, and a worker that receives a message wakes another, so a backlog is worked through at full concurrency. A notification that arrives while every worker is busy, or checking the queue, makes the next one that finds the queue empty check again, so the message isn't left for the next poll. The listening connection uses TCP keepalive, and if it keeps dropping, its reconnects back off rather than restarting at a second each time.
+An idle process checks its queue once each poll, however many workers it has, and a worker that receives a message wakes another, so a backlog is worked through at full concurrency. A notification that arrives while every worker is busy, or checking the queue, makes the next one that finds the queue empty check again, so the message isn't left for the next poll. If the listening connection keeps dropping, its reconnects back off rather than restarting at a second each time.
+
+### Lost connections
+
+The transport turns on TCP keepalive for the connections it makes, so it recovers by itself when the database's server is gone or replaced, as in a failover. Your own `keepAlive` settings in `connection` are used instead if you set them. A pool that you pass in needs keepalive turned on in its own settings. See [When the database stops answering](/persistence/postgres#when-the-database-stops-answering) for how, and for what keepalive doesn't cover.
 
 ### Messages from other systems
 
