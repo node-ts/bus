@@ -20,6 +20,7 @@ pnpm check:bundles         # after build: esbuild bundles of the packages run, a
 pnpm check:message-types   # after build: fails if a message-types.generated.ts is out of date
 pnpm check:created-apps    # after build: what create-bus-app creates compiles, and its tests pass
 pnpm check:examples        # after build: follows the tutorial and the examples' READMEs, in Docker
+pnpm bench                 # after build, on the infra below: docs/guide/benchmarks.md. --against <folder> compares two checkouts
 pnpm test:unit             # *.spec.ts
 pnpm test:integration      # *.integration.ts, needs the infra below
 

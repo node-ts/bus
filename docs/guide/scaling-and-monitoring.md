@@ -90,6 +90,7 @@ Instances of a service share one `queueName`, so adding one needs no other chang
 ## See also
 
 - [Handling dead letters](/guide/dead-letters), when there's one
+- [Benchmarks](/guide/benchmarks), for what concurrency does to throughput on each transport
 - [Deploying](/guide/deploying)
 - [OpenTelemetry](/guide/opentelemetry), for metrics and traces of every message
 - [Logging](/guide/loggers), to send the bus' logs to your own logger
