@@ -204,6 +204,15 @@ describe('MessageLease', () => {
       expect(sut.signal.aborted).toEqual(true)
       expect(logger.holding('ended while')).toHaveLength(1)
     })
+
+    it('should tell if it is lost again', async () => {
+      createSut({
+        renew: async attempt => (attempt === 4 ? true : never()),
+        maxRenewalMs: 60_000
+      })
+      await jest.advanceTimersByTimeAsync(20_000)
+      expect(logger.holding('ended while')).toHaveLength(2)
+    })
   })
 
   describe('when the event loop was blocked until after the lease', () => {

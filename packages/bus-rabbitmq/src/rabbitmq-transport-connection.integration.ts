@@ -1,6 +1,11 @@
 import { Logger, MessageSerializer } from '@node-ts/bus-core'
-import { transportConnectionTests, UnreliableServer } from '@node-ts/bus-test'
+import {
+  runUntilKilled,
+  transportConnectionTests,
+  UnreliableServer
+} from '@node-ts/bus-test'
 import { connect } from 'amqplib'
+import { join } from 'node:path'
 import { Mock } from 'typemoq'
 import { RabbitMqTransport } from './rabbitmq-transport'
 
@@ -46,6 +51,28 @@ describe('RabbitMqTransport', () => {
         'No channels left to allocate'
       )
       await server.allClosed()
+    })
+  })
+
+  describe('when the time to close it is up before RabbitMQ has answered', () => {
+    const server = new UnreliableServer(broker)
+
+    afterAll(async () => server.close())
+
+    it('should not keep the process running', async () => {
+      const address = await server.listen()
+      const url = new URL(connectionString)
+      url.hostname = address.host
+      url.port = String(address.port)
+      const exit = await runUntilKilled(
+        join(__dirname, 'test/frozen-service.mts'),
+        { QUEUE_NAME: queueName, CONNECTION_STRING: url.toString() },
+        child => {
+          server.mode = 'frozen'
+          child.send('frozen')
+        }
+      )
+      expect(exit).toEqual(0)
     })
   })
 

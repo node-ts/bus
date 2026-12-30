@@ -22,7 +22,7 @@ If your handlers can take longer than 5 minutes, raise the limit:
 
 <<< @/snippets/long-running-processes.ts#renewal
 
-The limit is there for a handler that never finishes. Its message is only tried again once the limit has passed, so don't set it much higher than you need. If the process stops, nothing renews the message, and it's delivered again within one visibility timeout. `withMaxLeaseRenewal(0)` renews nothing.
+The limit is there for a handler that never finishes. Its message is only tried again once the limit has passed, so don't set it much higher than you need. If the process stops, nothing renews the message, and it's delivered again within one visibility timeout. `withMaxLeaseRenewal(0)` renews nothing. Only call it with a transport that the bus renews messages on: with another, such as `InMemoryQueue` in a test, `build()` throws `LeaseRenewalNotSupported`.
 
 When a message can't be held any longer, `ctx.signal` is aborted with `MessageLeaseEnded`, so that the handler [can stop](/getting-started/shutting-down#stopping-a-handler-early) before another instance starts. Its `why` is:
 

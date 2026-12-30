@@ -66,7 +66,12 @@ import { WorkflowRegistry } from '../workflow/registry'
 import { BusDependencies } from './bus-dependencies'
 import { BusState } from './bus-state'
 import { ClosePeriod } from './close-period'
-import { BusShuttingDown, InvalidBusState, InvalidOperation } from './error'
+import {
+  BusShuttingDown,
+  InvalidBusState,
+  InvalidOperation,
+  SendTimedOutAtShutdown
+} from './error'
 import { InterruptSignals } from './interrupt-signals'
 import { MessageProcessor } from './message-processor'
 import { ShutdownBudget } from './shutdown-budget'
@@ -115,7 +120,10 @@ type BusInstanceArguments<TTransportMessage> = [
   unitOfWorkContext: UnitOfWorkContext,
   provisioning: Pick<
     BusProvisionerOptions,
-    'autoProvision' | 'verifyResources' | 'sentMessageNames' | 'leaseRenewal'
+    | 'autoProvision'
+    | 'verifyResources'
+    | 'sentMessageNames'
+    | 'requiresLeaseRenewal'
   >
 ]
 
@@ -214,7 +222,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     unitOfWorkContext: UnitOfWorkContext,
     provisioning: Pick<
       BusProvisionerOptions,
-      'autoProvision' | 'verifyResources' | 'sentMessageNames' | 'leaseRenewal'
+      | 'autoProvision'
+      | 'verifyResources'
+      | 'sentMessageNames'
+      | 'requiresLeaseRenewal'
     >
   ) {
     this.logger = dependencies.loggerFactory('@node-ts/bus-core:service-bus')
@@ -292,7 +303,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.outboxRunner,
       transportSender,
       async (send, messageName) =>
-        this.shutdownBudget.limitSend(send, messageName),
+        this.shutdownBudget.limit(
+          send,
+          () => new SendTimedOutAtShutdown(messageName, shutdownTimeoutMs!)
+        ),
       new UnrestoredValueWarning(dependencies, this.logger),
       !sendOnly && !scheduler,
       this.logger
@@ -722,12 +736,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws OutboxNotEnabled if the bus wasn't configured with `withOutbox()`
    * @throws InvalidOperation if the bus hasn't been initialized, or has been disposed
    * @throws the error the work throws, once the transaction has been rolled back
-   * @throws ShutdownTimeoutPassed if the work ends after `dispose()` stopped waiting for it, which it only does with
-   * `withShutdownTimeout()`, in which case nothing was kept or sent
+   * @throws ShutdownTimeoutPassed with `withShutdownTimeout()`, if the work ends after `dispose()` stopped waiting for it, or
+   * began after `stop()` and doesn't end in time. Nothing it did is kept or sent.
+   * @throws TransactionOutcomeUnknown with `withShutdownTimeout()`, if the time was up while the transaction was being
+   * committed. It may have been kept, and its messages sent.
    * @throws MessageNotSendable if the transport's broker would refuse a message the work sent, once the work has finished
    * and the transaction has been rolled back
-   * @throws the persistence's error if the transaction can't be begun or committed, in which case nothing was kept
-   * or sent
+   * @throws the persistence's error if the transaction can't be begun or committed. Nothing was kept or sent then, unless
+   * the connection was lost while it was being committed: the database may have done that without the bus knowing.
    * @example
    * app.post('/orders', async (request, response) => {
    *   await bus.transaction(async ctx => {
@@ -745,18 +761,26 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     }
     this.assertInitialized('running a transaction')
     const { workInProgress } = this.dependencies
-    this.numTransactions++
-    try {
-      return await workInProgress.runBusWork(async () =>
-        this.outboxRunner.runInTransaction(async transaction =>
-          workInProgress.runUserCode(async () =>
-            work(this.createTransactionContext(transaction))
+    return this.shutdownBudget.limitTransaction(
+      async beginFlush => {
+        this.numTransactions++
+        try {
+          return await workInProgress.runBusWork(async () =>
+            this.outboxRunner.runInTransaction(
+              async transaction =>
+                workInProgress.runUserCode(async () =>
+                  work(this.createTransactionContext(transaction))
+                ),
+              beginFlush
+            )
           )
-        )
-      )
-    } finally {
-      this.numTransactions--
-    }
+        } finally {
+          this.numTransactions--
+        }
+      },
+      // Part of what the bus waits for already
+      !!this.messageHandlingContext.get() || !!this.outboxRunner.current()
+    )
   }
 
   /**
@@ -961,7 +985,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    */
   private giveUp(): void {
     this.shutdownBudget.giveUp()
-    this.delayedDelivery.giveUp()
     // With a connection pool of the application's own, they would still be renewed
     this.leases.forEach(lease => lease.stop())
   }

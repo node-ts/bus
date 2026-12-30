@@ -4,7 +4,6 @@ import { HandlerRegistry } from '../handler'
 import { Logger } from '../logger'
 import { isOutgoingMessageStore } from '../outgoing-message/outgoing-message-store'
 import {
-  LeaseRenewal,
   Transport,
   TransportInitializationOptions,
   TransportProvisionOptions
@@ -47,9 +46,9 @@ export interface BusProvisionerOptions {
    */
   sentMessageNames: string[] | undefined
   /**
-   * What the transport is told about renewing leases, or `undefined` if the bus doesn't receive from it
+   * Whether the transport has to know how long it holds a message for
    */
-  leaseRenewal: LeaseRenewal | undefined
+  requiresLeaseRenewal: boolean
 }
 
 /**
@@ -133,7 +132,7 @@ export class BusProvisioner {
         sendOnly: this.options.sendOnly || this.options.scheduler,
         verifyResources,
         autoProvision,
-        leaseRenewal: this.options.leaseRenewal
+        requiresLeaseRenewal: this.options.requiresLeaseRenewal
       })
     }
   }

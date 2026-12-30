@@ -2,6 +2,8 @@ import { SNSClient } from '@aws-sdk/client-sns'
 import {
   ChangeMessageVisibilityCommandInput,
   DeleteQueueCommand,
+  GetQueueAttributesCommandInput,
+  SetQueueAttributesCommand,
   SQSClient
 } from '@aws-sdk/client-sqs'
 import {
@@ -289,6 +291,159 @@ describe('SqsTransport', () => {
     it("should renew by the queue's, so that it does not shorten it", () => {
       expect(sut.leaseMs).toEqual(queueSeconds * 1_000)
       expect(timeouts).toEqual([queueSeconds])
+    })
+  })
+
+  describe("when the queue's visibility timeout is changed while the bus runs", () => {
+    const RAISED_SECONDS = 6
+    let requests: [string, number | undefined][]
+    let events: EventEmitter
+    let sut: SqsTransport
+    let bus: BusInstance
+
+    const setVisibilityTimeout = async (seconds: number) =>
+      createSqs().send(
+        new SetQueueAttributesCommand({
+          QueueUrl: sut.queueUrl,
+          Attributes: { VisibilityTimeout: String(seconds) }
+        })
+      )
+
+    /**
+     * Starts a bus, and has it read the queue's timeout
+     */
+    const createChanged = async (
+      queueName: string,
+      handle: () => Promise<void>,
+      configure = (configuration: BusConfiguration) => configuration
+    ) => {
+      requests = []
+      events = new EventEmitter()
+      sut = createTransport(queueName, (command, input) => {
+        const { VisibilityTimeout: timeout } =
+          input as ChangeMessageVisibilityCommandInput
+        requests.push([command, timeout])
+        events.emit(command)
+      })
+      bus = await createBus(sut, configuration =>
+        configure(
+          configuration
+            .withAutoProvision()
+            .withHandler(handlerFor(CrashTestCommand, handle))
+        )
+      )
+      if (!requests.some(([command]) => command === 'ReceiveMessageCommand')) {
+        await once(events, 'ReceiveMessageCommand')
+      }
+    }
+
+    const changes = () =>
+      requests.filter(
+        ([command]) => command === 'ChangeMessageVisibilityCommand'
+      )
+
+    afterEach(async () => bus.dispose())
+
+    it('should renew for the longer timeout that the message was received with', async () => {
+      await createChanged('lease-raised', async () => {
+        await once(events, 'ChangeMessageVisibilityCommand')
+      })
+      await setVisibilityTimeout(RAISED_SECONDS)
+      const deleting = once(events, 'DeleteMessageCommand')
+      await bus.send(CrashTestCommand({ value: 'raised' }))
+      await deleting
+      expect(changes()).toEqual([
+        ['ChangeMessageVisibilityCommand', RAISED_SECONDS]
+      ])
+    })
+
+    it('should not shorten the timeout that the message was received with', async () => {
+      await createChanged('lease-lowered', async () => {
+        await setVisibilityTimeout(1)
+        await once(events, 'ChangeMessageVisibilityCommand')
+      })
+      const deleting = once(events, 'DeleteMessageCommand')
+      await bus.send(CrashTestCommand({ value: 'lowered' }))
+      await deleting
+      expect(changes()).toEqual([
+        ['ChangeMessageVisibilityCommand', LEASE_SECONDS]
+      ])
+    })
+
+    it('should still return a message that fails between the old timeout and the new one', async () => {
+      await createChanged(
+        'lease-raised-failing',
+        async () => {
+          await sleep(1.2 * LEASE_MS)
+          throw new Error('declined')
+        },
+        configuration =>
+          configuration
+            .withMaxLeaseRenewal(0)
+            .withRecoverability(() => retry(60_000))
+      )
+      await setVisibilityTimeout(RAISED_SECONDS)
+      const returning = once(events, 'ChangeMessageVisibilityCommand')
+      await bus.send(CrashTestCommand({ value: 'raised' }))
+      await returning
+      expect(changes()).toEqual([['ChangeMessageVisibilityCommand', 60]])
+    })
+  })
+
+  describe('when the bus is initialized without checking its resources', () => {
+    it('should send SQS no request', async () => {
+      const requests: string[] = []
+      const bus = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(
+          createTransport('lease-unchecked', command => {
+            requests.push(command)
+          })
+        )
+        .withResourceVerification(false)
+        .withMaxLeaseRenewal(60_000)
+        .withHandler(handlerFor(CrashTestCommand, () => undefined))
+        .build()
+      await bus.initialize()
+      await bus.dispose()
+      // It doesn't exist, so there's none to delete
+      transports.pop()
+      expect(requests).toEqual([])
+    })
+  })
+
+  describe("when reading the queue's visibility timeout fails once", () => {
+    it('should read it again, and renew messages', async () => {
+      const events = new EventEmitter()
+      let numReads = 0
+      const bus = await createBus(
+        createTransport('lease-unreachable', (command, input) => {
+          // Provisioning reads other attributes too
+          const { AttributeNames: names } =
+            input as GetQueueAttributesCommandInput
+          if (names?.join() === 'VisibilityTimeout') {
+            events.emit('reading')
+            if (++numReads === 1) {
+              throw new Error('unreachable')
+            }
+          }
+          events.emit(command)
+        }),
+        configuration =>
+          configuration.withAutoProvision().withHandler(
+            handlerFor(CrashTestCommand, async () => {
+              await once(events, 'ChangeMessageVisibilityCommand')
+            })
+          )
+      )
+      while (numReads < 2) {
+        await once(events, 'reading')
+      }
+      const deleting = once(events, 'DeleteMessageCommand')
+      await bus.send(CrashTestCommand({ value: 'unreachable' }))
+      await deleting
+      await bus.dispose()
+      expect(numReads).toBeGreaterThanOrEqual(2)
     })
   })
 

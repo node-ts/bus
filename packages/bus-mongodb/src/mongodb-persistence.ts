@@ -33,6 +33,7 @@ import {
   MongoBulkWriteError,
   MongoClient
 } from 'mongodb'
+import { ClientSockets } from './client-sockets'
 import { hasDriverErrorCode } from './driver-error'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
@@ -132,6 +133,7 @@ export class MongodbPersistence implements Persistence {
   readonly durable = true
   private logger: Logger
   private database: Db
+  private sockets: ClientSockets | undefined
   constructor(
     private readonly configuration: MongodbConfiguration,
     private client: MongoClient = new MongoClient(configuration.connection)
@@ -250,7 +252,7 @@ export class MongodbPersistence implements Persistence {
   async dispose(options?: DisposeOptions): Promise<void> {
     this.logger.info('Disposing Mongodb persistence...')
     await closeOrDestroy(
-      async () => this.client.close(),
+      async () => this.client.close().finally(() => this.sockets?.destroy()),
       () => {
         // Leaves time for the driver to abort the transactions of handlers that aren't waited for
         setTimeout(() => destroyConnections(this.client), CLOSE_GRACE_MS)
@@ -696,6 +698,7 @@ export class MongodbPersistence implements Persistence {
    * Connects the client, which is a no-op once it's connected
    */
   private async connect(): Promise<void> {
+    this.sockets ??= new ClientSockets(this.client)
     await this.client.connect()
     this.database = this.client.db(this.configuration.databaseName)
   }

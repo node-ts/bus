@@ -15,22 +15,6 @@ import { TransportMessage } from './transport-message'
 import { TransportOutgoingMessage } from './transport-outgoing-message'
 import { TransportSendOptions } from './transport-send-options'
 
-/**
- * How much the bus needs the transport to know how long it holds a message for
- */
-export enum LeaseRenewal {
-  /**
-   * If the transport can't find out, it leaves `leaseMs` undefined and logs a warning. Messages are then handled without
-   * being renewed.
-   */
-  WhenPossible = 'when-possible',
-
-  /**
-   * The bus was configured with `withMaxLeaseRenewal()`, so `initialize()` throws if the transport can't find out
-   */
-  Required = 'required'
-}
-
 export interface TransportInitializationOptions {
   /**
    * The `$name` of every message the bus has handlers or workflows for
@@ -69,11 +53,11 @@ export interface TransportInitializationOptions {
   autoProvision: boolean
 
   /**
-   * Whether the bus renews the lease of each message while it's handled. `undefined` when it doesn't receive from the
-   * transport: it only sends, or gets its messages from a `Receiver`. Only a transport that has to ask its broker for
-   * `leaseMs` needs it.
+   * Whether `withMaxLeaseRenewal()` was called, so that `initialize()` throws if the transport can't find out `leaseMs`. A
+   * transport otherwise logs a warning and leaves that undefined, and messages are handled without being renewed.
+   * @default false
    */
-  leaseRenewal?: LeaseRenewal | undefined
+  requiresLeaseRenewal?: boolean | undefined
 }
 
 export interface TransportProvisionOptions {
@@ -402,7 +386,7 @@ export interface Transport<TransportMessageType = {}> {
   /**
    * How long the transport holds a message for its receiver, from when it's read or renewed, before it delivers it again.
    * Leave it `undefined` if the message is held for as long as the connection is, or if it isn't known. The bus reads it
-   * for each message, once `initialize()` has resolved.
+   * for each message, once that's been read from the queue.
    *
    * While a message is handled, the bus calls `renewLease()` every third of it, for up to `withMaxLeaseRenewal()`. It
    * aborts `ctx.signal` when the message is about to be delivered again.

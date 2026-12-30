@@ -34,7 +34,7 @@ import {
   JsonSerializer,
   Serializer
 } from '../serialization'
-import { InMemoryQueue, LeaseRenewal, Transport } from '../transport'
+import { InMemoryQueue, Transport } from '../transport'
 import { ClassConstructor, CoreDependencies, Milliseconds } from '../util'
 import { MAX_TIMER_MS } from '../util/max-timer-ms'
 import { Persistence } from '../workflow'
@@ -152,7 +152,14 @@ export class BusConfiguration {
       throw new TransportAlreadyInUse(transport.constructor.name)
     }
 
-    const leaseRenewal = this.leaseRenewalFor(transport)
+    const requiresLeaseRenewal =
+      !!this.maxLeaseRenewalMs && !this.sendOnly && !this.scheduler
+    if (requiresLeaseRenewal && (this.receiver || !transport.renewLease)) {
+      throw new LeaseRenewalNotSupported(
+        transport.constructor.name,
+        !!this.receiver
+      )
+    }
 
     const serializer = this.serializer ?? new JsonSerializer()
     const messageTypes = mergeMessageTypes(this.messageTypes ?? [])
@@ -224,33 +231,10 @@ export class BusConfiguration {
         autoProvision: this.autoProvision,
         verifyResources: this.verifyResources,
         sentMessageNames: this.sentMessageNames,
-        leaseRenewal
+        requiresLeaseRenewal
       }
     )
     return this.busInstance
-  }
-
-  /**
-   * Works out whether the bus renews the leases of its transport
-   * @returns undefined if the bus doesn't receive from the transport
-   * @throws LeaseRenewalNotSupported if it was asked for, and the bus can't
-   */
-  private leaseRenewalFor(transport: Transport): LeaseRenewal | undefined {
-    if (this.sendOnly || this.scheduler) {
-      return undefined
-    }
-    if (this.maxLeaseRenewalMs && (this.receiver || !transport.renewLease)) {
-      throw new LeaseRenewalNotSupported(
-        transport.constructor.name,
-        !!this.receiver
-      )
-    }
-    if (this.receiver) {
-      return undefined
-    }
-    return this.maxLeaseRenewalMs
-      ? LeaseRenewal.Required
-      : LeaseRenewal.WhenPossible
   }
 
   /**
@@ -680,7 +664,8 @@ export class BusConfiguration {
    * never shortens the transport's own time. Set it above how long your slowest handler takes. A message whose handler
    * hangs is only tried again once it has passed.
    *
-   * It has no effect on `InMemoryQueue`, RabbitMQ or Azure Service Bus, which hold messages in ways of their own.
+   * `InMemoryQueue`, RabbitMQ, Azure Service Bus and a `Receiver` hold messages in ways of their own, so with those,
+   * `build()` throws `LeaseRenewalNotSupported` if this isn't 0. Call it where you choose the transport.
    * @param maxRenewalMs how long, in milliseconds, or 0 to renew nothing
    * @default 300_000 (5 minutes)
    * @throws BusAlreadyInitialized if called after the bus has been built

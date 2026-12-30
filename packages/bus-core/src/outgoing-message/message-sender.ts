@@ -319,18 +319,16 @@ export class MessageSender {
           outboxed = outgoingMessage
           return
         }
-        if (isDelayed(outgoingMessage)) {
-          await this.delayedDelivery.storeAndSettle([outgoingMessage])
-        } else {
-          const send = async () =>
-            this.transportSender.dispatchToTransport(outgoingMessage)
-          await settleDispatched(
-            [outgoingMessage],
-            this.messageHandlingContext.get()
-              ? send()
-              : this.limitSend(send, outgoingMessage.message.$name)
-          )
-        }
+        const send = async () =>
+          isDelayed(outgoingMessage)
+            ? this.delayedDelivery.storeAndSettle([outgoingMessage])
+            : settleDispatched(
+                [outgoingMessage],
+                this.transportSender.dispatchToTransport(outgoingMessage)
+              )
+        await (this.messageHandlingContext.get()
+          ? send()
+          : this.limitSend(send, outgoingMessage.message.$name))
       })
     } catch (error) {
       // A middleware that throws after next() still rejects the send, so take back what was buffered

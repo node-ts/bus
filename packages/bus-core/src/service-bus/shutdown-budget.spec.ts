@@ -1,7 +1,9 @@
-import { SendTimedOutAtShutdown, ShutdownTimeoutPassed } from './error'
+import { ShutdownTimeoutPassed } from './error'
 import { ShutdownBudget } from './shutdown-budget'
 
 const TIMEOUT_MS = 20_000
+
+const tooLate = new Error('too late')
 
 const never = async () => new Promise<void>(() => undefined)
 
@@ -15,18 +17,22 @@ describe('ShutdownBudget', () => {
   }
 
   /**
-   * Sends once the time comes, and returns how long that took to be refused, or undefined if it was sent
+   * Sends, and returns how long it took to be refused, or undefined if it was sent
    */
   const timeToRefuse = async (send: () => Promise<void>) => {
     const startedAt = performance.now()
+    let isDone = false
     let refusedAfter: number | undefined
-    const sending = sut.limitSend(send, 'test').catch((error: unknown) => {
-      expect(error).toBeInstanceOf(SendTimedOutAtShutdown)
-      refusedAfter = performance.now() - startedAt
-    })
-    await jest.advanceTimersByTimeAsync(TIMEOUT_MS)
-    // What's advanced past the refusal isn't waited for by anything, so it isn't used up
-    await sending
+    sut
+      .limit(send, () => tooLate)
+      .catch((error: unknown) => {
+        expect(error).toBe(tooLate)
+        refusedAfter = performance.now() - startedAt
+      })
+      .finally(() => (isDone = true))
+    while (!isDone) {
+      await jest.advanceTimersByTimeAsync(1)
+    }
     return refusedAfter
   }
 
@@ -116,7 +122,7 @@ describe('ShutdownBudget', () => {
     it('should not limit sends', async () => {
       let isSettled = false
       sut
-        .limitSend(never, 'test')
+        .limit(never, () => tooLate)
         .catch(() => undefined)
         .finally(() => (isSettled = true))
       await jest.advanceTimersByTimeAsync(3_600_000)
@@ -139,17 +145,46 @@ describe('ShutdownBudget', () => {
 
   describe('when a message is sent', () => {
     it('should not limit it before the bus was told to stop', async () => {
-      void sut.limitSend(never, 'test')
+      void sut.limit(never, () => tooLate)
       await jest.advanceTimersByTimeAsync(10 * TIMEOUT_MS)
       expect(sut.leftMs).toEqual(TIMEOUT_MS)
     })
 
     it('should give it what is left, and then have the rest share a second', async () => {
-      sut.use()()
       sut.begin()
       expect(await timeToRefuse(never)).toEqual(TIMEOUT_MS)
       expect(await timeToRefuse(never)).toEqual(1_000)
       expect(await timeToRefuse(never)).toBeLessThanOrEqual(1)
+    })
+
+    it('should count the time of those that fail together once', async () => {
+      sut.begin()
+      const refused = async () =>
+        new Promise<void>((_, reject) => setTimeout(reject, 3_000, tooLate))
+      await Promise.all([timeToRefuse(refused), timeToRefuse(refused)])
+      expect(sut.leftMs).toBeCloseTo(TIMEOUT_MS - 3_000, -1)
+    })
+
+    it('should give the time back as it goes by, even if others are sent in vain meanwhile', async () => {
+      sut.begin()
+      await timeToRefuse(never)
+      await timeToRefuse(never)
+      for (let retries = 0; retries < 5; retries++) {
+        await jest.advanceTimersByTimeAsync(1_000)
+        const refused = Promise.reject(tooLate)
+        await timeToRefuse(async () => refused)
+      }
+      expect(sut.leftMs).toBeGreaterThan(3_000)
+      await jest.advanceTimersByTimeAsync(TIMEOUT_MS)
+      expect(sut.leftMs).toEqual(TIMEOUT_MS)
+    })
+
+    it('should not give it back while stop() or dispose() is waited for', async () => {
+      sut.begin()
+      await timeToRefuse(never)
+      sut.use()
+      jest.advanceTimersByTime(5_000)
+      expect(sut.leftMs).toBeLessThanOrEqual(-5_000)
     })
 
     it('should not use up the time if it is sent', async () => {
@@ -164,7 +199,10 @@ describe('ShutdownBudget', () => {
       sut.begin()
       const refused = new Error('refused')
       await expect(
-        sut.limitSend(async () => Promise.reject(refused), 'test')
+        sut.limit(
+          async () => Promise.reject(refused),
+          () => tooLate
+        )
       ).rejects.toBe(refused)
     })
   })

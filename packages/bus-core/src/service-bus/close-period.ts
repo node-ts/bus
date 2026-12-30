@@ -39,10 +39,7 @@ export class ClosePeriod {
       } else {
         this.quietSince ??= budget.silentSince ?? performance.now()
       }
-      if (budget.isLimited) {
-        // The next stop() or dispose() waits for the rest of it only
-        budget.silentSince = this.quietSince
-      }
+      budget.noteSilence(this.quietSince)
       this.wait()
     })
   }
@@ -85,7 +82,7 @@ export class ClosePeriod {
     this.stopUsingBudget()
     if (!this.signal.aborted) {
       // They did answer
-      this.budget.silentSince = undefined
+      this.budget.noteSilence(undefined)
     }
   }
 

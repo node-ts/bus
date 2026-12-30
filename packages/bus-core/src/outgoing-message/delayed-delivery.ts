@@ -71,7 +71,6 @@ export class DelayedDelivery {
    * Removes old inbox records, on a timer of its own so it never delays sending
    */
   private readonly inboxCleanup: PeriodicTaskRunner | undefined
-  private readonly refusalRecorders: RefusalRecorder[] = []
   private readonly serializer: Serializer
   private hasWarnedOfNonDurableDelivery = false
 
@@ -96,19 +95,15 @@ export class DelayedDelivery {
       ) => transportSender.sendStoredMessage(outgoingMessage, timeoutMs)
       const { parkAfterRefusals } = options
       // One for each dispatcher, so that replies, which requesters can make fail, don't hide sends in the logs
-      const createRefusalRecorder = () => {
-        if (parkAfterRefusals === undefined || !isParkingStore(persistence)) {
-          return undefined
-        }
-        const recorder = new RefusalRecorder(
-          persistence,
-          parkAfterRefusals,
-          dispatcherLogger,
-          DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.errorLogIntervalMs
-        )
-        this.refusalRecorders.push(recorder)
-        return recorder
-      }
+      const createRefusalRecorder = () =>
+        parkAfterRefusals !== undefined && isParkingStore(persistence)
+          ? new RefusalRecorder(
+              persistence,
+              parkAfterRefusals,
+              dispatcherLogger,
+              DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS.errorLogIntervalMs
+            )
+          : undefined
       this.scheduledMessageDispatcher = new ScheduledMessageDispatcher(
         persistence,
         sendMessage,
@@ -158,13 +153,6 @@ export class DelayedDelivery {
       this.replyDispatcher?.stop(),
       this.inboxCleanup?.stop()
     ])
-  }
-
-  /**
-   * Has nothing more counted in the store, once the bus is disposed without waiting for `stop()`
-   */
-  giveUp(): void {
-    this.refusalRecorders.forEach(recorder => recorder.giveUp())
   }
 
   /**

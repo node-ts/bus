@@ -88,7 +88,9 @@ export interface SqsTransportConfiguration extends Omit<
   verifyQueuePolicy?: boolean | undefined
 
   /**
-   * The visibility timeout for the queue, in seconds. Valid values: An integer from 0 to 43,200 (12 hours)
+   * The visibility timeout for the queue, in seconds. Valid values: An integer from 0 to 43,200 (12 hours). The bus renews
+   * it while a message is handled, so it needn't be longer than your handlers take, except with a `Receiver`. For handlers
+   * that take over 5 minutes, raise `withMaxLeaseRenewal()`.
    * @default 30
    */
   visibilityTimeout?: number | undefined

@@ -58,5 +58,24 @@ describe('MongodbPersistence', () => {
       )
       expect(exit).toEqual(0)
     })
+
+    it('should end the process of a persistence that is disposed while the driver connects', async () => {
+      server.mode = 'up'
+      const url = new URL(proxiedUrl)
+      // The first latency check connects after this
+      url.searchParams.set('heartbeatFrequencyMS', '500')
+      const exit = await runUntilKilled(
+        join(__dirname, 'test/connecting-service.mts'),
+        {
+          DATABASE_NAME: 'connecting_service',
+          CONNECTION_STRING: url.toString()
+        },
+        child => {
+          server.mode = 'frozen'
+          child.send('frozen')
+        }
+      )
+      expect(exit).toEqual(0)
+    })
   })
 })

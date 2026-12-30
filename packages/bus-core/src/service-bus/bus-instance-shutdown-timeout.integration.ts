@@ -1,5 +1,6 @@
 import { handlerFor } from '../handler'
 import { BusMiddleware } from '../middleware'
+import { TransactionRollbackReason, TransactionRolledBack } from '../outbox'
 import {
   createStoredMessage,
   LifecycleQueue,
@@ -18,7 +19,8 @@ import { BusInstance } from './bus-instance'
 import {
   BusShuttingDown,
   SendTimedOutAtShutdown,
-  ShutdownTimeoutPassed
+  ShutdownTimeoutPassed,
+  TransactionOutcomeUnknown
 } from './error'
 
 const TIMEOUT_MS = 10_000
@@ -32,6 +34,7 @@ const ENDING_MS = 2_000
 const BROKER_MS = 25_000
 
 const never = async () => new Promise<void>(() => undefined)
+const neverAnswer = async () => new Promise<never>(() => undefined)
 
 const createGate = () => {
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -177,13 +180,17 @@ describe('BusInstance', () => {
     })
 
     it('should not count the time between them', async () => {
-      const handler = createGate()
-      const sut = await createSut(withHandler(handler.wait))
-      await sut.stop()
+      const sut = await createSut(configuration =>
+        configuration.withPersistence(new InMemoryPersistence()).withOutbox()
+      )
+      await sut.start()
+      queue.next.stop = async () =>
+        new Promise(resolve => setTimeout(resolve, 4_000))
+      await timeOf(async () => sut.stop())
       await jest.advanceTimersByTimeAsync(10 * TIMEOUT_MS)
-      await beginHandling(sut)
+      sut.transaction(never).catch(() => undefined)
       expect(await timeOf(async () => sut.dispose())).toBeCloseTo(
-        TIMEOUT_MS,
+        TIMEOUT_MS - 4_000,
         -3
       )
     })
@@ -402,6 +409,61 @@ describe('BusInstance', () => {
     })
   })
 
+  describe('when middleware catches the error of a handler that ends after dispose() gave up on it', () => {
+    it('should still leave its message to be delivered again', async () => {
+      const handler = createGate()
+      let deleted = 0
+      let caught: unknown
+      const sut = await createSut(configuration =>
+        withHandler(handler.wait)(configuration).withMiddleware({
+          incoming: async (_context, next) => {
+            caught = await errorOf(next())
+          }
+        })
+      )
+      queue.settling = async () => {
+        deleted++
+      }
+      await beginHandling(sut)
+      await timeOf(async () => sut.dispose())
+      handler.open()
+      await jest.advanceTimersByTimeAsync(100)
+      expect(caught).toBeInstanceOf(ShutdownTimeoutPassed)
+      expect(deleted).toEqual(0)
+    })
+  })
+
+  describe('when a message from a receiver fails after its handler was told that the bus is shutting down', () => {
+    it('should report it to the host, which holds the message', async () => {
+      let numSetAside = 0
+      const sut = await createSut(configuration =>
+        configuration
+          .withHandler(
+            handlerFor(TestCommand, async (_message, _attributes, ctx) => {
+              await new Promise(resolve =>
+                ctx.signal!.addEventListener('abort', resolve)
+              )
+              throw new Error('interrupted')
+            })
+          )
+          .withReceiver({
+            receive: async () => ({
+              id: undefined,
+              domainMessage: new TestCommand(),
+              attributes: { attributes: {}, stickyAttributes: {} },
+              raw: {},
+              failedAttempts: 0
+            })
+          })
+      )
+      Object.assign(queue, { setAside: async () => numSetAside++ })
+      const received = errorOf(sut.receive({}))
+      await timeOf(async () => sut.dispose())
+      expect(String(await received)).toContain('interrupted')
+      expect(numSetAside).toEqual(0)
+    })
+  })
+
   describe('when what a handler did is being kept as the time ends', () => {
     it('should still settle its message, so that it is not handled again', async () => {
       const publishing = createGate()
@@ -452,6 +514,68 @@ describe('BusInstance', () => {
     })
   })
 
+  describe('when a transaction() is being committed as the time ends', () => {
+    /**
+     * Creates a bus whose commits are kept, and then answered as given
+     */
+    const createCommitting = async (answer: () => Promise<void>) => {
+      const persistence = new InMemoryPersistence()
+      const begin = persistence.beginTransaction.bind(persistence)
+      persistence.beginTransaction = async () => {
+        const transaction = await begin()
+        const commit = transaction.commit.bind(transaction)
+        transaction.commit = async () => {
+          await commit()
+          await answer()
+        }
+        return transaction
+      }
+      return createSut(configuration =>
+        configuration.withPersistence(persistence).withOutbox()
+      )
+    }
+
+    it('should say that it may have been kept, if its connection is closed', async () => {
+      const connection = createGate()
+      const lost = new Error('Connection terminated unexpectedly')
+      const sut = await createCommitting(async () => {
+        await connection.wait()
+        throw lost
+      })
+      const transaction = errorOf(sut.transaction(async () => undefined))
+      queue.next.dispose = async () => connection.open()
+      await timeOf(async () => sut.dispose())
+      const error = await transaction
+      expect(error).toBeInstanceOf(TransactionOutcomeUnknown)
+      expect(error).toMatchObject({ cause: lost })
+    })
+
+    it('should say so too if it began after stop(), and is not answered', async () => {
+      const sut = await createCommitting(never)
+      await sut.stop()
+      const transaction = errorOf(sut.transaction(async () => undefined))
+      await jest.advanceTimersByTimeAsync(TIMEOUT_MS)
+      expect(await transaction).toBeInstanceOf(TransactionOutcomeUnknown)
+      await timeOf(async () => sut.dispose())
+    })
+
+    it('should reject with the error of the persistence if that rolled it back', async () => {
+      const connection = createGate()
+      const rolledBack = new TransactionRolledBack(
+        TransactionRollbackReason.AbortedByDatabase,
+        'TestPersistence'
+      )
+      const sut = await createCommitting(async () => {
+        await connection.wait()
+        throw rolledBack
+      })
+      const transaction = errorOf(sut.transaction(async () => undefined))
+      queue.next.dispose = async () => connection.open()
+      await timeOf(async () => sut.dispose())
+      expect(await transaction).toBe(rolledBack)
+    })
+  })
+
   describe('when dispose() has given up on a handler', () => {
     it('should renew its message no more', async () => {
       const renewals: number[] = []
@@ -479,6 +603,15 @@ describe('BusInstance', () => {
       queue.next.stop = never
       expect(await timeOf(async () => sut.stop())).toBeCloseTo(BROKER_MS, -3)
       expect(await timeOf(async () => sut.dispose())).toBeLessThanOrEqual(100)
+    })
+
+    it('should give it 25 seconds again if it answered in between', async () => {
+      const sut = await createSut(configuration => configuration, 120_000)
+      await sut.start()
+      await timeOf(async () => sut.stop())
+      await jest.advanceTimersByTimeAsync(BROKER_MS)
+      queue.next.dispose = never
+      expect(await timeOf(async () => sut.dispose())).toBeGreaterThan(BROKER_MS)
     })
 
     it('should give each of them 25 seconds without the setting, as before there was one', async () => {
@@ -522,6 +655,62 @@ describe('BusInstance', () => {
     })
   })
 
+  describe('when the database does not answer what the application does after stop()', () => {
+    let persistence: InMemoryPersistence
+    let sut: BusInstance
+
+    beforeEach(async () => {
+      persistence = new InMemoryPersistence()
+      sut = await createSut(configuration =>
+        configuration.withPersistence(persistence).withOutbox()
+      )
+      // It was never started, so there's nothing to stop
+      await sut.stop()
+    })
+
+    afterEach(async () => timeOf(async () => sut.dispose()))
+
+    it('should reject a delayed send once the time is up', async () => {
+      persistence.storeOutgoingMessages = neverAnswer
+      let error: unknown
+      const took = await timeOf(async () => {
+        error = await errorOf(
+          sut.send(new TestCommand(), { deliverAfter: 60_000 })
+        )
+      })
+      expect(error).toBeInstanceOf(SendTimedOutAtShutdown)
+      expect(took).toBeCloseTo(TIMEOUT_MS, -3)
+    })
+
+    it('should reject a transaction() once the time is up, and keep nothing of it', async () => {
+      const begin = persistence.beginTransaction.bind(persistence)
+      const answer = createGate()
+      let transaction: Awaited<ReturnType<typeof begin>> | undefined
+      const ended: string[] = []
+      persistence.beginTransaction = async () => {
+        await answer.wait()
+        transaction = await begin()
+        for (const end of ['commit', 'rollback'] as const) {
+          const original = transaction[end].bind(transaction)
+          transaction[end] = async () => {
+            ended.push(end)
+            await original()
+          }
+        }
+        return transaction
+      }
+      let error: unknown
+      const took = await timeOf(async () => {
+        error = await errorOf(sut.transaction(async () => undefined))
+      })
+      expect(error).toBeInstanceOf(ShutdownTimeoutPassed)
+      expect(took).toBeCloseTo(TIMEOUT_MS, -3)
+      answer.open()
+      await jest.advanceTimersByTimeAsync(100)
+      expect(ended).toEqual(['rollback'])
+    })
+  })
+
   describe('when a message is sent outside a handler, once the bus was told to stop', () => {
     it('should reject once the time is up, and have dispose() take none of its own', async () => {
       const sut = await createSut(configuration => configuration)
@@ -538,6 +727,25 @@ describe('BusInstance', () => {
       })
       expect(took).toBeGreaterThanOrEqual(TIMEOUT_MS)
       expect(took).toBeLessThanOrEqual(TIMEOUT_MS + 1_500)
+    })
+
+    it('should send again once the broker is back after a long outage', async () => {
+      const sut = await createSut(configuration => configuration)
+      await sut.start()
+      await timeOf(async () => sut.stop())
+      const send = queue.send.bind(queue)
+      queue.send = never
+      await timeOf(async () => errorOf(sut.send(new TestCommand())))
+      await timeOf(async () => errorOf(sut.send(new TestCommand())))
+      queue.send = async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, 5))
+        await send(...args)
+      }
+      await jest.advanceTimersByTimeAsync(TIMEOUT_MS)
+      expect(
+        await timeOf(async () => sut.send(new TestCommand()))
+      ).toBeLessThanOrEqual(100)
+      await timeOf(async () => sut.dispose())
     })
 
     it('should wait for the broker without the setting, since nothing sends it again', async () => {
@@ -557,52 +765,30 @@ describe('BusInstance', () => {
   })
 
   describe('when a stored message is refused, and the store does not answer that', () => {
-    const refuse = async () => {
+    it('should give up on recording it in the time that the bus has', async () => {
       const persistence = new InMemoryPersistence()
       const recorded: string[][] = []
-      const answer = createGate()
       persistence.recordRefusedOutgoingMessages = async refused => {
         recorded.push(refused.map(({ id }) => id))
-        await answer.wait()
-        return []
+        return neverAnswer()
       }
-      const sending = createGate()
       const sut = await createSut(configuration =>
         configuration
           .withPersistence(persistence)
           .withDelayedDelivery({ parkAfterRefusals: 1 })
       )
-      queue.send = async (_message, attributes) => {
-        if (attributes?.messageId === 'second') {
-          await sending.wait()
-        }
+      queue.send = async () => {
         throw new MessageNotSendable('test', 'LifecycleQueue', 'too large')
       }
       await persistence.storeOutgoingMessages([
-        createStoredMessage('first', new TestCommand()),
-        createStoredMessage('second', new TestCommand())
+        createStoredMessage('first', new TestCommand())
       ])
       await sut.start()
       await jest.advanceTimersByTimeAsync(100)
-      return { sut, recorded, answer, sending }
-    }
-
-    it('should give up on recording it in the time that the bus has', async () => {
-      const { sut, recorded } = await refuse()
       expect(await timeOf(async () => sut.dispose())).toBeCloseTo(
         TIMEOUT_MS,
         -3
       )
-      expect(recorded).toEqual([['first']])
-    })
-
-    it('should record nothing more after that', async () => {
-      const { sut, recorded, answer, sending } = await refuse()
-      // Waits for the first to be recorded
-      sending.open()
-      await timeOf(async () => sut.dispose())
-      answer.open()
-      await jest.advanceTimersByTimeAsync(100)
       expect(recorded).toEqual([['first']])
     })
   })

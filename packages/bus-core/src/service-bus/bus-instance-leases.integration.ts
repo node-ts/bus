@@ -18,6 +18,38 @@ class RenewableQueue extends InMemoryQueue {
   readonly leaseMs = LEASE_MS
   readonly events = new EventEmitter()
   numRenewed = 0
+  numRenewedInSettling = 0
+  abandonedDeliveries = 0
+
+  /**
+   * Settling a message takes until a renewal would have come
+   */
+  private async settle(): Promise<void> {
+    const { numRenewed } = this
+    await sleep(LEASE_MS)
+    this.numRenewedInSettling += this.numRenewed - numRenewed
+  }
+
+  async deleteMessage(
+    message: TransportMessage<InMemoryMessage>
+  ): Promise<void> {
+    await this.settle()
+    await super.deleteMessage(message)
+  }
+
+  async fail(...args: Parameters<InMemoryQueue['fail']>): Promise<void> {
+    await this.settle()
+    await super.fail(...args)
+  }
+
+  async readNextMessage(): Promise<
+    TransportMessage<InMemoryMessage> | undefined
+  > {
+    const message = await super.readNextMessage()
+    return (
+      message && { ...message, abandonedDeliveries: this.abandonedDeliveries }
+    )
+  }
 
   async renewLease(_: TransportMessage<InMemoryMessage>): Promise<boolean> {
     this.numRenewed++
@@ -58,8 +90,19 @@ describe('BusInstance', () => {
       await bus.send(new TestCommand())
       await queue.idle()
       expect(queue.numRenewed).toEqual(2)
-      await sleep(LEASE_MS)
-      expect(queue.numRenewed).toEqual(2)
+      expect(queue.numRenewedInSettling).toEqual(0)
+    })
+
+    it('should not renew one that is dead-lettered unhandled, since it was abandoned too often', async () => {
+      await createBus(configuration =>
+        configuration.withHandler(handlerFor(TestCommand, () => undefined))
+      )
+      queue.abandonedDeliveries = 10
+      await bus.start()
+      await bus.send(new TestCommand())
+      await queue.idle()
+      expect(queue.deadLetterQueueDepth).toEqual(1)
+      expect(queue.numRenewed).toEqual(0)
     })
   })
 

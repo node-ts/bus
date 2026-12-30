@@ -59,7 +59,8 @@ export interface PersistenceTransaction {
 
   /**
    * Keeps everything done in the transaction, and ends it
-   * @throws the persistence's error if it couldn't be committed, in which case nothing was kept. A persistence whose
+   * @throws the persistence's error if it couldn't be committed, in which case nothing was kept, unless the connection was
+   * lost before the database answered. A persistence whose
    * database rolls a transaction back on commit, such as after a statement in it failed, throws
    * `TransactionRolledBack` rather than resolving.
    */

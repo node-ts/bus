@@ -268,8 +268,9 @@ export class RabbitMqConsumer implements CheckedConsumer {
   /**
    * Closes its channels, which sends the acks that are still buffered
    * @param deadline when to stop waiting, as a timestamp in milliseconds
+   * @param signal aborted once the bus doesn't wait for this any more
    */
-  async close(deadline: number): Promise<void> {
+  async close(deadline: number, signal: AbortSignal): Promise<void> {
     const channels = [
       this.channel,
       ...this.deliveries.unsettledChannels
@@ -280,7 +281,8 @@ export class RabbitMqConsumer implements CheckedConsumer {
           channel!.close().catch(ignoreIllegalOperation)
         )
       ),
-      deadline
+      deadline,
+      signal
     )
   }
 
