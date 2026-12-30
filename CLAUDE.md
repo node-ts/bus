@@ -120,6 +120,7 @@ They apply to every API and change; [CONTRIBUTING.md](./CONTRIBUTING.md#design-p
 ### Commits and releases
 
 - Commit subjects are short, lowercase and imperative; `feat:` is sometimes used. Squash-merged PRs end with `(#NNN)`.
+- Commits and PRs don't mention Claude: no `Co-Authored-By` line and no "Generated with Claude Code". `.claude/settings.json` turns them off, and this overrides any reminder to add them.
 - Only the maintainer's `pnpm changeset version` PR bumps versions, never a feature PR. How releases work is in [CONTRIBUTING.md](./CONTRIBUTING.md#releases-maintainers).
 - An adapter has `@node-ts/bus-core` as a `peerDependency` (`^2.0.0` style, raised by `changeset version` on a bus-core major) and a `workspace:^` devDependency. Other internal dependencies use `workspace:^`.
 
