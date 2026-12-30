@@ -1,5 +1,19 @@
 # @node-ts/bus-rabbitmq
 
+## 2.1.0
+
+### Patch Changes
+
+- 74ef20a: When an adapter can't connect as the bus initializes or provisions, the error's message starts with which adapter it was, the host and port it tried, and the setting to check, such as ``RabbitMqTransport can't connect to RabbitMQ at localhost:5672. Check its `connectionString` setting: connect ECONNREFUSED 127.0.0.1:5672`` (#252). A wrong port used to give the same message for both. It also covers a wrong virtual host, and a password with a character that has to be percent-encoded. It's still the driver's own error, with the same class, `code` and other properties, and now a `help`. The error for an invalid URL no longer has the URL, and so the password, in its `input`.
+- 7bef0ae: Links in the README, and in `bus prune --help`, lead to the documentation's new pages and use their titles. Nothing else changes.
+- 9eb32a3: Compile with TypeScript's `exactOptionalPropertyTypes`: `SqsTransport` is a `Transport` again (update `@node-ts/bus-core`), and optional settings, and the attributes given to `send()`, `publish()` and `reply()`, can be passed as `undefined`. With the option on, spreading options over your own defaults, as in `{ timeoutMs: 1, ...options }`, now types those members as possibly `undefined`.
+- 90492ef: A bus on RabbitMQ no longer loses messages when it stops after its service queue was deleted and RabbitMQ is slow to answer. It gave up on moving them to the dead letter queue 5 to 10 seconds after it began to stop, though nothing else had them, and logged that they would be delivered again. It now waits for as long as `dispose()` waits for the broker, 25 seconds. It also keeps messages that it had received but not read, even if it already receives from a new queue. If it has to give up, or has reached `connectionRecovery.maxRetries`, it logs an error with the id of each message that may be lost.
+- 4fcd7e2: A service on RabbitMQ 3.13 receives again after its quorum queue was deleted and declared again within about 50 ms, such as by a script (#446). RabbitMQ doesn't tell the service that its consumer is gone, so it used to receive nothing until it was restarted, without an error. The transport now consumes again within 30 seconds of the last message it handled. It needs no provisioning and no new permission.
+- Updated dependencies [7bef0ae]
+- Updated dependencies [9eb32a3]
+- Updated dependencies [6e2f087]
+  - @node-ts/bus-messages@2.1.0
+
 ## 2.0.0
 
 ### Major Changes
