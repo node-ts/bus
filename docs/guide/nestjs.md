@@ -181,4 +181,5 @@ To test a module, use Nest's `Test.createTestingModule()` with an `InMemoryQueue
 - [Dependency injection](/guide/dependency-injection)
 - [Provisioning](/guide/provisioning)
 - [Testing](/guide/testing)
+- [Using an ORM with the outbox](/guide/outbox-orms), such as TypeORM or Prisma
 - [`BusModule`](/api/bus-nestjs/classes/BusModule) in the API reference

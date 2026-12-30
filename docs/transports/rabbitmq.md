@@ -276,7 +276,7 @@ After the bus starts to stop, handlers can still send, and `dispose()` waits unt
 
 With `withOutbox()`, `dispose()` doesn't wait for that. The messages are stored, so after 5 seconds they're left for another instance to send. `connectionRecovery.maxRetries` also ends the wait in an outage, but loses the messages.
 
-A message that's being retried or dead-lettered stops waiting after 5 seconds too, and is delivered again if RabbitMQ never confirms its copy. A send from outside a handler that isn't confirmed within 5 seconds of the bus disconnecting rejects with the reason `stopped`, unless an alarm is holding it up.
+A message that's being retried or dead-lettered stops waiting after 5 seconds too, and is delivered again if RabbitMQ never confirms its copy. If its queue was deleted, nothing would deliver it again, so `dispose()` waits for the copy for as long as [it waits for the broker](/getting-started/shutting-down#what-dispose-waits-for). If that ends first, the message may be lost, and an error with its id is logged. A send from outside a handler that isn't confirmed within 5 seconds of the bus disconnecting rejects with the reason `stopped`, unless an alarm is holding it up.
 
 ### Stopping while the service queue is missing
 
@@ -336,7 +336,7 @@ RabbitMQ confirms a message even when no queue is bound to its exchange, and the
 - A stored message, with `withOutbox()`, `deliverAfter` or `deliverAt`, that isn't sent within 10 seconds is sent again later, as always.
 - A message being handled that's retried waits until the topology is accepted, since the retry comes back through the service queue. Dead letters don't wait.
 - The transport keeps trying, so sends work again within `connectionRecovery.maxDelay` of the fix, without a restart.
-- If the bus stops first, [nothing waits for longer than 5 seconds](#stopping-while-the-service-queue-is-missing).
+- If the bus stops first, [nothing waits for the topology for longer than 5 seconds](#stopping-while-the-service-queue-is-missing).
 
 On RabbitMQ 3.13, if the node that has the queue is killed while the transport stays connected to another, a send rejects with `RabbitMqMessageNotConfirmed` and the reason `nacked` instead of waiting.
 

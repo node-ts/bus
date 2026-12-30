@@ -37,7 +37,7 @@ An application that closes other things too, such as an HTTP server, listens for
 If nothing has called `dispose()` 5 seconds after the bus stopped, and the process is still running, the bus logs a warning. If the process doesn't end after a signal, look for:
 
 - **A listener that a library adds.** It counts too, so call `dispose()` from a listener of your own. OpenTelemetry's `@opentelemetry/auto-instrumentations-node/register` adds one for `SIGTERM`, for example.
-- **A client or connection pool that you made** and passed to a transport or persistence. The bus doesn't close those, so close them yourself after `dispose()`, as in the [MongoDB outbox](/persistence/mongodb#transactions) example.
+- **A client or connection pool that you made** and passed to a transport. The bus doesn't close those, so close them yourself after `dispose()`. It does close one that you passed to the [Postgres](/persistence/postgres#configuration) or [MongoDB](/persistence/mongodb#configuration) persistence.
 
 Hosts that own shutdown, such as NestJS or AWS Lambda, call `stop()` and `dispose()` at their own time. Pass `withInterruptSignals([])` there, so the bus doesn't listen at all. `@node-ts/bus-nestjs` does that for you.
 

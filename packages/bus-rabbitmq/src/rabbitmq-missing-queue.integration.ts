@@ -131,6 +131,23 @@ describe('RabbitMqTransport', () => {
         )
       )
       .callback(() => events.emit('disconnected'))
+    logger
+      .setup(l =>
+        l.warn(
+          It.is<string>(m => m.includes('Nothing else has the message')),
+          It.isAny()
+        )
+      )
+      .callback(() => events.emit('waiting for a copy'))
+    const lost: { messageId: string }[] = []
+    logger
+      .setup(l =>
+        l.error(
+          It.is<string>(m => m.includes('the message may be lost')),
+          It.isAny()
+        )
+      )
+      .callback((_message, context) => lost.push(context))
 
     const configure = (transport: RabbitMqTransport, busLogger: Logger) =>
       Bus.configure()
@@ -197,6 +214,10 @@ describe('RabbitMqTransport', () => {
       transport,
       failures,
       /**
+       * What was logged about each message that the bus gave up on, though nothing else has it
+       */
+      lost,
+      /**
        * The value of each command that was handled, once for each time
        */
       handled,
@@ -230,6 +251,10 @@ describe('RabbitMqTransport', () => {
        */
       replaced: async () => once(events, 'replaced'),
       disconnected: async () => once(events, 'disconnected'),
+      /**
+       * Resolves once the bus has stopped for long enough to give up on a copy, if the original weren't gone
+       */
+      waitingForCopy: async () => once(events, 'waiting for a copy'),
       /**
        * Resolves once the handler holds a command that was sent with `holdHandler`. It fails or retries the command when released.
        */
@@ -859,6 +884,73 @@ describe('RabbitMqTransport', () => {
         expect(sorted(messages)).toEqual(values)
         expect(messages[0].failure).toMatchObject({ failedAttempts: 1 })
       })
+    })
+  })
+
+  describe('when RabbitMQ is slow to answer while the bus is disposed with a message to retry and one it has not read, after its queues were deleted', () => {
+    let proxy: TcpProxy
+    let sut: ReturnType<typeof createSut>
+    let disposed: Promise<void>
+
+    beforeEach(async () => {
+      proxy = new TcpProxy(connectionString)
+      await proxy.listen()
+      sut = createSut('disposed-slowly', true, {
+        ...REPLACEABLE,
+        connectionString: proxy.connectionString
+      })
+      await sut.start()
+      const handling = sut.handling()
+      await sut.bus.send(new TestMissingQueueCommand('handled', true))
+      await handling
+      // The one worker is busy, so what comes from another queue isn't read
+      const restored = sut.restored()
+      await channel.deleteQueue(sut.queueName)
+      await restored
+      await sut.bus.send(new TestMissingQueueCommand('unread'))
+      await sut.allDelivered()
+      await channel.deleteQueue(sut.deadLetterQueueName)
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName, {
+          arguments: { 'x-max-length': 10 }
+        })
+      ])
+      await sut.outlastRetries()
+      const waiting = sut.waitingForCopy()
+      proxy.holdReplies = true
+      sut.release('retry')
+      disposed = sut.bus.dispose()
+      // Without the wait, it's disposed first
+      await Promise.race([waiting, disposed])
+    })
+
+    afterEach(async () => {
+      proxy.release()
+      await sut.dispose()
+      await proxy.close()
+    })
+
+    it('should wait for the answer, then dead-letter both', async () => {
+      proxy.release()
+      await disposed
+      await channel.assertQueue(sut.deadLetterQueueName, {
+        arguments: { 'x-queue-type': REPLACEABLE.queueType }
+      })
+      await expect(sut.drainAll(sut.deadLetterQueueName, 2)).resolves.toEqual([
+        'handled',
+        'unread'
+      ])
+      expect(sut.lost).toEqual([])
+    })
+
+    it('should log which messages may be lost if the time to close is up first', async () => {
+      await sut.transport.dispose({ signal: AbortSignal.abort() })
+      await disposed
+      expect(sut.lost).toMatchObject([
+        { messageId: expect.any(String) },
+        { messageId: expect.any(String) }
+      ])
     })
   })
 

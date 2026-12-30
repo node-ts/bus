@@ -89,6 +89,14 @@ export interface PersistenceInitializationOptions {
   parking?: boolean
 }
 
+export interface BeginTransactionOptions {
+  /**
+   * The name of the message the transaction is begun for, so that the persistence can name it in its logs, or
+   * `undefined` for a `bus.transaction()`
+   */
+  messageName?: string | undefined
+}
+
 export interface PersistenceProvisionOptions {
   /**
    * The workflow state the bus stores in the persistence
@@ -316,10 +324,13 @@ export interface Persistence {
    * committed. A bus configured with `withOutbox()` needs it, together with the methods that store outgoing
    * messages and `removeIncomingMessagesBefore`, and begins one for each message it handles and each
    * `bus.transaction()`.
+   * @param options what the transaction is for
    * @returns the transaction, which holds what it needs, such as a database connection, until the bus commits it or
    * rolls it back
    */
-  beginTransaction?(): Promise<PersistenceTransaction>
+  beginTransaction?(
+    options?: BeginTransactionOptions
+  ): Promise<PersistenceTransaction>
 
   /**
    * If provided, removes the inbox's records of handled messages, made by `PersistenceTransaction.recordIncomingMessage`,

@@ -1,6 +1,7 @@
 export * from './error'
 export * from './in-memory-persistence'
 export {
+  BeginTransactionOptions,
   PersistedWorkflow,
   Persistence,
   PersistenceInitializationOptions,

@@ -297,13 +297,18 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Waits for the broker to confirm what it was sent, then closes the connection. Sends that can't be written any more
    * reject, as does every send after this.
    *
-   * It waits a few seconds at most, unless the broker has stopped reading from the connection because it's low on memory
-   * or disk. Closing the connection would then lose what was sent, so it waits until the broker reads again.
+   * It waits a few seconds at most, except:
+   * - for the copies of messages whose queue was deleted, until its signal is aborted. Nothing else has those messages.
+   * - if the broker has stopped reading from the connection because it's low on memory or disk. Closing the connection
+   *   would then lose what was sent, so it waits until the broker reads again.
    * @param options once its signal is aborted, it only waits in that last case
    */
   async dispose(options?: DisposeOptions): Promise<void> {
+    const { stopTimeoutMs } = this.limits
     const closing = this.close(
-      options?.signal.aborted ? 0 : this.limits.stopTimeoutMs
+      options?.signal.aborted ? 0 : stopTimeoutMs,
+      // Copies of unread messages can also wait for the topology first
+      options?.signal ?? AbortSignal.timeout(2 * stopTimeoutMs)
     )
     await closeOrDestroy(
       async () => closing,
@@ -319,8 +324,11 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     }
   }
 
-  private async close(timeoutMs: Milliseconds): Promise<void> {
-    await this.consumer?.unreadKept()
+  private async close(
+    timeoutMs: Milliseconds,
+    signal: AbortSignal
+  ): Promise<void> {
+    await this.consumer?.unreadKept(signal)
     this.stopPeriod.freeze()
     this.connection.startClosing()
     const deadline = (await this.publisher?.close(timeoutMs)) ?? Date.now()
@@ -461,7 +469,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    * Handlers can still send, and their sends still wait until RabbitMQ confirms them, however long that takes, since
    * nothing else would send them. A warning is logged after a few seconds. A message the bus has stored rejects by then,
    * and is sent later. So does returning or dead-lettering a message, but that can still complete until the transport
-   * disconnects.
+   * disconnects. If the message's queue was deleted, it waits until then, since nothing else has the message.
    *
    * What waits for the topology is given up on after those few seconds. A send rejects, since it was never sent, and a
    * message that was going to be retried is dead-lettered, since its queue may be gone.
