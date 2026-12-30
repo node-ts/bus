@@ -142,6 +142,14 @@ It's still stopped and disposed with the application. To stop it before anything
 
 Provide class handlers and workflows in modules the application imports, not in ones loaded with Nest's `LazyModuleLoader`. The `ModuleRef` the bus resolves them with keeps the list of providers from the first time it's used, so it doesn't find a module loaded after that, even if you call `initialize()` again.
 
+## Health checks
+
+[`bus.health()`](/guide/health-checks) has an answer for each kind of probe. With [`@nestjs/terminus`](https://docs.nestjs.com/recipes/terminus):
+
+<<< @/snippets/nestjs-health.ts#controller
+
+Without it, answer with a 503 by throwing Nest's `ServiceUnavailableException` when `live` or `ready` is false. The application only listens once the bus has started, so until then a probe can't connect, which counts as a failure. On Kubernetes, give the liveness probe an `initialDelaySeconds` that's longer than that takes.
+
 ## Request-scoped providers
 
 The bus resolves class handlers and workflows for each message. Request-scoped providers, and providers that depend on them, get a request scope for each delivery of a message, shared by every handler and workflow that handles it, including all the workflow instances a `when` matches. A retry of the message is a new delivery, so it gets new request-scoped providers rather than those of the attempt that failed, and so does each send of the same message object. Nest's `REQUEST` is a `BusRequest`, with the message and its attributes:

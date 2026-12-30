@@ -15,6 +15,10 @@ export interface BrokerMessage {
 }
 
 export interface BrokerClient {
+  /**
+   * When it lost its connection, until it's connected again
+   */
+  readonly lostAt: Date | undefined
   connect(): Promise<void>
   close(): Promise<void>
   destroy(): void

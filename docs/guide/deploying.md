@@ -47,15 +47,11 @@ If you hadn't pruned, the queue still gets the messages that only the new versio
 
 ## Health checks
 
-Use `bus.state` for a readiness check, so that a rollout waits until the new instance is receiving messages. It's `starting`, `started`, `stopping` or `stopped`:
+Point your platform's readiness probe at [`bus.health().ready`](/guide/health-checks), so that a rollout waits until the new instance receives messages. If it can't, because its queue is missing or it isn't allowed to read it, the rollout stops there and the old instances keep running.
 
-<<< @/snippets/health-check.ts#readiness
+`initialize()` rejects if the broker can't be reached or something [isn't provisioned](/guide/provisioning#checking-resources-at-startup), which ends the process, for the platform to start it again.
 
-`initialize()` rejects if the broker can't be reached or something [isn't provisioned](/guide/provisioning#checking-resources-at-startup), which ends this process, for the platform to start it again.
-
-**For liveness, check only that the process answers.** `bus.state` doesn't say whether the broker can be reached: it stays `started` during an outage, while the bus keeps trying. Don't restart instances because the broker is down. They recover by themselves, unless you limit RabbitMQ's [`connectionRecovery`](/transports/rabbitmq#configuration), and a new one may not start until it's back. To find a service that has stopped handling messages, [alert on its queue](/guide/scaling-and-monitoring).
-
-A send-only bus, or one with a [receiver](/transports/sqs-lambda), is never started, so its state is always `stopped`.
+**Don't restart instances because the broker is down.** They recover by themselves, and a new one may not start until the broker is back. So `bus.health().live`, for a liveness probe, stays true in an outage. [Health checks](/guide/health-checks) has the probes of Kubernetes and Amazon ECS, and what to alert on.
 
 ## In containers
 
@@ -130,8 +126,10 @@ spec:
           command: [node, dist/index.js]
           envFrom:
             - secretRef: { name: reservations }
+          livenessProbe:
+            httpGet: { path: /live, port: 8080 }
           readinessProbe:
-            httpGet: { path: /, port: 8080 }
+            httpGet: { path: /ready, port: 8080 }
 ```
 
 ## On AWS Lambda
@@ -140,6 +138,7 @@ Provision before you update the function, as above. Lambda starts and stops the 
 
 ## See also
 
+- [Health checks](/guide/health-checks)
 - [Provisioning](/guide/provisioning), for what's created and the permissions it needs
 - [Changing a message](/guide/messages/changing-a-message)
 - [Monitoring and scaling](/guide/scaling-and-monitoring), for what to watch afterwards
