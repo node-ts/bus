@@ -59,6 +59,22 @@ export interface TransportInitializationOptions {
    * @default false
    */
   requiresLeaseRenewal?: boolean | undefined
+
+  /**
+   * Tells the bus about a message that the transport received but couldn't read, and dead-letters itself, so that
+   * `withWideEvents()` reports it. The bus never sees the message otherwise. Call it once for each, when moving the message
+   * begins. It never throws, and only a bus-core older than the transport leaves it out.
+   * @param failure what the message is dead-lettered with, from `createMessageFailure()`
+   * @param deadLettered settles once the message has been moved, or couldn't be. The transport still has to handle its
+   * rejection.
+   * @example
+   * const deadLettered = this.deadLetter(raw, failure)
+   * this.reportUnreadableMessage?.(failure, deadLettered)
+   * await deadLettered
+   */
+  reportUnreadableMessage?:
+    | ((failure: MessageFailure, deadLettered: Promise<unknown>) => void)
+    | undefined
 }
 
 export interface TransportProvisionOptions {

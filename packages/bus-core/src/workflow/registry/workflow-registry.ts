@@ -466,6 +466,7 @@ export class WorkflowRegistry {
           reply: context.reply.bind(context),
           failMessage: context.failMessage.bind(context),
           returnMessage: context.returnMessage.bind(context),
+          addWideEventFields: fields => context.addWideEventFields?.(fields),
           attributes,
           complete: workflowStateChange => ({
             ...workflowStateChange,

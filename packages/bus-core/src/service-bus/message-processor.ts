@@ -10,6 +10,8 @@ import { TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
+import { MessageOutcome } from '../wide-events'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { BusShuttingDown } from './error'
 
 /**
@@ -54,6 +56,10 @@ export class MessageProcessor<TTransportMessage> {
     ) => MessageLease,
     private readonly assertNotGivenUp: () => void,
     private readonly hasReceiver: boolean,
+    private readonly settledMessages: Pick<
+      SettledMessageReporter,
+      'received' | 'failed' | 'settled'
+    >,
     private readonly logger: Logger
   ) {}
 
@@ -69,15 +75,19 @@ export class MessageProcessor<TTransportMessage> {
   async handleReceivedMessage(
     message: TransportMessage<TTransportMessage>
   ): Promise<Settlement | undefined> {
+    this.settledMessages.received(message)
     let settlement: Settlement
+    let lease: MessageLease | undefined
     try {
       if (message.readError) {
+        this.settledMessages.failed(message, message.readError)
         throw message.readError
       }
       Object.freeze(message)
       // First, since its time is running
-      const lease = this.createLease(message)
-      this.leases.set(message, lease)
+      const newLease = this.createLease(message)
+      lease = newLease
+      this.leases.set(message, newLease)
 
       this.logger.debug('Message read from transport', {
         ...describeMessage(message),
@@ -89,7 +99,7 @@ export class MessageProcessor<TTransportMessage> {
         async () =>
           this.messageLifecycleContext.run(
             { messageReturnedToQueue: false, messageFailed: false },
-            async () => this.admitAndHandle(message, lease)
+            async () => this.admitAndHandle(message, newLease)
           ),
         true,
         message
@@ -99,18 +109,33 @@ export class MessageProcessor<TTransportMessage> {
         'Failed to handle and dispatch message from transport',
         { ...describeMessage(message), error: serializeError(error) }
       )
+      this.settledMessages.settled(
+        message,
+        message.readError
+          ? // The receiver's host delivers it again
+            { outcome: MessageOutcome.Retried }
+          : {
+              outcome: MessageOutcome.SettlementFailed,
+              settlementError: { error },
+              abortReason: lease?.signal.reason
+            }
+      )
       // Receivers expect the host to return the message to the queue for retry
       if (this.hasReceiver) {
         throw error
       }
       return undefined
     } finally {
-      this.leases.get(message)?.stop()
+      lease?.stop()
       this.leases.delete(message)
       this.abandonedMessageGuard.release(message)
     }
 
-    if (settlement.outcome === 'retried' && this.hasReceiver) {
+    this.settledMessages.settled(message, {
+      ...settlement,
+      abortReason: lease.signal.reason
+    })
+    if ('error' in settlement && this.hasReceiver) {
       // The receiver host deletes messages that succeed, so a retried message must be reported as failed
       this.logger.debug(
         'Message is being retried and will be reported to the receiver host as failed',
@@ -160,7 +185,7 @@ export class MessageProcessor<TTransportMessage> {
         this.assertNotGivenUp()
       } catch (error) {
         // Left as it is, so that it's delivered again
-        return { outcome: 'retried', error }
+        return { outcome: MessageOutcome.Abandoned, error }
       }
     }
     // Settled outside the incoming middleware, so the message is still deleted when a middleware doesn't call next()

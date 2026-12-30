@@ -19,6 +19,8 @@ import { BusDependencies } from '../service-bus/bus-dependencies'
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { ClassConstructor } from '../util'
+import { SettledMessage, WideEventFields } from '../wide-events'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { PersistenceTransaction } from '../workflow/persistence'
 import { HandlerDispatchRejected, HandlerNotRegistered } from './error'
 import {
@@ -77,6 +79,10 @@ export class HandlerDispatcher {
       TransportMessage<unknown>,
       MessageLease
     >,
+    private readonly settledMessages: Pick<
+      SettledMessageReporter,
+      'onSettled' | 'addFields' | 'handlerCalled' | 'skippedAsDuplicate'
+    >,
     private readonly logger: Logger
   ) {}
 
@@ -91,7 +97,9 @@ export class HandlerDispatcher {
       message: transportMessage.domainMessage,
       attributes: transportMessage.attributes,
       transportMessage,
-      requestedSettlement: this.messageSettler.bindRequestedSettlement()
+      requestedSettlement: this.messageSettler.bindRequestedSettlement(),
+      onSettled: (listener: (message: SettledMessage) => unknown) =>
+        this.settledMessages.onSettled(transportMessage, listener)
     })
   }
 
@@ -176,6 +184,7 @@ export class HandlerDispatcher {
       this.messageSettler.noteInboxRecordCommitted()
     }
     if (!handled) {
+      this.settledMessages.skippedAsDuplicate(transportMessage)
       return
     }
 
@@ -247,7 +256,9 @@ export class HandlerDispatcher {
       ) =>
         this.messageSender.reply(transportMessage, message, messageAttributes),
       failMessage: async () => this.messageSettler.failMessage(),
-      returnMessage: async () => this.messageSettler.returnMessage()
+      returnMessage: async () => this.messageSettler.returnMessage(),
+      addWideEventFields: (fields: WideEventFields) =>
+        this.settledMessages.addFields(transportMessage, fields)
     })
   }
 
@@ -262,6 +273,7 @@ export class HandlerDispatcher {
     handler: HandlerDefinition
   ): Promise<void> {
     const { attributes } = transportMessage
+    this.settledMessages.handlerCalled(transportMessage, handlerNameOf(handler))
     const context = this.createHandlerContext(transportMessage)
     const invocationContext: HandlerInvocationContext = Object.freeze({
       ...context,

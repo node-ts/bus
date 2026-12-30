@@ -228,6 +228,20 @@ describe('handlerContext', () => {
     })
   })
 
+  describe('when adding wide event fields', () => {
+    it('should record them as they would be reported', () => {
+      const sut = handlerContext()
+      expect(sut.wideEventFields).toEqual({})
+      sut.addWideEventFields({ customerId: 'c-1', total: 1 })
+      sut.addWideEventFields({ total: 2, placedAt: new Date(0) })
+      expect(sut.wideEventFields).toEqual({
+        customerId: 'c-1',
+        total: 2,
+        placedAt: '1970-01-01T00:00:00.000Z'
+      })
+    })
+  })
+
   describe('when a function is overridden', () => {
     const replies: string[] = []
     let sut: RecordingHandlerContext

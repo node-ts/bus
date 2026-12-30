@@ -76,6 +76,7 @@ export class MiddlewarePipeline {
   private readonly incoming: Middleware<IncomingContext>[]
   private readonly handler: Middleware<HandlerInvocationContext>[]
   private readonly outgoing: Middleware<OutgoingContext>[]
+  private readonly background: NonNullable<BusMiddleware['background']>[]
 
   /**
    * @param workInProgress what the bus is doing, which its middleware is counted in
@@ -88,6 +89,9 @@ export class MiddlewarePipeline {
     this.incoming = middleware.flatMap(m => (m.incoming ? [m.incoming] : []))
     this.handler = middleware.flatMap(m => (m.handler ? [m.handler] : []))
     this.outgoing = middleware.flatMap(m => (m.outgoing ? [m.outgoing] : []))
+    this.background = middleware.flatMap(m =>
+      m.background ? [m.background] : []
+    )
   }
 
   /**
@@ -106,6 +110,18 @@ export class MiddlewarePipeline {
       context,
       dispatch
     )
+  }
+
+  /**
+   * Starts what the bus does by itself, in the async context the middleware chooses
+   * @param run starts it
+   * @returns what `run` returns
+   */
+  runInBackground<T>(run: () => T): T {
+    return this.background.reduceRight<() => T>(
+      (inner, background) => () => background(inner),
+      run
+    )()
   }
 
   /**

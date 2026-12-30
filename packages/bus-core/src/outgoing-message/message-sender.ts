@@ -35,6 +35,7 @@ import {
 import { describeMessage } from '../transport/describe-message'
 import { isInstanceOf } from '../util/error-text'
 import { randomUUID } from '../util/node-builtins'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { assertMessageName } from './assert-message-name'
 import { assertNotReceived } from './assert-not-received'
 import { DelayedDelivery } from './delayed-delivery'
@@ -92,6 +93,7 @@ export class MessageSender {
     ) => Promise<void>,
     private readonly unrestoredValueWarning: UnrestoredValueWarning,
     private readonly readsItsQueue: boolean,
+    private readonly settledMessages: Pick<SettledMessageReporter, 'sending'>,
     private readonly logger: Logger
   ) {}
 
@@ -281,6 +283,10 @@ export class MessageSender {
       ...(delayedUntil ? { dueAt: delayedUntil } : {}),
       dispatched: settle.promise
     } as OutgoingContext
+    this.settledMessages.sending(
+      this.messageHandlingContext.getReceived(),
+      context
+    )
     let dispatched = false
     let refusedInOutbox = false
     let outboxed: OutboxedMessage | undefined
