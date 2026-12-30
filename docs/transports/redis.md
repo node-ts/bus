@@ -89,7 +89,7 @@ When the [recoverability policy](/guide/recoverability) retries a message, a cop
 
 A dead-lettered message is moved to the queue's dead letter stream, `bus:{<queueName>}:dead-letter`, in one script, with its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` field and without its attempt count, so a replayed message gets all its attempts again. Entries older than `deadLetterRetentionMs` are trimmed as new ones are added. Trimming is approximate, so a few older entries may stay a while. A message that can't be parsed is dead-lettered straight away, with the parse error as its failure.
 
-To read, replay or delete them, see [Handling dead letters](/guide/dead-letters#redis).
+To list, replay or remove them, use [`bus failed --source dead-letters`](/guide/dead-letters).
 
 ## Delayed delivery
 

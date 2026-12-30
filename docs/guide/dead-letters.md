@@ -1,15 +1,33 @@
 ---
 title: Handling dead letters
-description: What to do when a message is in the dead letter queue. Find out whose it is and why it failed, fix the cause, then replay or delete it, on each broker.
+description: What to do when a message is in the dead letter queue. List dead letters with bus failed, find out why each failed, then replay or remove it.
 ---
 
 # Handling dead letters
 
-A message in a dead letter queue failed every attempt, and waits there for someone to replay or delete it. Other messages are still handled. This page is for when you've found one: how to tell whose it is and why it failed, and the commands for your broker.
+A message in a dead letter queue failed every attempt, and waits there for someone to replay or remove it. Other messages are still handled. This page is for when you've found one.
 
-1. **Look at it**, with the commands for [RabbitMQ](#rabbitmq), [Amazon SQS](#amazon-sqs), [Azure Service Bus](#azure-service-bus), [Redis](#redis) or [Postgres](#postgres). It says [whose message it is](#shared-queues), and [why it failed](#why-it-failed). Looking is safe, apart from what your broker's section warns about.
+On RabbitMQ, Amazon SQS, Redis and Postgres, [`bus failed`](https://www.npmjs.com/package/@node-ts/bus-cli) from `@node-ts/bus-cli` does it, with the bus configuration that a module exports, as [`bus provision`](/guide/provisioning#exporting-the-bus-configuration) does:
+
+```sh
+npx bus failed list dist/bus-configuration.js --source dead-letters
+```
+
+```txt
+Found 1 dead letter of reservations-service:
+
+  01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e  reservations/reserve-room
+    Failed 2026-12-30T03:17:11.474Z after 10 attempts, messageId d1d72c28-ebe8-4fb3-a0a4-5b19e248fe30
+    Error: The booking API answered 503 for booking-1
+
+Left alone: 3 of billing-service
+```
+
+1. **List them.** The module says whose: only that service's are listed, with [why they failed](#why-it-failed). Those of [other services](#shared-queues) in the same queue are counted.
 2. **Fix the cause**, and deploy the fix. If a dependency was down, check that it's back. A message that's replayed before that fails again, and comes back.
-3. **[Decide](#replay-or-delete)** whether to replay or delete it, then do it with the commands for your broker.
+3. **[Decide](#replay-or-delete)** whether to replay or remove it, then [do it](#bus-failed).
+
+For Azure Service Bus, there's [a script](#azure-service-bus) instead.
 
 How long you have depends on the broker:
 
@@ -19,11 +37,84 @@ How long you have depends on the broker:
 
 If there are many, look at one first. Messages that failed for the same reason can be replayed together.
 
+## Listing, replaying and removing them {#bus-failed}
+
+```sh
+# Replay one, after a look at what that would do
+npx bus failed replay dist/bus-configuration.js --source dead-letters --id 01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e --dry-run
+npx bus failed replay dist/bus-configuration.js --source dead-letters --id 01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e
+
+# Replay those that failed in an outage
+npx bus failed replay dist/bus-configuration.js --source dead-letters \
+  --failed-after 2026-12-30T03:00:00Z --failed-before 2026-12-30T04:00:00Z
+
+# Delete one for good
+npx bus failed remove dist/bus-configuration.js --source dead-letters --id 01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e
+```
+
+- **`list`** prints the first 100, or as many as `--limit` says. `--id`, `--name`, `--failed-after` and `--failed-before` choose which.
+- **`replay`** puts messages back in the service's own queue, where a started service handles them. Choose them with `--id`, with those filters, or with `--all`. It prints them first, then replays exactly those: 100, or up to 1,000 with `--limit`. For more, check that these are handled, then run it again.
+- **`remove`** deletes the messages with the ids you give, 1,000 at most.
+
+An `--id` can also be the message's `messageId`, unless two dead letters have the same one.
+
+**The service can keep running.** A message that fails again isn't replayed twice.
+
+**If it's interrupted**, no message is lost, but one can be both replayed and still a dead letter. Each id is printed once it's done, so that's only ever the one after the last id printed. When the command can still tell, it names it as `In doubt`. See whether that one was handled before you replay it again. `Ctrl+C` finishes the message in hand and puts the others back. Pressing it again ends the command at once.
+
+**The body, attributes and headers of a message are never printed**, nor is the stack of its error. The error's message is, since you need it, but your code or a library wrote it, so it can quote the message. To see a message itself, use the broker's own tools.
+
+### In scripts and monitoring {#json}
+
+`--json` prints a report instead, described by the `DeadLetterListReport` and `DeadLetterChangeReport` types that `@node-ts/bus-cli` exports. It leaves out the message of each error, as it tends to end up in logs, unless you pass `--errors`. Fields may be added to it, and are only renamed or removed with a new `formatVersion`:
+
+```json
+{
+  "formatVersion": 1,
+  "source": "dead-letters",
+  "endpoint": "reservations-service",
+  "messages": [
+    {
+      "id": "01b0f5c4-8f0e-4c3a-9a51-7e0f0c5f5f0e",
+      "messageId": "d1d72c28-ebe8-4fb3-a0a4-5b19e248fe30",
+      "messageName": "reservations/reserve-room",
+      "failedAt": "2026-12-30T03:17:11.474Z",
+      "failedAttempts": 10,
+      "error": { "name": "Error" }
+    }
+  ],
+  "more": false,
+  "incomplete": false,
+  "others": [{ "kind": "endpoint", "endpoint": "billing-service", "count": 3 }]
+}
+```
+
+`incomplete` means that there may be more, which someone else was looking at.
+
+`list --check` exits with `3` if this service has any, and with `1` if it found none but may have missed some. Run it now and then, such as after a deployment. For an alert, use [your broker's metric](/guide/scaling-and-monitoring#what-to-alert-on): on RabbitMQ and SQS, each check takes the messages from the queue and puts them back.
+
+The same is on the bus:
+
+<<< @/snippets/dead-letters.ts#api
+
+### Permissions {#permissions}
+
+It connects as the service does, but a service doesn't need to read its dead letters, so [`bus provision --permissions`](/guide/provisioning) leaves these out. Give them to whoever runs the command:
+
+| Broker     | What it needs, besides what the service has                                                                                                                                                                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RabbitMQ   | Nothing over AMQP. If you set [`managementUrl`](#rabbitmq), a user that can use the management API                                                                                                                                                                           |
+| Amazon SQS | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey` |
+| Redis      | The commands `XRANGE` and `XDEL`, for the ACL user                                                                                                                                                                                                                           |
+| Postgres   | `SELECT` and `DELETE` on `transport_dead_letters`                                                                                                                                                                                                                            |
+
 ## Whose message is it? {#shared-queues}
 
 On RabbitMQ, Amazon SQS and Azure Service Bus, **services share one dead letter queue** unless each has [its own](/guide/deploying#naming-queues): `dlq` on SQS, and `dead-letter` on the other two. An event that two services handle can be in there twice, once for each. Postgres and Redis keep each service's apart.
 
-Each message has to go back to the service that failed on it. That's the `endpoint` in its `bus-failure`, which is the name of that service's queue. The scripts below print it as `service`, and only touch the messages of the service that you name. They get it from the broker for a message without a `bus-failure`.
+Each message has to go back to the service that failed on it. That's the `endpoint` in its `bus-failure`, which is the name of that service's queue. `bus failed` compares that with the queue of the bus it's given, and never changes a message of another service. For a message without a `bus-failure`, it asks the broker where it came from.
+
+Some don't say whose they are, such as one that was put there by hand. Those are only counted: replay them with the broker's own tools.
 
 ::: warning Tools that move or empty a whole queue
 A RabbitMQ shovel, an SQS redrive, and purging a queue don't look at whose a message is. On a shared queue, they send every service's messages to one service, or delete them all. The others never get theirs back, and that one handles the same event more than once. Only use them on a dead letter queue that a single service uses.
@@ -67,7 +158,7 @@ These errors come from the bus rather than from your code:
 
 [Failure metadata](/guide/recoverability#failure-metadata) describes each field, and how to read it from code.
 
-## Replay or delete a dead letter {#replay-or-delete}
+## Replay or remove a dead letter {#replay-or-delete}
 
 **Replay** a message when its work still has to be done. It goes to the back of the service's queue, behind newer messages, with the attributes and `messageId` it had. It gets all its attempts again, except perhaps after an [SQS redrive](#amazon-sqs-redrive). Before you do:
 
@@ -78,70 +169,37 @@ These errors come from the bus rather than from your code:
 
 With `withOutbox()`, a message that the service has already handled is [skipped](/guide/outbox#the-inbox), so replaying one twice is safe for 7 days.
 
-**Delete** a message when its work is done, or shouldn't be done any more. That can't be undone, so save what it says first if someone may ask for it.
+**Remove** a message when its work is done, or shouldn't be done any more. That can't be undone, so save what it says first if someone may ask for it.
 
-In the commands below, the service's queue is `reservations-service`. Use your own names.
-
-## The script for RabbitMQ, SQS and Azure {#the-script}
-
-These brokers have no command that picks one message out of a queue. They only give out messages in turn. So each has a script below, which takes what's in the queue, changes the messages you name, and puts the others back. The commands are the same for all three:
-
-```sh
-# Look: prints each message's id, service, body and failure
-node dead-letters.mts list
-
-# Replay one message of a service, or delete it
-node dead-letters.mts replay reservations-service <id>
-node dead-letters.mts delete reservations-service <id>
-
-# Replay all of that service's messages
-node dead-letters.mts replay reservations-service all
-```
-
-Save it as `dead-letters.mts` in an empty folder, outside your projects, and run it there with Node.js 24, on a machine that can reach the broker. It reads the default dead letter queue. For another, set `DEAD_LETTER_QUEUE` to its name.
-
-- **The service can keep running.** `all` means the messages that are there when it starts, so one that fails again isn't replayed twice.
-- **If a replay is interrupted**, such as by a lost connection, no message is lost, but one can be in both queues. If `list` still shows the message after the last one that it printed, that service may have been sent it already. Replaying it again then handles it twice.
-- **A deleted message can't be got back.** `delete` prints it first, so keep the output.
-- **Run it once at a time.** While it runs, nobody else sees the messages that it holds, in another `list` or in the broker's own pages.
+Below is what differs on each broker. In the commands, the service's queue is `reservations-service`. Use your own names.
 
 ## Dead letters on RabbitMQ {#rabbitmq}
 
-Install the client in the script's folder, and set the address of the broker. For another virtual host than the default, end it with the name, such as `/prod`:
+RabbitMQ only shows a message by handing it out. So the command takes every message in the queue, in blocks, and puts back those it doesn't change.
 
-```sh
-npm init -y
-npm i amqplib
-export RABBITMQ_URL='amqp://guest:guest@localhost'
-```
+- **While it runs, nobody else sees the messages**, in another `list` or in the management UI. With 100,000 of them, that's a few seconds.
+- **It changes the order of the queue.** Messages that are put back can end up behind others. The management UI's **Get messages** does that too, so don't go by a message's place in the queue. In the UI, only use an **Ack Mode** that says **requeue true**. The others delete what they show.
 
-<<< @/snippets/rabbitmq-dead-letters.ts#script
+::: warning Looking can use up a delivery limit
+A quorum queue can have a [delivery limit](/transports/rabbitmq#shared-dead-letter-queues), and RabbitMQ deletes a dead letter that goes over it. The queue that the bus makes has one of 1,000,000. One made in another way has 20 on RabbitMQ 4, and a policy can lower either.
 
-`id` is the `messageId`, so the copies of an event that two services failed on have the same one. That's why the script needs the service too.
+- **Before 4.3**, each look counts. The command reads the limit first, for which it needs the transport's [`managementUrl`](/transports/rabbitmq#configuration), and refuses a queue with a limit under 1,000.
+- **From 4.3**, only a look that's cut off counts, such as by a lost connection. The command stops with `RabbitMqDeadLetterQueueUnsafe` before a dead letter gets near the limit. Without a `managementUrl` it can't read that, so it stops at a message that was cut off 3 times. That can also be one that RabbitMQ moved itself. Set `managementUrl` to go on.
 
-**Looking changes the order of the queue.** Messages that are put back can end up behind others, whether you look with this script or with **Get messages** in the management UI. So don't go by a message's place in the queue, as the UI and a shovel do: what was first when you looked may not be first any more. In the UI, only use an **Ack Mode** that says **requeue true**. The others delete what they show.
-
-::: warning If you made the dead letter queue yourself
-A quorum queue without a [delivery limit](/transports/rabbitmq#shared-dead-letter-queues) of its own has one of 20 on RabbitMQ 4, and deletes a message that goes over it. Before 4.3, each look counts towards it. From 4.3, only one that's cut off does. This shows the queue's arguments:
-
-```sh
-rabbitmqctl -q list_queues name type arguments policy messages
-```
-
-If it's a `quorum` queue with neither an `x-delivery-limit` nor a policy, set one before you look:
+To raise the limit:
 
 ```sh
 rabbitmqctl set_policy dead-letters '^dead-letter$' '{"delivery-limit": 1000000}' --apply-to quorum_queues
 ```
 
-The queue that the bus makes has a limit of 1,000,000.
+A lower `x-delivery-limit` that the queue was declared with still wins. Then use a shovel.
 :::
 
 ### Replay everything with a shovel {#rabbitmq-shovel}
 
-If **only one service uses the dead letter queue**, a [shovel](https://www.rabbitmq.com/docs/shovel) can move all of it, without Node.js. It's a plugin that comes with RabbitMQ but is off by default. Run these commands where the broker runs. If that's a container, open a shell in it with `docker exec -it <container> bash` first.
+If **only one service uses the dead letter queue**, a [shovel](https://www.rabbitmq.com/docs/shovel) can move all of it, also when there are more than you want to replay by the thousand. It's a plugin that comes with RabbitMQ but is off by default. Run these commands where the broker runs. If that's a container, open a shell in it with `docker exec -it <container> bash` first.
 
-1. Look at the queue with the script or the management UI, and check that the `endpoint` of every message is the service you're replaying to.
+1. Run `bus failed list`, and check that it left none alone.
 2. Enable the plugin. This needs no restart, and only has to be done once:
 
    ```sh
@@ -179,27 +237,18 @@ If **only one service uses the dead letter queue**, a [shovel](https://www.rabbi
 
 ## Dead letters on Amazon SQS {#amazon-sqs}
 
-Install the client in the script's folder. It uses the credentials and region that the AWS CLI does:
+SQS only shows a message by handing it out, which hides it from others for a while.
 
-```sh
-npm init -y
-npm i @aws-sdk/client-sqs
-export AWS_REGION=us-east-1
-```
-
-<<< @/snippets/amazon-sqs-dead-letters.ts#script
-
-`id` is the one that SQS gave the message. The message itself is inside the `body`, an envelope that SNS adds.
-
-- **It hides the messages it reads for up to 5 minutes**, and shows them again when it ends. If you stop it halfway, they come back after that time. Nothing is deleted.
-- **`list` can miss a message** that someone else is looking at, in the console for example. Run it again a little later if you expect more.
-- **It's for standard queues.** On a FIFO queue it only sees some of the messages, and SQS refuses what it sends. Use a redrive there.
+- **It hides the messages it reads for up to 5 minutes**, and shows them again when it ends. If it's killed, they come back after that time. Nothing is deleted.
+- **`list` can miss a message** that someone else is looking at, in the console for example. It then says that there may be more. Run it again a little later.
+- **A message is only changed within 4 minutes** of when it was read, while it's still hidden. If a replay takes longer, it stops with `SqsDeadLetterHeldTooLong`, and the rest are as they were. Run it again for those.
+- **It refuses a FIFO queue**, and a dead letter queue that has a redrive policy itself, since looking could move its messages on. Use a redrive for those.
 
 All of this also works for a service on [AWS Lambda](/transports/sqs-lambda).
 
 ### Replay everything with a redrive {#amazon-sqs-redrive}
 
-If **only one service uses the dead letter queue**, SQS can move all of it. A [redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) can't filter, so first check with `list` that the `service` of every message is the one you're replaying to. Then start it, with the service queue as its destination:
+If **only one service uses the dead letter queue**, SQS can move all of it. A [redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) can't filter, so first check that `bus failed list` left none alone. Then start it, with the service queue as its destination:
 
 ```sh
 aws sqs start-message-move-task \
@@ -214,20 +263,32 @@ aws sqs list-message-move-tasks \
 - **Always give the destination.** In the console, choose **Redrive to custom destination**. The bus sends its dead letters to the queue itself, so SQS doesn't know which queue they came from, and otherwise fails with `CouldNotDetermineMessageSource`.
 - **If it's `COMPLETED` but moved none**, or too few, someone was looking at the messages, which hides them. Wait until they're back, and start it again.
 - **Fix the cause first.** A message that fails again while the redrive is still running may be moved again. `aws sqs cancel-message-move-task` stops it, and what it has moved stays moved.
-- **A message may get fewer attempts.** The bus counts them from SQS' receive count, and AWS doesn't say whether that starts again after a redrive. With the script it does, since that sends a new message.
+- **A message may get fewer attempts.** The bus counts them from SQS' receive count, and AWS doesn't say whether that starts again after a redrive. With `bus failed` it does, since that sends a new message.
 - The limit of 10 a second keeps a replay from flooding the service. It can be up to 500.
 
-### Permissions {#amazon-sqs-permissions}
+### Permissions for a redrive {#amazon-sqs-permissions}
 
-- **The script** needs `sqs:GetQueueUrl`, `sqs:ReceiveMessage`, `sqs:ChangeMessageVisibility` and `sqs:DeleteMessage` on the dead letter queue, and `sqs:GetQueueUrl` and `sqs:SendMessage` on the service queue.
-- **A redrive** needs `sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:CancelMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue.
-- With [KMS keys](/transports/amazon-sqs#encryption), both also need `kms:Decrypt` and `kms:GenerateDataKey`.
+`sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:CancelMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey`. Those for `bus failed` are [above](#permissions).
 
 ## Dead letters on Azure Service Bus {#azure-service-bus}
 
 The dead letter queue is a queue of its own. It isn't the `$DeadLetterQueue` that Service Bus gives each queue, since the bus has those forwarded to its own.
 
-Install the client in the script's folder, and set a connection string that can listen and send:
+`bus failed` doesn't work on Azure Service Bus yet. This script does the same:
+
+```sh
+# Look: prints each message's id, service, body and failure
+node dead-letters.mts list
+
+# Replay one message of a service, or delete it
+node dead-letters.mts replay reservations-service <id>
+node dead-letters.mts delete reservations-service <id>
+
+# Replay all of that service's messages
+node dead-letters.mts replay reservations-service all
+```
+
+Save it as `dead-letters.mts` in an empty folder, outside your projects, and run it there with Node.js 24. It reads the queue `dead-letter`. For another, set `DEAD_LETTER_QUEUE` to its name. Install the client in that folder, and set a connection string that can listen and send:
 
 ```sh
 npm init -y
@@ -237,7 +298,10 @@ export SERVICE_BUS_CONNECTION_STRING='Endpoint=sb://…'
 
 <<< @/snippets/azure-service-bus-dead-letters.ts#script
 
-`id` is the message's sequence number in the dead letter queue. `list` only peeks, so it changes nothing, however often you run it.
+- `id` is the message's sequence number in the dead letter queue. `list` only peeks, so it changes nothing, however often you run it.
+- `all` means the messages that are there when it starts, so the service can keep running.
+- **If a replay is interrupted**, no message is lost, but one can be in both queues: the message after the last one that it printed. Replaying it again then handles it twice.
+- `delete` prints a message before it deletes it, so keep the output.
 
 **A replay or delete puts back the messages that were in front of yours**, in the same place. Service Bus counts that as a delivery of each, and moves a message out of the dead letter queue, into its `$DeadLetterQueue`, when it reaches the `maxDeliveryCount` of 10. The script stops before that, without changing anything. To go on, raise the limit, and set `MAX_DELIVERY_COUNT` to the same number:
 
@@ -257,61 +321,23 @@ If Service Bus refuses a message as too large when you replay it in another way,
 
 Each queue has its own dead letters, in the stream `bus:{<queue>}:dead-letter`. If you set the transport's `keyPrefix`, replace `bus` with it.
 
-### Look {#redis-look}
+`bus failed` moves each message in one step, so a replay that's interrupted never leaves one in both.
+
+To look at a message itself, pass the id from `bus failed list` twice:
 
 ```sh
-redis-cli XLEN 'bus:{reservations-service}:dead-letter'
-redis-cli XRANGE 'bus:{reservations-service}:dead-letter' - + COUNT 10
+redis-cli XRANGE 'bus:{reservations-service}:dead-letter' 1798600644639-0 1798600644639-0
 ```
 
-Each entry starts with its id, such as `1798600644639-0`, followed by the message's `body` and its `bus-failure`.
-
-### Replay {#redis-replay}
-
-Save this as `redrive.lua`:
-
-```lua
--- Moves the dead letters back to the queue, or only the one whose id is given
-if redis.call('EXISTS', KEYS[2]) == 0 then
-  return redis.error_reply('Nothing was moved: there is no queue ' .. KEYS[2])
-end
-local id = ARGV[1]
-local entries = redis.call('XRANGE', KEYS[1], id or '-', id or '+', 'COUNT', 1000)
-for _, entry in ipairs(entries) do
-  local fields = {}
-  for i = 1, #entry[2], 2 do
-    if entry[2][i] ~= 'bus-failure' then
-      fields[#fields + 1] = entry[2][i]
-      fields[#fields + 1] = entry[2][i + 1]
-    end
-  end
-  redis.call('XADD', KEYS[2], '*', unpack(fields))
-  redis.call('XDEL', KEYS[1], entry[1])
-end
-return #entries
-```
-
-To replay one message, give its id after a comma **with a space on each side**. Without an id, it replays all of them, up to 1,000 at a time. It prints how many it moved. If there were more than 1,000, run it again:
+To delete **all** of the service's:
 
 ```sh
-redis-cli --eval redrive.lua 'bus:{reservations-service}:dead-letter' 'bus:{reservations-service}:queue' , 1798600644639-0
-
-redis-cli --eval redrive.lua 'bus:{reservations-service}:dead-letter' 'bus:{reservations-service}:queue'
-```
-
-### Delete {#redis-delete}
-
-One message, or **all** of the service's. Look at them first, since neither prints what it deletes:
-
-```sh
-redis-cli XDEL 'bus:{reservations-service}:dead-letter' 1798600644639-0
-
 redis-cli DEL 'bus:{reservations-service}:dead-letter'
 ```
 
 ## Dead letters on Postgres {#postgres}
 
-With the [Postgres transport](/transports/postgres), dead letters are rows of the `transport_dead_letters` table, in the transport's `schemaName`. Here that's `bus`.
+With the [Postgres transport](/transports/postgres), dead letters are rows of the `transport_dead_letters` table, in the transport's `schemaName`. Here that's `bus`. `bus failed` moves each in one statement. In SQL, you can also see what's in a message, and move more than 1,000 at once.
 
 ### Look {#postgres-look}
 
@@ -360,7 +386,7 @@ If the bus [parks messages](/guide/delayed-delivery#parked-messages) that the tr
 npx bus failed list dist/bus-configuration.js --export busConfiguration --source stored
 ```
 
-`bus failed` is only for messages that wait in the database to be sent. It doesn't read the dead letter queue. [Listing, replaying and removing them](/guide/delayed-delivery#listing-replaying-and-removing-them) has its other commands, and [what to check first](/guide/delayed-delivery#before-you-replay-or-remove-a-message).
+With `--source stored`, `bus failed` is for messages that wait in the database to be sent. [Listing, replaying and removing them](/guide/delayed-delivery#listing-replaying-and-removing-them) has more about it, and [what to check first](/guide/delayed-delivery#before-you-replay-or-remove-a-message).
 
 ## See also
 

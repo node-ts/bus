@@ -34,15 +34,15 @@ Configure a `RabbitMqTransport` and pass it to the bus configuration:
 
 ## Configuration
 
-| Option                | Default       | Description                                                                                                         |
-| --------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `queueName`           |               | The service queue to read messages from.                                                                            |
-| `connectionString`    |               | An AMQP connection string, such as `amqp://guest:guest@localhost`.                                                  |
-| `deadLetterQueueName` | `dead-letter` | Where messages go once they're out of attempts. Every service shares the default, so give each its own.             |
-| `queueType`           | `quorum`      | The type of the queues it declares: `quorum` or `classic`. See [Queue types](#queue-types).                         |
-| `persistentMessages`  | `true`        | Whether messages survive a broker restart.                                                                          |
-| `managementUrl`       |               | The URL of the management API, such as `http://rabbitmq:15672`. Only [pruning](#pruning) uses it.                   |
-| `connectionRecovery`  | enabled       | How to reconnect when the connection or channel is lost: exponential backoff from 100 ms to 30 s, retrying forever. |
+| Option                | Default       | Description                                                                                                                              |
+| --------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `queueName`           |               | The service queue to read messages from.                                                                                                 |
+| `connectionString`    |               | An AMQP connection string, such as `amqp://guest:guest@localhost`.                                                                       |
+| `deadLetterQueueName` | `dead-letter` | Where messages go once they're out of attempts. Every service shares the default, so give each its own.                                  |
+| `queueType`           | `quorum`      | The type of the queues it declares: `quorum` or `classic`. See [Queue types](#queue-types).                                              |
+| `persistentMessages`  | `true`        | Whether messages survive a broker restart.                                                                                               |
+| `managementUrl`       |               | The URL of the management API, such as `http://rabbitmq:15672`. Used by [pruning](#pruning) and [`bus failed`](#replaying-dead-letters). |
+| `connectionRecovery`  | enabled       | How to reconnect when the connection or channel is lost: exponential backoff from 100 ms to 30 s, retrying forever.                      |
 
 When the connection is lost, the transport reconnects and carries on consuming. With `withAutoProvision()`, it declares its topology again first. Messages that were being handled are redelivered by the broker. `connectionRecovery` takes `enabled`, `initialDelay`, `maxDelay`, `factor`, `jitter` and `maxRetries`, [described in the API reference](/api/bus-rabbitmq/interfaces/RabbitMqConnectionRecoveryConfiguration). The first connection, at `initialize()`, isn't retried: it fails straight away if the broker can't be reached or refuses the user, with an error that says where it tried to connect and which setting to check, and you can call `initialize()` again. Once recovery gives up after `connectionRecovery.maxRetries` attempts, sending and publishing throw `RabbitMqConnectionRecoveryFailed`.
 
@@ -296,7 +296,7 @@ RabbitMQ gives a handler 30 minutes, its [`consumer_timeout`](https://www.rabbit
 
 ## Replaying dead letters
 
-[Handling dead letters](/guide/dead-letters#rabbitmq) has a script that replays or deletes one message, or all those of one service.
+[`bus failed --source dead-letters`](/guide/dead-letters) lists a service's dead letters, with why each failed, and replays or removes them, also when services share the queue. Before RabbitMQ 4.3 it needs `managementUrl`: see [what differs on RabbitMQ](/guide/dead-letters#rabbitmq).
 
 If each service has a dead letter queue of [its own](#configuration), a [shovel](/guide/dead-letters#rabbitmq-shovel) moves everything in it back to the service queue. It can't filter, so on a shared queue it sends the messages of every service to one of them.
 

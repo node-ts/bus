@@ -183,7 +183,14 @@ Transports also add it to messages they dead-letter themselves because they can'
 
 ## Replaying dead-lettered messages
 
-Once the cause is fixed, move the messages back to the service queue, or delete them. [Handling dead letters](/guide/dead-letters) has the commands for each broker, how to tell whose a message is when services share the queue, and what to check first. A replayed message gets all its attempts again, except perhaps after an [SQS redrive](/guide/dead-letters#amazon-sqs-redrive).
+Once the cause is fixed, replay the messages, or remove them:
+
+```sh
+npx bus failed list dist/bus-configuration.js --source dead-letters
+npx bus failed replay dist/bus-configuration.js --source dead-letters --all
+```
+
+That only touches this service's messages, also when services share the queue. [Handling dead letters](/guide/dead-letters) has what to check first, and what differs on each broker. A replayed message gets all its attempts again, except perhaps after an [SQS redrive](/guide/dead-letters#amazon-sqs-redrive).
 
 ## Receivers
 

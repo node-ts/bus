@@ -273,7 +273,7 @@ SQS can hide a message for at most 12 hours, counted from when it gets the reque
 
 ## Replaying dead letters
 
-[Handling dead letters](/guide/dead-letters#amazon-sqs) has a script that replays or deletes one message, or all those of one service, and the permissions it needs.
+[`bus failed --source dead-letters`](/guide/dead-letters) lists a service's dead letters, with why each failed, and replays or removes them, also when services share the queue. It hides them from others while it runs: see [what differs on SQS](/guide/dead-letters#amazon-sqs), and the [permissions](/guide/dead-letters#permissions) it needs.
 
 If each service has a dead letter queue of its own, an [SQS redrive](/guide/dead-letters#amazon-sqs-redrive) moves everything in it back to the service queue. It can't filter, so on a shared queue it sends the messages of every service to one of them. Always name the service queue as its destination, since SQS doesn't know which queue the messages came from.
 
