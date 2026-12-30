@@ -1,2 +1,5 @@
 export * from './check-sent-messages'
+export * from './find-module-source'
+export * from './find-sent-messages'
+export * from './find-sent-messages-in-process'
 export * from './sent-message-finder'

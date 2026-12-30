@@ -45,6 +45,8 @@ const SENDERS: { [type: string]: string[] | undefined } = {
  * service. A message is only found when its type says exactly which one it is, so that what's found is really sent:
  * a parameter that could be one of several messages is passed over.
  *
+ * Importing a module runs its statements, so those of the exported one, and of the modules it imports, are read too.
+ *
  * Several services can share a class, and each use some of it. So a method is only read once something is found to call it,
  * or if something outside the project does, such as the bus or a framework.
  */
@@ -63,7 +65,18 @@ export class SentMessageFinder {
    * The names of the members of the project's own interfaces and abstract classes that are used
    */
   private readonly usedSignatures = new Set<string>()
-  private busCount = 0
+  /**
+   * The modules that run because the exported one imports them, itself included
+   */
+  private readonly modules = new Set<TS.SourceFile>()
+  /**
+   * Where a bus is configured
+   */
+  private readonly busSites: TS.Node[] = []
+  /**
+   * Where each of the project's own functions is called
+   */
+  private readonly callSites = new Map<TS.Node, TS.Node[]>()
 
   /**
    * @param cwd the directory that paths are shown relative to
@@ -92,16 +105,19 @@ export class SentMessageFinder {
     if (!exported) {
       return { undecided: 'export-not-found' }
     }
+    this.runModule(sourceFile)
     this.follow(exported)
-    for (
-      let node = this.toRead.pop();
-      node !== undefined;
-      node = this.toRead.pop()
-    ) {
-      this.readNode(node)
-    }
+    do {
+      for (
+        let node = this.toRead.pop();
+        node !== undefined;
+        node = this.toRead.pop()
+      ) {
+        this.readNode(node)
+      }
+    } while (this.readVariablesOfBuses())
     // A handler doesn't say which bus it's for, so what it sends could be known to the other one
-    if (this.busCount > 1) {
+    if (this.hasSeveralBuses(this.names.resolveAlias(exported))) {
       return { undecided: 'several-buses' }
     }
     return {
@@ -109,6 +125,164 @@ export class SentMessageFinder {
         .map(([name, sentAt]) => ({ name, sentAt: [...sentAt].sort() }))
         .sort((a, b) => (a.name < b.name ? -1 : 1))
     }
+  }
+
+  /**
+   * Has the statements of a module read, since importing it runs them, such as `bus.withHandler(handler)`, and those of
+   * the modules it imports
+   */
+  private runModule(module: TS.SourceFile): void {
+    const { ts } = this
+    if (this.modules.has(module) || !this.isOwnSource(module)) {
+      return
+    }
+    this.modules.add(module)
+    for (const statement of module.statements) {
+      if (
+        ts.isImportDeclaration(statement) ||
+        ts.isExportDeclaration(statement)
+      ) {
+        this.importedModuleOf(statement).forEach(imported =>
+          this.runModule(imported)
+        )
+      } else if (
+        !ts.isVariableStatement(statement) &&
+        !ts.isExportAssignment(statement) &&
+        !ts.isDeclarationStatement(statement)
+      ) {
+        this.toRead.push(statement)
+      }
+    }
+  }
+
+  /**
+   * The module that an import or export runs, if it does: one of only types is left out of the compiled code
+   */
+  private importedModuleOf(
+    statement: TS.ImportDeclaration | TS.ExportDeclaration
+  ): TS.SourceFile[] {
+    const { ts } = this
+    const { moduleSpecifier } = statement
+    const clause = ts.isImportDeclaration(statement)
+      ? statement.importClause
+      : statement
+    if (!moduleSpecifier || clause?.isTypeOnly) {
+      return []
+    }
+    const names =
+      clause && ts.isImportClause(clause)
+        ? [
+            clause,
+            ...(clause.namedBindings && ts.isNamedImports(clause.namedBindings)
+              ? clause.namedBindings.elements
+              : [])
+          ].flatMap(({ name }) => name ?? [])
+        : []
+    const importsOnlyTypes =
+      !!names.length &&
+      names.every(name => {
+        const symbol = this.checker.getSymbolAtLocation(name)
+        return (
+          symbol &&
+          !(this.names.resolveAlias(symbol).flags & ts.SymbolFlags.Value)
+        )
+      })
+    return importsOnlyTypes
+      ? []
+      : (
+          this.checker.getSymbolAtLocation(moduleSpecifier)?.declarations ?? []
+        ).filter(declaration => ts.isSourceFile(declaration))
+  }
+
+  /**
+   * Has the variables read that a bus which was read is configured further through, such as
+   * `const withHandlers = bus.withHandler(handler)`, since that changes the bus itself
+   * @returns whether there were any
+   */
+  private readVariablesOfBuses(): boolean {
+    const { ts } = this
+    for (const { statements } of this.modules) {
+      for (const statement of statements) {
+        if (!ts.isVariableStatement(statement)) {
+          continue
+        }
+        for (const variable of statement.declarationList.declarations) {
+          const start =
+            variable.initializer && this.startOf(variable.initializer)
+          if (
+            start &&
+            start !== variable.initializer &&
+            ts.isIdentifier(start) &&
+            !this.read.has(variable) &&
+            this.isBusConfiguration(start) &&
+            this.declarationOf(start).some(bus => this.read.has(bus))
+          ) {
+            this.toRead.push(variable)
+          }
+        }
+      }
+    }
+    return !!this.toRead.length
+  }
+
+  /**
+   * What a chain of calls and members starts with, such as `bus` of `bus.withHandler(a).withHandler(b)`
+   */
+  private startOf(expression: TS.Expression): TS.Expression {
+    const { ts } = this
+    return ts.isCallExpression(expression) ||
+      ts.isPropertyAccessExpression(expression)
+      ? this.startOf(expression.expression)
+      : expression
+  }
+
+  private isBusConfiguration(expression: TS.Expression): boolean {
+    const symbol = this.checker.getTypeAtLocation(expression).getSymbol()
+    return (
+      symbol?.getName() === 'BusConfiguration' &&
+      !!symbol.declarations?.some(declaration =>
+        this.isFrom(BUS_CORE, declaration)
+      )
+    )
+  }
+
+  private declarationOf(name: TS.Identifier): TS.Declaration[] {
+    const symbol = this.checker.getSymbolAtLocation(name)
+    return symbol ? (this.names.resolveAlias(symbol).declarations ?? []) : []
+  }
+
+  /**
+   * Whether the code that was read configures more than one bus: in more than one place, or in a function that's called
+   * from more than one, such as a helper that several buses share
+   */
+  private hasSeveralBuses(exported: TS.Symbol): boolean {
+    const { ts } = this
+    const exportedFunctions = (exported.declarations ?? []).map(declaration =>
+      ts.isVariableDeclaration(declaration)
+        ? declaration.initializer
+        : declaration
+    )
+    const isRunAgain = (node: TS.Node, seen: TS.Node[] = []): boolean => {
+      const within = ts.findAncestor(node.parent, ancestor =>
+        ts.isFunctionLike(ancestor)
+      )
+      if (
+        !within ||
+        seen.includes(within) ||
+        // Each call of the exported function configures the same bus
+        exportedFunctions.includes(within as TS.Expression | TS.Declaration)
+      ) {
+        return false
+      }
+      const calls = this.callSites.get(within) ?? []
+      // A callback has no calls of its own, and runs where it's written
+      return (
+        calls.length > 1 || isRunAgain(calls[0] ?? within, [...seen, within])
+      )
+    }
+    return (
+      this.busSites.length > 1 || this.busSites.some(site => isRunAgain(site))
+    )
   }
 
   private readNode(node: TS.Node): void {
@@ -276,6 +450,12 @@ export class SentMessageFinder {
   private readCall(call: TS.CallExpression): void {
     const { ts } = this
     const declaration = this.checker.getResolvedSignature(call)?.declaration
+    if (declaration && this.isOwnSource(declaration)) {
+      this.callSites.set(declaration, [
+        ...(this.callSites.get(declaration) ?? []),
+        call
+      ])
+    }
     if (
       !declaration ||
       !(
@@ -295,7 +475,7 @@ export class SentMessageFinder {
       method === 'configure' &&
       this.isFrom(BUS_CORE, declaration)
     ) {
-      this.busCount++
+      this.busSites.push(call)
       return
     }
     if (
@@ -303,14 +483,16 @@ export class SentMessageFinder {
       method.startsWith('forRoot') &&
       this.isFrom(BUS_NESTJS, declaration)
     ) {
-      this.busCount++
+      this.busSites.push(call)
       return
     }
     const [message] = call.arguments
     if (
       !message ||
       !SENDERS[type]?.includes(method) ||
-      !this.isFrom(BUS_CORE, declaration)
+      !this.isFrom(BUS_CORE, declaration) ||
+      (ts.isPropertyAccessExpression(call.expression) &&
+        this.isFromAnotherPackage(call.expression.expression))
     ) {
       return
     }
@@ -318,6 +500,42 @@ export class SentMessageFinder {
       const sentAt = this.sentAt.get(name) ?? new Set()
       this.sentAt.set(name, sentAt.add(this.locationOf(call)))
     }
+  }
+
+  /**
+   * Whether an expression is a bus that another package exports, which lists its own messages
+   */
+  private isFromAnotherPackage(
+    expression: TS.Expression,
+    seen: TS.Node[] = []
+  ): boolean {
+    const { ts } = this
+    if (ts.isPropertyAccessExpression(expression)) {
+      return this.isFromAnotherPackage(expression.expression, seen)
+    }
+    if (!ts.isIdentifier(expression)) {
+      return false
+    }
+    return this.declarationOf(expression).some(declaration => {
+      if (seen.includes(declaration)) {
+        return false
+      }
+      if (!this.isOwnSource(declaration)) {
+        return (
+          ts.isVariableDeclaration(declaration) || ts.isSourceFile(declaration)
+        )
+      }
+      let variable: TS.Node = declaration
+      // `const { auditBus } = clients`
+      while (ts.isBindingElement(variable)) {
+        variable = variable.parent.parent
+      }
+      return (
+        ts.isVariableDeclaration(variable) &&
+        !!variable.initializer &&
+        this.isFromAnotherPackage(variable.initializer, [...seen, declaration])
+      )
+    })
   }
 
   /**

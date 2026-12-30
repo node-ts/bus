@@ -108,6 +108,21 @@ describe('bus provision', () => {
     })
   })
 
+  describe('when the default export is compiled to CommonJS', () => {
+    it.each([
+      ['provision'],
+      ['prune'],
+      ['failed', 'list', '--source', 'stored']
+    ])('should load it for bus %s', async (...command) => {
+      const { exitCode, stderr } = await runBus(
+        ...command,
+        'test/provision/compiled-to-commonjs.cjs'
+      )
+      expect(stderr).not.toContain("isn't a bus configuration")
+      expect(exitCode).toEqual(0)
+    })
+  })
+
   describe('when the export is not a bus configuration', () => {
     let exitCode: number
     let stderr: string
@@ -166,6 +181,30 @@ describe('bus provision', () => {
       )
       expect(stdout).toEqual('')
       expect(exitCode).toEqual(3)
+    })
+
+    it('should report it as JSON, with only the report on stdout', async () => {
+      const { stdout } = await runBus('provision', module, '--json')
+      expect(
+        (JSON.parse(stdout) as ProvisionReport).unknownSentMessages
+      ).toEqual([
+        {
+          name: 'fixture/room-reserved',
+          sentAt: [
+            expect.stringMatching(/^tmp\/sent-messages\/src\/service\.ts:\d+$/)
+          ]
+        }
+      ])
+    })
+
+    it('should not read the source with --no-sent-message-check', async () => {
+      const { exitCode, stderr } = await runBus(
+        'provision',
+        module,
+        '--no-sent-message-check'
+      )
+      expect(stderr).not.toContain('fixture/room-reserved')
+      expect(exitCode).toEqual(0)
     })
 
     describe('and only the compiled code is there', () => {

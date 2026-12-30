@@ -9,11 +9,17 @@ import {
   TransportProvisionOptions
 } from '@node-ts/bus-core'
 import { defineCommand, defineEvent } from '@node-ts/bus-messages'
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Mock } from 'typemoq'
 import { CommandOutput } from '../../generate-message-types/run-generate-message-types'
 import { ProvisionReport } from '../provision-report'
 import { runProvision } from '../run-provision'
+import {
+  findSentMessages,
+  FindSentMessages,
+  NotFoundReason
+} from './find-sent-messages'
 
 const FIXTURE = join(__dirname, '../../../test/sent-messages')
 
@@ -62,13 +68,16 @@ describe('checkSentMessages', () => {
       modulePath = 'src/buses.ts',
       cwd = FIXTURE,
       transport = new TopicQueue(),
-      configure = bus => bus
+      configure = bus => bus,
+      // The command does it in a process of its own, which only its compiled code can start
+      find = async request => findSentMessages(request)
     }: {
       args?: string[]
       modulePath?: string
       cwd?: string
       transport?: TopicQueue
       configure?: (bus: BusConfiguration) => BusConfiguration
+      find?: FindSentMessages
     } = {}
   ): Promise<Result> => {
     const logs: string[] = []
@@ -87,15 +96,19 @@ describe('checkSentMessages', () => {
       [modulePath, '--export', exportName, ...args],
       output,
       cwd,
-      async () => ({ [exportName]: configuration })
+      async () => ({ [exportName]: configuration }),
+      find
     )
     return { exitCode, logs, errors, wasProvisioned: transport.wasProvisioned }
   }
 
-  const unknownIn = async (exportName: string): Promise<string[]> => {
-    const { logs } = await run(exportName, { args: ['--json'] })
+  const unknownIn = async (
+    exportName: string,
+    modulePath?: string
+  ): Promise<string[] | undefined> => {
+    const { logs } = await run(exportName, { args: ['--json'], modulePath })
     const { unknownSentMessages } = JSON.parse(logs[0]) as ProvisionReport
-    return unknownSentMessages!.map(({ name }) => name)
+    return unknownSentMessages?.map(({ name }) => name)
   }
 
   describe('when a handler sends a message the bus was not told about', () => {
@@ -108,9 +121,9 @@ describe('checkSentMessages', () => {
     it('should warn with its name, each place it is sent and the fix', () => {
       expect(result.errors).toEqual([
         [
-          "Warning: The bus sends a message it wasn't told about, so no topic or exchange is provisioned for it, and sending it fails:",
+          "Warning: The code sends a message that the bus wasn't told about:",
           '  fixture/room-reserved  src/buses.ts:28, src/buses.ts:30',
-          'Add it to withSentMessages() where the bus is configured.'
+          'No topic or exchange is provisioned for it, so sending it fails, unless something else creates one that this service may send to. If this bus sends it, add it to withSentMessages() where the bus is configured.'
         ].join('\n')
       ])
     })
@@ -178,6 +191,34 @@ describe('checkSentMessages', () => {
     })
   })
 
+  describe('when handlers are registered by statements of their own', () => {
+    it.each([
+      'by-statement',
+      'by-assignment',
+      'in-loop',
+      'by-variable',
+      'by-import'
+    ])('should find what they send, %s', async module => {
+      expect(await unknownIn('bus', `src/registered/${module}.ts`)).toEqual([
+        'fixture/room-reserved'
+      ])
+    })
+  })
+
+  describe('when a message is sent with another bus', () => {
+    it('should not guess which, when a helper that they share configures both', async () => {
+      expect(
+        await unknownIn('bus', 'src/registered/shared-helper.ts')
+      ).toBeUndefined()
+    })
+
+    it('should pass it over when the bus is from a package', async () => {
+      expect(await unknownIn('bus', 'src/registered/of-package.ts')).toEqual([
+        'fixture/room-full'
+      ])
+    })
+  })
+
   describe('when it is not certain which message is sent', () => {
     it('should not guess', async () => {
       expect(await unknownIn('uncertain')).toEqual([])
@@ -201,11 +242,11 @@ describe('checkSentMessages', () => {
         ['besideAnotherBus'],
         /configures more than one bus/
       ],
-      ['the export is not found', ['missing'], /doesn't export it/],
+      ['the export is not found', ['missing'], /no export named missing/],
       [
         'there is no source',
         ['default', { modulePath: 'dist/missing.js' }],
-        /source of dist\/missing\.js wasn't found.*--source/
+        /source of dist\/missing\.js wasn't found.*--entry/
       ]
     ])(
       'should exit with 1 and provision nothing when %s',
@@ -240,14 +281,152 @@ describe('checkSentMessages', () => {
     )
   })
 
-  describe('when the source cannot be found from the module', () => {
-    it('should read the one passed with --source', async () => {
-      const { errors } = await run('default', {
+  describe('when the check goes wrong', () => {
+    const find: FindSentMessages = async () => ({
+      reason: NotFoundReason.Failed,
+      description: 'only 100 MB of memory is free'
+    })
+
+    it('should provision, and then say that it was not checked', async () => {
+      const { exitCode, errors, wasProvisioned } = await run('default', {
+        find
+      })
+      expect(wasProvisioned).toEqual(true)
+      expect(errors).toEqual([
+        expect.stringMatching(
+          /^Warning: .*weren't checked: only 100 MB .*--no-sent-message-check/
+        )
+      ])
+      expect(exitCode).toEqual(0)
+    })
+
+    it('should provision nothing with --strict', async () => {
+      const { exitCode, wasProvisioned } = await run('default', {
+        find,
+        args: ['--strict']
+      })
+      expect(wasProvisioned).toEqual(false)
+      expect(exitCode).toEqual(1)
+    })
+  })
+
+  describe('when a warning could stop the provisioning', () => {
+    it.each<[string, string[], boolean]>([
+      ['check once the bus is provisioned', [], true],
+      ['check before that with --strict', ['--strict'], false]
+    ])('should %s', async (_name, args, expected) => {
+      const transport = new TopicQueue()
+      let wasProvisioned: boolean | undefined
+      await run('default', {
+        args,
+        transport,
+        find: async () => {
+          wasProvisioned = transport.wasProvisioned
+          return { messages: [] }
+        }
+      })
+      expect(wasProvisioned).toEqual(expected)
+    })
+  })
+
+  describe('with --no-sent-message-check', () => {
+    it('should not read the source', async () => {
+      let wasRead = false
+      const { exitCode, errors, logs } = await run('default', {
+        args: ['--no-sent-message-check', '--json'],
+        find: async () => {
+          wasRead = true
+          return { messages: [] }
+        }
+      })
+      expect(wasRead).toEqual(false)
+      expect(errors).toEqual([])
+      expect(JSON.parse(logs[0])).not.toHaveProperty('unknownSentMessages')
+      expect(exitCode).toEqual(0)
+    })
+
+    it.each([['--strict'], ['--entry', 'src/buses.ts']])(
+      'should refuse %s, which needs the check',
+      async (...args) => {
+        const { exitCode, errors } = await run('default', {
+          args: ['--no-sent-message-check', ...args]
+        })
+        expect(errors[0]).toContain(`that ${args[0]} is for`)
+        expect(exitCode).toEqual(2)
+      }
+    )
+  })
+
+  describe('with --entry', () => {
+    it('should read that source, when it cannot be found from the module', async () => {
+      const { errors, exitCode } = await run('default', {
         modulePath: 'bundle/main.js',
-        args: ['--source', 'src/buses.ts']
+        args: ['--entry', 'src/buses.ts']
       })
       expect(errors).toEqual([expect.stringContaining('room-reserved')])
+      expect(exitCode).toEqual(0)
     })
+
+    it.each([
+      ['does not exist', 'src/nope.ts', /src\/nope\.ts, doesn't exist/],
+      ['is a folder', 'src', /src, doesn't exist/],
+      ['is not TypeScript', 'package.json', /which package\.json isn't/],
+      [
+        'does not export the bus',
+        'src/messages.ts',
+        /src\/messages\.ts has no export named default/
+      ]
+    ])(
+      'should exit with 2 and provision nothing when it %s',
+      async (_name, entry, problem) => {
+        const { exitCode, errors, wasProvisioned } = await run('default', {
+          args: ['--entry', entry]
+        })
+        expect(errors).toEqual([expect.stringMatching(problem)])
+        expect(exitCode).toEqual(2)
+        expect(wasProvisioned).toEqual(false)
+      }
+    )
+  })
+
+  describe('when the source has no tsconfig, or one that cannot be read', () => {
+    // Inside the package, so that @node-ts/bus-core resolves, with a package.json as the root of a repository
+    const service = join(__dirname, '../../../tmp/check-sent-messages')
+
+    beforeEach(() => {
+      rmSync(service, { recursive: true, force: true })
+      mkdirSync(join(service, '.git'), { recursive: true })
+      cpSync(join(FIXTURE, 'package.json'), join(service, 'package.json'))
+      cpSync(join(FIXTURE, 'src'), join(service, 'src'), { recursive: true })
+    })
+
+    afterEach(() => rmSync(service, { recursive: true, force: true }))
+
+    it('should read TypeScript without one, as Node.js runs it', async () => {
+      const { errors } = await run('default', { cwd: service })
+      expect(errors).toEqual([expect.stringContaining('room-reserved')])
+    })
+
+    it.each([
+      [['--strict'], 1],
+      [[], 0]
+    ])(
+      'should name the tsconfig that cannot be read, with %j',
+      async (args, expected) => {
+        writeFileSync(
+          join(service, 'tsconfig.json'),
+          JSON.stringify({ extends: 'not-installed/tsconfig.json' })
+        )
+        const { errors, exitCode } = await run('default', {
+          cwd: service,
+          args
+        })
+        expect(errors).toEqual([
+          expect.stringMatching(/tsconfig\.json can't be read: .*not-installed/)
+        ])
+        expect(exitCode).toEqual(expected)
+      }
+    )
   })
 
   describe('when the bus does not have to know what it sends', () => {

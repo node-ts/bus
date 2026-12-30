@@ -1,4 +1,6 @@
 import type { BusInstance } from '@node-ts/bus-core'
+import { statSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { printFailure, runAndDispose } from '../bus-command'
 import { CommandOutput } from '../generate-message-types/run-generate-message-types'
@@ -10,9 +12,13 @@ import {
 } from './load-bus-configuration'
 import { ProvisionReport } from './provision-report'
 import {
-  checkSentMessages,
   describeUnknownMessages,
-  SentMessageCheck
+  FindSentMessages,
+  findSentMessagesInProcess,
+  NotFoundReason,
+  prepareSentMessageCheck,
+  SentMessageCheck,
+  TYPE_SCRIPT_FILE
 } from './sent-messages'
 
 export const PROVISION_USAGE = `Usage: bus provision <module> [options]
@@ -26,14 +32,18 @@ not built), or a function, sync or async, that returns one. It can also be a bus
 initialized, or a function that returns one, such as createBusForProvisioning() from @node-ts/bus-nestjs. It's loaded with import(), so it can be JavaScript,
 or TypeScript that Node can run by stripping its types.
 
-On a transport with a topic or exchange for each message, it also reads the module's TypeScript source, if it's there,
-and warns about messages that the code sends but the bus wasn't told about with withSentMessages().
+On a transport with a topic or exchange for each message, it then reads the module's TypeScript source, if it's there,
+and warns about messages that the code sends but the bus wasn't told about with withSentMessages(). That happens in a
+process of its own, which can take a few hundred MB of memory, and is skipped when less than 450 MB is free.
 
 Options:
       --export <name>  The export to use (default: default)
       --strict         Fail with exit code 3, and provision nothing, if the code sends a message the bus wasn't told
                        about, or with 1 if that couldn't be checked, such as without the source. Use it in CI, with --dry-run
-      --source <path>  The module's TypeScript source, if it can't be found from its tsconfig.json or source map
+      --entry <path>   The module's TypeScript source, if it can't be found from its tsconfig.json or source map, such as
+                       of a bundle. It's one file, which has the same export
+      --no-sent-message-check
+                       Don't read the source, or warn about the messages it sends
       --dry-run        Print what would be provisioned, without connecting to anything or changing anything
       --permissions    Also print the permissions each adapter needs at runtime, such as an IAM policy
       --json           Print a JSON report (see https://node-ts.github.io/bus/guide/provisioning)
@@ -48,7 +58,8 @@ const parseOptions = (args: string[]) =>
       permissions: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       strict: { type: 'boolean', default: false },
-      source: { type: 'string' },
+      entry: { type: 'string' },
+      'no-sent-message-check': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false }
     },
     allowPositionals: true,
@@ -61,12 +72,39 @@ const parseOptions = (args: string[]) =>
 const UNKNOWN_MESSAGES_EXIT_CODE = 3
 
 /**
- * Prints what the check of the messages the bus sends found
- * @returns the exit code to stop with, before anything is provisioned, or `undefined` to go on
+ * Checks the options that go together, and the file that --entry names
+ * @returns what's wrong with them, or `undefined`
+ */
+const findOptionProblem = (
+  {
+    entry,
+    strict,
+    'no-sent-message-check': skipsCheck
+  }: ReturnType<typeof parseOptions>['values'],
+  cwd: string
+): string | undefined => {
+  if (skipsCheck && (strict || entry !== undefined)) {
+    return `--no-sent-message-check turns off the check that ${strict ? '--strict' : '--entry'} is for, so pass only one of them`
+  }
+  if (entry === undefined) {
+    return undefined
+  }
+  if (!statSync(resolve(cwd, entry), { throwIfNoEntry: false })?.isFile()) {
+    return `The file that --entry names, ${entry}, doesn't exist`
+  }
+  return TYPE_SCRIPT_FILE.test(entry)
+    ? undefined
+    : `--entry takes the TypeScript source of the module, which ${entry} isn't`
+}
+
+/**
+ * Prints what the check of the messages the code sends found
+ * @param entry the source that --entry names, if it was passed
+ * @returns the exit code to stop with, if it's made before anything is provisioned, or `undefined` to go on
  */
 const reportSentMessages = (
   check: SentMessageCheck,
-  strict: boolean,
+  { strict, entry }: { strict: boolean; entry?: string },
   output: CommandOutput
 ): number | undefined => {
   if ('unknown' in check) {
@@ -81,16 +119,23 @@ const reportSentMessages = (
     )
     return strict ? UNKNOWN_MESSAGES_EXIT_CODE : undefined
   }
-  const { notChecked, hasFailed } = check
+  const { reason, description } = check
+  if (entry !== undefined && reason === NotFoundReason.NoExport) {
+    output.error(
+      `Nothing was provisioned. --entry takes the source of the module, with the same export, but ${description}. Pass the source file that exports the bus.`
+    )
+    return 2
+  }
   if (strict) {
     output.error(
-      `Nothing was provisioned, because --strict couldn't check the messages the bus sends: ${notChecked}`
+      `Nothing was provisioned, because --strict couldn't check the messages the code sends: ${description}`
     )
     return 1
   }
-  if (hasFailed) {
+  // Without a word where that's to be expected, such as in an image without the source
+  if (entry !== undefined || reason === NotFoundReason.Failed) {
     output.error(
-      `Warning: the messages the bus sends couldn't be checked: ${notChecked}`
+      `Warning: the messages the code sends weren't checked: ${description}. To provision without this check, pass --no-sent-message-check.`
     )
   }
   return undefined
@@ -102,13 +147,15 @@ const reportSentMessages = (
  * @param output where to write messages
  * @param cwd the directory the module path is resolved against
  * @param load how to import the module
+ * @param find how to find the messages that the module's code sends
  * @returns the process exit code
  */
 export const runProvision = async (
   args: string[],
   output: CommandOutput,
   cwd: string = process.cwd(),
-  load: ImportModule = importModule
+  load: ImportModule = importModule,
+  find: FindSentMessages = findSentMessagesInProcess
 ): Promise<number> => {
   let parsed: ReturnType<typeof parseOptions>
   try {
@@ -128,12 +175,27 @@ export const runProvision = async (
     )
     return 2
   }
+  const problem = findOptionProblem(values, cwd)
+  if (problem) {
+    output.error(`${problem}\n\n${PROVISION_USAGE}`)
+    return 2
+  }
   const [modulePath] = positionals
   const dryRun = values['dry-run']
+  // Otherwise it's made once the bus is provisioned, so that it can't stop that
+  const checksFirst = values.strict || values.entry !== undefined
 
   let plans: Awaited<ReturnType<BusInstance['provision']>> = []
   let exitCode: number | undefined
+  let check: () => Promise<SentMessageCheck> = async () => ({ unknown: [] })
   let unknownSentMessages: ProvisionReport['unknownSentMessages']
+
+  const checkSentMessages = async (): Promise<number | undefined> => {
+    const result = await check()
+    unknownSentMessages = 'unknown' in result ? result.unknown : undefined
+    return reportSentMessages(result, values, output)
+  }
+
   try {
     const loaded = await loadBusConfiguration(
       modulePath,
@@ -149,15 +211,20 @@ export const runProvision = async (
       return 1
     }
     await runAndDispose(bus, output, async () => {
-      const check = await checkSentMessages(
-        bus,
-        values.source ?? modulePath,
-        values.export,
-        cwd
-      )
-      exitCode = reportSentMessages(check, values.strict, output)
+      if (!values['no-sent-message-check']) {
+        check = await prepareSentMessageCheck(
+          bus,
+          {
+            modulePath: values.entry ?? modulePath,
+            exportName: values.export,
+            cwd
+          },
+          find,
+          values.strict
+        )
+      }
+      exitCode = checksFirst ? await checkSentMessages() : undefined
       if (exitCode === undefined) {
-        unknownSentMessages = 'unknown' in check ? check.unknown : undefined
         plans = await bus.provision({ dryRun })
       }
     })
@@ -170,6 +237,10 @@ export const runProvision = async (
     return exitCode
   }
 
+  const checksNow = !checksFirst && !values['no-sent-message-check']
+  if (checksNow && values.json) {
+    await checkSentMessages()
+  }
   const report: ProvisionReport = {
     formatVersion: 1,
     dryRun,
@@ -187,5 +258,8 @@ export const runProvision = async (
       ? JSON.stringify(report, undefined, 2)
       : formatProvisionReport(report, modulePath, values.permissions)
   )
+  if (checksNow && !values.json) {
+    await checkSentMessages()
+  }
   return 0
 }
