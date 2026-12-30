@@ -1,0 +1,10 @@
+{
+  "name": "@shop/messages",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./dist/index.js",
+  "dependencies": {
+    "@node-ts/bus-messages": "^2.0.0"
+  }
+}

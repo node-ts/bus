@@ -1,0 +1,13 @@
+services:
+  localstack:
+    image: localstack/localstack:3
+    environment:
+      SERVICES: sqs,sns,iam,sts,lambda,logs
+      # LocalStack 3 doesn't know Node.js 24 yet, so its Node.js 20 runs on the image of 24. Later versions of LocalStack
+      # need an account.
+      LAMBDA_RUNTIME_IMAGE_MAPPING: '{"nodejs20.x": "public.ecr.aws/lambda/nodejs:24"}'
+    volumes:
+      # It runs each function in a container
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - '127.0.0.1:4566:4566'

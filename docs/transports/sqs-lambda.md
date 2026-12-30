@@ -86,6 +86,7 @@ If your receiver wraps ours and rebuilds messages, keep `readError`. Without it,
 
 ## See also
 
+- [`examples/sqs-lambda`](https://github.com/node-ts/bus/tree/master/examples/sqs-lambda), a function you can deploy to LocalStack and run
 - [Amazon SQS](/transports/amazon-sqs)
 - [Bundling](/guide/bundling)
 - [Shutting down cleanly](/getting-started/shutting-down)

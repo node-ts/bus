@@ -66,7 +66,7 @@ npm create @node-ts/bus-app
 
 This creates a service on RabbitMQ, Amazon SQS, Redis or Postgres, with Postgres or MongoDB as its database. It has a handler, a saga and their tests, and is ready to run in Docker. To add the bus to an application you have, start with [Installation](https://node-ts.github.io/bus/getting-started/installation).
 
-**[Documentation](https://node-ts.github.io/bus)** · [Handling messages](https://node-ts.github.io/bus/getting-started/handling-messages) · [API reference](https://node-ts.github.io/bus/api/) · [Upgrading to 2.0](https://node-ts.github.io/bus/upgrading/v2)
+**[Documentation](https://node-ts.github.io/bus)** · [Tutorial](https://node-ts.github.io/bus/tutorial) · [Examples](./examples) · [Handling messages](https://node-ts.github.io/bus/getting-started/handling-messages) · [API reference](https://node-ts.github.io/bus/api/) · [Upgrading to 2.0](https://node-ts.github.io/bus/upgrading/v2)
 
 ## Features
 

@@ -1,5 +1,6 @@
 import { format } from '../util/node-builtins'
 import { Logger } from './logger'
+import { showNestedErrors } from './show-nested-errors'
 
 /**
  * Checks a logger's name against the `DEBUG` environment variable, as the `debug` package does: patterns are separated
@@ -25,6 +26,8 @@ const isEnabled = (name: string, patterns: string): boolean => {
  * Warnings, errors and fatal errors are always written to stderr so that failures are visible
  * without `DEBUG` set. When `DEBUG` is enabled for the logger's namespace they're written
  * along with the rest of the output instead.
+ *
+ * Errors in a log's context are printed with their name, message and stack, however deep Node.js would print it.
  */
 export class DebugLogger implements Logger {
   private patterns: string | undefined
@@ -53,7 +56,9 @@ export class DebugLogger implements Logger {
     }
     if (this.enabled) {
       const line = `${new Date().toISOString()} ${this.name} ${message}`
-      process.stderr.write(`${meta ? format(line, meta) : format(line)}\n`)
+      process.stderr.write(
+        `${meta ? format(line, showNestedErrors(meta)) : format(line)}\n`
+      )
     }
     return this.enabled
   }
@@ -68,7 +73,7 @@ export class DebugLogger implements Logger {
     }
     const line = `${this.name} ${message}`
     if (meta) {
-      this.consoleOutput[level](line, meta)
+      this.consoleOutput[level](line, showNestedErrors(meta))
     } else {
       this.consoleOutput[level](line)
     }

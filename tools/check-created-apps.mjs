@@ -13,20 +13,13 @@
 //   --only-run          Skip the combinations that aren't given
 //   --port-offset <n>   Add this to the ports the apps' containers publish, for
 //                       when the usual ones are taken
-import { execFileSync, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import {
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync
-} from 'node:fs'
-import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { run, startRegistry } from './local-registry.mjs'
 
 const PACKAGES_DIR = join(import.meta.dirname, '..', 'packages')
 const { TRANSPORTS, PERSISTENCES } = createRequire(import.meta.url)(
@@ -56,94 +49,6 @@ if (unknown.length) {
 }
 
 const workDir = mkdtempSync(join(tmpdir(), 'created-apps-'))
-
-/**
- * Packs the published packages, as `pnpm publish` would
- * @returns the manifest and content of each, by name
- */
-const packPackages = () => {
-  const packed = new Map()
-  for (const entry of readdirSync(PACKAGES_DIR)) {
-    const dir = join(PACKAGES_DIR, entry)
-    if (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).private) {
-      continue
-    }
-    const tarball = join(workDir, `${entry}.tgz`)
-    execFileSync('pnpm', ['pack', '--out', tarball], { cwd: dir })
-    const manifest = JSON.parse(
-      execFileSync('tar', ['-xzOf', tarball, 'package/package.json'], {
-        encoding: 'utf8'
-      })
-    )
-    packed.set(manifest.name, { manifest, content: readFileSync(tarball) })
-  }
-  return packed
-}
-
-/**
- * Serves packages the way the npm registry does
- * @returns its URL, and a function that closes it
- */
-const startRegistry = async packages => {
-  // Docker builds install from the URLs in package-lock.json, so it has to be
-  // an address that they can reach too
-  const host = toRun.length
-    ? execFileSync(
-        'docker',
-        [
-          'network',
-          'inspect',
-          'bridge',
-          '--format',
-          '{{(index .IPAM.Config 0).Gateway}}'
-        ],
-        { encoding: 'utf8' }
-      ).trim()
-    : '127.0.0.1'
-  let url = ''
-  const server = createServer((request, response) => {
-    const path = decodeURIComponent(request.url.slice(1))
-    const found = packages.get(path.replace(/\.tgz$/, ''))
-    if (!found) {
-      response.writeHead(404).end()
-    } else if (path.endsWith('.tgz')) {
-      response.end(found.content)
-    } else {
-      const { manifest, content } = found
-      const integrity = `sha512-${createHash('sha512').update(content).digest('base64')}`
-      const dist = { tarball: `${url}/${path}.tgz`, integrity }
-      response.end(
-        JSON.stringify({
-          name: manifest.name,
-          'dist-tags': { latest: manifest.version },
-          versions: { [manifest.version]: { ...manifest, dist } }
-        })
-      )
-    }
-  })
-  await new Promise(resolve => server.listen(0, host, resolve))
-  url = `http://${host}:${server.address().port}`
-  return { url, close: () => server.close() }
-}
-
-/**
- * Runs a command to its end, showing its output only if it fails
- */
-const run = (command, args, { cwd, env }) =>
-  new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env })
-    let output = ''
-    child.stdout.on('data', data => (output += data))
-    child.stderr.on('data', data => (output += data))
-    child.on('error', reject)
-    child.on('close', code =>
-      code === 0
-        ? resolve(output)
-        : reject(
-            new Error(`${command} ${args.join(' ')} exited ${code}:\n${output}`)
-          )
-    )
-  })
 
 /**
  * Runs the app, sends it a command, and waits until its workflow has timed out. Then stops it, and expects it to end by
@@ -278,15 +183,8 @@ const runApp = async (combination, options) => {
 
 let registry
 try {
-  registry = await startRegistry(packPackages())
-  const env = {
-    ...process.env,
-    'npm_config_@node-ts:registry': registry.url,
-    // Not the user's own, which would keep these packages
-    npm_config_cache: join(workDir, 'npm-cache'),
-    npm_config_prefer_offline: 'true',
-    npm_config_yes: 'true'
-  }
+  registry = await startRegistry({ reachableFromDocker: toRun.length > 0 })
+  const { env } = registry
   for (const combination of COMBINATIONS) {
     const name = nameOf(combination)
     if (values['only-run'] && !toRun.includes(name)) {

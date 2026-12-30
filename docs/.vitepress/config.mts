@@ -36,11 +36,36 @@ const gettingStarted: DefaultTheme.SidebarItem[] = [
   }
 ]
 
+const tutorial: DefaultTheme.SidebarItem[] = [
+  {
+    text: 'Tutorial',
+    link: '/tutorial',
+    items: [
+      { text: '1. A first message', link: '/tutorial/first-message' },
+      {
+        text: '2. A broker and a database',
+        link: '/tutorial/broker-and-database'
+      },
+      { text: '3. A second service', link: '/tutorial/second-service' },
+      { text: '4. When things fail', link: '/tutorial/failures' },
+      { text: '5. A saga', link: '/tutorial/saga' },
+      {
+        text: '6. Everything in containers',
+        link: '/tutorial/containers'
+      }
+    ]
+  }
+]
+
 const guide: DefaultTheme.SidebarItem[] = [
   {
     text: 'Introduction',
     items: [
       { text: 'Concepts', link: '/guide/concepts' },
+      {
+        text: 'Splitting a system into services',
+        link: '/guide/splitting-a-system'
+      },
       { text: 'Comparison', link: '/guide/comparison' },
       {
         text: 'Coming from NServiceBus or MassTransit',
@@ -196,15 +221,19 @@ const apiSidebars = (): DefaultTheme.SidebarMulti => {
  * out of llms.txt, but its pages are in llms-full.txt and have their own .md.
  */
 const llmsSidebar = (): DefaultTheme.SidebarItem[] =>
-  [...gettingStarted, ...guide, ...infrastructure, referenceGroup].map(
-    group => ({
-      text: group.text,
-      items: [
-        ...(group.link ? [{ text: group.text, link: group.link }] : []),
-        ...(group.items ?? [])
-      ]
-    })
-  )
+  [
+    ...gettingStarted,
+    ...tutorial,
+    ...guide,
+    ...infrastructure,
+    referenceGroup
+  ].map(group => ({
+    text: group.text,
+    items: [
+      ...(group.link ? [{ text: group.text, link: group.link }] : []),
+      ...(group.items ?? [])
+    ]
+  }))
 
 export default defineConfig({
   lang: 'en-AU',
@@ -261,6 +290,7 @@ export default defineConfig({
     siteTitle: TITLE,
     nav: [
       { text: 'Getting started', link: '/getting-started/installation' },
+      { text: 'Tutorial', link: '/tutorial', activeMatch: '^/tutorial' },
       { text: 'Guide', link: '/guide/messages', activeMatch: '^/guide/' },
       {
         text: 'Transports',
@@ -281,7 +311,8 @@ export default defineConfig({
       }
     ],
     sidebar: {
-      '/getting-started/': gettingStarted,
+      '/getting-started/': [...gettingStarted, ...tutorial],
+      '/tutorial': [...gettingStarted, ...tutorial],
       '/guide/': guide,
       '/transports': infrastructure,
       '/persistence': infrastructure,

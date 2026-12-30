@@ -35,6 +35,7 @@ import { InvalidTransportDuration } from './error'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
+  connectWith,
   createIfMissing,
   logIdleConnectionErrors,
   qualifyName,
@@ -246,6 +247,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param options the messages the bus handles, and whether to check its resources
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist
+   * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
     this.logger.info('Initializing postgres transport')
@@ -272,6 +274,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param options the messages the bus handles, and whether it's a dry run
    * @returns the schema, tables, index, queue and subscriptions, and the grants the transport needs at runtime
    * @throws InvalidSchemaName if `schemaName` is empty
+   * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async provision(
     options: TransportProvisionOptions
@@ -343,7 +346,9 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     this.logger.info('Provisioning postgres transport', {
       resources: plan.resources.length
     })
-    await this.createTables()
+    await connectWith('PostgresTransport', this.postgres, async () =>
+      this.createTables()
+    )
     if (!options.sendOnly) {
       await this.postgres.query(
         `insert into ${this.queuesTable()} (name) values ($1) on conflict (name) do nothing;`,
@@ -981,9 +986,13 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOnly: boolean
   ): Promise<string[]> {
     const { schemaName, queueName } = this.configuration
-    const schema = await this.postgres.query(
-      'select 1 from pg_namespace where nspname = $1;',
-      [schemaName]
+    const schema = await connectWith(
+      'PostgresTransport',
+      this.postgres,
+      async () =>
+        this.postgres.query('select 1 from pg_namespace where nspname = $1;', [
+          schemaName
+        ])
     )
     if (schema.rowCount === 0) {
       return [`Postgres schema ${escapeIdentifier(schemaName)}`]
