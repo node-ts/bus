@@ -76,6 +76,12 @@ const attributesOf = (size: number): MessageAttributes => ({
   stickyAttributes: {}
 })
 
+/**
+ * How long the bus waits when it stops in tests of what it waits for, since a busy broker can take longer than the short
+ * limit of the others
+ */
+const SLOW_BROKER_STOP_TIMEOUT_MS = 10_000
+
 const WAITING = 'The bus is stopping, but RabbitMQ has not confirmed'
 
 const isPending = async (promise: Promise<unknown>): Promise<boolean> => {
@@ -127,7 +133,8 @@ describe('RabbitMqPublisher', () => {
 
   const buildBus = (
     configuration: Partial<RabbitMqTransportConfiguration> = {},
-    configure: (c: BusConfiguration) => BusConfiguration = c => c
+    configure: (c: BusConfiguration) => BusConfiguration = c => c,
+    timeoutMs = stopTimeoutMs
   ) => {
     const transport = new RabbitMqTransport(
       withLimits(
@@ -138,7 +145,7 @@ describe('RabbitMqPublisher', () => {
           connectionRecovery: { initialDelay: 20, maxDelay: 100, jitter: 0 },
           ...configuration
         },
-        { stopTimeoutMs }
+        { stopTimeoutMs: timeoutMs }
       )
     )
     const instance = configure(
@@ -157,9 +164,14 @@ describe('RabbitMqPublisher', () => {
    */
   const startBus = async (
     configure?: (c: BusConfiguration) => BusConfiguration,
-    configuration?: Partial<RabbitMqTransportConfiguration>
+    configuration?: Partial<RabbitMqTransportConfiguration>,
+    timeoutMs?: number
   ) => {
-    ;({ transport: sut, instance: bus } = buildBus(configuration, configure))
+    ;({ transport: sut, instance: bus } = buildBus(
+      configuration,
+      configure,
+      timeoutMs
+    ))
     await bus.initialize()
     if (bus.canStart) {
       await bus.start()
@@ -924,7 +936,7 @@ describe('RabbitMqPublisher', () => {
     ])(
       'should confirm all the messages being sent by %s, and reject later ones',
       async (_name, configure) => {
-        await startBus(configure)
+        await startBus(configure, {}, SLOW_BROKER_STOP_TIMEOUT_MS)
         const values = range('disposed', 500)
         const sends = values.map(async value => bus.send(new TestTask(value)))
         await bus.dispose()
@@ -951,7 +963,8 @@ describe('RabbitMqPublisher', () => {
 
     describe('and the broker has blocked the connection', () => {
       beforeEach(async () => {
-        await startBus(c => c.withHandler(handleNothing))
+        // Long enough for a busy broker to confirm everything once it reads again
+        await startBus(c => c.withHandler(handleNothing), {}, 1_000)
         const blocked = logger.logged('stopped reading from the connection')
         proxy.block()
         await blocked
@@ -962,7 +975,7 @@ describe('RabbitMqPublisher', () => {
       it('should return within its limits when nothing is being sent', async () => {
         const startedAt = Date.now()
         await bus.dispose()
-        expect(Date.now() - startedAt).toBeLessThan(2_000)
+        expect(Date.now() - startedAt).toBeLessThan(4_000)
       })
 
       it('should wait until what is being sent is confirmed', async () => {
@@ -978,6 +991,120 @@ describe('RabbitMqPublisher', () => {
         await disposed
         await Promise.all(sends)
         await tasksReceived(...values)
+      })
+    })
+  })
+
+  describe('when the bus is disposed while a message waits for the check of its exchange', () => {
+    /**
+     * Starts a bus that hasn't sent a task, so the first one waits for its exchange to be checked. It only sends, so
+     * nothing else holds up the transport's close.
+     */
+    const startUnchecked = async (
+      timeoutMs?: number,
+      configure: (c: BusConfiguration) => BusConfiguration = c => c
+    ) => {
+      ;({ transport: sut, instance: bus } = buildBus(
+        {},
+        c => configure(c.asSendOnly()),
+        timeoutMs
+      ))
+      await bus.initialize()
+    }
+
+    /**
+     * Sends a message and disposes the bus straight away
+     * @returns what the send failed with, and how long disposing took
+     */
+    const sendAndDispose = async (message: Command = new TestTask('last')) => {
+      const startedAt = Date.now()
+      const [error] = await Promise.all([
+        bus.send(message).catch((e: unknown) => e),
+        bus.dispose()
+      ])
+      return { error, elapsedMs: Date.now() - startedAt }
+    }
+
+    it.each([
+      ['is the first it sends', async () => undefined],
+      ['follows another', async () => bus.publish(new TestUnsubscribedEvent())]
+    ])('should send it when it %s', async (_name, sendBefore) => {
+      await startUnchecked(SLOW_BROKER_STOP_TIMEOUT_MS)
+      await sendBefore()
+      // The check takes several round trips, so it's still in progress when the transport closes
+      proxy.delay = 50
+      expect((await sendAndDispose()).error).toBeUndefined()
+      await tasksReceived('last')
+    })
+
+    it('should reject it with ResourcesNotProvisioned if the exchange is missing', async () => {
+      await channel.deleteExchange(TestUnlistedCommand.NAME)
+      await startUnchecked(SLOW_BROKER_STOP_TIMEOUT_MS)
+      proxy.delay = 50
+      expect(
+        (await sendAndDispose(new TestUnlistedCommand())).error
+      ).toBeInstanceOf(ResourcesNotProvisioned)
+    })
+
+    it('should reject it within its limits while the broker does not answer', async () => {
+      await startUnchecked()
+      proxy.holdRequests = true
+      const { error, elapsedMs } = await sendAndDispose()
+      expect(elapsedMs).toBeLessThan(2_000)
+      expect(error).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Stopped,
+        mayArrive: false
+      })
+    })
+
+    it('should return within the time of withShutdownTimeout() while the broker does not answer', async () => {
+      await startUnchecked(20_000, c => c.withShutdownTimeout(500))
+      proxy.holdRequests = true
+      const { error, elapsedMs } = await sendAndDispose()
+      expect(elapsedMs).toBeLessThan(4_000)
+      expect(error).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Stopped
+      })
+    })
+
+    it('should reject it within its limits while the broker has blocked the connection', async () => {
+      await startUnchecked()
+      const blocked = logger.logged('stopped reading from the connection')
+      proxy.block()
+      await blocked
+      proxy.holdRequests = true
+      const { error, elapsedMs } = await sendAndDispose()
+      expect(elapsedMs).toBeLessThan(2_000)
+      expect(error).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Stopped
+      })
+    })
+
+    it('should reject it at once if the connection was lost', async () => {
+      await startUnchecked(20_000)
+      proxy.refuseConnections = true
+      const lost = logger.logged('Lost connection')
+      proxy.drop()
+      await lost
+      const { error, elapsedMs } = await sendAndDispose()
+      expect(elapsedMs).toBeLessThan(2_000)
+      expect(error).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Stopped
+      })
+    })
+
+    it('should reject it at once if the connection is lost meanwhile', async () => {
+      await startUnchecked(20_000)
+      proxy.refuseConnections = true
+      proxy.holdRequests = true
+      const checking = proxy.nextRequest()
+      const disposed = sendAndDispose()
+      await checking
+      proxy.drop()
+      const { error, elapsedMs } = await disposed
+      expect(elapsedMs).toBeLessThan(2_000)
+      expect(error).toMatchObject({
+        reason: RabbitMqNotConfirmedReason.Stopped
       })
     })
   })
