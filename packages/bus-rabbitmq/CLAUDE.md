@@ -10,6 +10,7 @@ Each piece of state is written by one class, and the others ask it. Calls go dow
 | ----------------------------- | ------------------------------------------------------------------------------------------------- |
 | `rabbitmq-transport.ts`       | The `Transport` methods, the wiring, and the order of connecting and stopping                     |
 | `rabbitmq-consumer.ts`        | The channel it consumes on, the one consumer, the messages that weren't read, and recovering them |
+| `rabbitmq-delivery-check.ts`  | Noticing that the broker stopped delivering, and having the consumer replaced                     |
 | `rabbitmq-message-copier.ts`  | Retries, dead letters, and messages that weren't read and can't be returned                       |
 | `rabbitmq-publisher.ts`       | Every send, on a confirm channel that `open-publish-channel.ts` opens                             |
 | `rabbitmq-service-queue.ts`   | Whether the service queue may be missing, getting it back, and what happens to messages meanwhile |
@@ -96,9 +97,13 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 ## Known limits
 
 - **With classic queues, a broker crash or clean restart can lose a retry that has just fallen due** (#419): they dead-letter without confirms.
-- With quorum queues, a retry the broker can't move, since the service queue is missing or still starting, is only tried again after 3 minutes. That's common when a broker with many busy queues starts. On 3.13, a retry queue can start before any exchange is there, the default one included, so where it dead-letters to makes no difference.
+- With quorum queues, a retry the broker can't move, since the service queue is missing or still starting, is only tried again after 3 minutes. That's common when a broker with many busy queues starts. On 3.13, a retry queue can start before any exchange is there, the default one included, so where it dead-letters to makes no difference. Only a broker setting avoids it. What was tried instead (#446):
+  - **A classic landing queue, bound to `<queue>` instead of the service queue:** while its node is down, every retry waits for it, and then for the same 3 minutes.
+  - **One that's only used on its own node** (`x-local-random`, with an alternate exchange): loses what's in it if the node is lost while the service is stopped.
+  - **Any other binding of `<queue>`:** an older instance with `withAutoProvision()` binds the service queue again, and every retry arrives twice.
+  - **Holding retries in the transport until they're due:** if its host disappears, they wait for the heartbeat, about 3 minutes.
 - Consuming from a quorum queue while it's being deleted can make the broker close the whole connection (541), where a classic one closes the channel (404). So a message whose consumer was cancelled is copied even once its channel is lost (`takesBack`).
-- On 3.13, a quorum queue that's deleted and declared again within about 50 ms doesn't cancel its consumers (once in 66 tries on 4.3). They look alive but get nothing until the service restarts, and messages sent to the new queue are lost once such a consumer acks an old message and is then cancelled. Plain amqplib does the same.
+- On 3.13, a quorum queue that's deleted and declared again within about 50 ms doesn't cancel its consumers (once in 66 tries on 4.3). They look alive but get nothing. The queue's length doesn't show it on a quiet service, since the broker counts up to `concurrency` messages as delivered to the lost consumer. So on 3.13, `RabbitMqDeliveryCheck` replaces any consumer that's been idle for a while. On 4.x it only does so if messages wait, so a lost consumer with fewer than that isn't noticed.
 - A message that the broker accepts, and only then closes the connection for, would be sent again forever. Neither 3.13 nor 4.3 did that with any message tried (#419).
 - A quorum queue without a majority holds up the whole channel for 65 s per publish.
 
