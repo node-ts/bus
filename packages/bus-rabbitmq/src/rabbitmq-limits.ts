@@ -27,6 +27,11 @@ export interface RabbitMqLimits {
    * How long replaying a dead letter waits for the broker to confirm the copy. All the others are held meanwhile.
    */
   replayTimeoutMs: Milliseconds
+  /**
+   * How long provisioning can take to bind a queue that it has declared, which needs a few round trips to the broker. A
+   * dead letter that waits isn't delayed for it, since `deadLetterRetryDelayMs` is longer.
+   */
+  bindingTimeMs: Milliseconds
 }
 
 const DEFAULT_LIMITS: Readonly<RabbitMqLimits> = Object.freeze({
@@ -34,7 +39,8 @@ const DEFAULT_LIMITS: Readonly<RabbitMqLimits> = Object.freeze({
   deadLetterRetryDelayMs: 30_000,
   copyRefusedPauseMs: 5_000,
   deliveryCheckMs: 10_000,
-  replayTimeoutMs: 30_000
+  replayTimeoutMs: 30_000,
+  bindingTimeMs: 10_000
 })
 
 const LIMITS = Symbol('RabbitMqLimits')

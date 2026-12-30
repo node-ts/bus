@@ -195,7 +195,8 @@ export class RabbitMqMessageCopier {
   /**
    * Copies a message so that it comes back to the service queue, then acks it. It's dead-lettered instead if the bus stops
    * while its queue may be missing.
-   * @param delay how long until it's redelivered, or undefined to put it at the back of the service queue
+   * @param requestedDelay how long until it's redelivered, or undefined to put it at the back of the service queue. It's
+   * lengthened if the service queue may not be bound by then.
    * @param counts the headers that count its deliveries, for the copy
    * @param isOptional whether to leave the message unsettled if no queue takes the copy
    * @returns whether the message was settled
@@ -203,10 +204,14 @@ export class RabbitMqMessageCopier {
    */
   private async copyBack(
     message: RabbitMqMessage,
-    delay: Milliseconds | undefined,
+    requestedDelay: Milliseconds | undefined,
     counts: Record<string, number>,
     isOptional = false
   ): Promise<boolean> {
+    const delay =
+      requestedDelay === undefined
+        ? undefined
+        : toRetryDelay(this.serviceQueue.delayUntilBound(requestedDelay))
     const meta = { ...counts, messageId: message.properties.messageId }
     // A replayed dead letter carries the failure metadata of its last failure, which is stale once it's retried
     const {
@@ -224,9 +229,7 @@ export class RabbitMqMessageCopier {
       )
     }
     const copies = [
-      ...(delay === undefined
-        ? []
-        : this.retryCopies(message, toRetryDelay(delay), headers)),
+      ...(delay === undefined ? [] : [this.retryCopy(message, delay, headers)]),
       this.lastCopy(headers)
     ]
     const [{ queue: firstQueue }] = copies
@@ -242,12 +245,10 @@ export class RabbitMqMessageCopier {
         copies.map(copy => ({ ...copy, isRetry: true, isOptional })),
         (error, { queue }) =>
           this.logger.error(
-            queue === this.definition.queueName
-              ? 'The retry queue refused a message, so it was put at the back of the service queue to be retried without its delay. Check that the queue exists'
-              : 'The service queue refused a message to retry, so it was put in a retry queue. Check that the service queue exists and is not full',
+            'The retry queue refused a message, so it was put at the back of the service queue to be retried without its delay. Check that the queue exists',
             {
               ...meta,
-              retryQueue: copies.at(-2)?.queue,
+              retryQueue: firstQueue,
               queue,
               error: serializeError(error)
             }
@@ -434,29 +435,6 @@ export class RabbitMqMessageCopier {
       },
       { ...this.lastCopy(headers), isLastResort: true, isFor }
     ]
-  }
-
-  /**
-   * The copies to make of a message to retry. It waits in a retry queue, unless the service queue may not be bound by the
-   * time it's due. Then it waits here, and goes straight to the service queue, which needs no binding.
-   */
-  private retryCopies(
-    rawMessage: RabbitMqMessage,
-    delay: Milliseconds,
-    headers: Record<string, unknown>
-  ): RabbitMqCopy[] {
-    const waiting = this.retryCopy(rawMessage, delay, headers)
-    return this.serviceQueue.mayBeUnbound(delay)
-      ? [
-          {
-            queue: this.definition.queueName,
-            headers,
-            prepare: async () =>
-              this.connection.waitFor(delay, this.stopPeriod.signal)
-          },
-          waiting
-        ]
-      : [waiting]
   }
 
   /**
@@ -739,7 +717,7 @@ export class RabbitMqMessageCopier {
   /**
    * Puts back a message that wasn't read, with the same counts, or dead-letters one that waits for that. It never throws.
    * @param isQueueGone whether the queue it came from may be gone, so that RabbitMQ would drop it if it isn't copied. The
-   * copy is then a retry without a delay, which waits until the service queue is there.
+   * copy then goes through a retry queue, which keeps it until the service queue is there.
    */
   async keepUnread(
     message: RabbitMqMessage,

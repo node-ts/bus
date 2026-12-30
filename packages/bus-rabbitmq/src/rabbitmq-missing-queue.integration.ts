@@ -43,6 +43,11 @@ const MAX_RETRIES = 2
 const HANDLING_COUNT = 10
 
 /**
+ * How long a queue that's back may not be bound yet. It has to be longer than provisioning takes on CI.
+ */
+const BINDING_TIME_MS = 3_000
+
+/**
  * For tests that replace the queue before the bus notices. RabbitMQ takes a moment to delete a quorum queue, in which the
  * bus would declare its own or consume from it again first.
  */
@@ -219,7 +224,11 @@ describe('RabbitMqTransport', () => {
     }
 
     const transport = new RabbitMqTransport(
-      withLimits(configuration, { stopTimeoutMs: 500, deliveryCheckMs: 200 })
+      withLimits(configuration, {
+        stopTimeoutMs: 500,
+        deliveryCheckMs: 200,
+        bindingTimeMs: BINDING_TIME_MS
+      })
     )
     const configured = configure(transport, logger.object)
     const bus: BusInstance = (
@@ -376,8 +385,6 @@ describe('RabbitMqTransport', () => {
         }
         return found
       },
-      countHandled: (value: string) =>
-        handled.filter(handledValue => handledValue === value).length,
       /**
        * Declares the queue as provisioning does, without what it does next: binding it
        */
@@ -402,13 +409,6 @@ describe('RabbitMqTransport', () => {
         await channel.deleteQueue(deadLetterQueueName)
       }
     }
-  }
-
-  const waitFor = async (isDone: () => boolean) => {
-    for (let attempt = 0; attempt < 100 && !isDone(); attempt++) {
-      await sleep(50)
-    }
-    expect(isDone()).toEqual(true)
   }
 
   const isFound = async (check: (channel: Channel) => Promise<unknown>) => {
@@ -1347,7 +1347,7 @@ describe('RabbitMqTransport', () => {
       // For longer than the retry's delay
       await sut.outlastRetries()
       await sut.provision()
-      await Promise.race([handledAgain, sleep(5_000)])
+      await Promise.race([handledAgain, sleep(BINDING_TIME_MS + 5_000)])
       sut.release('retry')
     })
 
@@ -1361,46 +1361,100 @@ describe('RabbitMqTransport', () => {
   describe.each(['classic', 'quorum'] as const)(
     'when the deleted %s queue of a bus that does not provision at startup is declared some time before it is bound',
     queueType => {
-      const sut = createSut(`unbound-${queueType}`, false, { queueType })
-
-      beforeAll(async () => {
-        await sut.start()
-        const handling = sut.handling()
-        await sut.bus.send(new TestMissingQueueCommand('held', true))
-        await handling
-        await channel.deleteQueue(sut.queueName)
-        await sut.failed(1)
-        sut.release('retry')
-        await sut.failed(1)
-        const restored = sut.restored()
-        await sut.declareUnbound()
-        await restored
-      })
-
-      afterAll(sut.dispose)
-
-      it('should receive a retry that it held while the queue was missing', async () => {
-        await waitFor(() => sut.countHandled('held') === 2)
-        sut.release('complete')
-      })
-
-      it('should receive a retry of a message that it receives before the queue is bound', async () => {
-        const handling = sut.handling()
-        channel.sendToQueue(
-          sut.queueName,
-          Buffer.from(
-            JSON.stringify(new TestMissingQueueCommand('unbound', true))
-          )
-        )
-        await handling
-        sut.release('retry')
-        await waitFor(() => sut.countHandled('unbound') === 2)
-        sut.release('complete')
-      })
-
-      it('should send and receive once the queue is bound', async () => {
+      /**
+       * Binds the queue, once retries with their usual delay of a few milliseconds would have fallen due
+       */
+      const bindLater = async (sut: ReturnType<typeof createSut>) => {
+        await sleep(500)
         await sut.provision()
-        await sut.sendAndReceive('bound')
+      }
+
+      describe('and messages are retried before it is', () => {
+        const sut = createSut(`unbound-${queueType}`, false, { queueType })
+
+        const completeNext = async () => {
+          await sut.handling()
+          sut.release('complete')
+        }
+
+        beforeAll(async () => {
+          await sut.start()
+          const handling = sut.handling()
+          await sut.bus.send(new TestMissingQueueCommand('held', true))
+          await handling
+          await channel.deleteQueue(sut.queueName)
+          await sut.failed(1)
+          sut.release('retry')
+          await sut.failed(1)
+          const restored = sut.restored()
+          await sut.declareUnbound()
+          await restored
+          const handlingNew = sut.handling()
+          channel.sendToQueue(
+            sut.queueName,
+            Buffer.from(
+              JSON.stringify(new TestMissingQueueCommand('unbound', true))
+            )
+          )
+          await handlingNew
+          const retried = completeNext().then(completeNext)
+          sut.release('retry')
+          await bindLater(sut)
+          await retried
+        })
+
+        afterAll(sut.dispose)
+
+        it('should receive the retry that it held while the queue was missing, and the one it made since', () => {
+          expect([...sut.handled].sort()).toEqual([
+            'held',
+            'held',
+            'unbound',
+            'unbound'
+          ])
+        })
+      })
+
+      describe('and the bus stops before it is, with a message that was not read', () => {
+        const sut = createSut(`unbound-unread-${queueType}`, false, {
+          queueType
+        })
+
+        beforeAll(async () => {
+          await sut.start()
+          const handling = sut.handling()
+          await sut.bus.send(new TestMissingQueueCommand('handled', true))
+          await handling
+          const missing = sut.failed(1)
+          await channel.deleteQueue(sut.queueName)
+          await missing
+          const replaced = sut.restored()
+          await sut.provision()
+          await replaced
+          // The handler still holds the first, so this one isn't read
+          await sut.bus.send(new TestMissingQueueCommand('unread'))
+          await sut.allDelivered()
+          const missingAgain = sut.failed(1)
+          await channel.deleteQueue(sut.queueName)
+          await missingAgain
+          const restored = sut.restored()
+          await sut.declareUnbound()
+          await restored
+          const stopping = sut.bus.stop()
+          sut.release('retry')
+          await stopping
+          await sut.bus.dispose()
+          await bindLater(sut)
+        })
+
+        afterAll(sut.dispose)
+
+        it('should put both messages in the new queue', async () => {
+          await expect(sut.drainAll(sut.queueName, 2)).resolves.toEqual([
+            'handled',
+            'unread'
+          ])
+        })
       })
     }
   )
