@@ -176,5 +176,5 @@ A payment that fails is retried, and one that keeps failing waits for you. But t
 ## See also
 
 - [Retries and dead letters](/guide/recoverability), for the default policy, your own, and errors that aren't worth retrying
-- [Replaying dead letters](/transports/rabbitmq#replaying-dead-letters) on RabbitMQ
+- [Handling dead letters](/guide/dead-letters), for the same on every broker
 - [Message ids and idempotent handlers](/guide/message-attributes/message-id), for more on idempotent handlers

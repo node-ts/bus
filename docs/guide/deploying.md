@@ -1,0 +1,143 @@
+---
+title: Deploying
+description: Provision, roll out, then prune. How to deploy a new version of a service without losing messages, with health checks, in containers and on Kubernetes.
+---
+
+# Deploying
+
+Deploy a new version of a service in three steps, in this order:
+
+1. **Provision** with the new version, before any instance of it starts. This creates what the new version needs, and leaves what the old one uses:
+
+   ```sh
+   npx bus provision dist/bus-configuration.js --export busConfiguration
+   ```
+
+2. **Roll out** the new version, a few instances at a time. Wait until each is [ready](#health-checks), and give the old ones [time to finish their messages](#in-containers).
+3. **Prune**, once no instance of the old version is running, if the new one handles fewer messages. This removes the subscriptions that nothing uses any more:
+
+   ```sh
+   npx bus prune dist/bus-configuration.js --export busConfiguration --apply
+   ```
+
+Steps 1 and 3 run in your deployment pipeline, with credentials that may create and remove queues and tables. The service has others, which [can't](/guide/provisioning). Steps 1 and 2 are all that most deployments need.
+
+## Before the first deployment {#naming-queues}
+
+**Every instance of a service uses the same `queueName`, and no other service does.** The broker gives each message in a queue to one of its readers. If two services share a queue, each gets some of the other's messages, which it has [no handler for](/guide/recoverability#messages-with-no-handler), so they're retried and can end up dead-lettered.
+
+**Give each service its own dead letter queue too**, with `deadLetterQueueName`. The default is one that every service shares, `dlq` on Amazon SQS and `dead-letter` on RabbitMQ and Azure Service Bus, so you can't alert on one service's failures or replay only its messages. Postgres and Redis keep each queue's dead letters apart.
+
+**Keep environments apart.** When staging and production share a broker, separate their topics or exchanges as well as their queues, or each receives the other's events. Use an AWS account, RabbitMQ virtual host, Service Bus namespace, Postgres schema or Redis `keyPrefix` for each. On Amazon SQS and Azure Service Bus, `resolveTopicName` can add a prefix instead.
+
+## While both versions run
+
+Old and new instances read the same queue until the rollout is done:
+
+- **An old instance can receive a message that only the new version handles.** It puts the message back, for a new instance to take. That works for about 36 minutes with the default policy. A slower rollout, such as a canary release, [needs more attempts](/guide/recoverability#how-long-a-deployment-can-take).
+- **Each version receives messages that the other sent**, and so do the services around it. [Changing a message](/guide/messages/changing-a-message) says which changes that's safe for, and in which order to deploy the others.
+- **An old instance only runs the handlers that it has.** If the new version adds a second handler or a workflow for a message that the old one handles already, an old instance handles the message without it, and it's done. Don't rely on the new one until the rollout has finished.
+- **They share workflows.** An old instance can handle the next message of a workflow that a new one started, so make a new field of its [state](/guide/workflows/state) optional.
+
+## Rolling back
+
+Run `bus provision` with the old version, then deploy it. If you had pruned, that subscribes its queue again, but messages that were published in between aren't delivered to it. That's the reason to prune last, once you're sure of the new version.
+
+## Health checks
+
+Use `bus.state` for a readiness check, so that a rollout waits until the new instance is receiving messages. It's `starting`, `started`, `stopping` or `stopped`:
+
+<<< @/snippets/health-check.ts#readiness
+
+`initialize()` rejects if the broker can't be reached or something [isn't provisioned](/guide/provisioning#checking-resources-at-startup), which ends this process, for the platform to start it again.
+
+**For liveness, check only that the process answers.** `bus.state` doesn't say whether the broker can be reached: it stays `started` during an outage, while the bus keeps trying. Don't restart instances because the broker is down. They recover by themselves, unless you limit RabbitMQ's [`connectionRecovery`](/transports/rabbitmq#configuration), and a new one may not start until it's back. To find a service that has stopped handling messages, [alert on its queue](/guide/scaling-and-monitoring).
+
+A send-only bus, or one with a [receiver](/transports/sqs-lambda), is never started, so its state is always `stopped`.
+
+## In containers
+
+| Do                                                                       | Otherwise                                                                       |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| Start it with `node dist/index.js`, not `npm start`                      | npm can end without passing on the signal to stop, and messages are interrupted |
+| Run it with an init process, such as `docker run --init`                 | A signal that arrives while it's loading is lost, and a second one does nothing |
+| Give it at least 30 seconds to stop, and longer than its slowest handler | It's killed while it handles a message, which another instance then repeats     |
+
+[Shutting down cleanly](/getting-started/shutting-down#in-a-container) has the setting of each platform, and what the bus does with that time. The [last page of the tutorial](/tutorial/containers) has a `Dockerfile` and a `compose.yaml` that do all of this, with a container that provisions first.
+
+### On Kubernetes
+
+Provision with a job, and wait for it before you apply the deployment. Its image needs `@node-ts/bus-cli`, so if that's a dev dependency, use the stage of your `Dockerfile` that builds the service:
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: reservations-provision-1-4-0
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: provision
+          image: registry.example.com/reservations-build:1.4.0
+          command:
+            [
+              npx,
+              bus,
+              provision,
+              dist/bus-configuration.js,
+              --export,
+              busConfiguration
+            ]
+          envFrom:
+            # May create queues and tables
+            - secretRef: { name: reservations-deploy }
+```
+
+```sh
+kubectl apply -f provision.yaml
+kubectl wait --for=condition=complete --timeout=120s job/reservations-provision-1-4-0
+kubectl apply -f service.yaml
+kubectl rollout status deployment/reservations
+```
+
+This is `service.yaml`:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reservations
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: reservations }
+  template:
+    metadata:
+      labels: { app: reservations }
+    spec:
+      # Gives the pod an init process
+      shareProcessNamespace: true
+      # Longer than your slowest handler takes
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: reservations
+          image: registry.example.com/reservations:1.4.0
+          command: [node, dist/index.js]
+          envFrom:
+            - secretRef: { name: reservations }
+          readinessProbe:
+            httpGet: { path: /, port: 8080 }
+```
+
+## On AWS Lambda
+
+Provision before you update the function, as above. Lambda starts and stops the instances, so there's nothing to shut down or check. A function doesn't send [delayed messages](/guide/delayed-delivery#send-only-buses-and-lambda), so it needs a scheduler that's always on if you use them. See [AWS Lambda (SQS)](/transports/sqs-lambda).
+
+## See also
+
+- [Provisioning](/guide/provisioning), for what's created and the permissions it needs
+- [Changing a message](/guide/messages/changing-a-message)
+- [Monitoring and scaling](/guide/scaling-and-monitoring), for what to watch afterwards
+- [Shutting down cleanly](/getting-started/shutting-down)

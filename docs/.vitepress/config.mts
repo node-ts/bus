@@ -101,6 +101,10 @@ const guide: DefaultTheme.SidebarItem[] = [
         link: '/guide/message-attributes/message-id'
       },
       { text: 'Message schemas', link: '/guide/messages/schemas' },
+      {
+        text: 'Changing a message',
+        link: '/guide/messages/changing-a-message'
+      },
       { text: 'Dates and classes in messages', link: '/guide/serializers' },
       {
         text: 'Generating message types',
@@ -157,12 +161,14 @@ const guide: DefaultTheme.SidebarItem[] = [
   {
     text: 'Running in production',
     items: [
+      { text: 'Deploying', link: '/guide/deploying' },
       { text: 'Provisioning', link: '/guide/provisioning' },
       { text: 'Shutting down cleanly', link: '/getting-started/shutting-down' },
       {
         text: 'Monitoring and scaling',
         link: '/guide/scaling-and-monitoring'
       },
+      { text: 'Handling dead letters', link: '/guide/dead-letters' },
       { text: 'OpenTelemetry', link: '/guide/opentelemetry' },
       { text: 'Bundling', link: '/guide/bundling' }
     ]

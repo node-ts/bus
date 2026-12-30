@@ -74,7 +74,7 @@ When the recoverability policy retries a message, the transport schedules a copy
 
 A `timeToLive` set by another sender isn't copied. It limits how long a message waits to be received, and Service Bus could otherwise drop a message between retries. A default time to live on the service queue still applies to each copy.
 
-When the policy dead-letters a message, the transport uses Service Bus' dead-lettering, with the error's name as the dead letter reason, its message as the description, and the [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` application property. The service queue forwards it to the dead letter queue, with its attributes and headers. Its `failedAttempts` is reset to 0, so a message moved back to the service queue gets all its attempts again. A message that Service Bus dead-letters itself after `maxDeliveryCount` deliveries reaches the same queue without failure metadata.
+When the policy dead-letters a message, the transport uses Service Bus' dead-lettering, with the error's name as the dead letter reason, its message as the description, and the [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` application property. The service queue forwards it to the dead letter queue, with its attributes and headers. Its `failedAttempts` is reset to 0, so a message moved back to the service queue gets all its attempts again: [Handling dead letters](/guide/dead-letters#azure-service-bus) has a script that does it. A message that Service Bus dead-letters itself after `maxDeliveryCount` deliveries reaches the same queue without failure metadata.
 
 `bus-failure` is shortened or left out when a message's own properties [leave too little room for it](#size).
 
@@ -159,7 +159,7 @@ Other senders can fill all 64 KB, which leaves little or no room for what the tr
 - **When it's dead-lettered**, shortens the failure to the room that's left: first the error's stack, then its message. With a long error message, there's no stack from about 61 KB of properties. From about 63 KB there's no `bus-failure` or description, only the dead letter reason. The transport then logs a warning with the message's id and the whole failure.
 - **When it's retried**, dead-letters the message instead if its copy would be too large, with the error its handler threw. The bus logs a warning that says why it wasn't retried. A copy can be larger than the original, since it has `failedAttempts` too, and some [types from other platforms](#types-from-other-platforms) take more room as strings. For example, a uuid takes 17 bytes, but 38 as a string.
 
-If Service Bus refuses such a dead letter as too large when you move it back to the service queue, remove its `bus-failure`, `DeadLetterReason` and `DeadLetterErrorDescription` properties first. Its attributes and headers are unchanged.
+If Service Bus refuses such a dead letter as too large when you move it back to the service queue, remove its `bus-failure`, `DeadLetterReason` and `DeadLetterErrorDescription` properties first, as [this script](/guide/dead-letters#azure-service-bus) does. Its attributes and headers are unchanged.
 
 ## Replies
 

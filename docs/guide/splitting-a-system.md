@@ -1,6 +1,6 @@
 ---
 title: Splitting a system into services
-description: Decide which service owns each message, where shared message classes live and how to change them, and give each endpoint its own queue and deployment.
+description: Decide which service owns each message, where shared message classes live, and give each endpoint its own queue and deployment.
 ---
 
 # Splitting a system into services
@@ -52,24 +52,13 @@ Keep everything else out of it: no handlers, no database types, no shared helper
 
 ## Changing a message
 
-Services are deployed at different times, and messages wait in queues, so old and new messages always meet old and new code. Two changes are safe:
-
-- **Add an optional field.** Handlers that don't know it ignore it, and those that do have to cope without it. A [strict schema](/guide/messages/schemas) refuses it, so don't make them strict.
-- **Add a message.** Deploy and provision the service that handles it first. A message that no service handles yet is dropped.
-
-Anything else, such as renaming a field or changing what it means, is a new message with a new name:
-
-1. The owner handles, or publishes, both the old and the new one.
-2. The other services move to the new one, each when it suits them.
-3. The owner removes the old one, once nobody uses it and none are left in a queue or a dead letter queue.
-
-A [schema](/guide/messages/schemas) checks what arrives, which helps when you don't control every sender.
+Adding an optional field is safe at any time. Anything else needs the services to be deployed in the right order, or a new message, since old and new versions always meet. [Changing a message](/guide/messages/changing-a-message) has the steps. The owner of the message decides on the change, and starts it.
 
 ## One deployment for each endpoint
 
 An **endpoint** is a queue and the handlers that read it: one `queueName`, one bus configuration. Deploy each as a unit of its own, such as a container image, that you can release, scale and stop without the others. It has its own:
 
-- **[queue and dead letter queue](/guide/scaling-and-monitoring#naming-queues)**, so that its failures are its own
+- **[queue and dead letter queue](/guide/deploying#naming-queues)**, so that its failures are its own
 - **database, or schema**, for its data, its workflows and its outbox
 - **[provisioning](/guide/provisioning)**, run before each release
 - **number of instances and concurrency**
@@ -85,4 +74,4 @@ To save on processes, one can also run [several buses](/guide/multiple-buses), e
 
 - [Tutorial](/tutorial), which builds the shop
 - [Concepts](/guide/concepts)
-- [Monitoring and scaling](/guide/scaling-and-monitoring), for running each endpoint
+- [Deploying](/guide/deploying) and [Monitoring and scaling](/guide/scaling-and-monitoring), for running each endpoint

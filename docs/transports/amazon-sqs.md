@@ -38,7 +38,7 @@ With a concurrency above 50, give an `SQSClient` you pass in a `requestHandler` 
 
 ## Configuration
 
-Give each service its own `queueName` and `deadLetterQueueName`, [unique in the account and region](/guide/scaling-and-monitoring#naming-queues). Every service that leaves `deadLetterQueueName` out shares the queue `dlq`, which makes its messages hard to [replay](#replaying-dead-letters).
+Give each service its own `queueName` and `deadLetterQueueName`, [unique in the account and region](/guide/deploying#naming-queues). Every service that leaves `deadLetterQueueName` out shares the queue `dlq`, which makes its messages hard to [replay](/guide/dead-letters).
 
 Give either `queueArn`, or `awsAccountId`, `awsRegion` and `queueName`. A send-only bus needs `queueArn`, or `awsAccountId` and `awsRegion`.
 
@@ -273,23 +273,9 @@ SQS can hide a message for at most 12 hours, counted from when it gets the reque
 
 ## Replaying dead letters
 
-Once the cause is fixed, start a [redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html) that names the service queue as its destination:
-
-```sh
-aws sqs start-message-move-task \
-  --source-arn arn:aws:sqs:us-east-1:123456789012:reservations-service-dead-letter \
-  --destination-arn arn:aws:sqs:us-east-1:123456789012:reservations-service
-
-aws sqs list-message-move-tasks --source-arn arn:aws:sqs:us-east-1:123456789012:reservations-service-dead-letter
-```
-
-**Always give the destination.** In the console, choose **Redrive to custom destination**. The bus sends its dead letters to the queue itself, so SQS doesn't know which queue they came from, and a redrive to the source queue fails with `CouldNotDetermineMessageSource`.
+A redrive moves the messages in the dead letter queue back to the service queue: [Handling dead letters](/guide/dead-letters#amazon-sqs) has the commands, and the permissions they need. Always name the service queue as its destination, since SQS doesn't know which queue the messages came from.
 
 A redrive moves every message in the queue. If services share a dead letter queue, that includes the messages of the others, so give each service its own.
-
-So that a replay doesn't flood the service, set a low `--max-number-of-messages-per-second`, which can be up to 500, and check that the first messages are handled. `aws sqs cancel-message-move-task` stops the redrive. AWS treats a redriven message as a new one, with a new id and retention period, but doesn't say whether its receive count starts again, and the bus counts attempts from it. Viewing messages in the SQS console counts as receiving them, so don't view the service queue's there.
-
-Whoever runs it needs `sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:CancelMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](#encryption), they also need `kms:Decrypt` and `kms:GenerateDataKey`.
 
 ## Messages that can't be read
 

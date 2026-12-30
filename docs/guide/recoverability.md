@@ -80,7 +80,7 @@ With the default policy, a message's last attempts are about 98 seconds, 8 minut
 - The time counts from when the message is first read, not from the start of the deployment.
 - Old and new instances share the attempts. If only the old ones read a message until its last attempt, that's the first time its handler runs, and if it fails there the message is dead-lettered without a retry.
 - A message can wait about 33 minutes between its last two attempts, even if the deployment finishes in the meantime.
-- If old and new instances run together for longer, such as in a slow canary release, some messages are only read by old instances and end up in the dead letter queue. Where any instance is as likely as another to read each attempt, as on Postgres, about 1 message in 1,000 uses all 10 attempts on old instances when half are old, 1 in 18 when three quarters are, and 1 in 3 when 9 in 10 are. It's rarer on RabbitMQ and Redis, which give messages to waiting instances in turn. [Replay them](#replaying-dead-lettered-messages) once the deployment is done.
+- If old and new instances run together for longer, such as in a slow canary release, some messages are only read by old instances and end up in the dead letter queue. Where any instance is as likely as another to read each attempt, as on Postgres, about 1 message in 1,000 uses all 10 attempts on old instances when half are old, 1 in 18 when three quarters are, and 1 in 3 when 9 in 10 are. It's rarer on RabbitMQ and Redis, which give messages to waiting instances in turn. [Replay them](/guide/dead-letters) once the deployment is done.
 
 A policy with fewer attempts or shorter delays covers less: 5 attempts a second apart last 4 seconds. To give messages with no handler longer than other failures, wrap your policy:
 
@@ -141,7 +141,7 @@ The bus counts these deliveries apart from failed attempts. **After 10 of them i
 - No [middleware](/guide/middleware) runs for a message that's dead-lettered this way, since it could be what crashes. So there's no [OpenTelemetry](/guide/opentelemetry) span for it either.
 
 ::: warning Crashes that aren't a message's fault
-The bus can't tell why a process stopped. If a service crashes over and over for another reason, such as a memory limit that's too low, healthy messages that were being handled each time can reach the limit too. They're kept in the dead letter queue: [replay them](#replaying-dead-lettered-messages) once the service is stable. A deployment or a restart now and then doesn't come close to the limit.
+The bus can't tell why a process stopped. If a service crashes over and over for another reason, such as a memory limit that's too low, healthy messages that were being handled each time can reach the limit too. They're kept in the dead letter queue: [replay them](/guide/dead-letters) once the service is stable. A deployment or a restart now and then doesn't come close to the limit.
 :::
 
 What counts as a delivery that didn't finish depends on the transport:
@@ -183,15 +183,7 @@ Transports also add it to messages they dead-letter themselves because they can'
 
 ## Replaying dead-lettered messages
 
-Once the cause is fixed, move the messages back to the service queue with the broker's own tools: a [redrive](/transports/amazon-sqs#replaying-dead-letters) on Amazon SQS, a [shovel](/transports/rabbitmq#replaying-dead-letters) on RabbitMQ, the [redrive script](/transports/redis#retries-and-dead-letters) on Redis, a [query](/transports/postgres#retries-and-dead-letters) on Postgres, or a tool such as Service Bus Explorer in the Azure portal. The RabbitMQ and Azure Service Bus transports reset the attempt count of dead-lettered messages, so a replayed message gets all its attempts again.
-
-Before you replay a message:
-
-- **Read its [failure](#failure-metadata)**, and deploy the fix first, or it fails again.
-- **Check that it's still wanted.** An old command may no longer make sense. Delete a message you don't want instead.
-- **Check what its handlers did before they failed.** What they wrote to your own database is kept unless it was in the [outbox](/guide/outbox)'s transaction, so handlers that aren't [idempotent](/guide/message-attributes/message-id) do it again.
-
-Don't leave messages there for long: Amazon SQS and Redis delete dead letters after 14 days by default. Those that SQS dead-letters itself on a standard queue expire 14 days after they were sent, not after they were dead-lettered.
+Once the cause is fixed, move the messages back to the service queue, or delete them. [Handling dead letters](/guide/dead-letters) has the commands for each broker, and what to check first. A replayed message gets all its attempts again.
 
 ## Receivers
 
@@ -203,6 +195,7 @@ The SQS transport still [provisions](/guide/provisioning) its queue with a redri
 
 ## See also
 
+- [Handling dead letters](/guide/dead-letters), when there's a message in one
 - [Monitoring and scaling](/guide/scaling-and-monitoring#what-to-alert-on), to be told about dead letters
 - [Middleware](/guide/middleware#logging-failures), to log failures, and to [audit handled messages](/guide/middleware#auditing-handled-messages)
 - [`defaultRecoverability`](/api/bus-core/functions/defaultRecoverability), [`RecoverabilityPolicy`](/api/bus-core/type-aliases/RecoverabilityPolicy) and [`MessageFailure`](/api/bus-core/interfaces/MessageFailure) in the API reference

@@ -88,25 +88,7 @@ from (select distinct queue from inserted) as notified;
 
 When the [recoverability policy](/guide/recoverability) retries a message, it's hidden until the delay has passed. `failedAttempts` is how many times it was returned like that. A receipt whose visibility timeout ended isn't a failed attempt: those are counted apart, and after 10 in a row the message is [dead-lettered](/guide/recoverability#messages-that-never-finish). A message on its last attempt may first wait a second, which counts towards the timeout.
 
-A dead-lettered message is moved to the `transport_dead_letters` table in one statement, with the queue it failed on and its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header. Dead letters are kept until you remove them. To move a queue's dead letters back to it:
-
-```sql
-with redriven as (
-  delete from bus.transport_dead_letters
-  where queue = 'reservations-service'
-  returning queue, body, attributes, headers
-)
-insert into bus.transport_messages (queue, body, attributes, headers, visible_at)
-select queue, body, attributes, headers - 'bus-failure', now()
-from redriven;
-```
-
-The messages are received on the next poll. To remove old dead letters:
-
-```sql
-delete from bus.transport_dead_letters
-where queue = 'reservations-service' and failed_at < now() - interval '30 days';
-```
+A dead-lettered message is moved to the `transport_dead_letters` table in one statement, with the queue it failed on and its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header. Dead letters are kept until you remove them. To read, replay or delete them, see [Handling dead letters](/guide/dead-letters#postgres).
 
 A message that can't be parsed is dead-lettered straight away, with the parse error as its failure.
 
