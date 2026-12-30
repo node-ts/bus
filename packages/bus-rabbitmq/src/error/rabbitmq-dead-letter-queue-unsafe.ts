@@ -23,14 +23,14 @@ export class RabbitMqDeadLetterQueueUnsafe extends Error {
         deliveryCount !== undefined
           ? `Message ${messageId ?? 'without an id'} was already taken and returned ${deliveryCount} times, and ${deliveryLimit === undefined ? "the queue's delivery limit isn't known" : `its delivery limit is ${deliveryLimit}`}.`
           : deliveryLimit === undefined
-            ? "The management API doesn't say what its delivery limit is. It takes about 10 seconds to know a new queue or policy, so try again then."
+            ? "The management API doesn't say what its delivery limit is."
             : `Its delivery limit is ${deliveryLimit}, and each look can count as a delivery.`
       }`
     )
     this.help = [
       ...(deliveryLimit === undefined
         ? [
-            'Set managementUrl in the RabbitMqTransportConfiguration to the management API of the same broker, so that the limit can be read.'
+            'Set managementUrl in the RabbitMqTransportConfiguration to the management API of the same broker, so that the limit can be read. If it is set, try again in 10 seconds, which is how long that can take to know a new queue.'
           ]
         : []),
       `Raise the limit with a policy: rabbitmqctl set_policy dead-letters '^${queueName.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}$' '{"delivery-limit": 1000000}' --apply-to quorum_queues. It can take 10 seconds before that's seen, and it needs managementUrl.`,
