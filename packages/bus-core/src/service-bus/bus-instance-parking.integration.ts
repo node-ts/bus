@@ -3,10 +3,17 @@ import { randomUUID } from 'node:crypto'
 import { Mock } from 'typemoq'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
-import { InvalidParkingLimit, OutgoingMessage } from '../outgoing-message'
+import {
+  InvalidParkingLimit,
+  OutgoingMessage,
+  ParkedMessagesOptionsInvalid,
+  ParkedOutgoingMessage,
+  ParkingNotSupported
+} from '../outgoing-message'
 import { ResourcesNotProvisioned } from '../provisioning'
 import {
   createStoredMessage,
+  LifecycleQueue,
   RecordingLogger,
   ShortLeasePersistence,
   TestCommand,
@@ -25,6 +32,7 @@ import {
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import { BusInstance } from './bus-instance'
+import { InvalidOperation } from './error'
 
 jest.setTimeout(40_000)
 
@@ -354,6 +362,85 @@ describe('BusInstance parking', () => {
     })
   })
 
+  describe('when an operator lists, replays and removes parked messages', () => {
+    const persistence = new ShortLeasePersistence()
+    const queue = new LifecycleQueue()
+    const ids = ['reply-1', 'reply-2', 'reply-3']
+    let sut: BusInstance
+    let listed: ParkedOutgoingMessage[]
+    let filtered: ParkedOutgoingMessage[]
+    let replayed: string[]
+    let removed: string[]
+    let left: ParkedOutgoingMessage[]
+    let errors: unknown[]
+
+    beforeAll(async () => {
+      await persistence.storeOutgoingMessages(
+        ids.map(id => createReply(id, GONE))
+      )
+      await persistence.claimDueOutgoingMessages({
+        replies: true,
+        limit: ids.length,
+        leaseMs: 1,
+        maxLeaseMs: 1
+      })
+      const error = { name: 'EndpointNotFound', message: 'No queue' }
+      await persistence.recordRefusedOutgoingMessages(
+        ids.map(id => ({ id, attempts: 1, error })),
+        1
+      )
+
+      // Never initialized, as `bus failed` uses it, and not configured to park messages itself
+      sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withPersistence(persistence)
+        .withTransport(queue)
+        .build()
+      listed = await sut.listParkedMessages()
+      filtered = await sut.listParkedMessages({
+        messageName: TestEvent.NAME,
+        after: 'reply-1',
+        limit: 1
+      })
+      replayed = await sut.replayParkedMessages({ ids: ['reply-1', 'other'] })
+      removed = await sut.removeParkedMessages({ ids: ['reply-1', 'reply-2'] })
+      left = await sut.listParkedMessages()
+      const rejection = async (call: Promise<unknown>) =>
+        call.catch((e: unknown) => e)
+      errors = [
+        await rejection(sut.listParkedMessages({ limit: 0 })),
+        await rejection(
+          sut.replayParkedMessages({ ids: Array.from({ length: 101 }, String) })
+        )
+      ]
+      await sut.dispose()
+      errors.push(await rejection(sut.listParkedMessages()))
+    })
+
+    it('should list what is parked', () => {
+      expect(listed.map(({ id }) => id)).toEqual(ids)
+      expect(filtered.map(({ id }) => id)).toEqual(['reply-2'])
+    })
+
+    it('should return the ids of those that were replayed or removed', () => {
+      expect(replayed).toEqual(['reply-1'])
+      expect(removed).toEqual(['reply-2'])
+      expect(left.map(({ id }) => id)).toEqual(['reply-3'])
+    })
+
+    it('should never connect the transport', () => {
+      expect(queue.steps).toEqual(['dispose'])
+    })
+
+    it('should reject options it can not use, and once the bus is disposed', () => {
+      expect(errors).toEqual([
+        expect.any(ParkedMessagesOptionsInvalid),
+        expect.any(ParkedMessagesOptionsInvalid),
+        expect.any(InvalidOperation)
+      ])
+    })
+  })
+
   describe('when parking is not configured', () => {
     const persistence = new ShortLeasePersistence()
     const queue = new FailingQueue()
@@ -382,19 +469,33 @@ describe('BusInstance parking', () => {
   describe('when the persistence can not park messages', () => {
     const queue = new FailingQueue()
     const logger = new RecordingLogger()
+    let errors: unknown[]
 
     beforeAll(async () => {
       const persistence = new PersistenceOf20()
-      await start(
+      const bus = await start(
         configure(persistence, queue, logger).withDelayedDelivery({
           parkAfterRefusals: 1
         })
       )
       await persistence.storeOutgoingMessages([createReply('refused', GONE)])
       await until(() => queue.triesOf('refused') > 5)
+      errors = await Promise.all(
+        [
+          bus.listParkedMessages(),
+          bus.replayParkedMessages({ ids: ['refused'] }),
+          bus.removeParkedMessages({ ids: ['refused'] })
+        ].map(async (call: Promise<unknown>) => call.catch((e: unknown) => e))
+      )
     })
 
     afterAll(disposeBuses)
+
+    it('should say so when an operator asks for them', () => {
+      expect(errors).toEqual(
+        Array.from({ length: 3 }, () => expect.any(ParkingNotSupported))
+      )
+    })
 
     it('should warn once, and keep trying', () => {
       const logs = logger.holding('parkAfterRefusals')

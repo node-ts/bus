@@ -17,10 +17,14 @@ import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import {
   DelayedDeliveryNotSupported,
   DelayedDeliveryOptions,
+  ListParkedMessagesOptions,
+  ParkedMessagesSelection,
+  ParkedOutgoingMessage,
   SendOptions
 } from '../outgoing-message'
 import { DelayedDelivery } from '../outgoing-message/delayed-delivery'
 import { MessageSender } from '../outgoing-message/message-sender'
+import { ParkedMessages } from '../outgoing-message/parked-messages'
 import { TransportSender } from '../outgoing-message/transport-sender'
 import {
   ProvisioningPlan,
@@ -125,6 +129,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private isInitialized = false
   private readonly provisioner: BusProvisioner
   private readonly delayedDelivery: DelayedDelivery
+  private readonly parkedMessages: ParkedMessages
   /**
    * Settles once every lifecycle step that was called has finished. It never rejects.
    */
@@ -238,6 +243,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       },
       this.logger
     )
+    this.parkedMessages = new ParkedMessages(persistence, this.logger)
     this.outboxRunner = new OutboxRunner(
       persistence,
       this.outboxPersistence,
@@ -498,6 +504,61 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.assertNotDisposed()
       return this.provisioner.prune(options)
     })
+  }
+
+  /**
+   * Reads the stored messages that are parked: those the transport refused as often as
+   * `withDelayedDelivery({ parkAfterRefusals })` allows, which are kept, but not sent until they're replayed. They're all
+   * those in the bus' persistence, whichever bus stored or parked them.
+   *
+   * Like `provision()`, it works without `initialize()`, and it never connects the transport. `bus failed list` from
+   * @node-ts/bus-cli prints the same.
+   * @param options which parked messages to return, up to 100 of any by default
+   * @returns the parked messages, ordered by `id`, with their last error. Their bodies, attributes and the addresses of
+   * replies are left out.
+   * @throws ParkingNotSupported if the persistence can't park messages
+   * @throws ParkedMessagesOptionsInvalid if `limit` isn't a whole number of 1 or more
+   * @throws ResourcesNotProvisioned if the persistence was provisioned by a version that couldn't park messages
+   * @throws InvalidOperation if the bus has been disposed
+   * @example
+   * const [parked] = await bus.listParkedMessages({ messageName: 'my-app/charge-card' })
+   * console.log(parked?.error.message)
+   */
+  async listParkedMessages(
+    options: ListParkedMessagesOptions = {}
+  ): Promise<ParkedOutgoingMessage[]> {
+    return this.onParkedMessages(async parked => parked.list(options))
+  }
+
+  /**
+   * Makes parked messages due again, once what kept them from being sent is fixed. A started bus that uses the
+   * persistence sends them on its next check, within about a second, as they were stored. One that's still refused is
+   * parked again after as many refusals as before.
+   * @param selection the ids of the messages, 100 at most
+   * @returns the ids of those that were parked and now aren't. The others are left alone.
+   * @throws ParkingNotSupported if the persistence can't park messages
+   * @throws ParkedMessagesOptionsInvalid if there are more than 100 ids
+   * @throws ResourcesNotProvisioned if the persistence was provisioned by a version that couldn't park messages
+   * @throws InvalidOperation if the bus has been disposed
+   */
+  async replayParkedMessages(
+    selection: ParkedMessagesSelection
+  ): Promise<string[]> {
+    return this.onParkedMessages(async parked => parked.replay(selection))
+  }
+
+  /**
+   * Deletes parked messages without sending them. A workflow whose timeout is removed never gets it.
+   * @param selection the ids of the messages
+   * @returns the ids of those that were parked and are now deleted. The others are left alone.
+   * @throws ParkingNotSupported if the persistence can't park messages
+   * @throws ResourcesNotProvisioned if the persistence was provisioned by a version that couldn't park messages
+   * @throws InvalidOperation if the bus has been disposed
+   */
+  async removeParkedMessages(
+    selection: ParkedMessagesSelection
+  ): Promise<string[]> {
+    return this.onParkedMessages(async parked => parked.remove(selection))
   }
 
   /**
@@ -865,6 +926,21 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         'The bus has been disposed, so it can not be used again. Build another bus, with a new transport.'
       )
     }
+  }
+
+  /**
+   * Reads or changes parked messages, which `dispose()` waits for. It isn't a step of the lifecycle, so it can be done
+   * while the bus stops, such as in a handler.
+   */
+  private async onParkedMessages<T>(
+    work: (parkedMessages: ParkedMessages) => Promise<T>
+  ): Promise<T> {
+    if (this.isClosed) {
+      this.assertNotDisposed()
+    }
+    return this.dependencies.workInProgress.runBusWork(async () =>
+      work(this.parkedMessages)
+    )
   }
 
   private assertInitialized(action: string): void {
