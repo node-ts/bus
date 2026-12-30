@@ -92,10 +92,16 @@ export const relationNames = (
 ]
 
 /**
+ * Whether an error is postgres reporting an error code
+ */
+export const hasErrorCode = (error: unknown, code: string): boolean =>
+  (error as { code?: unknown } | undefined)?.code === code
+
+/**
  * Whether an error is postgres reporting that a table doesn't exist
  */
 export const isUndefinedTableError = (error: unknown): boolean =>
-  (error as { code?: unknown } | undefined)?.code === UNDEFINED_TABLE_ERROR_CODE
+  hasErrorCode(error, UNDEFINED_TABLE_ERROR_CODE)
 
 /**
  * Whether an error is postgres reporting that an object being created already exists

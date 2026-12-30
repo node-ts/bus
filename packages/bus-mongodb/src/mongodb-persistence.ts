@@ -6,6 +6,9 @@ import {
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
+  OutgoingMessageRefusal,
+  ParkedOutgoingMessage,
+  ParkedOutgoingMessagesQuery,
   PersistedWorkflow,
   Persistence,
   PersistenceDependencies,
@@ -35,9 +38,16 @@ import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
 import {
+  deleteParkedMessages,
+  findParkedMessages,
+  recordRefusals,
+  replayParkedMessages
+} from './mongodb-parked-messages'
+import {
   MongodbPersistenceTransaction,
   TRANSACTION_OPTIONS
 } from './mongodb-persistence-transaction'
+import { OutgoingMessageDocument } from './outgoing-message-document'
 
 /**
  * The name of the field that stores workflow state as JSON in the database row.
@@ -86,29 +96,6 @@ interface InboxDocument {
    * When the database recorded it. A TTL index removes it once it's older than the inbox keeps records.
    */
   processedAt: Date
-}
-
-/**
- * A document of the outgoing messages collection. The message, attributes and headers are stored with their keys
- * encoded, like workflow state.
- */
-interface OutgoingMessageDocument {
-  _id: string
-  kind: OutgoingMessage['kind']
-  /**
-   * Where a reply is sent. Other messages have none.
-   */
-  destination?: string
-  message: object
-  attributes: object
-  headers: object
-  dueAt: Date
-  /**
-   * When the message can next be claimed: its due time, or the end of its lease once it's been claimed. Claims
-   * only read the `kind` and this field, which are indexed, so leased messages don't slow them down as they pile up.
-   */
-  availableAt: Date
-  attempts: number
 }
 
 /**
@@ -367,6 +354,33 @@ export class MongodbPersistence implements Persistence {
       })),
       { ordered: false }
     )
+  }
+
+  async recordRefusedOutgoingMessages(
+    refusals: OutgoingMessageRefusal[],
+    parkAfterRefusals: number
+  ): Promise<string[]> {
+    return recordRefusals(this.outgoingMessages(), refusals, parkAfterRefusals)
+  }
+
+  /**
+   * Reads parked messages. Like replaying and removing them, it can be called without `initialize()`.
+   */
+  async listParkedOutgoingMessages(
+    query: ParkedOutgoingMessagesQuery
+  ): Promise<ParkedOutgoingMessage[]> {
+    await this.connect()
+    return findParkedMessages(this.outgoingMessages(), query)
+  }
+
+  async replayParkedOutgoingMessages(ids: string[]): Promise<string[]> {
+    await this.connect()
+    return replayParkedMessages(this.outgoingMessages(), ids)
+  }
+
+  async removeParkedOutgoingMessages(ids: string[]): Promise<string[]> {
+    await this.connect()
+    return deleteParkedMessages(this.outgoingMessages(), ids)
   }
 
   /**

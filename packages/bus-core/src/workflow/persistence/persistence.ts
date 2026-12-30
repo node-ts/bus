@@ -1,7 +1,10 @@
 import {
   ClaimOutgoingMessagesOptions,
   OutgoingMessage,
-  OutgoingMessageClaim
+  OutgoingMessageClaim,
+  OutgoingMessageRefusal,
+  ParkedOutgoingMessage,
+  ParkedOutgoingMessagesQuery
 } from '../../outgoing-message'
 import { ProvisioningPlan } from '../../provisioning'
 import { ClassConstructor, DisposeOptions } from '../../util'
@@ -76,6 +79,14 @@ export interface PersistenceInitializationOptions {
    * @default false
    */
   outbox?: boolean
+
+  /**
+   * Whether the bus is configured with `withDelayedDelivery({ parkAfterRefusals })`, so it will call
+   * `recordRefusedOutgoingMessages`. With `verifyResources`, a persistence checks that what this needs exists, such as a
+   * column.
+   * @default false
+   */
+  parking?: boolean
 }
 
 export interface PersistenceProvisionOptions {
@@ -88,6 +99,13 @@ export interface PersistenceProvisionOptions {
    * Only work out the plan, without connecting to the database or changing anything
    */
   dryRun: boolean
+
+  /**
+   * Whether the bus is configured with `withDelayedDelivery({ parkAfterRefusals })`. A persistence that has to change
+   * something it provisioned before, such as to add a column to a table that's in use, only does so when this is set.
+   * @default false
+   */
+  parking?: boolean
 }
 
 /**
@@ -106,6 +124,11 @@ export interface PersistenceProvisionOptions {
  * A persistence that also implements `beginTransaction` and `removeIncomingMessagesBefore` can be used with
  * `withOutbox()`, which saves the workflow state and outgoing messages of each message handled in one transaction,
  * and records each message in it so a copy of the message isn't handled again.
+ *
+ * A persistence that also implements `recordRefusedOutgoingMessages`, `listParkedOutgoingMessages`,
+ * `replayParkedOutgoingMessages` and `removeParkedOutgoingMessages` can park stored messages that the transport keeps
+ * refusing, with `withDelayedDelivery({ parkAfterRefusals })`. Implement all four or none: with only some of them, the
+ * bus treats it as if it had none. Without them, `initialize()` of a bus with that setting throws `ParkingNotSupported`.
  */
 export interface Persistence {
   /**
@@ -243,6 +266,50 @@ export interface Persistence {
    * @param claims the `id` of each message to release, and its `attempts` as the claim returned it
    */
   releaseOutgoingMessages?(claims: OutgoingMessageClaim[]): Promise<void>
+
+  /**
+   * If provided, counts that the transport refused messages the bus claimed, and parks those it has refused
+   * `parkAfterRefusals` times. A parked message is kept, with its last error and when it was parked, but no claim
+   * returns it, at any time, until it's replayed. Until then its lease stays as it is.
+   *
+   * Only a message whose `attempts` still match its claim is counted, in the same atomic statement, so each claim counts
+   * once at most. A message that's already parked, or isn't stored, is ignored. The bus never calls it again for a claim,
+   * even if it rejects.
+   * @param refusals the claims that ended with a refusal, each with its error
+   * @param parkAfterRefusals how many refusals park a message, which is 1 or more
+   * @returns the ids of the messages this call parked
+   */
+  recordRefusedOutgoingMessages?(
+    refusals: OutgoingMessageRefusal[],
+    parkAfterRefusals: number
+  ): Promise<string[]>
+
+  /**
+   * If provided, reads the messages that are parked. The bus may call it, and the two methods below, before
+   * `initialize` or without it, such as from `bus failed list`, so connect to the database if that's needed.
+   * @param query which parked messages to read, and how many
+   * @returns up to `limit` parked messages, ordered by `id` in any order that's always the same, so that `after` can
+   * continue from the last one. Leave out their bodies, attributes and addresses.
+   */
+  listParkedOutgoingMessages?(
+    query: ParkedOutgoingMessagesQuery
+  ): Promise<ParkedOutgoingMessage[]>
+
+  /**
+   * If provided, makes parked messages claimable straight away, by the store's clock, and forgets their refusals.
+   * Everything else stays as it is. That includes `attempts`: a message with none looks like it fails for the first
+   * time, and two of those pause sending.
+   * @param ids the `id` of each message. One that isn't parked is left alone.
+   * @returns the ids of the messages that were parked, and now aren't
+   */
+  replayParkedOutgoingMessages?(ids: string[]): Promise<string[]>
+
+  /**
+   * If provided, deletes parked messages without sending them
+   * @param ids the `id` of each message. One that isn't parked is left alone.
+   * @returns the ids of the messages that were deleted
+   */
+  removeParkedOutgoingMessages?(ids: string[]): Promise<string[]>
 
   /**
    * If provided, begins a transaction that workflow state is saved in, and outgoing messages stored in, until it's

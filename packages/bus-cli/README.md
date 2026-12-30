@@ -1,6 +1,6 @@
 # @node-ts/bus-cli
 
-The `bus` command line for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. `bus provision` creates the queues, topics, tables and indexes a bus needs at deploy time, `bus prune` removes the subscriptions it no longer needs, and `bus generate-message-types` lets it restore Dates, Maps, Sets, bigints and class instances in your messages, with no decorators.
+The `bus` command line for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. `bus provision` creates the queues, topics, tables and indexes a bus needs at deploy time, `bus prune` removes the subscriptions it no longer needs, `bus failed` lists and replays the messages it stopped trying to send, and `bus generate-message-types` lets it restore Dates, Maps, Sets, bigints and class instances in your messages, with no decorators.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-cli)](https://www.npmjs.com/package/@node-ts/bus-cli)
 
@@ -106,8 +106,31 @@ npx bus prune dist/bus-configuration.js --export busConfiguration --apply
 
 Run it with the version and exactly the environment the service runs with: an outdated build removes the subscriptions a newer version added. A subscription or binding made by hand with default settings looks like the bus' own, so it's removed unless it's given with `--keep`. A send-only bus or a scheduler is refused. It exits with `1` if anything couldn't be removed, after reporting what was. To roll back, run `bus provision` with the old version.
 
+## Failed messages
+
+A bus configured with `withDelayedDelivery({ parkAfterRefusals })` stops trying to send a stored message that its transport keeps refusing, and keeps it. `bus failed` lists those messages with their errors, replays them once the cause is fixed, or removes them. It never prints a message's body, attributes or address:
+
+```sh
+npx bus failed list dist/bus-configuration.js --export busConfiguration --source stored
+npx bus failed replay dist/bus-configuration.js --export busConfiguration --source stored --all
+npx bus failed remove dist/bus-configuration.js --export busConfiguration --source stored --id 0b0a3f6e
+```
+
+| Option              | Default   | Description                                                                                                   |
+| ------------------- | --------- | ------------------------------------------------------------------------------------------------------------- |
+| `--source <source>` |           | Where the messages are. Required, and `stored`: those in the bus' persistence                                 |
+| `--export <name>`   | `default` | The export to use                                                                                             |
+| `--id <id>`         |           | Only the message with this id. Repeatable                                                                     |
+| `--name <name>`     |           | Only messages with this `$name` (`list` and `replay`)                                                         |
+| `--all`             |           | Replays messages of any name (`replay`)                                                                       |
+| `--limit <number>`  | `100`     | The most messages to list or replay. Replaying takes 100 at most, and no `--limit` with `--id`                |
+| `--dry-run`         |           | Only prints the messages that would be changed (`replay` and `remove`)                                        |
+| `--check`           |           | Exits with `3` if any message is found (`list`)                                                               |
+| `--json`            |           | Prints a JSON report, described by the exported `StoredFailedListReport` and `StoredFailedChangeReport` types |
+
 ## Learn more
 
 - [Generating message types](https://node-ts.github.io/bus/guide/serializers/message-types): what the generator reads, the types it supports, its known limits, and generating from code
 - [Serializers](https://node-ts.github.io/bus/guide/serializers), for how the bus uses the message types
+- [Parked messages](https://node-ts.github.io/bus/guide/delayed-delivery#parked-messages): what `bus failed` lists, and what to check before replaying or removing it
 - [Provisioning](https://node-ts.github.io/bus/guide/provisioning): `bus provision`, its JSON report, checking resources at startup, and [pruning](https://node-ts.github.io/bus/guide/provisioning#pruning) with `bus prune`

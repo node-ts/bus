@@ -301,15 +301,17 @@ describe('SqsTransport sendable messages', () => {
     it.each(['InvalidParameterException', 'InvalidParameterValueException'])(
       'should throw MessageNotSendable when SNS answers %s',
       async name => {
-        snsError = Object.assign(new Error('Invalid parameter: Message'), {
-          name
-        })
+        const text = 'Invalid parameter: Value a-secret is invalid'
+        snsError = Object.assign(new Error(text), { name })
         const error = await sut
           .send(new TestText(), sticky('ok'))
           .catch((e: unknown) => e)
         expect(error).toBeInstanceOf(MessageNotSendable)
         expect(error).toMatchObject({ cause: snsError })
-        expect((error as Error).message).toContain('Invalid parameter: Message')
+        expect((error as Error).message).toContain(
+          `SNS refused it as invalid (${name})`
+        )
+        expect((error as Error).message).not.toContain('a-secret')
       }
     )
 
