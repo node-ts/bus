@@ -164,6 +164,7 @@ describe('PostgresTransport', () => {
     let bus: BusInstance
 
     beforeAll(async () => {
+      const deliveredAgain = once(events, 'delivered again')
       bus = await createBus(createTransport('lease-outbox'), configuration =>
         configuration
           .withMaxLeaseRenewal(0)
@@ -177,22 +178,22 @@ describe('PostgresTransport', () => {
           .withOutbox()
           .withMiddleware({
             incoming: async (_context, next) => {
-              deliveries++
+              if (++deliveries === 2) {
+                events.emit('delivered again')
+              }
               await next()
-              events.emit('ended')
             }
           })
           .withHandler(
             handlerFor(CrashTestCommand, async () => {
               handled++
-              await sleep(2 * LEASE_MS)
+              await deliveredAgain
             })
           )
       )
       await bus.send(CrashTestCommand({ value: 'outbox' }))
-      while (deliveries < 2) {
-        await once(events, 'ended')
-      }
+      await deliveredAgain
+      // Waits for both to be settled
       await bus.stop()
     })
 
@@ -204,7 +205,7 @@ describe('PostgresTransport', () => {
     })
 
     it('should run the handler once', () => {
-      expect(deliveries).toBeGreaterThan(1)
+      expect(deliveries).toEqual(2)
       expect(handled).toEqual(1)
     })
   })
