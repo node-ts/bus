@@ -255,7 +255,11 @@ export class MongodbPersistence implements Persistence {
       async () => this.client.close().finally(() => this.sockets?.destroy()),
       () => {
         // Leaves time for the driver to abort the transactions of handlers that aren't waited for
-        setTimeout(() => destroyConnections(this.client), CLOSE_GRACE_MS)
+        setTimeout(() => {
+          destroyConnections(this.client)
+          // close() still waits for a request that a connection is being made for, such as to abort a transaction
+          this.sockets?.destroy()
+        }, CLOSE_GRACE_MS)
       },
       options?.signal
     )

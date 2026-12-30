@@ -1,37 +1,50 @@
 import { MongodbPersistence } from '@node-ts/bus-mongodb'
 import { silentLogger } from '@node-ts/bus-test'
-import { MongoClient } from 'mongodb'
+import { subscribe } from 'node:diagnostics_channel'
 import { once } from 'node:events'
+import type { Socket } from 'node:net'
+import { setImmediate } from 'node:timers/promises'
 
-const { DATABASE_NAME, CONNECTION_STRING } = process.env
+const { DATABASE_NAME, CONNECTION_STRING, CONNECTS_FOR } = process.env
 
 /**
  * How long after the persistence is disposed the process may take to end
  */
 const MAX_MS = 5_000
 
-// MongoDB stops answering while the driver connects to it: for these requests, and to measure its latency
-const client = new MongoClient(CONNECTION_STRING!)
-const streaming = new Promise<void>(resolve =>
-  client.on('serverHeartbeatStarted', ({ awaited }) => awaited && resolve())
-)
-const persistence = new MongodbPersistence(
-  { connection: CONNECTION_STRING!, databaseName: DATABASE_NAME! },
-  client
-)
+const persistence = new MongodbPersistence({
+  connection: CONNECTION_STRING!,
+  databaseName: DATABASE_NAME!
+})
 persistence.prepare({ loggerFactory: () => silentLogger })
 await persistence.initialize({ workflows: [], verifyResources: false })
-await streaming
+if (CONNECTS_FOR === 'transaction') {
+  // Closing the client aborts it, for which the driver connects once more
+  const transaction = await persistence.beginTransaction()
+  await transaction.recordIncomingMessage('connecting', String(process.pid))
+}
 process.send!('freeze')
 await once(process, 'message')
 process.disconnect()
-const connecting = once(client, 'connectionCreated')
-void Promise.allSettled(
-  Array.from({ length: 5 }, async () =>
-    persistence.removeIncomingMessagesBefore(new Date(0), 1)
+
+// MongoDB doesn't answer the driver any more, which connects to it: for requests, or else to measure its latency
+const connecting = new Promise<Socket>(resolve =>
+  subscribe('net.client.socket', message =>
+    resolve((message as { socket: Socket }).socket)
   )
 )
-await connecting
+if (CONNECTS_FOR !== 'latency') {
+  // The first takes the connection that's there
+  const length = CONNECTS_FOR === 'requests' ? 5 : 1
+  void Promise.allSettled(
+    Array.from({ length }, async () =>
+      persistence.removeIncomingMessagesBefore(new Date(0), 1)
+    )
+  )
+}
+await once(await connecting, 'connect')
+// The driver then sends its handshake
+await setImmediate()
 
 await persistence.dispose({ signal: AbortSignal.timeout(1_000) })
 const disposedAt = performance.now()
