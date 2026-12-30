@@ -1,4 +1,4 @@
-import { PublishCommand, SNSClient } from '@aws-sdk/client-sns'
+import { SNSClient } from '@aws-sdk/client-sns'
 import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
@@ -26,6 +26,7 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
+  TransportDeadLetters,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
@@ -44,6 +45,7 @@ import {
   assertPublishable,
   assertReplySendable,
   DEFAULT_MAX_MESSAGE_SIZE,
+  getPublishedSize,
   isRefusedBySns,
   toNotSendable
 } from './assert-sendable'
@@ -58,7 +60,9 @@ import {
 import { SqsTransportDisposed, SqsVisibilityTimeoutUnknown } from './error'
 import { PendingReads } from './pending-reads'
 import { parseQueueAddress, QueueAddress } from './queue-address'
-import { resolveQueueUrl } from './queue-resolvers'
+import { isFifo, resolveQueueUrl } from './queue-resolvers'
+import { SnsPublisher } from './sns-publisher'
+import { SqsDeadLetterReader } from './sqs-dead-letter-reader'
 import {
   fromMessageAttributeMap,
   parseSnsEnvelope,
@@ -95,6 +99,10 @@ const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
+ * How many characters of an error's message are kept when a dead letter would be too large otherwise
+ */
+const SHORT_ERROR_LENGTH = 100
+/**
  * How long after a poll should have ended SQS counts as not answering
  */
 const POLL_ANSWER_TIMEOUT_MS = 10_000
@@ -115,10 +123,6 @@ const RETURN_ADDRESS_HELP =
 const HOW_TO_PROVISION =
   'Unless the bus handles the message, lists it with withSentMessages() or has message types for it, add it to withSentMessages() where the bus is configured. Then run `bus provision` from @node-ts/bus-cli with deploy credentials'
 
-/**
- * What the name and URL of every FIFO queue end with
- */
-const FIFO_SUFFIX = '.fifo'
 type Seconds = number
 type Milliseconds = number
 
@@ -185,6 +189,14 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   readonly hasMessageTopics = true
 
+  /**
+   * Reads, replays and removes the dead letters of this service. Services can share the queue, and SQS can't show a message
+   * without hiding it, so each is hidden from others for up to 5 minutes, or until a look ends. It needs
+   * `sqs:ReceiveMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` and `sqs:DeleteMessage` on the dead letter
+   * queue, and `sqs:SendMessage` on the service queue, which a running service doesn't all have.
+   */
+  readonly deadLetters: TransportDeadLetters
+
   private coreDependencies: CoreDependencies
   private logger: Logger
   private readonly names: SqsResourceNames
@@ -193,6 +205,7 @@ export class SqsTransport implements Transport<SQSMessage> {
   private readonly pendingRequests = new AbortableRequests()
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
+  private readonly publisher: SnsPublisher
   /**
    * The clients the transport created for its own region, which it destroys when it's disposed
    */
@@ -268,7 +281,21 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
     this.sqs = this.pendingRequests.through(sqs)
     this.sns = this.pendingRequests.through(sns)
+    this.publisher = new SnsPublisher(
+      this.sns,
+      this.pendingRequests,
+      this.maxMessageSize
+    )
     this.names = new SqsResourceNames(sqsConfiguration)
+    this.deadLetters = new SqsDeadLetterReader(
+      this.sqs,
+      this.names,
+      () => this.logger
+    )
+  }
+
+  private get maxMessageSize(): number {
+    return this.sqsConfiguration.maxMessageSize ?? DEFAULT_MAX_MESSAGE_SIZE
   }
 
   /**
@@ -537,12 +564,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     attributeMap: SnsMessageAttributeMap
   ): string {
     const body = this.coreDependencies.messageSerializer.serialize(message)
-    assertPublishable(
-      message.$name,
-      body,
-      attributeMap,
-      this.sqsConfiguration.maxMessageSize ?? DEFAULT_MAX_MESSAGE_SIZE
-    )
+    assertPublishable(message.$name, body, attributeMap, this.maxMessageSize)
     return body
   }
 
@@ -753,8 +775,8 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Copies a message to the dead letter queue with its failure metadata, then deletes it from the service queue. The
    * SNS envelope in the body, with the message's attributes and headers, is copied as it is. The metadata is one more
    * SQS message attribute, which can take a message that's close to SQS's limits over them. SQS would then reject the
-   * copy on every attempt, so it's sent again without the metadata. The limits aren't checked here, since they've
-   * changed before and the maximum size is set on each queue.
+   * copy on every attempt, so it's sent again with less of the metadata, which still says whose the message is, and then
+   * without it. The limits aren't checked here, since they've changed before and the maximum size is set on each queue.
    *
    * If the copy can't be sent, the message is kept on the service queue.
    */
@@ -768,47 +790,49 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageAttributes: sqsMessage.MessageAttributes,
       // Standard queues reject a deduplication id. The message id, unlike the message's own deduplication id, is new
       // each time a message is replayed, so SQS doesn't drop the copy when it's dead-lettered again.
-      ...(this.names.deadLetterQueueUrl.endsWith(FIFO_SUFFIX)
+      ...(isFifo(this.names.deadLetterQueueUrl)
         ? {
             MessageGroupId: sqsMessage.Attributes?.MessageGroupId,
             MessageDeduplicationId: sqsMessage.MessageId
           }
         : {})
     }
-    try {
-      await this.sqs.send(
-        new SendMessageCommand({
-          ...copy,
-          MessageAttributes: {
-            ...copy.MessageAttributes,
-            [FAILURE_HEADER]: {
-              DataType: 'String',
-              StringValue: toFailureHeader(failure)
-            }
-          }
-        })
-      )
-    } catch (error) {
-      if (!isMessageInvalid(error)) {
-        throw error
-      }
-      this.logger.warn(
-        'SQS rejected the copy of a message for the dead letter queue, so it will be sent without its failure metadata',
-        {
-          messageId: sqsMessage.MessageId,
-          failure,
-          error: serializeError(error)
-        }
-      )
+    const { stack: _stack, message, ...error } = failure.error
+    const shorter: MessageFailure = {
+      ...failure,
+      error: { ...error, message: message.slice(0, SHORT_ERROR_LENGTH) }
+    }
+    for (const kept of [failure, shorter, undefined]) {
       // A replayed message still has the metadata of its earlier failure, which would give the wrong reason
       const messageAttributes = { ...copy.MessageAttributes }
       delete messageAttributes[FAILURE_HEADER]
-      await this.sqs.send(
-        new SendMessageCommand({
-          ...copy,
-          MessageAttributes: messageAttributes
-        })
-      )
+      if (kept) {
+        messageAttributes[FAILURE_HEADER] = {
+          DataType: 'String',
+          StringValue: toFailureHeader(kept)
+        }
+      }
+      try {
+        await this.sqs.send(
+          new SendMessageCommand({
+            ...copy,
+            MessageAttributes: messageAttributes
+          })
+        )
+        break
+      } catch (error) {
+        if (!kept || !isMessageInvalid(error)) {
+          throw error
+        }
+        this.logger.warn(
+          `SQS rejected the copy of a message for the dead letter queue, so it will be sent ${kept === failure ? 'with less of' : 'without'} its failure metadata`,
+          {
+            messageId: sqsMessage.MessageId,
+            failure,
+            error: serializeError(error)
+          }
+        )
+      }
     }
 
     await this.deleteSqsMessage(sqsMessage)
@@ -1113,13 +1137,6 @@ export class SqsTransport implements Transport<SQSMessage> {
 
     const topicName = this.names.topicName(message.$name)
     const topicArn = this.names.topicArn(topicName)
-    const command = new PublishCommand({
-      TopicArn: topicArn,
-      Subject: message.$name,
-      Message: body,
-      MessageAttributes: attributeMap
-    })
-
     this.logger.debug('Sending message to SNS', {
       messageName: message.$name,
       messageId: messageAttributes.messageId,
@@ -1127,7 +1144,15 @@ export class SqsTransport implements Transport<SQSMessage> {
     })
 
     try {
-      await this.sns.send(command)
+      await this.publisher.publish(
+        {
+          TopicArn: topicArn,
+          Subject: message.$name,
+          Message: body,
+          MessageAttributes: attributeMap
+        },
+        getPublishedSize(body, attributeMap)
+      )
     } catch (error) {
       if (isRefusedBySns(error)) {
         throw toNotSendable(message.$name, 'SNS', error)

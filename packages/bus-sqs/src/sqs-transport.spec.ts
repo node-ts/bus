@@ -5,6 +5,7 @@ import {
   ListSubscriptionsByTopicCommandInput,
   ListSubscriptionsByTopicResponse,
   ListSubscriptionsCommand,
+  PublishCommand,
   SNSClient,
   SubscribeCommand,
   UnsubscribeCommand
@@ -567,12 +568,37 @@ describe('sqs-transport', () => {
           result.deadLettered.map(input => input.MessageAttributes)
         ).toEqual([
           { ...messageAttributes, [FAILURE_HEADER]: expect.anything() },
+          { ...messageAttributes, [FAILURE_HEADER]: expect.anything() },
           messageAttributes
         ])
       })
 
       it('should delete it from the service queue', () => {
         expect(result.deletedReceiptHandles).toEqual(['receipt-handle'])
+      })
+    })
+
+    describe('and SQS rejects the copy until its failure metadata is shorter', () => {
+      const body = 'x'.repeat(5_000)
+      let result: Awaited<ReturnType<typeof readMessage>>
+
+      beforeAll(async () => {
+        result = await readMessage(toMessage(body), async input => {
+          if (failureOf(input)?.error.stack) {
+            throw namedError('InvalidParameterValue')
+          }
+        })
+      })
+
+      it('should still say why it failed, and whose it is', () => {
+        expect(result.deadLettered).toHaveLength(2)
+        const [full, short] = result.deadLettered.map(failureOf)
+        const { stack: _stack, message, ...error } = full!.error
+        expect(short).toEqual({
+          ...full,
+          error: { ...error, message: message.slice(0, 100) }
+        })
+        expect(short!.endpoint).toEqual('test')
       })
     })
 
@@ -593,7 +619,7 @@ describe('sqs-transport', () => {
             }
           }),
           async () => {
-            if (++sends === 1) {
+            if (++sends <= 2) {
               throw namedError('InvalidParameterValue')
             }
           }
@@ -601,7 +627,7 @@ describe('sqs-transport', () => {
       })
 
       it('should not copy the old failure metadata to the dead letter queue', () => {
-        expect(result.deadLettered[1].MessageAttributes).toEqual(
+        expect(result.deadLettered[2].MessageAttributes).toEqual(
           messageAttributes
         )
       })
@@ -4103,6 +4129,67 @@ describe('sqs-transport', () => {
           )
         })
       })
+    })
+  })
+
+  describe('when the clients are mocks that only know PublishCommand', () => {
+    const Sent = defineEvent('sent-event')()
+    let sns: IMock<SNSClient>
+    let bus: BusInstance
+
+    beforeEach(async () => {
+      sns = Mock.ofType<SNSClient>()
+      sns
+        .setup(s =>
+          s.send(
+            It.is((command: any) => command instanceof PublishCommand),
+            It.isAny()
+          )
+        )
+        .returns(async () => ({ MessageId: 'sent', $metadata: {} }))
+      bus = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(
+          new SqsTransport(
+            {
+              awsRegion: 'us-east-1',
+              awsAccountId: '123456789012',
+              queueName: 'orders'
+            },
+            Mock.ofType<SQSClient>().object,
+            sns.object
+          )
+        )
+        .withResourceVerification(false)
+        .asSendOnly()
+        .build()
+      await bus.initialize()
+    })
+
+    afterEach(async () => {
+      jest.useRealTimers()
+      await bus.dispose()
+    })
+
+    const verifyPublishes = (count: number) =>
+      sns.verify(
+        s =>
+          s.send(
+            It.is((command: any) => command instanceof PublishCommand),
+            It.isAny()
+          ),
+        Times.exactly(count)
+      )
+
+    it('should publish each of several messages that are sent at once', async () => {
+      await Promise.all([1, 2, 3].map(async () => bus.publish(Sent())))
+      verifyPublishes(3)
+    })
+
+    it('should publish while a test uses fake timers', async () => {
+      jest.useFakeTimers()
+      await bus.publish(Sent())
+      verifyPublishes(1)
     })
   })
 

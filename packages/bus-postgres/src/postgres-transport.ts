@@ -15,6 +15,7 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
+  TransportDeadLetters,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
@@ -34,6 +35,7 @@ import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
 import { assertStorable } from './assert-storable'
 import { InvalidTransportDuration } from './error'
 import { PendingReads } from './pending-reads'
+import { PostgresDeadLetters } from './postgres-dead-letters'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
@@ -182,6 +184,11 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   private readonly sockets = new PostgresSockets()
   private readonly pollIntervalMs: Milliseconds
   private readonly channel: string
+  /**
+   * Reads, replays and removes the dead letters of this queue. It needs `SELECT` and `DELETE` on `transport_dead_letters`,
+   * which a running service doesn't.
+   */
+  readonly deadLetters: TransportDeadLetters
   private isStarted = false
   /**
    * The claims of the next message since the transport last started
@@ -241,6 +248,16 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     this.channel = notifyChannel(
       configuration.schemaName,
       configuration.queueName
+    )
+    this.deadLetters = new PostgresDeadLetters(
+      this.postgres,
+      configuration.queueName,
+      {
+        messages: this.messagesTable(),
+        queues: this.queuesTable(),
+        deadLetters: this.deadLettersTable()
+      },
+      cte => this.notifySql(cte)
     )
   }
 

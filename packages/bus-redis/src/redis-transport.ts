@@ -15,6 +15,7 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
+  TransportDeadLetters,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
@@ -38,6 +39,7 @@ import {
   RedisCommandTimedOut,
   RedisTransportNotConnected
 } from './error'
+import { RedisDeadLetters } from './redis-dead-letters'
 import { DEFAULT_KEY_PREFIX, isValidKeyName, RedisKeys } from './redis-keys'
 import {
   DELETE_SCRIPT,
@@ -326,6 +328,11 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private readonly keys: RedisKeys
   private readonly deadLetterRetentionMs: Milliseconds
   /**
+   * Reads, replays and removes the dead letters of this queue. It needs `XRANGE` and `XREVRANGE`, which a running service
+   * doesn't.
+   */
+  readonly deadLetters: TransportDeadLetters
+  /**
    * The name this process reads the queue's consumer group as. It's unique to each transport, so the messages pending
    * to it are only its own.
    */
@@ -409,6 +416,21 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     }
     // 0 keeps dead letters until they're removed, as Infinity does
     this.deadLetterRetentionMs = Number.isFinite(retention) ? retention : 0
+    this.deadLetters = new RedisDeadLetters(
+      {
+        send: async command =>
+          nameTimeout(
+            this.getClient().sendCommand(command),
+            command[0],
+            'sending'
+          ),
+        runScript: async (script, keys, args) =>
+          this.runScript(script, keys, args)
+      },
+      this.endpointName,
+      this.keys.deadLetter(this.endpointName),
+      this.keys.queue(this.endpointName)
+    )
   }
 
   /**

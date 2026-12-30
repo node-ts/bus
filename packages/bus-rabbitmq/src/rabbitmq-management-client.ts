@@ -29,6 +29,23 @@ export interface RabbitMqManagementExchange {
 }
 
 /**
+ * What the management API says about a queue's delivery limit. A few seconds after the queue is declared, or a policy changes,
+ * it says nothing yet, or what was there before.
+ */
+export interface RabbitMqManagementQueue {
+  type: string
+  arguments?: { [argument: string]: unknown }
+  /**
+   * The limit that applies, from RabbitMQ 4.0
+   */
+  delivery_limit?: number | 'unlimited'
+  /**
+   * What the policy and the operator policy set together
+   */
+  effective_policy_definition?: { [setting: string]: unknown }
+}
+
+/**
  * Where the management API is, how to authenticate with it, and the vhost of the transport's connection
  */
 export interface RabbitMqManagementSettings {
@@ -91,7 +108,7 @@ export const resolveManagementSettings = (
 }
 
 /**
- * Reads what AMQP can't from RabbitMQ's management API, such as the bindings of a queue. It only reads.
+ * Reads what AMQP can't from RabbitMQ's management API, such as the bindings of a queue or its delivery limit. It only reads.
  */
 export class RabbitMqManagementClient {
   private readonly settings: RabbitMqManagementSettings
@@ -121,6 +138,38 @@ export class RabbitMqManagementClient {
     return this.get<RabbitMqManagementBinding[]>(
       `/queues/${encodeURIComponent(this.settings.vhost)}/${encodeURIComponent(queueName)}/bindings`
     )
+  }
+
+  /**
+   * Finds out after how many deliveries a queue deletes or dead-letters a message, from `GET /api/queues/{vhost}/{queue}`
+   * @param version the broker's version, such as `4.1.8`
+   * @returns the limit, which is infinite for a queue without one, or `undefined` if the API doesn't say (yet)
+   * @throws RabbitMqManagementRequestFailed if the API can't be reached or refuses the request
+   */
+  async getDeliveryLimit(
+    queueName: string,
+    version: string
+  ): Promise<number | undefined> {
+    const queue = await this.get<RabbitMqManagementQueue>(
+      `/queues/${encodeURIComponent(this.settings.vhost)}/${encodeURIComponent(queueName)}`
+    )
+    if (queue?.type === 'classic') {
+      return Infinity
+    }
+    // Without the policy, the answer is from before it knew the queue
+    if (!queue?.effective_policy_definition) {
+      return undefined
+    }
+    if (version.startsWith('3.')) {
+      const limits = [
+        queue.arguments?.['x-delivery-limit'],
+        queue.effective_policy_definition['delivery-limit']
+      ].filter(limit => typeof limit === 'number')
+      return Math.min(...limits)
+    }
+    return queue.delivery_limit === 'unlimited'
+      ? Infinity
+      : queue.delivery_limit
   }
 
   /**
