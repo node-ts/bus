@@ -69,8 +69,9 @@ export class MessageSender {
       MessageHandlingContext,
       'get' | 'getReceived'
     >,
-    private readonly messagesBeingHandled: ReadonlySet<
-      TransportMessage<unknown>
+    private readonly messagesBeingHandled: Pick<
+      ReadonlyMap<TransportMessage<unknown>, unknown>,
+      'has'
     >,
     private readonly delayedDelivery: Pick<
       DelayedDelivery,

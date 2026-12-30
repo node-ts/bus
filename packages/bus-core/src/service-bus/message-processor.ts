@@ -4,6 +4,7 @@ import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { AbandonedMessageGuard } from '../recoverability/abandoned-message-guard'
+import { MessageLease } from '../recoverability/message-lease'
 import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
@@ -15,7 +16,7 @@ import { serializeError } from '../util'
  */
 export class MessageProcessor<TTransportMessage> {
   /**
-   * @param messagesBeingHandled the messages the bus is handling right now, which a message is in while it's processed
+   * @param leases the lease of each message the bus is handling right now, which a message's is in while it's processed
    * @param hasReceiver whether messages come from a receiver, whose host is told which ones to retry
    */
   constructor(
@@ -43,7 +44,7 @@ export class MessageProcessor<TTransportMessage> {
       AbandonedMessageGuard,
       'admit' | 'release' | 'setAsideDelay' | 'limit'
     >,
-    private readonly messagesBeingHandled: Set<TransportMessage<unknown>>,
+    private readonly leases: Map<TransportMessage<unknown>, MessageLease>,
     private readonly hasReceiver: boolean,
     private readonly logger: Logger
   ) {}
@@ -72,7 +73,7 @@ export class MessageProcessor<TTransportMessage> {
         failedAttempts: message.failedAttempts
       })
 
-      this.messagesBeingHandled.add(message)
+      this.leases.set(message, new MessageLease())
       settlement = await this.messageHandlingContext.run(
         message,
         async () =>
@@ -94,7 +95,7 @@ export class MessageProcessor<TTransportMessage> {
       }
       return undefined
     } finally {
-      this.messagesBeingHandled.delete(message)
+      this.leases.delete(message)
       this.abandonedMessageGuard.release(message)
     }
 

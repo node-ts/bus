@@ -459,6 +459,7 @@ export class WorkflowRegistry {
       async (message, workflowState, attributes, context) => {
         const workflowContext: WorkflowContext<WorkflowState> = {
           correlationId: context.correlationId,
+          signal: context.signal,
           transaction: context.transaction,
           send: context.send.bind(context),
           publish: context.publish.bind(context),

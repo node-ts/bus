@@ -22,6 +22,17 @@ const runningState = (): TestFunctionTimeoutWorkflowState =>
   })
 
 describe('workflowContext', () => {
+  describe('when a handler reads its signal', () => {
+    it('should have one that is not aborted', () => {
+      expect(workflowContext().signal.aborted).toEqual(false)
+    })
+
+    it('should have the one the test passed', () => {
+      const signal = AbortSignal.abort()
+      expect(workflowContext({ signal }).signal).toBe(signal)
+    })
+  })
+
   describe('when a startedBy handler of a workflow declared with defineWorkflow is called with it', () => {
     const sut = workflowContext<TestFunctionTimeoutWorkflowState>()
 

@@ -20,7 +20,7 @@ export const createRecordingWorkflowContext = <
   overrides: WorkflowContextOverrides<TWorkflowState, TMessageAttributes>,
   requestName: string
 ): RecordingWorkflowContext<TWorkflowState, TMessageAttributes> => {
-  const { replyTo, ...contextOverrides } = overrides
+  const { replyTo, signal, ...contextOverrides } = overrides
   // Typed attributes are only right when the test passes them, which the JSDoc asks for
   const attributes =
     overrides.attributes ?? (messageAttributes() as TMessageAttributes)
@@ -31,6 +31,7 @@ export const createRecordingWorkflowContext = <
     createRecordingHandlerContext(
       {
         correlationId: attributes.correlationId,
+        signal,
         replyTo: Object.hasOwn(overrides, 'replyTo')
           ? replyTo
           : (attributes.replyTo ?? TEST_RETURN_ADDRESS)

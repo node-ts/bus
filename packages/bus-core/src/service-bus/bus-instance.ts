@@ -39,6 +39,7 @@ import {
   AbandonedMessageGuard,
   DEFAULT_ISOLATION_TIMINGS
 } from '../recoverability/abandoned-message-guard'
+import { MessageLease } from '../recoverability/message-lease'
 import { MessageSettler } from '../recoverability/message-settler'
 import { assertMessageTypesConfigured } from '../serialization/assert-message-types-configured'
 import { UnrestoredValueWarning } from '../serialization/unrestored-value-warning'
@@ -140,7 +141,10 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    */
   private isClosed = false
   private disposal: Promise<void> | undefined
-  private readonly messagesBeingHandled = new Set<TransportMessage<unknown>>()
+  /**
+   * The lease of each message the bus is handling right now
+   */
+  private readonly leases = new Map<TransportMessage<unknown>, MessageLease>()
   private readonly interruptSignals: InterruptSignals
   /**
    * Whether a signal told the bus to dispose itself
@@ -251,7 +255,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       transport,
       middlewarePipeline,
       messageHandlingContext,
-      this.messagesBeingHandled,
+      this.leases,
       this.delayedDelivery,
       this.outboxRunner,
       transportSender,
@@ -275,6 +279,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.messageSettler,
       this.outboxRunner,
       unitOfWorkContext,
+      this.leases,
       this.logger
     )
     this.messageProcessor = new MessageProcessor(
@@ -290,7 +295,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         !!transport.setAside && !receiver,
         DEFAULT_ISOLATION_TIMINGS
       ),
-      this.messagesBeingHandled,
+      this.leases,
       !!receiver,
       this.logger
     )
@@ -792,7 +797,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.logger.error(
       'The broker or database did not answer in time, so the bus stops waiting for it. The messages it was still settling are delivered again if it never does',
       {
-        unsettledMessages: [...this.messagesBeingHandled].map(describeMessage)
+        unsettledMessages: [...this.leases.keys()].map(describeMessage)
       }
     )
   }

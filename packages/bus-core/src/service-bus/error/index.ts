@@ -1,5 +1,6 @@
 export * from './abandoned-message-limit-invalid'
 export * from './bus-already-initialized'
+export * from './bus-shutting-down'
 export * from './concurrency-invalid'
 export * from './invalid-bus-state'
 export * from './invalid-operation'

@@ -12,6 +12,7 @@ import { OutboxRunner } from '../outbox/outbox-runner'
 import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { SendOptions } from '../outgoing-message'
 import { MessageSender } from '../outgoing-message/message-sender'
+import { MessageLease } from '../recoverability/message-lease'
 import { MessageSettler } from '../recoverability/message-settler'
 import { applyMessageSchema } from '../serialization/apply-message-schema'
 import { BusDependencies } from '../service-bus/bus-dependencies'
@@ -49,6 +50,9 @@ const handlerNameOf = (handler: HandlerDefinition): string =>
  * resolves class handlers
  */
 export class HandlerDispatcher {
+  /**
+   * @param leases the lease of each message the bus is handling right now
+   */
   constructor(
     private readonly dependencies: Pick<
       BusDependencies,
@@ -69,6 +73,10 @@ export class HandlerDispatcher {
       'current' | 'runInOutbox'
     >,
     private readonly unitOfWorkContext: Pick<UnitOfWorkContext, 'runInScope'>,
+    private readonly leases: ReadonlyMap<
+      TransportMessage<unknown>,
+      MessageLease
+    >,
     private readonly logger: Logger
   ) {}
 
@@ -222,6 +230,7 @@ export class HandlerDispatcher {
   ): HandlerContext {
     return Object.freeze({
       correlationId: transportMessage.attributes.correlationId,
+      signal: this.leases.get(transportMessage)?.signal,
       // Only set inside the outbox of a message, so incoming middleware, which runs outside it, has none
       transaction: this.outboxRunner.current()?.transaction,
       send: async <TCommand extends Command>(
