@@ -24,8 +24,13 @@ const createMessage = (id: string, dueAt: Date): OutgoingMessage => ({
   dueAt
 })
 
-const createSut = (): Required<Persistence> => {
-  const persistence: Persistence = new MongodbPersistence(configuration)
+const createSut = (
+  connection = configuration.connection
+): Required<Persistence> => {
+  const persistence: Persistence = new MongodbPersistence({
+    ...configuration,
+    connection
+  })
   persistence.prepare({ loggerFactory: () => Mock.ofType<Logger>().object })
   return persistence as Required<Persistence>
 }
@@ -96,10 +101,13 @@ describe('MongodbPersistence', () => {
   describe('when one of the refusals can not be recorded', () => {
     const ids = Array.from({ length: 200 }, (_, i) => `refused-${i}`)
     let error: unknown
-    let listed: ParkedOutgoingMessage[]
+    let parkedOnceRejected: number
 
     beforeAll(async () => {
-      const sut = createSut()
+      // With one connection, the updates run one after another, and the first fails
+      const url = new URL(configuration.connection)
+      url.searchParams.set('maxPoolSize', '1')
+      const sut = createSut(url.href)
       await sut.provision({ workflows: [], dryRun: false })
       const all = ['fails', ...ids]
       await sut.storeOutgoingMessages(
@@ -125,14 +133,16 @@ describe('MongodbPersistence', () => {
           1
         )
         .catch((e: unknown) => e)
-      listed = await sut.listParkedOutgoingMessages({ ids: all, limit: 1_000 })
+      parkedOnceRejected = await database
+        .collection('outgoingmessages')
+        .countDocuments({ 'failure.parkedAt': { $exists: true } })
       await setValidator({})
       await sut.dispose({ signal: new AbortController().signal })
     })
 
     it('should reject once the others are parked', () => {
       expect(error).toBeInstanceOf(Error)
-      expect(listed).toHaveLength(ids.length)
+      expect(parkedOnceRejected).toEqual(ids.length)
     })
   })
 })
