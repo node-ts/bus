@@ -667,6 +667,29 @@ describe('BusInstance', () => {
       await pass(1_000)
       expect(queue.hours).toEqual([])
     })
+
+    it('should not create a message if the database only begins once it has given up', async () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const created: Date[] = []
+      const bus = await start(
+        defineSchedule('late', {
+          every: HOUR,
+          send: occurrence => {
+            created.push(occurrence.scheduledFor)
+            return createReport(occurrence)
+          }
+        }),
+        configure().withShutdownTimeout(5_000)
+      )
+      created.length = 0
+      persistence.before = async call =>
+        call.startsWith('beginTransaction') ? promise : undefined
+      await pass(30 * MINUTE + 1_000)
+      await dispose(bus)
+      resolve()
+      await pass(1_000)
+      expect(created).toEqual([])
+    })
   })
 
   describe('when a bus has no schedule', () => {

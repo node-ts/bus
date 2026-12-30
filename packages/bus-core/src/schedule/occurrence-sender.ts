@@ -49,6 +49,8 @@ export class OccurrenceSender {
     ]
     return this.outboxRunner.runInTransaction(
       async transaction => {
+        // The database may only have begun it once the bus was disposed
+        this.assertNotGivenUp()
         // First, so that others wait for this transaction rather than call the function too. It isn't the message's id, or the
         // inbox would skip the message once it's received.
         const isFirst = await transaction!.recordIncomingMessage(
