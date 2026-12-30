@@ -31,7 +31,6 @@ const redirectPage = (url: string) => {
   <head>
     <meta charset="utf-8" />
     <title>This page has moved</title>
-    <meta name="robots" content="noindex" />
     <link rel="canonical" href="${escapeHtml(page)}" />
     <meta http-equiv="refresh" content="0; url=${href}" />
     <script>location.replace(${JSON.stringify(page)} + (location.hash || ${JSON.stringify(hash)}))</script>
@@ -64,7 +63,8 @@ const writeFile = (outDir: string, path: string, content: string) => {
 
 /**
  * Writes a page at each old path in docs/redirects.json that sends the browser on to the page it moved to, since
- * GitHub Pages can't send redirects. GitBook also served each page as markdown with `.md` added, so those paths get a
+ * GitHub Pages can't send redirects. Google takes a refresh after 0 seconds as a permanent redirect, so the pages have no
+ * `noindex`, which would drop the old address instead of passing it on. GitBook also served each page as markdown with `.md` added, so those paths get a
  * markdown note with the new address.
  * @param outDir the build output
  * @param siteUrl the site's URL, including its base, such as `https://node-ts.github.io/bus`
