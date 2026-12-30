@@ -119,6 +119,7 @@ When several workflows handle the same message, their states are saved one at a 
 
 ## Limits
 
+- **On MongoDB, a handler has 60 seconds.** MongoDB ends a transaction after its `transactionLifetimeLimitSeconds`, however long the message is held, so a handler that takes longer can never finish. Raise it on the server, or [do the work outside the handler](/guide/long-running-processes).
 - The transport isn't part of the transaction, which is why messages are stored first and sent after the commit. There are no distributed (XA) transactions.
 - Delivery is at least once. The inbox handles each message once by each endpoint, but only messages with a `messageId`, and only within 7 days.
 - An incoming middleware that throws after `next()` has its message retried, but the handlers' transaction has already been committed and their messages sent, so the inbox skips the retry's handlers.

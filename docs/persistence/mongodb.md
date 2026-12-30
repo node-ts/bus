@@ -98,7 +98,7 @@ MongoDB aborts a transaction, and nothing the message's handlers saved or sent i
 
 - an operation in it fails, even if the handler catches the error,
 - it writes a document that another open transaction has written: MongoDB fails the write with a write conflict rather than waiting for the other transaction,
-- it runs longer than `transactionLifetimeLimitSeconds`, 60 seconds by default, so keep handlers short, or
+- it runs longer than `transactionLifetimeLimitSeconds`, 60 seconds by default, however long the bus [holds the message](/guide/long-running-processes#how-long-a-handler-can-take), so a handler that takes longer can never finish, or
 - the replica set fails over to another primary.
 
 The commit then throws `TransactionRolledBack` with the reason `aborted-by-database`, and the message is retried by the [recoverability policy](/guide/recoverability). An error from an operation itself, such as a write conflict, fails the handler and the message is retried the same way. A conflict over workflow state is a `WorkflowStateVersionConflict`, as it is without a transaction.

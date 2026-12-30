@@ -233,6 +233,8 @@ If you can't change your broker's settings, as with some hosted brokers, the tra
 
 After the bus starts to stop, handlers can still send, and `dispose()` waits until RabbitMQ confirms what they sent. During an outage or an alarm that can take as long as the outage or alarm does, since nothing else would send those messages. A warning is logged after 5 seconds and then every minute, with how many there are. If the process is killed first, they can be lost.
 
+[`withShutdownTimeout()`](/getting-started/shutting-down#giving-it-a-deadline) limits how long `dispose()` waits for that. What RabbitMQ hasn't confirmed by then may be lost.
+
 With `withOutbox()`, `dispose()` doesn't wait for that. The messages are stored, so after 5 seconds they're left for another instance to send. `connectionRecovery.maxRetries` also ends the wait in an outage, but loses the messages.
 
 A message that's being retried or dead-lettered stops waiting after 5 seconds too, and is delivered again if RabbitMQ never confirms its copy. A send from outside a handler that isn't confirmed within 5 seconds of the bus disconnecting rejects with the reason `stopped`, unless an alarm is holding it up.

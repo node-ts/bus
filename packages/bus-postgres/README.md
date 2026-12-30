@@ -118,7 +118,7 @@ To share a pool with the rest of your application, pass your `Pool` as the secon
 | `queueName`           |         | The queue this service receives from. Every queue is in the same tables, so give each service its own name.                                            |
 | `connection`          |         | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                   |
 | `schemaName`          |         | The schema of the transport's tables, such as `bus`. It can be the schema of `PostgresPersistence`.                                                    |
-| `visibilityTimeoutMs` | `30000` | How long a handler has, in milliseconds, before the message is received again. Set it above how long your slowest handler takes.                       |
+| `visibilityTimeoutMs` | `30000` | How long a received message is hidden for, in milliseconds. The bus renews it while the message is handled.                                            |
 | `pollIntervalMs`      | `1000`  | How often the queue is checked for messages when no notification arrives, in milliseconds. Each wait varies randomly by up to half of it.              |
 | `listen`              | `true`  | Whether to listen for notifications of new messages. Turn it off behind a pooler that doesn't support `LISTEN`, such as PgBouncer in transaction mode. |
 

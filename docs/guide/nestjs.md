@@ -105,16 +105,18 @@ Each bus needs a transport of its own. See [Several buses](/guide/multiple-buses
 
 `BusModule` runs the bus with the application:
 
-| Nest hook                | What happens to the bus                                                                                                                                    |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onModuleInit`           | Built, with the handlers and workflows of every module                                                                                                     |
-| `onApplicationBootstrap` | Initialized, then started, unless it's send-only or has a `Receiver`. If either fails, it's disposed and the application fails to start                    |
-| `onModuleDestroy`        | Stopped, after the `onModuleDestroy` of every module that isn't global: it takes no more messages and finishes those it's handling, however long they take |
-| `onApplicationShutdown`  | Disposed, after the `onApplicationShutdown` of every module that isn't global                                                                              |
+| Nest hook                | What happens to the bus                                                                                                                                                             |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onModuleInit`           | Built, with the handlers and workflows of every module                                                                                                                              |
+| `onApplicationBootstrap` | Initialized, then started, unless it's send-only or has a `Receiver`. If either fails, it's disposed and the application fails to start                                             |
+| `onModuleDestroy`        | Stopped, after the `onModuleDestroy` of every module that isn't global: it takes no more messages and finishes those it's handling, however long they take unless it has a deadline |
+| `onApplicationShutdown`  | Disposed, after the `onApplicationShutdown` of every module that isn't global                                                                                                       |
 
 `BusModule` is global, and Nest runs each shutdown hook of global modules after that hook of every module that isn't. So while other modules' `onModuleDestroy` run, the bus is still handling messages, and taking new ones. Release what handlers use, such as a database pool, in `beforeApplicationShutdown` or `onApplicationShutdown`, which run once the bus has stopped. Other `@Global()` modules run their hooks in import order relative to `BusModule`: one imported before `BusModule.forRoot()` shouldn't send from its `onApplicationBootstrap`, since the bus isn't initialized yet, and one imported after it runs its `onModuleDestroy` while the bus is still handling messages, so it should release resources in `beforeApplicationShutdown` or `onApplicationShutdown` too:
 
 <<< @/snippets/nestjs.ts#release-resources
+
+Give the bus [a deadline](/getting-started/shutting-down#giving-it-a-deadline) by calling `withShutdownTimeout()` in `configure`. It covers both hooks, and what other modules send in between, but not what their own hooks do otherwise. **To send while the application shuts down, do it in `beforeApplicationShutdown`** or `onApplicationShutdown`. The deadline doesn't cover a send in `onModuleDestroy`, since Nest calls that before the bus knows the application is closing, so it waits for a broker that doesn't answer.
 
 The bus doesn't listen for `SIGINT` and `SIGTERM` itself, so call `enableShutdownHooks()`, or a `SIGTERM` ends the process without stopping it, and the messages it was handling are retried:
 
