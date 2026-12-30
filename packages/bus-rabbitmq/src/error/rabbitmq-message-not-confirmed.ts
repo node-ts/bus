@@ -44,7 +44,7 @@ const HELP: Record<RabbitMqNotConfirmedReason, string> = {
 }
 
 const STOPPED_COPY_HELP =
-  'The message is still on the service queue, so RabbitMQ delivers it again. Nothing needs to be done.'
+  'The message is still on the service queue, so RabbitMQ delivers it again and nothing needs to be done, unless that queue was deleted.'
 
 /**
  * Thrown by a send, publish or reply when RabbitMQ didn't confirm that it has the message
