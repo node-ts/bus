@@ -129,7 +129,7 @@ Sources: [What is Moleculer](https://moleculer.services/docs/0.15/), [actions](h
 
 ## What this library doesn't do
 
-- **No dashboard.** There's no web page of messages, failures or workflows. Use your broker's tools for queues and [dead letters](/guide/dead-letters), and [OpenTelemetry](/guide/opentelemetry) for traces and metrics.
+- **No dashboard.** There's no web page of messages, failures or workflows. Use your broker's tools for queues, [`bus failed`](/guide/dead-letters) for dead letters, and [OpenTelemetry](/guide/opentelemetry) for traces and metrics.
 - **No history of a workflow.** Only its latest [state](/guide/workflows/state) is saved. You can't list the steps it took, or run them again.
 - **No exactly-once delivery.** Messages are delivered at least once. With [`withOutbox()`](/guide/outbox#what-it-guarantees), a service skips copies of a message it has handled in the last 7 days, but calls to other systems can still happen twice.
 - **No shared transaction with the transport.** Not even with Postgres for both ([#343](https://github.com/node-ts/bus/issues/343)). The outbox is how messages and data are kept together.

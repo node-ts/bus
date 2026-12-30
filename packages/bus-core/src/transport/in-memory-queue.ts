@@ -12,7 +12,7 @@ import {
   toFailureHeader
 } from '../recoverability'
 import { CoreDependencies, Milliseconds } from '../util'
-import { EventEmitter } from '../util/node-builtins'
+import { EventEmitter, randomUUID } from '../util/node-builtins'
 import {
   DEFAULT_IN_MEMORY_ENDPOINT_NAME,
   DefaultInMemoryQueueConfiguration
@@ -24,7 +24,12 @@ import {
   TransportHeaderReserved
 } from './error'
 import { InMemoryQueueConfiguration } from './in-memory-queue-configuration'
-import { Transport, TransportInitializationOptions } from './transport'
+import {
+  Transport,
+  TransportDeadLetter,
+  TransportDeadLetters,
+  TransportInitializationOptions
+} from './transport'
 import { TransportMessage } from './transport-message'
 import { TransportOutgoingMessage } from './transport-outgoing-message'
 import {
@@ -55,6 +60,8 @@ export interface InMemoryMessage {
   headers: TransportHeaders
 }
 
+type DeadMessage = TransportMessage<InMemoryMessage>
+
 /**
  * An in-memory message queue. This isn't intended for production use as all messages
  * are kept in memory and hence will be wiped when the application or host restarts.
@@ -82,6 +89,23 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   private retryTimeouts = new Set<NodeJS.Timeout>()
   private isDisposed = false
   private logger!: Logger
+
+  /**
+   * Reads and changes the dead letter queue, which only has this queue's own dead letters
+   */
+  readonly deadLetters: TransportDeadLetters = {
+    read: () => this.readDeadLetters(),
+    replay: async ({ raw }) => {
+      const { domainMessage, attributes, raw: received } = raw as DeadMessage
+      const isRemoved = this.takeDeadLetter(raw as DeadMessage)
+      if (isRemoved) {
+        const { [FAILURE_HEADER]: _failure, ...headers } = received.headers
+        this.enqueue(domainMessage, attributes, { headers })
+      }
+      return isRemoved
+    },
+    remove: async ({ raw }) => this.takeDeadLetter(raw as DeadMessage)
+  }
 
   /**
    * The `endpointName` from the configuration
@@ -209,6 +233,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   ): Promise<void> {
     this._deadLetterQueue.push({
       ...transportMessage,
+      id: randomUUID(),
       raw: {
         ...transportMessage.raw,
         headers: {
@@ -355,6 +380,33 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
    */
   get numberMessagesVisible(): number {
     return this.queue.filter(m => !m.raw.inFlight).length
+  }
+
+  private async *readDeadLetters(): AsyncGenerator<TransportDeadLetter> {
+    for (const deadLetter of this.deadLetterQueue) {
+      const { id, domainMessage, attributes, raw } = deadLetter
+      yield {
+        id: id!,
+        movedFrom: this.endpointName,
+        failureHeader: raw.headers[FAILURE_HEADER],
+        messageId: attributes.messageId,
+        // The bus only reads the name, and the rest may not be JSON
+        body: JSON.stringify({ $name: domainMessage.$name }),
+        raw: deadLetter
+      }
+    }
+  }
+
+  /**
+   * @returns whether it was still there
+   */
+  private takeDeadLetter(deadLetter: DeadMessage): boolean {
+    const index = this._deadLetterQueue.indexOf(deadLetter)
+    if (index < 0) {
+      return false
+    }
+    this._deadLetterQueue.splice(index, 1)
+    return true
   }
 
   /**

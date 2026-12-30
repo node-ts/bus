@@ -107,16 +107,36 @@ export const deleteVirtualHost = async (name: string): Promise<void> =>
 
 /**
  * Has a virtual host's quorum queues drop or dead-letter a message after fewer deliveries than their arguments say
+ * @param pattern matches the names of the queues
  */
 export const setDeliveryLimit = async (
   virtualHost: string,
-  limit: number
+  limit: number,
+  pattern = '.*'
 ): Promise<void> =>
   request(`/policies/${virtualHost}/delivery-limit`, 'PUT', {
-    pattern: '.*',
+    pattern,
     'apply-to': 'quorum_queues',
     definition: { 'delivery-limit': limit }
   })
+
+/**
+ * Waits until the management API knows the delivery limit of a queue, which takes it seconds after the queue is declared
+ */
+export const untilDeliveryLimitIsKnown = async (
+  virtualHost: string,
+  queueName: string
+): Promise<void> => {
+  while (
+    !(
+      await request<{ effective_policy_definition?: object }>(
+        `/queues/${virtualHost}/${queueName}`
+      )
+    ).effective_policy_definition
+  ) {
+    await sleep(100)
+  }
+}
 
 /**
  * Creates a user with every permission on the default vhost, and its name as its password

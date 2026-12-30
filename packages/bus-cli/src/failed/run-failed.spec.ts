@@ -337,6 +337,16 @@ describe('runFailed', () => {
       ['a limit of 0', ['list', 'bus.js', ...source, '--limit=0'], '--limit'],
       ['nothing to replay', ['replay', 'bus.js', ...source], 'one of --id'],
       [
+        'an empty name with all',
+        ['replay', 'bus.js', ...source, '--all', '--name='],
+        'one of --id'
+      ],
+      [
+        'an empty name with an id',
+        ['replay', 'bus.js', ...source, '--id=a', '--name='],
+        'one of --id'
+      ],
+      [
         'two selections',
         ['replay', 'bus.js', ...source, '--all', '--name=x'],
         'one of --id'
