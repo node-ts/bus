@@ -8,9 +8,9 @@ import {
   resolve
 } from 'node:path'
 import type * as TS from 'typescript'
+import { loadTypeScript, readProject } from '../type-script'
 import { MessageTypeGenerationFailed } from './error'
 import { GenerateMessageTypesOptions } from './generate-message-types-options'
-import { loadTypeScript } from './load-type-script'
 import { MessageTypeReader } from './message-type-reader'
 import { ImportExtension, writeMessageTypes } from './message-types-writer'
 
@@ -50,22 +50,6 @@ export const DEFAULT_MESSAGE_TYPES_FILE = 'src/message-types.generated.ts'
  * then still type checks on the first run, before the file exists, or while it's out of date.
  */
 const OUT_FILE_STUB = `export const messageTypes: any = { messages: {}, types: {} }\n`
-
-/**
- * The errors for an option or value the compiler doesn't know, such as `"target": "es2026"`, which TypeScript 7 added
- */
-const UNKNOWN_OPTION_CODES = [5023, 5025, 6046]
-
-/**
- * Stands in for a `target` or `lib` the compiler doesn't know, which it leaves out, with the newest ones it has
- */
-const newestLibrary = (
-  ts: typeof TS,
-  { target, lib }: TS.CompilerOptions
-): TS.CompilerOptions => ({
-  target: target ?? ts.ScriptTarget.ESNext,
-  lib: lib && [...lib, 'lib.esnext.d.ts']
-})
 
 const toPosix = (path: string): string => path.split('\\').join('/')
 
@@ -126,47 +110,18 @@ export const generateMessageTypes = (
   options: GenerateMessageTypesOptions = {}
 ): GeneratedMessageTypes => {
   const cwd = resolve(options.cwd ?? process.cwd())
-  const { ts, isProjectVersion, replacedVersion } = loadTypeScript(cwd)
+  const typeScript = loadTypeScript(cwd)
+  const { ts, replacedVersion } = typeScript
   const configFile = resolve(cwd, options.project ?? 'tsconfig.json')
   const outFile = resolve(cwd, options.out ?? DEFAULT_MESSAGE_TYPES_FILE)
   const entry = options.entry ?? []
   const exclude = options.exclude ?? []
-  const formatDiagnostic = (diagnostic: TS.Diagnostic): string =>
-    ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')
+  const project = readProject(typeScript, configFile)
+  if ('problems' in project) {
+    throw new MessageTypeGenerationFailed(project.problems)
+  }
+  const { parsed, options: compilerOptions } = project
 
-  const configProblems: string[] = []
-  const parsed = ts.getParsedCommandLineOfConfigFile(configFile, undefined, {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic: diagnostic =>
-      configProblems.push(formatDiagnostic(diagnostic))
-  })
-  if (!parsed || configProblems.length) {
-    throw new MessageTypeGenerationFailed(
-      configProblems.length
-        ? configProblems
-        : [`${configFile} could not be read`]
-    )
-  }
-  // The project's compiler is newer than the one reading it, so it may have options this one doesn't
-  const newerOptions = isProjectVersion
-    ? []
-    : parsed.errors.filter(({ code }) => UNKNOWN_OPTION_CODES.includes(code))
-  const parseErrors = parsed.errors.filter(
-    diagnostic =>
-      diagnostic.category === ts.DiagnosticCategory.Error &&
-      !newerOptions.includes(diagnostic)
-  )
-  if (parseErrors.length) {
-    throw new MessageTypeGenerationFailed(parseErrors.map(formatDiagnostic))
-  }
-
-  // Nothing is emitted, so output layout options only add noise, e.g. entry files outside rootDir
-  const compilerOptions = {
-    ...parsed.options,
-    noEmit: true,
-    rootDir: undefined,
-    ...(newerOptions.length ? newestLibrary(ts, parsed.options) : {})
-  }
   const host = ts.createCompilerHost(compilerOptions)
   const isOutFile = (fileName: string) => resolve(fileName) === outFile
   const { fileExists, readFile, getSourceFile } = host
