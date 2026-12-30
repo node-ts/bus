@@ -4,7 +4,7 @@ A [NestJS](https://nestjs.com) service on [@node-ts/bus](https://node-ts.github.
 
 ## Run it
 
-With Node.js 24 or later, and Docker running:
+With Node.js 24.15 or later, and Docker running:
 
 ```sh
 npm install

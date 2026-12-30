@@ -47,7 +47,7 @@ description: Create a TypeScript service on a broker and a database with npm cre
 
 ## With NestJS
 
-Choose NestJS as the framework, or pass `--framework nestjs`, for a [Nest](https://nestjs.com) application that reserves the same rooms. It's what `nest new` creates, with [`BusModule`](/guide/nestjs) in its root module, a class handler, a workflow made of functions, and tests that run with Nest's testing module and Vitest. Two of the commands differ:
+Choose NestJS as the framework, or pass `--framework nestjs`, for a [Nest](https://nestjs.com) application that reserves the same rooms. It follows what `nest new` creates, with [`BusModule`](/guide/nestjs) in its root module, a class handler, a workflow made of functions, and tests that run with Nest's testing module and Vitest. It needs Node.js 24.15 or later. Two of the commands differ:
 
 - `npm run start:dev` runs it, and restarts it when you change the code.
 - `curl -X POST http://localhost:3000/rooms/room-1/reservations` asks it for a room, instead of `npm run send`. A controller sends the command.

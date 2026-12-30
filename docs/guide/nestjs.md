@@ -128,7 +128,7 @@ The bus doesn't listen for `SIGINT` and `SIGTERM` itself, so call `enableShutdow
 
 Nest then ends the process with the same signal, so its exit code is 143 after a `SIGTERM`. For 0, call `enableShutdownHooks([], { useProcessExit: true })`. Nest ignores a second signal, so a handler that never finishes keeps the process running until it's killed.
 
-In development, run `nest start --watch --no-shell`. Without `--no-shell`, Nest starts the new process while the old one is still finishing its messages, so the new one fails with `EADDRINUSE`, and nothing is left running.
+In development, run `nest start --watch --no-shell`. Without `--no-shell`, a restart signals the shell that runs the app, and if `/bin/sh` stays running as its parent, as dash does on Debian and Ubuntu, Nest starts the new process as soon as the shell ends. The old one can still be finishing its messages, so the new one fails with `EADDRINUSE`, and nothing is left running.
 
 Nest also runs `BusModule`'s `onApplicationBootstrap` before the root module's, so the bus may handle messages before the rest of the application has finished bootstrapping. For full control, set `lifecycle: 'manual'`, and initialize and start the bus yourself:
 
