@@ -26,6 +26,7 @@ import {
   DelayedDeliveryOptions,
   InvalidParkingLimit
 } from '../outgoing-message'
+import { ResourceVerificationOptions } from '../provisioning'
 import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
 import { DEFAULT_MAX_LEASE_RENEWAL_MS } from '../recoverability/message-lease'
@@ -105,6 +106,7 @@ export class BusConfiguration {
   private outbox = false
   private autoProvision = false
   private verifyResources = true
+  private verifySentMessages = false
   private sendOnly = false
   private interruptSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM']
   private receiver: Receiver | undefined
@@ -230,6 +232,7 @@ export class BusConfiguration {
       {
         autoProvision: this.autoProvision,
         verifyResources: this.verifyResources,
+        verifySentMessages: this.verifySentMessages,
         sentMessageNames: this.sentMessageNames,
         requiresLeaseRenewal
       }
@@ -287,19 +290,30 @@ export class BusConfiguration {
    * only uses read-only calls, such as SQS's `GetQueueUrl`, but each adapter documents the permissions they need.
    * Turn it off when the service's credentials can't be given those permissions.
    *
+   * The topic or exchange of a message the bus only sends isn't checked, unless `sentMessages` is set: a send to one that
+   * doesn't exist then rejects.
+   *
    * It's skipped when the bus is configured with `withAutoProvision()`, which has just created everything.
-   * @param verify whether to check
+   * @param verify whether to check, or what to check as well
    * @default true
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @example
    * Bus.configure().withResourceVerification(false)
+   * @example
+   * // Don't start if the topic of RoomReserved doesn't exist
+   * Bus.configure().withSentMessages(RoomReserved).withResourceVerification({ sentMessages: true })
    */
-  withResourceVerification(verify: boolean): this {
+  withResourceVerification(
+    verify: boolean | ResourceVerificationOptions
+  ): this {
     if (!!this.busInstance) {
       throw new BusAlreadyInitialized()
     }
 
-    this.verifyResources = verify
+    // JavaScript can pass any value, such as a setting that isn't set, and any falsy one turns the check off
+    this.verifyResources = !!verify
+    this.verifySentMessages =
+      typeof verify === 'object' && !!verify?.sentMessages
     return this
   }
 

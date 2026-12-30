@@ -36,7 +36,7 @@ const HELP: Record<RabbitMqNotConfirmedReason, string> = {
   [RabbitMqNotConfirmedReason.Nacked]:
     'Check the queues the message is routed to. One that is full and has x-overflow set to reject-publish refuses new messages until it has room.',
   [RabbitMqNotConfirmedReason.Refused]:
-    "See error for the cause. A message can have at most 56 KB of headers, its attributes and sticky attributes included, so put large data in the message itself. Its content is limited by the broker's max_message_size, and a raised limit is only noticed once the bus restarts. The user also needs write permission on the exchange.",
+    "See error for the cause. A message can have at most 56 KB of headers, its attributes and sticky attributes included, so put large data in the message itself. Its content is limited by the broker's max_message_size, and a raised limit is only noticed once the bus restarts. The user also needs write permission on the exchange. If the exchange doesn't exist, add the message to withSentMessages() where the bus is configured, unless the bus handles it or has message types for it, and run `bus provision` again.",
   [RabbitMqNotConfirmedReason.TimedOut]:
     'The bus has stored the message and sends it again later, so nothing needs to be done. If it keeps happening, check the broker is reachable and has no memory or disk alarm.',
   [RabbitMqNotConfirmedReason.Stopped]:

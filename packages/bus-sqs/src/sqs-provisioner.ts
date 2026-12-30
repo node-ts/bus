@@ -1,5 +1,6 @@
 import {
   CreateTopicCommand,
+  GetTopicAttributesCommand,
   SNSClient,
   SubscribeCommand
 } from '@aws-sdk/client-sns'
@@ -19,8 +20,13 @@ import {
   serializeError,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
-import { isQueueMissing } from './aws-error'
+import {
+  isQueueMissing,
+  isRefusedBySnsPolicy,
+  isTopicMissing
+} from './aws-error'
 import { checkSubscription, SubscriptionCheck } from './check-subscription'
+import { SqsTopicCheckRefused } from './error'
 import { SqsResourceNames } from './sqs-resource-names'
 import { SqsResources } from './sqs-topology'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
@@ -97,6 +103,46 @@ export class SqsProvisioner {
     if (missingResources.length) {
       throw new ResourcesNotProvisioned('SqsTransport', missingResources)
     }
+  }
+
+  /**
+   * Finds which messages have no topic, with `GetTopicAttributes`
+   * @returns a description of each topic that doesn't exist
+   * @throws SqsTopicCheckRefused naming each topic that SNS doesn't allow the service to check
+   */
+  async findMissingTopics(messageNames: string[]): Promise<string[]> {
+    const topicArns = new Set(
+      messageNames.map(name => this.names.topicArn(this.names.topicName(name)))
+    )
+    const missing: string[] = []
+    const refused: string[] = []
+    let refusal: Error | undefined
+    await mapWithConcurrency(
+      [...topicArns],
+      VERIFY_CONCURRENCY,
+      async topicArn => {
+        try {
+          await this.sns.send(
+            new GetTopicAttributesCommand({ TopicArn: topicArn })
+          )
+        } catch (error) {
+          if (isTopicMissing(error)) {
+            missing.push(topicArn)
+          } else if (isRefusedBySnsPolicy(error)) {
+            refused.push(topicArn)
+            refusal = error
+          } else {
+            throw error
+          }
+        }
+      }
+    )
+    if (refused.length) {
+      throw new SqsTopicCheckRefused(refused.sort(), missing.sort(), {
+        cause: refusal
+      })
+    }
+    return missing.sort().map(topicArn => `SNS topic ${topicArn}`)
   }
 
   /**

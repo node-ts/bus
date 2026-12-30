@@ -173,18 +173,23 @@ export class RabbitMqServiceQueue {
 
   /**
    * Declares or checks the exchange of a message before it's sent
+   * @param messageName the message's `$name`, for the error
    * @param again whether to do it even if it was done before
    * @returns undefined when there's nothing to wait for
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the exchange doesn't exist
    */
-  ensureExchange(exchange: string, again: boolean): Promise<void> | undefined {
+  ensureExchange(
+    exchange: string,
+    messageName: string,
+    again: boolean
+  ): Promise<void> | undefined {
     if (again) {
       this.topology.forget({ kind: 'exchange', name: exchange })
     }
     // It's declared with the queue, which the message waits for or is rejected by
     return this.currentRefusal && this.topology.isHandled(exchange)
       ? undefined
-      : this.topology.ensureExchange(exchange)
+      : this.topology.ensureExchange(exchange, messageName)
   }
 
   /**

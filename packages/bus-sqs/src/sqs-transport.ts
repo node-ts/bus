@@ -45,7 +45,14 @@ import {
   isRefusedBySns,
   toNotSendable
 } from './assert-sendable'
-import { isAccessDenied, isMessageInvalid, isQueueMissing } from './aws-error'
+import {
+  explainError,
+  isAccessDenied,
+  isMessageInvalid,
+  isQueueMissing,
+  isRefusedBySnsPolicy,
+  isTopicMissing
+} from './aws-error'
 import { SqsTransportDisposed, SqsVisibilityTimeoutUnknown } from './error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
@@ -89,6 +96,13 @@ const DEFAULT_WAIT_TIME_SECONDS = 10
  */
 const RETURN_ADDRESS_HELP =
   "The return address must be the name of a standard SQS queue, or its URL, such as https://sqs.us-east-1.amazonaws.com/123456789012/orders-service. Check the replyTo set by the sender, which is on the message being replied to. A URL on another host, such as LocalStack, is only accepted when this transport's SQSClient sends its requests there: set endpoint on the client, or useQueueUrlAsEndpoint: false to use AWS_ENDPOINT_URL."
+
+/**
+ * How to get a topic for a message, added to the error of SNS for a send to one that has none
+ */
+const HOW_TO_PROVISION =
+  'Unless the bus handles the message, lists it with withSentMessages() or has message types for it, add it to withSentMessages() where the bus is configured. Then run `bus provision` from @node-ts/bus-cli with deploy credentials'
+
 /**
  * What the name and URL of every FIFO queue end with
  */
@@ -365,6 +379,8 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
    * @throws MessageNotSendable if SNS would refuse the event, however often it's sent (see `assertSendable`)
+   * @throws NotFoundException from SNS if the topic doesn't exist, or AuthorizationErrorException if the service isn't
+   * allowed to publish to it, with how to provision the topic added to its message
    */
   async publish<EventType extends Event>(
     event: EventType,
@@ -385,6 +401,8 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
    * @throws MessageNotSendable if SNS would refuse the command, however often it's sent (see `assertSendable`)
+   * @throws NotFoundException from SNS if the topic doesn't exist, or AuthorizationErrorException if the service isn't
+   * allowed to publish to it, with how to provision the topic added to its message
    */
   async send<CommandType extends Command>(
     command: CommandType,
@@ -928,6 +946,16 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
+   * Finds which messages have no SNS topic. It needs `sns:GetTopicAttributes` on the topics.
+   * @param messageNames the `$name` of each message to check
+   * @returns a description of each topic that doesn't exist
+   * @throws SqsTopicCheckRefused if SNS doesn't allow the service to check a topic, so it isn't known whether it exists
+   */
+  async findMissingMessageTopics(messageNames: string[]): Promise<string[]> {
+    return this.provisioner.findMissingTopics(messageNames)
+  }
+
+  /**
    * Creates an SNS topic for each message, and unless the transport only sends, the dead letter queue, the service
    * queue with its `VisibilityTimeout` and `RedrivePolicy`, a subscription of the service queue to each topic it
    * handles (including the topics of custom handlers, which it doesn't create), and the queue's access policy (`queuePolicy`, or one that lets any SNS topic in the account send to
@@ -1028,6 +1056,18 @@ export class SqsTransport implements Transport<SQSMessage> {
     } catch (error) {
       if (isRefusedBySns(error)) {
         throw toNotSendable(message.$name, 'SNS', error)
+      }
+      if (isTopicMissing(error)) {
+        throw explainError(
+          error,
+          `SqsTransport can't send ${message.$name}, because its SNS topic ${topicArn} doesn't exist. ${HOW_TO_PROVISION}.`
+        )
+      }
+      if (isRefusedBySnsPolicy(error)) {
+        throw explainError(
+          error,
+          `SqsTransport can't send ${message.$name}, because SNS doesn't allow the service to publish to ${topicArn}. SNS can say the same of a topic that isn't provisioned, when the service's policy doesn't cover it. ${HOW_TO_PROVISION}, and give the service the policy that --permissions prints.`
+        )
       }
       throw error
     }

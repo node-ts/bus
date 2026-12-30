@@ -7,6 +7,7 @@ import {
 } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { loadTypeScript } from '../type-script'
 import { MessageTypeGenerationFailed } from './error'
 import {
   DEFAULT_MESSAGE_TYPES_FILE,
@@ -14,7 +15,6 @@ import {
 } from './generate-message-types'
 import { GenerateMessageTypesOptions } from './generate-message-types-options'
 import { isSameMessageTypes } from './is-same-message-types'
-import { loadTypeScript } from './load-type-script'
 
 /**
  * Where the command writes its output, so tests can capture it

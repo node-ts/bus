@@ -18,5 +18,7 @@ export const busConfiguration = (): BusConfiguration =>
     .withWorkflow(reservationWorkflow)
     // What this service sends, so that provisioning prepares the transport for it
     .withSentMessages(ReserveRoom, RoomReserved, HoldExpired)
+    // Doesn't start if provisioning hasn't prepared the transport for one of them
+    .withResourceVerification({ sentMessages: true })
     // Kubernetes, and stop_grace_period in compose.yaml, end the process after 30 seconds
     .withShutdownTimeout(25_000)

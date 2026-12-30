@@ -122,6 +122,7 @@ type BusInstanceArguments<TTransportMessage> = [
     BusProvisionerOptions,
     | 'autoProvision'
     | 'verifyResources'
+    | 'verifySentMessages'
     | 'sentMessageNames'
     | 'requiresLeaseRenewal'
   >
@@ -224,6 +225,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       BusProvisionerOptions,
       | 'autoProvision'
       | 'verifyResources'
+      | 'verifySentMessages'
       | 'sentMessageNames'
       | 'requiresLeaseRenewal'
     >
@@ -435,6 +437,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * class workflow, before anything is connected or provisioned
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it's configured with
    * `withAutoProvision()` or `withResourceVerification(false)`
+   * @throws MessageTopicVerificationNotSupported if `withResourceVerification({ sentMessages: true })` was called and the
+   * transport can't check the topics of messages
    */
   async initialize(): Promise<void> {
     await this.inTurn(async () => {
@@ -520,6 +524,22 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     return this.inTurn(async () => {
       this.assertNotDisposed()
       return this.provisioner.provision(options)
+    })
+  }
+
+  /**
+   * Gets the `$name` of every message that `provision()` creates a topic or exchange for: those the bus handles, has
+   * message types for or lists with `withSentMessages()`. `bus provision` from @node-ts/bus-cli compares them with what the
+   * bus' code sends. Like `provision()`, it works without `initialize()`, and it connects to nothing.
+   * @returns the names, or `undefined` if the bus doesn't have to know what it sends: its transport has no topic or
+   * exchange for each message, it's a scheduler, or it's configured with `withAutoProvision()`, which creates them as
+   * they're first sent to
+   * @throws InvalidOperation if the bus has been disposed
+   */
+  async getProvisionedMessageNames(): Promise<string[] | undefined> {
+    return this.inTurn(async () => {
+      this.assertNotDisposed()
+      return this.provisioner.getProvisionedMessageNames()
     })
   }
 

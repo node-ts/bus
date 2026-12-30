@@ -14,8 +14,11 @@ import {
   TRANSPORT_NAME
 } from './azure-service-bus-topology'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
-import { isEntityMissing } from './client-error'
-import { AzureServiceBusTierNotSupported } from './error'
+import { isAccessDenied, isEntityMissing } from './client-error'
+import {
+  AzureServiceBusTierNotSupported,
+  AzureServiceBusTopicCheckRefused
+} from './error'
 import { mapWithConcurrency } from './map-with-concurrency'
 
 /**
@@ -116,6 +119,50 @@ export class AzureServiceBusProvisioner {
       await this.createTopic(topicName)
       this.knownTopics.add(topicName)
     }
+  }
+
+  /**
+   * Finds which messages have no topic. Getting an empty batch opens a link to the topic, which only needs the Send
+   * right, and sends nothing.
+   * @returns a description of each topic that doesn't exist
+   * @throws AzureServiceBusTopicCheckRefused naming each topic that the service isn't allowed to send to
+   */
+  async findMissingTopics(messageNames: string[]): Promise<string[]> {
+    const topicNames = new Set(
+      messageNames.map(name => this.topology.resolveTopicName(name))
+    )
+    const missing: string[] = []
+    const refused: string[] = []
+    let refusal: Error | undefined
+    await mapWithConcurrency(
+      [...topicNames],
+      ADMINISTRATION_CONCURRENCY,
+      async topicName => {
+        const sender = this.clients.getClient().createSender(topicName)
+        try {
+          await sender.createMessageBatch({ abortSignal: this.clients.closed })
+        } catch (error) {
+          if (isEntityMissing(error)) {
+            missing.push(topicName)
+          } else if (isAccessDenied(error)) {
+            refused.push(topicName)
+            refusal = error
+          } else {
+            throw error
+          }
+        } finally {
+          await sender.close().catch(() => undefined)
+        }
+      }
+    )
+    if (refused.length) {
+      throw new AzureServiceBusTopicCheckRefused(
+        refused.sort(),
+        missing.sort(),
+        { cause: refusal }
+      )
+    }
+    return missing.sort().map(topicName => `Service Bus topic ${topicName}`)
   }
 
   /**

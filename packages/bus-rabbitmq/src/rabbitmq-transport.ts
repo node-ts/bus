@@ -204,6 +204,20 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
+   * Finds which messages have no exchange, with passive declares. From RabbitMQ 4.3.1, those need some permission on the
+   * exchange, which writing to it is.
+   * @param messageNames the `$name` of each message to check
+   * @returns a description of each exchange that doesn't exist
+   * @throws RabbitMqResourceCheckRefused if the user has no permission on an exchange
+   */
+  async findMissingMessageTopics(messageNames: string[]): Promise<string[]> {
+    const missing = await this.topology.findMissingResources(
+      messageNames.map(name => ({ kind: 'exchange', name }))
+    )
+    return missing.map(({ kind, name }) => `RabbitMQ ${kind} ${name}`)
+  }
+
+  /**
    * Declares a durable fanout exchange for each message, and unless the transport only sends, the service queue
    * with its exchange, the dead letter queue, a retry queue for each power of four of milliseconds a retry can be
    * delayed by (64 ms to about 50 days), and binds the exchange of each message the bus handles to the service
@@ -620,7 +634,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         },
         ensureExchange: isToQueue
           ? undefined
-          : again => this.serviceQueue.ensureExchange(exchange, again)
+          : again =>
+              this.serviceQueue.ensureExchange(exchange, message.$name, again)
       },
       sendOptions.timeoutMs
     )
