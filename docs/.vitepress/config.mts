@@ -158,6 +158,7 @@ const guide: DefaultTheme.SidebarItem[] = [
         text: 'Monitoring and scaling',
         link: '/guide/scaling-and-monitoring'
       },
+      { text: 'Benchmarks', link: '/guide/benchmarks' },
       { text: 'Handling dead letters', link: '/guide/dead-letters' },
       { text: 'OpenTelemetry', link: '/guide/opentelemetry' },
       { text: 'Bundling', link: '/guide/bundling' }

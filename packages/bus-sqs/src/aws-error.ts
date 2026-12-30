@@ -19,6 +19,25 @@ export const isMessageInvalid = (error: unknown): boolean =>
   )
 
 /**
+ * Whether AWS answered that it didn't carry out a request because of what's in it. A request that was throttled, failed on
+ * AWS' side or got no answer isn't refused. `$fault` can't tell, since the SDK also sets it to `client` for errors of the
+ * server that it doesn't know.
+ */
+export const isRefused = (error: unknown): boolean => {
+  const { name = '', $metadata } = (error ?? {}) as {
+    name?: string
+    $metadata?: { httpStatusCode?: number }
+  }
+  const status = $metadata?.httpStatusCode ?? 0
+  return (
+    status >= 400 &&
+    status < 500 &&
+    status !== 429 &&
+    !/throttl|LimitExceeded|TooManyRequests/i.test(name)
+  )
+}
+
+/**
  * Whether SNS or SQS refused a request because the caller isn't allowed to make it
  */
 export const isAccessDenied = (error: unknown): boolean =>

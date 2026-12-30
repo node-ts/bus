@@ -9,6 +9,7 @@
   "scripts": {
     "build": "pnpm run --recursive build",
     "build:watch": "pnpm run --recursive build:watch",
+    "bench": "node tools/benchmark.mjs",
     "check:packages": "node tools/check-packages.mjs",
     "check:created-apps": "node tools/check-created-apps.mjs",
     "check:examples": "node tools/check-examples.mjs tutorial order-fulfilment sqs-lambda inversify",
