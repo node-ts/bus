@@ -202,7 +202,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   /**
    * @param configuration the queue, schema and connection, and how messages are received
    * @param postgres a pool to use instead of one made from `connection`. The transport doesn't end a pool it's
-   * given, and listens on a connection made with the pool's settings. Give it an `error` listener.
+   * given, and listens on a connection made with the pool's settings. Give it an `error` listener, and TCP keepalive.
    * @throws InvalidTransportDuration if `pollIntervalMs` or `visibilityTimeoutMs` isn't a positive number
    */
   constructor(
@@ -876,9 +876,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       password: settings.password,
       // stop() waits for a connection being made, so it mustn't wait forever on a database that doesn't answer
       connectionTimeoutMillis:
-        settings.connectionTimeoutMillis || LISTEN_CONNECTION_TIMEOUT_MS,
-      // Notices a connection that a network device dropped without closing it
-      keepAlive: true
+        settings.connectionTimeoutMillis || LISTEN_CONNECTION_TIMEOUT_MS
     })
     // A client without an error listener crashes the process when its connection fails
     client.on('error', error => this.listenerLost(client, error))

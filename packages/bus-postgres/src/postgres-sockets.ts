@@ -9,6 +9,12 @@ import { PoolConfig } from 'pg'
 const CLOSE_TIMEOUT_MS: Milliseconds = 1_000
 
 /**
+ * How long a connection is silent before TCP keepalive checks that the database's host still knows it. Without a delay,
+ * it's the system's, which is two hours on most.
+ */
+const KEEP_ALIVE_DELAY_MS: Milliseconds = 10_000
+
+/**
  * The sockets of the connections an adapter makes, so that it can close them when the database doesn't answer. Ending a
  * connection or pool waits for it.
  */
@@ -17,14 +23,21 @@ export class PostgresSockets {
   private isDestroyed = false
 
   /**
-   * Adds what tracks the sockets to connection settings
-   * @param settings the settings, whose own `stream` is still used
+   * Adds what tracks the sockets to connection settings, and TCP keepalive. Without it, a query whose server is gone or
+   * replaced can wait for an answer forever.
+   * @param settings the settings, whose own `stream`, `keepAlive` and `keepAliveInitialDelayMillis` are still used
    */
   track<TSettings extends PoolConfig>(settings: TSettings): TSettings {
     return {
       ...settings,
+      keepAlive: settings.keepAlive ?? true,
+      keepAliveInitialDelayMillis:
+        settings.keepAliveInitialDelayMillis ?? KEEP_ALIVE_DELAY_MS,
       stream: () => {
-        const socket = settings.stream?.() ?? new Socket()
+        const socket: Duplex & Partial<Pick<Socket, 'setKeepAlive'>> =
+          settings.stream?.() ?? new Socket()
+        // pg calls it, and an application's own stream may not have it
+        socket.setKeepAlive ??= () => socket as Socket
         this.sockets.add(socket)
         socket.once('close', () => this.sockets.delete(socket))
         if (this.isDestroyed) {

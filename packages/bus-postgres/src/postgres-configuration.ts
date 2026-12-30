@@ -5,7 +5,8 @@ import { PoolConfig } from 'pg'
  */
 export interface PostgresConfiguration {
   /**
-   * Connection pool settings for the application to connect to the postgres instance
+   * Connection pool settings for the application to connect to the postgres instance. TCP keepalive is on, with a delay
+   * of 10 seconds, unless `keepAlive` and `keepAliveInitialDelayMillis` say otherwise.
    */
   connection: PoolConfig
 
