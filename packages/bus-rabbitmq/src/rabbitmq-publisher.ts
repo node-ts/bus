@@ -5,6 +5,7 @@ import {
   serializeError
 } from '@node-ts/bus-core'
 import { ConfirmChannel, IllegalOperationError } from 'amqplib'
+import { isChannelLost } from './broker-error'
 import {
   RabbitMqMessageNotConfirmed,
   RabbitMqNotConfirmedReason,
@@ -75,6 +76,10 @@ interface Send {
    * Whether its exchange was checked again after the broker said it doesn't exist
    */
   wasRechecked: boolean
+  /**
+   * Whether it waits for its exchange to be checked or declared
+   */
+  isChecking: boolean
   isReturned: boolean
   /**
    * Ends a stored message's time limit
@@ -164,6 +169,7 @@ export class RabbitMqPublisher {
   private channel: ConfirmChannel | undefined
   private isOpening = false
   private isClosing = false
+  private isConnected = true
   private isConnectionBlocked = false
   /**
    * The error the broker is closing the connection with
@@ -320,12 +326,24 @@ export class RabbitMqPublisher {
    */
   connectionLost(): void {
     this.connectionError = undefined
+    this.isConnected = false
+    if (this.isClosing) {
+      this.rejectUnwritable()
+    }
     this.setBlocked(false)
   }
 
   /**
+   * The connection is back
+   */
+  connectionRestored(): void {
+    this.isConnected = true
+  }
+
+  /**
    * Writes what can still be written, rejects the rest, waits for the broker to confirm what it was sent, and closes
-   * the channel.
+   * the channel. A message that nothing else would send, and that waits for the check of its exchange or for the
+   * channel, is written once that's done.
    *
    * While the broker isn't reading from the connection, it waits for as long as that takes, with a warning, if there are
    * messages nothing else would send. Closing the connection would lose what the broker hasn't read yet.
@@ -334,20 +352,9 @@ export class RabbitMqPublisher {
    * @returns when that time is up, as a timestamp in milliseconds
    */
   async close(timeoutMs: Milliseconds, signal?: AbortSignal): Promise<number> {
-    if (!this.isClosing) {
-      // Nothing else will send these, and the broker may be about to take them
-      for (const send of [...this.queue.ofKind('ordinary')]) {
-        if (!this.channel || !this.write(send)) {
-          break
-        }
-      }
-      this.isClosing = true
-    }
-    for (const send of [...this.unsettled]) {
-      if (!this.unconfirmed.has(send)) {
-        this.rejectStopped(send)
-      }
-    }
+    this.isClosing = true
+    this.rejectUnwritable()
+    this.pump()
 
     let deadline = Date.now() + timeoutMs
     while (
@@ -403,6 +410,7 @@ export class RabbitMqPublisher {
         wasLostWithConnection: false,
         connectionErrors: 0,
         wasRechecked: false,
+        isChecking: false,
         isReturned: false
       }
       this.unsettled.add(send)
@@ -443,12 +451,23 @@ export class RabbitMqPublisher {
     sends: Send[],
     queue: (sends: Send[]) => void
   ): void {
+    sends.forEach(send => (send.isChecking = true))
     check
+      .finally(() => sends.forEach(send => (send.isChecking = false)))
       .then(
         () => queue(sends.filter(send => !send.isSettled)),
-        (error: unknown) => sends.forEach(send => this.settle(send, error))
+        (error: unknown) =>
+          sends.forEach(send =>
+            // It isn't checked again once the transport is closing
+            this.isClosing && isChannelLost(error)
+              ? this.rejectStopped(send)
+              : this.settle(send, error)
+          )
       )
-      .then(() => this.pump())
+      .then(() => {
+        this.pump()
+        this.signalChange()
+      })
       .catch((error: unknown) =>
         this.logger.error('Could not send messages to RabbitMQ', {
           error: serializeError(error)
@@ -461,6 +480,7 @@ export class RabbitMqPublisher {
    */
   private pump(): void {
     if (this.isClosing) {
+      this.writeLast()
       return
     }
     if (!this.channel) {
@@ -477,6 +497,22 @@ export class RabbitMqPublisher {
     let send = this.next()
     while (send && this.write(send)) {
       send = this.next()
+    }
+  }
+
+  /**
+   * Writes what's queued while closing, however much is unconfirmed. Nothing else will send it, and the broker may be
+   * about to take it.
+   */
+  private writeLast(): void {
+    for (const send of [...this.queue.ofKind('ordinary')]) {
+      if (!this.channel) {
+        void this.open()
+        return
+      }
+      if (!this.write(send)) {
+        return
+      }
     }
   }
 
@@ -614,6 +650,10 @@ export class RabbitMqPublisher {
   }
 
   private hold(send: Send): void {
+    if (this.isClosing) {
+      this.rejectStopped(send)
+      return
+    }
     this.queue.delete(send)
     this.held.add(send)
   }
@@ -674,7 +714,7 @@ export class RabbitMqPublisher {
     this.isOpening = true
     try {
       const channel = await this.openChannel()
-      if (this.isClosing) {
+      if (this.isClosing && !this.queue.size) {
         // The connection is closing too
         channel.close().catch(() => undefined)
         return
@@ -682,12 +722,17 @@ export class RabbitMqPublisher {
       this.use(channel)
     } catch (error) {
       for (const send of [...this.suspects.flat(), ...this.queue.all()]) {
-        this.settle(send, error)
+        if (this.isClosing) {
+          this.rejectStopped(send)
+        } else {
+          this.settle(send, error)
+        }
       }
     } finally {
       this.isOpening = false
     }
     this.pump()
+    this.signalChange()
   }
 
   private use(channel: ConfirmChannel): void {
@@ -734,6 +779,8 @@ export class RabbitMqPublisher {
     if (this.isClosing) {
       lost.forEach(send => this.rejectStopped(send))
       this.signalChange()
+      // The connection's own events follow this one
+      setImmediate(() => this.pump())
       return
     }
 
@@ -852,6 +899,23 @@ export class RabbitMqPublisher {
   }
 
   /**
+   * Rejects what can't be written any more while closing. A message that nothing else would send can be, once its
+   * exchange is checked or there's a channel, unless the connection is lost.
+   */
+  private rejectUnwritable(): void {
+    const queued = new Set(this.queue.ofKind('ordinary'))
+    for (const send of [...this.unsettled]) {
+      const isWritable =
+        this.isConnected &&
+        send.kind === 'ordinary' &&
+        (send.isChecking || queued.has(send))
+      if (!this.unconfirmed.has(send) && !isWritable) {
+        this.rejectStopped(send)
+      }
+    }
+  }
+
+  /**
    * Limits how long a send takes while the bus is stopping. The transport limits its copies itself.
    */
   private limitSend(send: Send): void {
@@ -916,12 +980,13 @@ export class RabbitMqPublisher {
   }
 
   /**
-   * Whether `close()` should wait for the broker. While the connection is blocked, only for messages nothing else sends.
+   * Whether `close()` should wait for the broker. While the connection is blocked, only for what's written and nothing
+   * else sends.
    */
   private isAnswerNeeded(): boolean {
     return this.isConnectionBlocked
       ? [...this.unconfirmed].some(({ kind }) => kind === 'ordinary')
-      : this.unconfirmed.size > 0
+      : this.unsettled.size > 0
   }
 
   private notConfirmed(
