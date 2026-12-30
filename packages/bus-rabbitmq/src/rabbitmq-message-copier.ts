@@ -683,9 +683,23 @@ export class RabbitMqMessageCopier {
     if (copies.at(-1)!.isOptional) {
       return false
     }
-    this.deliveries.settle(message, action, open =>
-      open.nack(message, false, true)
-    )
+    const isQueueGone = !this.serviceQueue.takesBack(message)
+    if (isQueueGone) {
+      this.logger.error(
+        'No copy could be made of a message whose queue was deleted, so the message may be lost',
+        {
+          messageId: message.properties.messageId,
+          action,
+          error: serializeError(refusal!.error)
+        }
+      )
+    }
+    if (!isQueueGone || this.deliveries.canSettle(message)) {
+      // Logs that the broker delivers it again if its channel has closed
+      this.deliveries.settle(message, action, open =>
+        open.nack(message, false, true)
+      )
+    }
     throw refusal!.error
   }
 

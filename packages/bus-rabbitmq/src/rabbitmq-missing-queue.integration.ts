@@ -148,6 +148,23 @@ describe('RabbitMqTransport', () => {
         )
       )
       .callback((_message, context) => lost.push(context))
+    const leftToBroker: { messageId: string }[] = []
+    logger
+      .setup(l =>
+        l.warn(
+          It.is<string>(m => m.includes('The broker will redeliver it')),
+          It.isAny()
+        )
+      )
+      .callback((_message, context) => leftToBroker.push(context))
+    logger
+      .setup(l =>
+        l.error(
+          It.is<string>(m => m.includes('Unable to recover the connection')),
+          It.isAny()
+        )
+      )
+      .callback(() => events.emit('gave up'))
 
     const configure = (transport: RabbitMqTransport, busLogger: Logger) =>
       Bus.configure()
@@ -170,7 +187,7 @@ describe('RabbitMqTransport', () => {
                 const [outcome] = await once(events, 'released')
                 if (outcome === 'fail') {
                   await ctx.failMessage()
-                } else if (!retried.has(value)) {
+                } else if (outcome === 'retry' && !retried.has(value)) {
                   retried.add(value)
                   await ctx.returnMessage()
                 }
@@ -218,6 +235,10 @@ describe('RabbitMqTransport', () => {
        */
       lost,
       /**
+       * What was logged about each message that couldn't be settled, but that RabbitMQ delivers again
+       */
+      leftToBroker,
+      /**
        * The value of each command that was handled, once for each time
        */
       handled,
@@ -256,10 +277,16 @@ describe('RabbitMqTransport', () => {
        */
       waitingForCopy: async () => once(events, 'waiting for a copy'),
       /**
-       * Resolves once the handler holds a command that was sent with `holdHandler`. It fails or retries the command when released.
+       * Resolves once the bus gives up on reconnecting
+       */
+      gaveUp: async () => once(events, 'gave up'),
+      /**
+       * Resolves once the handler holds a command that was sent with `holdHandler`. It completes, fails or retries the command
+       * when released.
        */
       handling: async () => once(events, 'handling'),
-      release: (outcome: 'fail' | 'retry') => events.emit('released', outcome),
+      release: (outcome: 'complete' | 'fail' | 'retry') =>
+        events.emit('released', outcome),
       /**
        * Resolves once this many commands sent with `holdHandler` are being handled
        */
@@ -951,6 +978,80 @@ describe('RabbitMqTransport', () => {
         { messageId: expect.any(String) },
         { messageId: expect.any(String) }
       ])
+    })
+  })
+
+  describe('when the bus is disposed with a message it has not read, after the queue of the message was deleted and replaced', () => {
+    let proxy: TcpProxy
+    let sut: ReturnType<typeof createSut>
+
+    beforeEach(async () => {
+      proxy = new TcpProxy(connectionString)
+      await proxy.listen()
+      sut = createSut('unread-slowly', true, {
+        connectionString: proxy.connectionString
+      })
+      const replaceQueue = async () => {
+        const restored = sut.restored()
+        await channel.deleteQueue(sut.queueName)
+        await restored
+      }
+      await sut.start()
+      const handling = sut.handling()
+      await sut.bus.send(new TestMissingQueueCommand('handled', true))
+      await handling
+      // The one worker is busy, so what comes from another queue isn't read
+      await replaceQueue()
+      await sut.bus.send(new TestMissingQueueCommand('unread'))
+      await sut.allDelivered()
+      await replaceQueue()
+    })
+
+    afterEach(async () => {
+      proxy.refuseConnections = false
+      proxy.release()
+      await sut.dispose()
+      await proxy.close()
+    })
+
+    describe('and RabbitMQ is slow to answer', () => {
+      beforeEach(async () => {
+        const waiting = sut.waitingForCopy()
+        proxy.holdReplies = true
+        const disposed = sut.bus.dispose()
+        sut.release('complete')
+        // Without the wait, it's disposed first
+        await Promise.race([waiting, disposed])
+        proxy.release()
+        await disposed
+      })
+
+      it('should put the message in the new queue', async () => {
+        await expect(sut.drainAll(sut.queueName, 1)).resolves.toEqual([
+          'unread'
+        ])
+        expect(sut.lost).toEqual([])
+      })
+    })
+
+    describe('and it gave up on reconnecting, with another to retry', () => {
+      beforeEach(async () => {
+        const gaveUp = sut.gaveUp()
+        proxy.refuseConnections = true
+        proxy.drop()
+        await gaveUp
+        const disposed = sut.bus.dispose()
+        sut.release('retry')
+        await disposed
+      })
+
+      it('should log that both may be lost, and not that RabbitMQ delivers them again', () => {
+        expect(sut.lost).toMatchObject([
+          { messageId: expect.any(String) },
+          { messageId: expect.any(String) }
+        ])
+        expect(sut.leftToBroker).toEqual([])
+      })
     })
   })
 
