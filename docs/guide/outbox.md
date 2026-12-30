@@ -75,6 +75,8 @@ Read the transaction from the handler context with the persistence's accessor. F
 
 <<< @/snippets/outbox.ts#handler
 
+Drizzle, Kysely, Knex, TypeORM, MikroORM and Prisma can run on that client too: see [Using an ORM with the outbox](/guide/outbox-orms).
+
 For MongoDB it's `mongoSession(ctx)`, which returns the `ClientSession` to pass to each operation, as described in [MongoDB transactions](/persistence/mongodb#transactions).
 
 Workflow handlers and [handler middleware](/guide/middleware#handler-middleware) get the same transaction from their context. Incoming middleware runs before the transaction begins, so it has none. `postgresTransaction(ctx)` throws `TransactionNotActive` when there's no transaction, such as on a bus without `withOutbox()` or in a test without a test transaction, when the transaction belongs to another persistence, or once the transaction has ended.
@@ -127,6 +129,7 @@ When several workflows handle the same message, their states are saved one at a 
 
 ## See also
 
+- [Using an ORM with the outbox](/guide/outbox-orms)
 - [Delayed delivery](/guide/delayed-delivery), which sends the messages left in the table
 - [Retries and dead letters](/guide/recoverability)
 - [Postgres](/persistence/postgres) and [MongoDB](/persistence/mongodb)

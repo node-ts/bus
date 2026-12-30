@@ -71,7 +71,9 @@ Handlers write their own data in the transaction with `postgresTransaction(ctx)`
 
 <<< @/snippets/outbox.ts#handler
 
-It returns the client's `query`, which throws once the transaction has ended. It also throws `TransactionOwnedByBus` for `begin`, `commit`, `rollback` and the like, since the bus runs those itself. Don't use savepoints if the message has several handlers. A statement that fails rolls the transaction back, even if the error is caught, and the message then fails with `TransactionRolledBack`. To unit test such a handler, put `postgresTestTransaction(client)` on a fake context, as shown in [Transactional outbox](/guide/outbox#testing-handlers).
+To write with an ORM or query builder instead, see [Using an ORM with the outbox](/guide/outbox-orms).
+
+`postgresTransaction(ctx)` returns the client's `query`, which throws once the transaction has ended. It also throws `TransactionOwnedByBus` for `begin`, `commit`, `rollback` and the like, since the bus runs those itself. Don't use savepoints if the message has several handlers. A statement that fails rolls the transaction back, even if the error is caught, and the message then fails with `TransactionRolledBack`. To unit test such a handler, put `postgresTestTransaction(client)` on a fake context, as shown in [Transactional outbox](/guide/outbox#testing-handlers).
 
 ## Provisioning
 
