@@ -2,7 +2,7 @@
   "name": "@node-ts/bus-mongodb",
   "description": "Sagas, delayed messages and a transactional outbox in MongoDB, for TypeScript services on @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/persistence/mongodb",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"

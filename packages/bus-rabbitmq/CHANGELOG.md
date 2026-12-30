@@ -1,5 +1,38 @@
 # @node-ts/bus-rabbitmq
 
+## 2.2.0
+
+### Minor Changes
+
+- e8b71fa: `bus.health()` says how a bus is doing, for the health probes of Kubernetes, Amazon ECS and others, and for alerts (#382). It works from what the bus and its adapters already know, so it asks the broker and database nothing and takes microseconds.
+
+  - `live` is for a liveness probe. It's only false once the transport has given up on its connection for good.
+  - `ready` is for a readiness probe. It becomes true once the bus has been seen receiving, and stays true until the bus stops, so a new version that can't receive holds up its rollout.
+  - `status` is for alerts. It's `unhealthy` once the broker or database has been down for 5 seconds.
+
+  An outage only changes `status`, so it restarts nothing and doesn't take an API in the same process out of its load balancer. The result also says how many messages are being handled, and for how long. It holds no hosts, users, or names of queues or messages. [The docs](https://node-ts.github.io/bus/guide/health-checks) have examples, and how soon each transport and persistence notices an outage.
+
+  Update the transport, the persistence and `@node-ts/bus-core` together. With an older transport, the bus only goes by reads that fail. The types of the new adapters need `ConnectionHealth` from the new `@node-ts/bus-core`, so with an older one they don't compile unless `skipLibCheck` is on.
+
+  A custom transport or persistence can implement `connectionHealth()`, which is optional. `transportConnectionTests` of `@node-ts/bus-test` tests it on a transport that has it, and with `noticesFrozenBroker: true`, also when the broker stops answering. The new `persistenceConnectionTests` tests what `bus.health()` reports with a persistence.
+
+  On SQS, the first request for messages after each `start()` is now a short poll, so that the bus knows at once whether it can receive. It's one more request each time.
+
+- d2d32f3: `RabbitMqTransport` can list, replay and remove its dead letters, with `bus failed --source dead-letters` or the bus. RabbitMQ deletes a message that's taken and put back too often. Before RabbitMQ 4.3 each look counts, so it reads the limit through `managementUrl` first, and refuses a queue where looking could delete dead letters.
+- d22112f: Refuse to start when the topic or exchange of a message the bus sends doesn't exist, with `withResourceVerification({ sentMessages: true })` (#483). `initialize()` then throws a `ResourcesNotProvisioned` that names each one that's missing, rather than each send failing later. It covers the messages in `withSentMessages()` and the bus' message types, and works on a send-only bus.
+
+  It's off by default, since a service may run today with a missing topic that it never sends to. On SQS it needs the `sns:GetTopicAttributes` permission, which the policy that `bus provision --permissions` prints includes once it's on. When the service isn't allowed to check a topic, `initialize()` throws `SqsTopicCheckRefused`, `RabbitMqResourceCheckRefused` or `AzureServiceBusTopicCheckRefused` instead. A custom transport with `hasMessageTopics` supports it by implementing `findMissingMessageTopics()`.
+
+### Patch Changes
+
+- c0a2a99: A process no longer keeps running if the bus' time to close was up while its RabbitMQ connection was closing (#383). The transport took the connection for lost and connected again.
+- c20db00: A message sent just before the bus is disposed is no longer rejected because its exchange was still being checked, or the channel for sends was still being opened (#500). `RabbitMqTransport` now waits for that within the time it already had to close, and then sends the message.
+- d2d32f3: A message with a `CC` or `BCC` header, which another client can send, is no longer sent to those queues again each time it's retried or dead-lettered. The transport copies a message to do that, and RabbitMQ routed each copy there too. The copies now leave out both headers.
+- 4759605: A retry is no longer lost when a deleted service queue is provisioned again while the bus runs (#507). `bus provision` declares the queue before it binds it, and RabbitMQ dropped a retry that fell due in between, or with quorum queues delivered it 3 minutes later. A retry that would fall due within 10 seconds of the queue's return now waits in its retry queue until they're over, so one with a short delay can arrive up to 10 seconds late. The same goes for messages that weren't handled yet when the bus stops. Other retries keep their delay.
+- d22112f: Say how to fix a send of a message whose topic or exchange wasn't provisioned (#483). The error names the message and says to add it to `withSentMessages()` and run `bus provision`.
+
+  The errors are the same ones as before, so code that checks for them keeps working. RabbitMQ and Azure Service Bus reject with `ResourcesNotProvisioned`, which now has the message's name in `messageName`. SQS rejects with SNS' `NotFoundException`, or with its `AuthorizationErrorException` when the service isn't allowed to publish to the topic, and Azure Service Bus with the client's `UnauthorizedAccess` error when it isn't allowed to send. Those have the explanation added to their message. A refusal doesn't say that the topic is missing, only that it can be.
+
 ## 2.1.0
 
 ### Patch Changes
