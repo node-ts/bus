@@ -20,6 +20,7 @@ import {
   MessageFailure,
   ProvisioningPlan,
   PruningPlan,
+  ResourcesNotProvisioned,
   ReturnAddressInvalid,
   serializeError,
   toFailureHeader,
@@ -45,7 +46,12 @@ import {
   isRefusedBySns,
   toNotSendable
 } from './assert-sendable'
-import { isMessageInvalid, isQueueMissing } from './aws-error'
+import {
+  isAccessDenied,
+  isMessageInvalid,
+  isQueueMissing,
+  isTopicMissing
+} from './aws-error'
 import { SqsTransportDisposed } from './error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
@@ -310,6 +316,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
    * @throws MessageNotSendable if SNS would refuse the event, however often it's sent (see `assertSendable`)
+   * @throws ResourcesNotProvisioned if the topic doesn't exist, or the service isn't allowed to publish to it
    */
   async publish<EventType extends Event>(
     event: EventType,
@@ -330,6 +337,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * @throws TransportHeaderReserved if a header is named `correlationId`, `messageId`, `sentAt`, `replyTo` or `bus-failure`, or starts with
    * `attributes.` or `stickyAttributes.`
    * @throws MessageNotSendable if SNS would refuse the command, however often it's sent (see `assertSendable`)
+   * @throws ResourcesNotProvisioned if the topic doesn't exist, or the service isn't allowed to publish to it
    */
   async send<CommandType extends Command>(
     command: CommandType,
@@ -916,6 +924,19 @@ export class SqsTransport implements Transport<SQSMessage> {
     } catch (error) {
       if (isRefusedBySns(error)) {
         throw toNotSendable(message.$name, 'SNS', error)
+      }
+      // The IAM policy bus.provision() plans only allows publishing to topics it knows, so for others SNS refuses the
+      // service before it looks for the topic
+      const isDenied = isAccessDenied(error)
+      if (isDenied || isTopicMissing(error)) {
+        throw new ResourcesNotProvisioned(
+          'SqsTransport',
+          [
+            `SNS topic ${topicArn}${isDenied ? " (or the service isn't allowed to publish to it)" : ''}`
+          ],
+          message.$name,
+          { cause: error }
+        )
       }
       throw error
     }

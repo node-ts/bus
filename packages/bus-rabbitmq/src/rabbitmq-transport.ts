@@ -619,7 +619,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
         },
         ensureExchange: isToQueue
           ? undefined
-          : again => this.serviceQueue.ensureExchange(exchange, again)
+          : again =>
+              this.serviceQueue.ensureExchange(exchange, message.$name, again)
       },
       sendOptions.timeoutMs
     )

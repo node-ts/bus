@@ -574,9 +574,12 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
       )
     } catch (error) {
       if (isEntityMissing(error)) {
-        throw new ResourcesNotProvisioned(TRANSPORT_NAME, [
-          `Service Bus topic ${topicName}`
-        ])
+        throw new ResourcesNotProvisioned(
+          TRANSPORT_NAME,
+          [`Service Bus topic ${topicName}`],
+          message.$name,
+          { cause: error }
+        )
       }
       throw error
     }
