@@ -50,6 +50,20 @@ describe('handlerContext', () => {
     })
   })
 
+  describe('when a handler reads its signal', () => {
+    it('should have one that is not aborted', () => {
+      expect(handlerContext().signal.aborted).toEqual(false)
+      expect(handlerContext({ signal: undefined }).signal.aborted).toEqual(
+        false
+      )
+    })
+
+    it('should have the one the test passed', () => {
+      const signal = AbortSignal.abort()
+      expect(handlerContext({ signal }).signal).toBe(signal)
+    })
+  })
+
   describe('when a class handler is called with it', () => {
     let sut: RecordingHandlerContext
 

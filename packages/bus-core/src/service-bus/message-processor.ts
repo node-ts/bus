@@ -4,10 +4,13 @@ import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { AbandonedMessageGuard } from '../recoverability/abandoned-message-guard'
+import { MessageLease } from '../recoverability/message-lease'
 import { MessageSettler, Settlement } from '../recoverability/message-settler'
 import { TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { serializeError } from '../util'
+import { isInstanceOf } from '../util/error-text'
+import { BusShuttingDown } from './error'
 
 /**
  * Takes one received message, from the transport or a receiver, through its contexts, the incoming middleware and its
@@ -15,7 +18,9 @@ import { serializeError } from '../util'
  */
 export class MessageProcessor<TTransportMessage> {
   /**
-   * @param messagesBeingHandled the messages the bus is handling right now, which a message is in while it's processed
+   * @param leases the lease of each message the bus is handling right now, which a message's is in while it's processed
+   * @param createLease begins the lease of a message that was just read
+   * @param assertNotGivenUp throws if the bus has been disposed without waiting for the messages it was handling
    * @param hasReceiver whether messages come from a receiver, whose host is told which ones to retry
    */
   constructor(
@@ -25,7 +30,7 @@ export class MessageProcessor<TTransportMessage> {
     >,
     private readonly messageLifecycleContext: Pick<
       MessageLifecycleContext,
-      'run'
+      'get' | 'run'
     >,
     private readonly middlewarePipeline: Pick<
       MiddlewarePipeline,
@@ -43,7 +48,11 @@ export class MessageProcessor<TTransportMessage> {
       AbandonedMessageGuard,
       'admit' | 'release' | 'setAsideDelay' | 'limit'
     >,
-    private readonly messagesBeingHandled: Set<TransportMessage<unknown>>,
+    private readonly leases: Map<TransportMessage<unknown>, MessageLease>,
+    private readonly createLease: (
+      message: TransportMessage<TTransportMessage>
+    ) => MessageLease,
+    private readonly assertNotGivenUp: () => void,
     private readonly hasReceiver: boolean,
     private readonly logger: Logger
   ) {}
@@ -66,19 +75,21 @@ export class MessageProcessor<TTransportMessage> {
         throw message.readError
       }
       Object.freeze(message)
+      // First, since its time is running
+      const lease = this.createLease(message)
+      this.leases.set(message, lease)
 
       this.logger.debug('Message read from transport', {
         ...describeMessage(message),
         failedAttempts: message.failedAttempts
       })
 
-      this.messagesBeingHandled.add(message)
       settlement = await this.messageHandlingContext.run(
         message,
         async () =>
           this.messageLifecycleContext.run(
             { messageReturnedToQueue: false, messageFailed: false },
-            async () => this.admitAndHandle(message)
+            async () => this.admitAndHandle(message, lease)
           ),
         true,
         message
@@ -94,7 +105,8 @@ export class MessageProcessor<TTransportMessage> {
       }
       return undefined
     } finally {
-      this.messagesBeingHandled.delete(message)
+      this.leases.get(message)?.stop()
+      this.leases.delete(message)
       this.abandonedMessageGuard.release(message)
     }
 
@@ -114,10 +126,12 @@ export class MessageProcessor<TTransportMessage> {
    * middleware, which could be what stops the process.
    */
   private async admitAndHandle(
-    message: TransportMessage<TTransportMessage>
+    message: TransportMessage<TTransportMessage>,
+    lease: MessageLease
   ): Promise<Settlement> {
     const admission = await this.abandonedMessageGuard.admit(message)
     if (admission === 'setAside') {
+      lease.stop()
       return this.messageSettler.setAside(
         message,
         this.abandonedMessageGuard.setAsideDelay()
@@ -126,6 +140,7 @@ export class MessageProcessor<TTransportMessage> {
     // Not for one that's set aside, which comes back with the same count
     this.logAbandonedDeliveries(message)
     if (admission === 'deadLetter') {
+      lease.stop()
       return this.messageSettler.deadLetterAbandoned(message)
     }
 
@@ -139,8 +154,21 @@ export class MessageProcessor<TTransportMessage> {
       handlingFailure = { error }
     }
 
+    lease.stop()
+    if (!this.messageLifecycleContext.get().hasFlushBegun) {
+      try {
+        this.assertNotGivenUp()
+      } catch (error) {
+        // Left as it is, so that it's delivered again
+        return { outcome: 'retried', error }
+      }
+    }
     // Settled outside the incoming middleware, so the message is still deleted when a middleware doesn't call next()
-    return this.messageSettler.settleMessage(message, handlingFailure)
+    return this.messageSettler.settleMessage(
+      message,
+      handlingFailure,
+      isInstanceOf(lease.signal.reason, BusShuttingDown)
+    )
   }
 
   private logAbandonedDeliveries(message: TransportMessage<unknown>): void {

@@ -19,11 +19,11 @@ export const CrashTestCommand = defineCommand(
 export const CRASHING_VALUE = 'crashing'
 
 /**
- * How long handling any other message takes, and how long the process lives once it handles the crashing one, so that
- * messages received together are still being handled when it's killed
+ * How long handling any other message takes, and how long the process lives once it handles the crashing one unless
+ * `CRASH_AFTER_MS` is set, so that messages received together are still being handled when it's killed
  */
 const HANDLING_MS = 500
-const CRASH_AFTER_MS = 200
+const DEFAULT_CRASH_AFTER_MS = 200
 
 export const silentLogger: Logger = {
   debug: () => undefined,
@@ -36,7 +36,8 @@ export const silentLogger: Logger = {
 
 /**
  * Starts a bus that's killed while it handles a `CrashTestCommand` whose value is `CRASHING_VALUE`, as when a handler runs out
- * of memory. The process gets no chance to settle anything. Call it from a script that `transportCrashTests` runs.
+ * of memory. The process gets no chance to settle anything. Call it from a script that
+ * `transportCrashTests` or `transportLeaseTests` runs.
  * @param transport the transport to receive with, whose queue was provisioned
  * @param concurrency how many messages to handle at once
  * @example
@@ -58,7 +59,9 @@ export const runCrashingService = async (
     .withHandler(
       handlerFor(CrashTestCommand, async ({ value }) => {
         if (value === CRASHING_VALUE) {
-          await sleep(CRASH_AFTER_MS)
+          await sleep(
+            Number(process.env.CRASH_AFTER_MS ?? DEFAULT_CRASH_AFTER_MS)
+          )
           process.kill(process.pid, 'SIGKILL')
         }
         await sleep(HANDLING_MS)

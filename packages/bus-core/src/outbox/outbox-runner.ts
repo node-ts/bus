@@ -37,6 +37,7 @@ export class OutboxRunner {
 
   /**
    * @param outboxPersistence the persistence, when the bus is configured with `withOutbox()`
+   * @param assertNotGivenUp throws if the bus has been disposed without waiting for the work, whose outbox is then dropped
    */
   constructor(
     private readonly persistence: Persistence,
@@ -52,9 +53,10 @@ export class OutboxRunner {
     >,
     private readonly messageLifecycleContext: Pick<
       MessageLifecycleContext,
-      'isFailedOrReturned'
+      'isFailedOrReturned' | 'noteFlushBegan'
     >,
     private readonly unitOfWorkContext: UnitOfWorkContext,
+    private readonly assertNotGivenUp: () => void,
     private readonly logger: Logger
   ) {
     this.committedMessageSender =
@@ -98,12 +100,14 @@ export class OutboxRunner {
    * throws, the outbox is discarded and the transaction rolled back.
    * @param message the message being handled, or `undefined` for a `transaction()`
    * @param work what to run, given its outbox
+   * @param beginFlush called once the work has ended, and throws if nothing it did may be kept any more
    * @returns what the work returns, once the outbox is flushed
    * @throws the error the work throws, or the persistence's error if the transaction can't be begun or committed
    */
   async runInOutbox<TResult>(
     message: Message | undefined,
-    work: (outbox: Outbox) => Promise<TResult>
+    work: (outbox: Outbox) => Promise<TResult>,
+    beginFlush = this.assertNotGivenUp
   ): Promise<TResult> {
     const transaction = await this.outboxPersistence?.beginTransaction({
       messageName: message?.$name
@@ -131,7 +135,7 @@ export class OutboxRunner {
               )
               throw error
             }
-            await this.flushOutbox(outbox, message)
+            await this.flushOutbox(outbox, message, beginFlush)
             return result
           } finally {
             // Whatever failed, such as a message that couldn't be converted to store it, the transaction is never left
@@ -146,12 +150,14 @@ export class OutboxRunner {
   /**
    * Runs the work of a `transaction()`: in an outbox and transaction of its own, or joined to those already running
    * @param work what to run, given the persistence transaction
+   * @param beginFlush as for `runInOutbox()`. It isn't called if the work joined a transaction.
    * @returns what the work returns, once the transaction is committed, or straight away if it joined one
    * @throws the error the work throws, the first refusal of a message it sent, or the persistence's error if the
    * transaction can't be begun or committed
    */
   async runInTransaction<TResult>(
-    work: (transaction: PersistenceTransaction | undefined) => Promise<TResult>
+    work: (transaction: PersistenceTransaction | undefined) => Promise<TResult>,
+    beginFlush: () => void
   ): Promise<TResult> {
     const outbox = this.current()
     if (outbox?.transaction && outbox.state === OutboxState.Open) {
@@ -164,33 +170,37 @@ export class OutboxRunner {
         throw error
       }
     }
-    return this.runInOutbox(undefined, async newOutbox => {
-      let result: TResult
-      try {
-        result = await work(newOutbox.transaction)
-      } catch (error) {
-        newOutbox
-          .finishWork()
-          .forEach(refusal =>
-            this.logger.error(
-              'The work of a transaction() threw, after the transport had also refused a message it sent. The transaction() rejects with what the work threw.',
-              { error: serializeError(refusal) }
+    return this.runInOutbox(
+      undefined,
+      async newOutbox => {
+        let result: TResult
+        try {
+          result = await work(newOutbox.transaction)
+        } catch (error) {
+          newOutbox
+            .finishWork()
+            .forEach(refusal =>
+              this.logger.error(
+                'The work of a transaction() threw, after the transport had also refused a message it sent. The transaction() rejects with what the work threw.',
+                { error: serializeError(refusal) }
+              )
             )
-          )
-        throw error
-      }
-      const refusals = newOutbox.finishWork()
-      if (refusals.length > 0) {
-        if (newOutbox.joinedWorkError) {
-          this.logger.error(
-            'Work that joined a transaction() threw, and the transport also refused a message sent in it. The transaction() rejects with the refusal.',
-            { error: serializeError(newOutbox.joinedWorkError.error) }
-          )
+          throw error
         }
-        throw refusals[0]
-      }
-      return result
-    })
+        const refusals = newOutbox.finishWork()
+        if (refusals.length > 0) {
+          if (newOutbox.joinedWorkError) {
+            this.logger.error(
+              'Work that joined a transaction() threw, and the transport also refused a message sent in it. The transaction() rejects with the refusal.',
+              { error: serializeError(newOutbox.joinedWorkError.error) }
+            )
+          }
+          throw refusals[0]
+        }
+        return result
+      },
+      beginFlush
+    )
   }
 
   /**
@@ -202,6 +212,8 @@ export class OutboxRunner {
    * With `withOutbox()`, the messages are stored in the outbox's transaction, which is committed before any is sent.
    * Without it, the workflow state the handlers saved is saved first, then the messages are sent.
    * @param message the message being handled, or `undefined` for the outbox of a `transaction()`
+   * @throws ShutdownTimeoutPassed if the bus has been disposed without waiting for the work. That's only checked here:
+   * once a flush has begun, it's finished, and the message is settled.
    * @throws TransactionRolledBack if work given to `transaction()` threw while it was joined to the outbox's
    * transaction
    * @throws the persistence's error if the transaction can't be committed, or the workflow state can't be saved,
@@ -209,8 +221,24 @@ export class OutboxRunner {
    */
   private async flushOutbox(
     outbox: Outbox,
-    message: Message | undefined
+    message: Message | undefined,
+    beginFlush: () => void
   ): Promise<void> {
+    try {
+      beginFlush()
+    } catch (error) {
+      outbox.discard(
+        message
+          ? OutgoingMessageDropReason.HandlerFailed
+          : OutgoingMessageDropReason.TransactionWorkFailed,
+        error
+      )
+      throw error
+    }
+    if (message) {
+      this.messageLifecycleContext.noteFlushBegan()
+    }
+
     if (outbox.joinedWorkError) {
       outbox.discard(
         OutgoingMessageDropReason.TransactionWorkFailed,
@@ -355,7 +383,8 @@ export class OutboxRunner {
    * sending them now fails, rejected as `duplicate` for those whose `messageId` was already stored, or rejected as
    * `transaction-failed` if nothing could be kept.
    * @throws the persistence's error if the messages can't be converted or stored, or the transaction committed, in
-   * which case nothing was kept or sent. The caller rolls the transaction back if it's still open.
+   * which case nothing was kept or sent, unless the connection was lost while it was being committed. The caller rolls the
+   * transaction back if it's still open.
    */
   private async commitOutbox(
     outbox: Outbox,

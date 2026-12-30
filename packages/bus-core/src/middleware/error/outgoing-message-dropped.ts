@@ -34,7 +34,8 @@ export enum OutgoingMessageDropReason {
   Duplicate = 'duplicate',
   /**
    * With `withOutbox()`, the outbox's messages couldn't be stored in its transaction, or the transaction couldn't be
-   * committed, so nothing was kept or sent. The error is the drop's `cause`.
+   * committed, so nothing was kept or sent, unless the connection was lost while it was being committed. The error is the
+   * drop's `cause`.
    */
   TransactionFailed = 'transaction-failed',
   /**

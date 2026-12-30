@@ -37,6 +37,27 @@ export interface HandlerContext extends BusSender {
   readonly correlationId: string | undefined
 
   /**
+   * Tells the handler to stop what it's doing, such as by passing it to `fetch()`. Every handler and middleware of the
+   * delivery shares it. It's aborted once, with one of these as its `reason`:
+   *
+   * - `MessageLeaseEnded`: the message is, or is about to be, delivered again. A lease is renewed for as long as
+   *   `withMaxLeaseRenewal()` allows. It's never the reason on a transport without `leaseMs`, or with a `Receiver`.
+   * - `BusShuttingDown`: the time set with `withShutdownTimeout()` is nearly up. If the message fails after this, it goes
+   *   back to the queue without the recoverability policy being asked.
+   *
+   * `stop()` doesn't abort it, and neither does another handler that fails. A handler that ignores it runs on, and its
+   * work is kept as usual if it finishes before `dispose()` gives up on it.
+   *
+   * It's always there on a bus and in the fakes. It's only optional so that a context of your own still compiles.
+   * @example
+   * const importHandler = handlerFor(ImportFile, async ({ url }, _attributes, ctx) => {
+   *   const response = await fetch(url, { signal: ctx.signal ?? null })
+   *   await saveRows(response)
+   * })
+   */
+  readonly signal?: AbortSignal | undefined
+
+  /**
    * Replies to the message being handled, by sending `message` straight to the queue of the endpoint that sent it,
    * which is its return address (`replyTo` attribute). The reply isn't delivered through a subscription, so no other
    * endpoint receives it, even one that handles the same message type. The requester still needs a handler for it,

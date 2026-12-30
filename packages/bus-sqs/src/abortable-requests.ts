@@ -15,13 +15,18 @@ export class AbortableRequests {
 
   /**
    * Gets a client that sends its requests through the one it's given
-   * @param client the client to send with, which isn't changed
+   * @param client the client to send with, which isn't changed. The `abortSignal` of a request can end it sooner.
    */
   through<TClient extends object>(client: TClient): TClient {
     const sender = client as RequestSender
-    const send = async (command: unknown): Promise<unknown> => {
+    const send: RequestSender['send'] = async (command, options) => {
+      const { signal } = this.controller
       const response = Promise.resolve(
-        sender.send(command, { abortSignal: this.controller.signal })
+        sender.send(command, {
+          abortSignal: options?.abortSignal
+            ? AbortSignal.any([signal, options.abortSignal])
+            : signal
+        })
       )
       this.pending.add(response)
       try {

@@ -55,6 +55,10 @@ export interface BusProvisionerOptions {
    * The `$name` of each message listed with `withSentMessages()`, or `undefined` if it wasn't called
    */
   sentMessageNames: string[] | undefined
+  /**
+   * Whether the transport has to know how long it holds a message for
+   */
+  requiresLeaseRenewal: boolean
 }
 
 /**
@@ -138,7 +142,8 @@ export class BusProvisioner {
         isHandled: this.createIsHandled(),
         sendOnly: this.options.sendOnly || this.options.scheduler,
         verifyResources,
-        autoProvision
+        autoProvision,
+        requiresLeaseRenewal: this.options.requiresLeaseRenewal
       })
     }
     if (verifyResources && this.options.verifySentMessages) {

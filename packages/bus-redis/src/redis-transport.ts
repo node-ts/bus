@@ -45,6 +45,7 @@ import {
   MAINTAIN_SCRIPT,
   RedisScript,
   RELEASE_SCRIPT,
+  RENEW_SCRIPT,
   RETURN_SCRIPT
 } from './redis-scripts'
 import {
@@ -314,10 +315,14 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
    */
   readonly endpointName: string
 
+  /**
+   * How long a message is left with its receiver once it's read or renewed, from `visibilityTimeoutMs`
+   */
+  readonly leaseMs: Milliseconds
+
   private coreDependencies: CoreDependencies
   private logger: Logger
   private readonly keys: RedisKeys
-  private readonly visibilityTimeoutMs: Milliseconds
   private readonly deadLetterRetentionMs: Milliseconds
   /**
    * The name this process reads the queue's consumer group as. It's unique to each transport, so the messages pending
@@ -326,6 +331,10 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private readonly consumerName = `${hostname()}-${process.pid}-${randomUUID()}`
   private client: RedisClient | undefined
   private reader: RedisClient | undefined
+  /**
+   * The one that `stop()` is waiting for, which `dispose()` may have to destroy
+   */
+  private stoppingReader: RedisClient | undefined
   /**
    * The clients that are connecting. The Redis client goes on trying until it can, so `dispose()` has to end them.
    */
@@ -367,9 +376,9 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     }
     this.endpointName = configuration.queueName
     this.keys = new RedisKeys(configuration.keyPrefix ?? DEFAULT_KEY_PREFIX)
-    this.visibilityTimeoutMs =
+    this.leaseMs =
       configuration.visibilityTimeoutMs ?? DEFAULT_VISIBILITY_TIMEOUT_MS
-    const visibilityTimeoutMs = this.visibilityTimeoutMs
+    const visibilityTimeoutMs = this.leaseMs
     // A whole number, since Redis takes idle times as integers
     if (!Number.isInteger(visibilityTimeoutMs) || visibilityTimeoutMs <= 0) {
       throw new InvalidRedisTransportDuration(
@@ -645,6 +654,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     this.isStarted = false
     const reader = this.reader
     this.reader = undefined
+    this.stoppingReader = reader
     const fetching = this.fetching
     if (
       fetching &&
@@ -726,6 +736,21 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   }
 
   /**
+   * Leaves a message that's being handled with this process for another `visibilityTimeoutMs`
+   * @param message the message to renew
+   * @returns whether the transport still holds it. Its receipt is checked, so a renewal that arrives after the message
+   * was settled, or taken over, changes nothing.
+   */
+  async renewLease({ raw }: TransportMessage<unknown>): Promise<boolean> {
+    const held = await this.runScript(
+      RENEW_SCRIPT,
+      [this.keys.queue(this.endpointName)],
+      this.receiptArguments(raw as RedisTransportMessage)
+    )
+    return Number(held) === 1
+  }
+
+  /**
    * Puts a message back to be received again after `delay`, unhandled, with the same failed attempts and abandoned
    * deliveries
    * @param message the message to put back
@@ -766,7 +791,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   async dispose(options?: DisposeOptions): Promise<void> {
     this.connecting.forEach(destroyClient)
     this.stopWatchdog()
-    const { reader, client } = this
+    const { client } = this
     await closeOrDestroy(
       async () => {
         await this.stop()
@@ -781,7 +806,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       },
       () => {
         this.client = undefined
-        for (const open of [reader, client]) {
+        for (const open of [this.reader, this.stoppingReader, client]) {
           if (open) {
             destroyClient(open)
           }
@@ -937,7 +962,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
         [
           this.endpointName,
           this.consumerName,
-          String(this.visibilityTimeoutMs),
+          String(this.leaseMs),
           String(reclaim ? wanted : 0),
           String(DUE_MESSAGES_PER_READ),
           String(cleanUpConsumers ? CONSUMER_IDLE_MS : 0)
@@ -1160,7 +1185,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       await this.runScript(
         RELEASE_SCRIPT,
         [this.keys.queue(this.endpointName)],
-        [...this.receiptArguments(raw), String(this.visibilityTimeoutMs)]
+        [...this.receiptArguments(raw), String(this.leaseMs)]
       )
     } catch (error) {
       this.logger.warn(
@@ -1248,7 +1273,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   ): void {
     if (Number(settled) !== 1) {
       this.logger.warn(
-        `Message could not be ${action}, because its visibility timeout ended and another receiver has taken it over, or it was removed. It may be handled again. Raise visibilityTimeoutMs above how long your handlers take.`,
+        `Message could not be ${action}, because its visibility timeout ended and another receiver has taken it over, or it was removed. It may be handled again. If its handler takes long, have it stop on ctx.signal, or raise the limit of withMaxLeaseRenewal().`,
         { id: raw.id, messageId: raw.attributes.messageId }
       )
     }

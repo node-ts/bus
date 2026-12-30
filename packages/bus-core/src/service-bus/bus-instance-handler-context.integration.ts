@@ -14,8 +14,14 @@ import {
   TestEvent,
   testMessageTypes
 } from '../test'
+import { InMemoryQueue } from '../transport'
 import { ClassConstructor } from '../util'
-import { Workflow, WorkflowMapper, WorkflowState } from '../workflow'
+import {
+  defineWorkflow,
+  Workflow,
+  WorkflowMapper,
+  WorkflowState
+} from '../workflow'
 import { FinalTask, RunTask } from '../workflow/test'
 import { Bus } from './bus'
 import { BusInstance } from './bus-instance'
@@ -125,6 +131,85 @@ describe('BusInstance handler context', () => {
 
     it('should still inherit the correlation id', () => {
       expect(eventAttributes.correlationId).toEqual('correlation-id')
+    })
+  })
+
+  describe('when middleware, handlers and a workflow handle a message', () => {
+    const signals: Record<string, AbortSignal | undefined> = {}
+    const runTaskHandlers = 3
+    let bus: BusInstance
+
+    class SignalWorkflowState extends WorkflowState {
+      static readonly NAME = '@node-ts/bus-core/signal-workflow-state'
+      readonly $name = SignalWorkflowState.NAME
+    }
+
+    class RunTaskClassHandler {
+      get messageType() {
+        return RunTask
+      }
+
+      handle(_: RunTask, _attributes: MessageAttributes, ctx: HandlerContext) {
+        signals.class = ctx.signal
+      }
+    }
+
+    beforeAll(async () => {
+      const queue = new InMemoryQueue()
+      bus = Bus.configure()
+        .withMessageTypes(
+          testMessageTypes,
+          messageTypesFor(SignalWorkflowState)
+        )
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(queue)
+        .withMiddleware({
+          incoming: async (context, next) => {
+            signals.incoming = context.signal
+            await next()
+          },
+          handler: async (context, next) => {
+            signals[`handler middleware of ${context.handlerName}`] =
+              context.signal
+            await next()
+          }
+        })
+        .withHandler(
+          handlerFor(RunTask, (_message, _attributes, ctx) => {
+            signals.function = ctx.signal
+          }),
+          RunTaskClassHandler
+        )
+        .withWorkflow(
+          defineWorkflow(SignalWorkflowState).startedBy(
+            RunTask,
+            (_message, _state, ctx) => {
+              signals.workflow = ctx.signal
+              return {}
+            }
+          )
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await bus.send(new RunTask('task'))
+      await queue.idle()
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+    })
+
+    it('should give them all the same signal', () => {
+      expect(signals.incoming).toBeInstanceOf(AbortSignal)
+      expect(Object.keys(signals)).toHaveLength(4 + runTaskHandlers)
+      Object.values(signals).forEach(signal =>
+        expect(signal).toBe(signals.incoming)
+      )
+    })
+
+    it('should not abort it', () => {
+      expect(signals.incoming!.aborted).toEqual(false)
     })
   })
 
