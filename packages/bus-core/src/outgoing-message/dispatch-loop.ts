@@ -23,6 +23,10 @@ export class DispatchLoop {
    */
   private earliestScheduledAt = Infinity
   private paused = false
+  /**
+   * Whether it's paused because the store couldn't be claimed from, which the next claim that works ends
+   */
+  private pausedByClaim = false
   private pausedAt = 0
   private pauseMs: number
   private lastErrorLoggedAt = -Infinity
@@ -58,6 +62,13 @@ export class DispatchLoop {
 
   get isPaused(): boolean {
     return this.paused
+  }
+
+  /**
+   * Whether it's paused because messages failed to send, so only one that's sent shows that sending works again
+   */
+  get isPausedBySends(): boolean {
+    return this.paused && !this.pausedByClaim
   }
 
   /**
@@ -103,27 +114,35 @@ export class DispatchLoop {
   }
 
   /**
-   * Claims messages from the store, and pauses if that fails
+   * Claims messages from the store. It pauses if that fails, for longer each time, and the next claim that works ends
+   * that pause, even if nothing is due. A pause because of failed sends goes on.
    * @returns the claimed messages, or `undefined` if the store failed
    */
   async claim(
     claimMessages: () => Promise<OutgoingMessage[]>
   ): Promise<OutgoingMessage[] | undefined> {
+    let claimed: OutgoingMessage[]
     try {
-      return await claimMessages()
+      claimed = await claimMessages()
     } catch (error) {
       if (this.paused) {
         this.logWhilePaused(`Failed to claim ${this.sendsKind} again`, {
           error: serializeError(error)
         })
+        this.pauseLonger()
       } else {
         this.pause(
           `Paused sending ${this.sendsKind}, because they could not be claimed from the store. Nothing is dropped: sending resumes once the store can be read.`,
           error
         )
+        this.pausedByClaim = true
       }
       return undefined
     }
+    if (this.pausedByClaim) {
+      this.resume()
+    }
+    return claimed
   }
 
   /**
@@ -162,6 +181,7 @@ export class DispatchLoop {
    */
   resume(): void {
     this.paused = false
+    this.pausedByClaim = false
     this.logger.info(`Resumed sending ${this.sendsKind}`, {
       pausedForMs: Date.now() - this.pausedAt,
       failuresSinceLastLog: this.errorsSinceLastLog

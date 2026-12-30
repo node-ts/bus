@@ -45,10 +45,11 @@ const isNotSendable = (error: unknown): boolean =>
  * They're claimed in batches. When one message fails to send, or times out, the next message sent tells a message the
  * broker rejects, such as one that's too large, from a broker that's down. If the next one is sent, only the failed
  * message is held back: it keeps its lease and is retried when the lease ends, and the rest carry on. If two messages
- * fail in a row, or the store can't be read, it's a circuit breaker and sending pauses: no more sends start, the
- * claimed messages that weren't tried are released, and nothing more is claimed. After `pauseMs`, doubling up to
- * `maxPauseMs` while the broker keeps failing, it claims and sends one due message as a probe, and resumes once one is
- * sent. A broker that's down or refusing credentials pauses scheduled sends until it's fixed. A message the transport
+ * fail in a row, it's a circuit breaker and sending pauses: no more sends start, the claimed messages that weren't
+ * tried are released, and nothing more is claimed. After `pauseMs`, doubling up to `maxPauseMs` while the broker keeps
+ * failing, it claims and sends one due message as a probe, and resumes once one is sent. A broker that's down or
+ * refusing credentials pauses scheduled sends until it's fixed. A store that can't be read pauses them for as long, and
+ * the first claim that works resumes them, even if nothing is due. A message the transport
  * reports the broker always refuses (`MessageNotSendable`) is only held back: it never pauses sending, or counts as a
  * probe, however many there are, since the sender of a request can cause them.
  */
@@ -119,15 +120,16 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
 
   /**
    * Sends the messages that are due, a batch at a time, until none are left, sending pauses or the dispatcher is
-   * stopped. While sending is paused, it sends one due message as a probe instead, and carries on if that's sent.
+   * stopped. While failed sends have paused it, it sends one due message as a probe instead, and carries on if that's
+   * sent.
    * It never throws, and returns once every send it started has finished.
    */
   async dispatchDueMessages(): Promise<void> {
-    if (this.loop.isPaused) {
+    if (this.loop.isPausedBySends) {
       await this.probe()
     }
     // Runs at least once, so it can be called without starting the dispatcher
-    while (!this.loop.isPaused) {
+    while (!this.loop.isPausedBySends) {
       const claimedAt = Date.now()
       const claimed = await this.claim(this.options.claimLimit)
       if (!claimed || claimed.length === 0) {
@@ -156,7 +158,6 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
       }
       const claimed = await this.claim(1)
       if (!claimed) {
-        this.loop.pauseLonger()
         return
       }
       if (claimed.length === 0) {
