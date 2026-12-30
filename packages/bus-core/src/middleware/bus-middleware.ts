@@ -52,19 +52,20 @@ export interface BusMiddleware {
   outgoing?: Middleware<OutgoingContext> | undefined
 
   /**
-   * Starts what the bus then does by itself until it's stopped: reading messages, sending stored ones, and sending those of
-   * its schedules. It's called whenever `start()` is, and has to call `run` once, straight away, and return what that returns.
+   * Chooses the async context of what the bus does by itself from `start()` until it's stopped: reading messages, sending
+   * stored ones, and sending those of its schedules. All of it runs in the context that `run` is called in, which is that of
+   * `start()` otherwise. Use it to leave out context that belongs to starting the application rather than to each message,
+   * such as an active tracing span.
    *
-   * All of it runs in the async context that `run` is called in, which is that of `start()` otherwise. Use it to leave out
-   * context that belongs to starting the application rather than to each message, such as an active tracing span.
-   * @param run starts the bus' own work
-   * @returns what `run` returned
+   * It's called once each time the bus starts, before it reads anything, and has to call `run` before it returns, so not after
+   * an `await`. If it doesn't, `start()` rejects with `MiddlewareRunNotCalled`, and if it throws, with what it threw.
+   * @param run notes the context it's called in. It returns nothing, and the work begins once every middleware has returned.
    * @example
    * const withoutStartupRequest: BusMiddleware = {
    *   background: run => requestContext.exit(run)
    * }
    */
-  background?: (<T>(run: () => T) => T) | undefined
+  background?: ((run: () => void) => void) | undefined
 }
 
 /**

@@ -984,6 +984,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidBusState if the bus is already started or in a starting state
    * @throws the persistence's error, or `ScheduleStoreTimedOut` if it doesn't answer, if the bus has schedules and they can't
    * be read or saved. It hasn't read a message then.
+   * @throws MiddlewareRunNotCalled if the `background` function of a middleware didn't call `run()`
    */
   async start(): Promise<void> {
     if (this.isInterrupted) {
@@ -1336,6 +1337,15 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.hasLoggedTimeout = false
     this.logger.info('Bus starting...')
 
+    let runInBackground: ReturnType<MiddlewarePipeline['enterBackground']>
+    try {
+      runInBackground = this.middlewarePipeline.enterBackground()
+    } catch (error) {
+      // Nothing has been started yet
+      this.internalState = BusState.Stopped
+      throw error
+    }
+
     const { scheduleRunner } = this
     if (scheduleRunner) {
       await this.orStopped(call, async () =>
@@ -1351,13 +1361,13 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       // A scheduler doesn't read from a queue, and only sends scheduled messages
       this.internalState = BusState.Started
       this.stopping = new AbortController()
-      this.middlewarePipeline.runInBackground(() => this.startSendingStored())
+      runInBackground(() => this.startSendingStored())
       this.logger.info('Scheduler started, sending scheduled messages')
       return
     }
 
     await this.orStopped(call, async () =>
-      this.middlewarePipeline.runInBackground(() => this.transport.start?.())
+      runInBackground(() => this.transport.start?.())
     )
     this.isTransportStarted = true
 
@@ -1367,7 +1377,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
     this.internalState = BusState.Started
     this.stopping = new AbortController()
-    this.middlewarePipeline.runInBackground(() => {
+    runInBackground(() => {
       this.workers = Array.from({ length: this.concurrency }, async () =>
         this.dependencies.workInProgress.runBusWork(async () =>
           this.applicationLoop()

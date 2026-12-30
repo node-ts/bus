@@ -1,6 +1,7 @@
 import { WorkInProgress } from '../service-bus/work-in-progress'
+import { AsyncLocalStorage } from '../util/node-builtins'
 import { BusMiddleware, MiddlewareStage } from './bus-middleware'
-import { MiddlewareNextCalledTwice } from './error'
+import { MiddlewareNextCalledTwice, MiddlewareRunNotCalled } from './error'
 import { HandlerInvocationContext } from './handler-invocation-context'
 import { IncomingContext } from './incoming-context'
 import { Middleware } from './middleware'
@@ -113,15 +114,24 @@ export class MiddlewarePipeline {
   }
 
   /**
-   * Starts what the bus does by itself, in the async context the middleware chooses
-   * @param run starts it
-   * @returns what `run` returns
+   * Asks the background functions of the middleware which async context the bus should do its own work in. They're only given
+   * something that notes the context, so nothing has been started if one of them fails.
+   * @returns runs a function in that context
+   * @throws MiddlewareRunNotCalled if one returned without calling `run()`
+   * @throws what one of them throws
    */
-  runInBackground<T>(run: () => T): T {
-    return this.background.reduceRight<() => T>(
+  enterBackground(): <T>(work: () => T) => T {
+    let runInBackground: (<T>(work: () => T) => T) | undefined
+    this.background.reduceRight<() => void>(
       (inner, background) => () => background(inner),
-      run
+      () => {
+        runInBackground = AsyncLocalStorage.snapshot()
+      }
     )()
+    if (!runInBackground) {
+      throw new MiddlewareRunNotCalled()
+    }
+    return runInBackground
   }
 
   /**

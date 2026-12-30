@@ -2,6 +2,7 @@ import { EventEmitter, on } from 'node:events'
 import { Mock } from 'typemoq'
 import { HandlerContext, handlerFor } from '../handler'
 import { Logger } from '../logger'
+import { BusMiddleware, MiddlewareRunNotCalled } from '../middleware'
 import { createMessageFailure, deadLetter, retry } from '../recoverability'
 import {
   RecordingLogger,
@@ -30,6 +31,7 @@ import { TestWorkflowState } from '../workflow/test/test-workflow-state'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import { BusInstance } from './bus-instance'
+import { BusState } from './bus-state'
 
 const LEASE_MS = 60
 
@@ -936,6 +938,63 @@ describe('BusInstance', () => {
       )
       await events.waitFor(1)
       expect(seen).toEqual([undefined, 'own', 'correlation-id'])
+    })
+
+    const build = async (background: BusMiddleware['background']) => {
+      bus = configureBus(
+        handleWith(
+          () => undefined,
+          c => c.withMiddleware({ background })
+        )
+      ).build()
+      await bus.initialize()
+    }
+
+    it('should call it once each time the bus is started', async () => {
+      let calls = 0
+      await build(run => {
+        calls++
+        run()
+      })
+      await bus.start()
+      expect(calls).toEqual(1)
+      await bus.stop()
+      await bus.start()
+      expect(calls).toEqual(2)
+    })
+
+    it.each([
+      ['never calls run()', () => undefined],
+      ['calls run() too late', (run: () => void) => void setImmediate(run)]
+    ])(
+      'should fail to start if it %s, and say how to fix it',
+      async (_name, background) => {
+        await build(background)
+        const error = (await bus
+          .start()
+          .catch((e: unknown) => e)) as MiddlewareRunNotCalled
+        expect(error).toBeInstanceOf(MiddlewareRunNotCalled)
+        expect(error.message).toContain('background')
+        expect(error.help).toContain('run()')
+        expect(bus.state).toEqual(BusState.Stopped)
+      }
+    )
+
+    it('should fail to start if it throws, and be able to start again', async () => {
+      let isBroken = true
+      await build(run => {
+        run()
+        if (isBroken) {
+          throw new Error('No context')
+        }
+      })
+      await expect(bus.start()).rejects.toThrow('No context')
+      expect(bus.state).toEqual(BusState.Stopped)
+      await bus.send(new TestCommand())
+      expect(events.all).toHaveLength(0)
+      isBroken = false
+      await bus.start()
+      expect(await eventsOnceDisposed()).toHaveLength(1)
     })
   })
 })
