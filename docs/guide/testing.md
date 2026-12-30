@@ -91,6 +91,12 @@ The clock starts at the current time, or at the `now` option, such as `testWorkf
 
 The scenario doesn't serialize the state, so it doesn't check that the workflow state is in your [message types](/guide/serializers/message-types). An integration test with a bus covers that.
 
+## Testing a schedule
+
+A [schedule](/guide/recurring-messages) has no work of its own, so test its handler, and check its times with `occurrencesOf()` and its message with `createMessage()`:
+
+<<< @/snippets/recurring-messages.ts#testing
+
 ## Waiting for an in-memory bus
 
 An integration test that runs a bus over an `InMemoryQueue` can wait for it to finish with `queue.idle()`. It resolves once nothing is queued, being handled or waiting to be retried. A message is only taken off the queue after its handlers finish and the messages they sent are queued, so a chain of messages is waited for too:

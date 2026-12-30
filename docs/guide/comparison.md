@@ -54,7 +54,7 @@ Sources: [`amqplib` recovery](https://github.com/amqp-node/amqplib#readme), [Rab
 
 **What it is.** A job queue for Node.js and several other languages, which keeps its jobs in Redis or PostgreSQL. Workers take jobs from a queue and run them, at least once. A job can be retried, delayed, prioritised, rate limited or run on a schedule, and a flow makes a parent job wait for its children.
 
-**Choose BullMQ when** your work is jobs: sending emails, resizing images, calling a slow API. Its priorities, rate limits and cron schedules have no equivalent here. It's also the better choice when workers in other languages share the queues.
+**Choose BullMQ when** your work is jobs: sending emails, resizing images, calling a slow API. Its priorities and rate limits have no equivalent here, and it can add and remove schedules while it runs, where [ours](/guide/recurring-messages) are part of the code. It's also the better choice when workers in other languages share the queues.
 
 **Choose `@node-ts/bus` when** services tell each other what happened, and each subscribes to the events it wants. It's also the better fit when you run RabbitMQ, Amazon SQS or Azure Service Bus, or need a process that keeps state as messages arrive.
 
@@ -133,7 +133,7 @@ Sources: [What is Moleculer](https://moleculer.services/docs/0.15/), [actions](h
 - **No history of a workflow.** Only its latest [state](/guide/workflows/state) is saved. You can't list the steps it took, or run them again.
 - **No exactly-once delivery.** Messages are delivered at least once. With [`withOutbox()`](/guide/outbox#what-it-guarantees), a service skips copies of a message it has handled in the last 7 days, but calls to other systems can still happen twice.
 - **No shared transaction with the transport.** Not even with Postgres for both ([#343](https://github.com/node-ts/bus/issues/343)). The outbox is how messages and data are kept together.
-- **No recurring messages.** There's no cron schedule ([#385](https://github.com/node-ts/bus/issues/385)). A message can be [delayed](/guide/delayed-delivery), and its handler can schedule the next.
+- **No schedules that users create.** [Recurring messages](/guide/recurring-messages) are declared in code, and there's no API to add, pause or list them while a service runs.
 - **No cancelling a delayed message.** Its handler [checks whether it's still needed](/guide/workflows/timeouts#when-the-step-already-happened).
 - **No waiting for a reply.** A handler can [reply](/guide/workflows/request-reply) and a workflow can handle the reply, but there's [no call that waits for one](/guide/workflows/request-reply#why-there-s-no-bus-request).
 - **No ordering, priorities or rate limits.** Messages can be handled out of order. The only control is how many each process handles at once, with `withConcurrency()`.

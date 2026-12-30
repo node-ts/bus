@@ -237,7 +237,7 @@ By default every started bus whose persistence stores scheduled messages sends t
 
 <<< @/snippets/delayed-delivery.ts#dispatch-off
 
-The scheduler is a bus configured with `asScheduler()`, the same persistence and a transport on the same broker. It can't have handlers or workflows. Started, it doesn't set up or read a queue of its own, and only sends scheduled messages:
+The scheduler is a bus configured with `asScheduler()`, the same persistence and a transport on the same broker. It can't have handlers or workflows. Started, it doesn't set up or read a queue of its own, and only sends scheduled messages and those of its own [schedules](/guide/recurring-messages):
 
 <<< @/snippets/delayed-delivery.ts#scheduler
 
@@ -262,11 +262,12 @@ With a persistence that only lives in the process, such as the default `InMemory
 ## Limits
 
 - A scheduled message can't be cancelled. Have its handler check whether it's still needed, such as by reading the workflow state.
-- There are no recurring or cron schedules. A handler can schedule the next message when it handles one.
+- It sends a message once. For one that's sent again and again, use a [schedule](/guide/recurring-messages). Don't have a handler send the next message: when a copy of a message arrives, each copy sends the next, and when one is dead-lettered, there's no next.
 - A message scheduled by another process, such as a send-only bus, can arrive up to a second after it's due, since that's how often a bus checks its persistence.
 
 ## See also
 
+- [Recurring messages](/guide/recurring-messages)
 - [Middleware](/guide/middleware), which runs when a message is scheduled
 - [Persistence](/persistence)
 - [`SendOptions`](/api/bus-core/type-aliases/SendOptions), [`BusInstance.listParkedMessages`](/api/bus-core/classes/BusInstance#listparkedmessages), [`ParkedOutgoingMessage`](/api/bus-core/interfaces/ParkedOutgoingMessage), [`Persistence`](/api/bus-core/interfaces/Persistence) and [`scheduledMessageRoundTripTests`](/api/bus-test/functions/scheduledMessageRoundTripTests) in the API reference

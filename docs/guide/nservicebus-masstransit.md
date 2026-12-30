@@ -94,7 +94,6 @@ The libraries don't read each other's messages. To connect a Node.js service to 
 | Claim check for large data (DataBus, `MessageData`)                    | Store the data yourself and send its key                                                                                                       |
 | `Fault<T>` events, as in MassTransit                                   | Publish an event of your own when a step can't succeed                                                                                         |
 | A handler for messages whose saga isn't found, as in NServiceBus       | The bus deletes the message, and logs a warning, or only a debug message if the workflow has completed                                         |
-| Recurring messages, which MassTransit has with Quartz.NET or Hangfire  | A handler that schedules the next message ([#385](https://github.com/node-ts/bus/issues/385))                                                  |
 | Cancelling a scheduled message, as MassTransit can on some transports  | [Ignore it](/guide/workflows/timeouts#when-the-step-already-happened) when it arrives                                                          |
 
 There are fewer adapters too: see [Transports](/transports) and [Persistence](/persistence) for the ones maintained here, or [write your own](/transports/custom). The rest of what the library leaves out is in [Comparison](/guide/comparison#what-this-library-doesn-t-do).

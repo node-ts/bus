@@ -136,7 +136,7 @@ spec:
 
 ## On AWS Lambda
 
-Provision before you update the function, as above. Lambda starts and stops the instances, so there's nothing to shut down or check. A function doesn't send [delayed messages](/guide/delayed-delivery#send-only-buses-and-lambda), so it needs a scheduler that's always on if you use them. See [AWS Lambda (SQS)](/transports/sqs-lambda).
+Provision before you update the function, as above. Lambda starts and stops the instances, so there's nothing to shut down or check. A function doesn't send [delayed messages](/guide/delayed-delivery#send-only-buses-and-lambda), or those of [schedules](/guide/recurring-messages), so it needs a scheduler that's always on if you use them. See [AWS Lambda (SQS)](/transports/sqs-lambda).
 
 ## See also
 
