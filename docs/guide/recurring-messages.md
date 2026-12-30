@@ -89,7 +89,7 @@ A process that hangs, or whose host is gone, while it sends holds that schedule 
 
 If the process runs, but its outgoing middleware or the database doesn't answer, the bus gives up on that try after 15 seconds, rolls its transaction back and tries again. Nothing is sent for the try it gave up on.
 
-A connection that went silent can't be rolled back, and stays in use until it's closed, such as by [TCP keepalive](/persistence/postgres#when-the-database-stops-answering). Schedules hold two at most, so that handlers keep the others. While both are silent, that instance sends no schedule's message, and other instances do.
+A connection that went silent can't be rolled back, and stays in use until it's closed, such as by [TCP keepalive](/persistence/postgres#when-the-database-stops-answering). If the database's host is gone, that can take about 15 minutes. Schedules hold two at most, so that handlers keep the others. While both are silent, that instance sends no schedule's message, and logs a warning. Other instances do, if their connections answer.
 
 ## Where to declare it
 
@@ -102,7 +102,7 @@ Every started instance of that bus sends, whether or not it uses `withOutbox()`.
 ### What it needs
 
 - A persistence with transactions. `build()` throws `SchedulesNotSupported` for one without. [Postgres](/persistence/postgres) has to be 9.6 or later, and [MongoDB](/persistence/mongodb#transactions) a replica set or sharded cluster. `InMemoryPersistence` works for development: each process then sends every time, and forgets what it sent when it stops.
-- On Postgres, the version of `@node-ts/bus-postgres` that supports this, so upgrade it together with `@node-ts/bus-core`. An older one works, but ignores the 10 seconds above, so a process that hangs can stop a schedule on every instance.
+- On Postgres, the version of `@node-ts/bus-postgres` that supports this, so upgrade it together with `@node-ts/bus-core`. An older one works, but ignores the 10 seconds above, so one frozen process can stop every schedule on every instance.
 - A bus that sends what's stored. With `withDelayedDelivery({ dispatch: false })` on this bus and no other that dispatches, a message that the broker refuses at first stays in the database.
 - The table or collection, and the topic or exchange of the message. `bus provision` creates them. `initialize()` checks both, unless it's configured with `withResourceVerification(false)`, so on SQS the service needs `sns:GetTopicAttributes` on the topic. `bus provision --permissions` prints everything it needs.
 

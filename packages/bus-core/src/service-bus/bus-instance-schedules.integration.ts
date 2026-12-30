@@ -802,6 +802,26 @@ describe('BusInstance', () => {
       expect(queue.hours).toEqual([])
     })
 
+    it('should only hold two connections if middleware ends while the database does not answer', async () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      await start(
+        hourly,
+        configure()
+          .withMiddleware({
+            outgoing: async (_, next) => {
+              await sleepOnTimer(20_000)
+              await next()
+            }
+          })
+          .withSchedule(due, { ...due, id: 'also-due' })
+      )
+      persistence.before = async call =>
+        call === 'rollback' ? promise : undefined
+      await pass(3 * HOUR)
+      expect(persistence.mostOpen).toEqual(2)
+      resolve()
+    })
+
     describe('and the database never answers', () => {
       let bus: BusInstance
       let resolve: () => void
@@ -827,6 +847,14 @@ describe('BusInstance', () => {
         await pass(MINUTE)
         expect(queue.hours).toEqual([at(3)])
         expect(queue.published).toHaveLength(2)
+      })
+
+      it('should warn once for each schedule that waits for them', () => {
+        const warnings = logger.holding('are held up')
+        expect(warnings).toHaveLength(3)
+        warnings.forEach(warning =>
+          expect(warning).toMatch(/heldBy: \[ '[a-z-]+', '[a-z-]+', /)
+        )
       })
 
       it('should still stop', async () => {

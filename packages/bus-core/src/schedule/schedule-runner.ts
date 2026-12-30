@@ -40,6 +40,11 @@ const CHECK_CONCURRENCY = 2
 const MAX_JITTER_MS: Milliseconds = 250
 
 /**
+ * How long a schedule waits for others before that's logged. It's longer than a try takes that's given up on.
+ */
+const LONG_WAIT_MS: Milliseconds = 2 * CHECK_TIMEOUT_MS
+
+/**
  * How many schedules are read at a time as the bus starts, before it handles messages
  */
 const REGISTER_CONCURRENCY = 5
@@ -72,7 +77,7 @@ interface RunningSchedule {
 export class ScheduleRunner {
   private readonly running: RunningSchedule[]
   private loops: Promise<void>[] = []
-  private numFreeSlots = CHECK_CONCURRENCY
+  private readonly slots = new Set<{ readonly heldBy: string }>()
   private readonly waitingForSlot: ((hasSlot: boolean) => void)[] = []
 
   constructor(
@@ -173,7 +178,7 @@ export class ScheduleRunner {
       }
       await sleepUnlessAborted(Math.random() * MAX_JITTER_MS, stopping)
       try {
-        const leaveSlot = await this.takeSlot(stopping)
+        const leaveSlot = await this.takeSlot(running, stopping)
         if (!leaveSlot) {
           return
         }
@@ -200,7 +205,7 @@ export class ScheduleRunner {
         this.logger.error(
           isConflict
             ? `Failed to save a schedule, since its stored state keeps being changed, is held by an instance that hangs, or can't be updated. Look at the row or document in ${ScheduleState.NAME} whose scheduleId is this one. It's tried again until its next time.`
-            : "Failed to send a schedule's message. It's tried again until its next time.",
+            : "Failed to send a schedule's message. It's tried again until its next time, but not while two tries of this instance still wait for the database.",
           { schedule: id, retryInMs, error: serializeError(error) }
         )
         await sleepUnlessAborted(retryInMs, stopping)
@@ -316,31 +321,38 @@ export class ScheduleRunner {
    * @returns what lets the next one begin, or `undefined` if the bus stops first
    */
   private async takeSlot(
+    { schedule: { id } }: RunningSchedule,
     stopping: AbortSignal
   ): Promise<(() => void) | undefined> {
     if (stopping.aborted) {
       return undefined
     }
-    if (this.numFreeSlots > 0) {
-      this.numFreeSlots--
-    } else if (
-      !(await new Promise<boolean>(resolve =>
-        this.waitingForSlot.push(resolve)
-      ))
-    ) {
-      return undefined
-    }
-    let hasLeft = false
-    return () => {
-      if (hasLeft) {
-        return
+    const slot = { heldBy: id }
+    if (this.slots.size < CHECK_CONCURRENCY) {
+      this.slots.add(slot)
+    } else {
+      const longWait = setTimeout(() => {
+        this.logger.warn(
+          "The schedules of this instance are held up, since the tries of those in heldBy haven't ended. This one's message isn't sent until one does. Check that the database answers.",
+          { schedule: id, heldBy: [...this.slots].map(({ heldBy }) => heldBy) }
+        )
+      }, LONG_WAIT_MS)
+      const hasSlot = await new Promise<boolean>(resolve =>
+        this.waitingForSlot.push(isNext => {
+          if (isNext) {
+            this.slots.add(slot)
+          }
+          resolve(isNext)
+        })
+      )
+      clearTimeout(longWait)
+      if (!hasSlot) {
+        return undefined
       }
-      hasLeft = true
-      const next = this.waitingForSlot.shift()
-      if (next) {
-        next(true)
-      } else {
-        this.numFreeSlots++
+    }
+    return () => {
+      if (this.slots.delete(slot)) {
+        this.waitingForSlot.shift()?.(true)
       }
     }
   }
