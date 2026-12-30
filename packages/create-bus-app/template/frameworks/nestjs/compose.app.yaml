@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    ports:
+      - '127.0.0.1:3000:3000'
+    # Lets a signal end the container while the application is still starting
+    init: true
+    # It finishes what it's doing before it ends, which can take longer than the
+    # 10 seconds that Docker gives it by default
+    stop_grace_period: 30s
+    environment: *environment
+    depends_on:
+      provision:
+        condition: service_completed_successfully

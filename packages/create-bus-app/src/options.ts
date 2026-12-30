@@ -50,6 +50,14 @@ export interface Framework extends Choice {
      */
     tests: string
   }
+  /**
+   * The npm script that runs the app while it's developed
+   */
+  run: string
+  /**
+   * The command that asks the running app for something
+   */
+  send: string
 }
 
 /**
@@ -93,7 +101,32 @@ export const FRAMEWORKS: Choices<Framework> = {
       main: 'dist/index.js',
       provision: 'dist/bus.js --export busConfiguration',
       tests: '**/*.test.ts'
-    }
+    },
+    run: 'dev',
+    send: 'npm run send'
+  },
+  nestjs: {
+    label: 'NestJS',
+    description: 'a Nest application, with the bus in its modules',
+    dependencies: [
+      '@nestjs/common',
+      '@nestjs/config',
+      '@nestjs/core',
+      '@nestjs/platform-express',
+      '@node-ts/bus-nestjs',
+      'reflect-metadata',
+      'rxjs'
+    ],
+    devDependencies: ['@nestjs/cli', '@nestjs/testing', 'vitest'],
+    env: { PORT: '3000' },
+    shared: {
+      buildConfig: 'nest-cli.json tsconfig*.json',
+      main: 'dist/main.js',
+      provision: 'dist/provision-bus.js',
+      tests: '**/*.spec.ts'
+    },
+    run: 'start:dev',
+    send: 'curl -X POST http://localhost:3000/rooms/room-1/reservations'
   }
 }
 

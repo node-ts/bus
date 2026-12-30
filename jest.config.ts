@@ -17,13 +17,18 @@ const config: Config = {
   testEnvironment: 'node',
   // Generated files import with a .js extension, which resolves to the .ts source
   moduleNameMapper: { '^(\\.{1,2}/.*)\\.js$': '$1' },
-  // Agent worktrees in .claude/worktrees hold copies of every package
-  modulePathIgnorePatterns: ['<rootDir>/.claude/'],
+  // Agent worktrees in .claude/worktrees hold copies of every package. The apps that create-bus-app creates run their
+  // own tests.
+  modulePathIgnorePatterns: [
+    '<rootDir>/.claude/',
+    '<rootDir>/packages/create-bus-app/template/'
+  ],
   testPathIgnorePatterns: [
     'node_modules/',
     'dist/',
     '<rootDir>/docs/',
-    '<rootDir>/.claude/'
+    '<rootDir>/.claude/',
+    '<rootDir>/packages/create-bus-app/template/'
   ],
   transform: {
     '^.+\\.tsx?$': [
