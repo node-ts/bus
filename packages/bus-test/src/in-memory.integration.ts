@@ -1,6 +1,7 @@
 import { InMemoryPersistence } from '@node-ts/bus-core'
 import { inboxTests } from './inbox-tests'
 import { outboxTests } from './outbox-tests'
+import { recurringMessageTests } from './recurring-message-tests'
 import { scheduledMessageRoundTripTests } from './scheduled-message-round-trip-tests'
 import { TransportTestInMemoryQueue } from './test/transport-test-in-memory-queue'
 import { transportTests } from './transport-tests'
@@ -24,4 +25,11 @@ describe('InMemoryPersistence', () => {
   scheduledMessageRoundTripTests(new InMemoryPersistence())
   outboxTests(new InMemoryPersistence())
   inboxTests(new InMemoryPersistence())
+
+  const stores = new Map<string, InMemoryPersistence>()
+  recurringMessageTests(store => {
+    const persistence = stores.get(store) ?? new InMemoryPersistence()
+    stores.set(store, persistence)
+    return persistence
+  })
 })
