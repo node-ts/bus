@@ -16,3 +16,5 @@ export const busConfiguration = (): BusConfiguration =>
     .withRecoverability(defaultRecoverability({ maxAttempts: 4, delay: 2_000 }))
     .withHandler(requestPaymentHandler)
     .withSentMessages(PaymentReceived)
+    // Doesn't start if provisioning hasn't prepared the transport for one of them
+    .withResourceVerification({ sentMessages: true })
