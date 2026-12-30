@@ -109,7 +109,7 @@ The examples use top-level `await`, so they run as ES modules. In CommonJS, wrap
 | `connection` |         | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                                                           |
 | `schemaName` |         | The schema of the workflow tables, such as `workflows`. Provisioning creates it if it doesn't exist. The name is quoted, so it's case-sensitive and used exactly as given. `public` works too. |
 
-To share a pool with the rest of your application, pass your `Pool` as the second constructor argument of either class. Give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`, or losing an idle connection ends the process.
+To share a pool with the rest of your application, pass your `Pool` as the second constructor argument of either class. Give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`, or losing an idle connection ends the process. Turn on TCP keepalive for it with `keepAlive: true` and `keepAliveInitialDelayMillis: 10_000`, or a query can [wait forever after a failover](https://node-ts.github.io/bus/persistence/postgres#when-the-database-stops-answering). The classes do that for the connections they make, unless `connection` says otherwise.
 
 ### PostgresTransport
 
