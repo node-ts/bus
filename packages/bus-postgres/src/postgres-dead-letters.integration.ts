@@ -1,4 +1,9 @@
-import { Bus, BusInstance, handlerFor } from '@node-ts/bus-core'
+import {
+  Bus,
+  BusInstance,
+  handlerFor,
+  TransportDeadLetter
+} from '@node-ts/bus-core'
 import {
   DeadLetterTestEvent,
   deadLetterTests,
@@ -48,6 +53,64 @@ describe('PostgresTransport dead letters', () => {
     }
   )
 
+  describe('when there are more than it reads at once', () => {
+    const queueName = 'bus-test-pages'
+    const COUNT = 1_001
+    const transport = new PostgresTransport({
+      queueName,
+      schemaName,
+      connection: { connectionString }
+    })
+    let sut: BusInstance
+
+    const add = async (queue: string, from: number, to: number) =>
+      postgres.query(
+        `insert into "${schemaName}".transport_dead_letters (queue, body, attributes, headers, failed_at)
+         select $1, $2, jsonb_build_object('messageId', 'm-' || i), '{}', now() from generate_series($3::int, $4::int) i;`,
+        [
+          queue,
+          JSON.stringify(DeadLetterTestEvent({ value: 'page' })),
+          from,
+          to
+        ]
+      )
+
+    beforeAll(async () => {
+      sut = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(transport)
+        .withHandler(handlerFor(DeadLetterTestEvent, () => undefined))
+        .withAutoProvision()
+        .build()
+      await sut.initialize()
+      await add(queueName, 1, COUNT)
+      await add('bus-test-another', 1, 1)
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should list each one once', async () => {
+      const { deadLetters, more } = await sut.listDeadLetters({ limit: 2_000 })
+      expect(
+        new Set(deadLetters.map(({ messageId }) => messageId)).size
+      ).toEqual(COUNT)
+      expect(deadLetters).toHaveLength(COUNT)
+      expect(more).toEqual(false)
+    })
+
+    it("should not replay or remove another queue's", async () => {
+      const {
+        rows: [{ id }]
+      } = await postgres.query(
+        `select id from "${schemaName}".transport_dead_letters where queue = 'bus-test-another';`
+      )
+      const { deadLetters } = transport
+      const another = { id } as TransportDeadLetter
+      expect(await deadLetters.replay(another)).toEqual(false)
+      expect(await deadLetters.remove(another)).toEqual(false)
+    })
+  })
+
   describe('when the role is only allowed what a service needs', () => {
     const role = `bus_dead_letters_${randomUUID().replaceAll('-', '')}`
     let sut: BusInstance
@@ -86,6 +149,24 @@ describe('PostgresTransport dead letters', () => {
           `GRANT SELECT, DELETE ON "${schemaName}"."transport_dead_letters"`
         )
       })
+    })
+
+    it('should say that nothing was changed when it may list but not replay', async () => {
+      const table = `"${schemaName}".transport_dead_letters`
+      await postgres.query(`
+        grant select on ${table} to ${role};
+        insert into ${table} (queue, body, attributes, headers, failed_at)
+        values ('bus-test-restricted', '{}', '{}', '{}', now());
+      `)
+      const {
+        deadLetters: [{ id }]
+      } = await sut.listDeadLetters()
+      // Not DeadLettersIncomplete, which would say that it may be in both places
+      await expect(sut.replayDeadLetters({ ids: [id] })).rejects.toMatchObject({
+        message: expect.stringContaining("isn't allowed to list or change"),
+        isDeadLetterUnchanged: true
+      })
+      expect((await sut.listDeadLetters()).deadLetters).toHaveLength(1)
     })
   })
 

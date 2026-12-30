@@ -14,7 +14,7 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
-  TransportDeadLetter,
+  TransportDeadLetters,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
@@ -326,7 +326,11 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private logger: Logger
   private readonly keys: RedisKeys
   private readonly deadLetterRetentionMs: Milliseconds
-  private readonly deadLetters: RedisDeadLetters
+  /**
+   * Reads, replays and removes the dead letters of this queue. It needs `XRANGE` and `XREVRANGE`, which a running service
+   * doesn't.
+   */
+  readonly deadLetters: TransportDeadLetters
   /**
    * The name this process reads the queue's consumer group as. It's unique to each transport, so the messages pending
    * to it are only its own.
@@ -799,30 +803,6 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       transportMessage.raw as RedisTransportMessage,
       failure
     )
-  }
-
-  /**
-   * Reads the dead letters of this queue, oldest first, without holding or changing any. It needs `XRANGE`, which a
-   * running service doesn't.
-   */
-  readDeadLetters(): AsyncIterable<TransportDeadLetter> {
-    return this.deadLetters.read()
-  }
-
-  /**
-   * Moves a dead letter back to its queue without its failure, in one script
-   * @throws EndpointNotFound if the queue isn't provisioned
-   * @throws RedisDeadLettersForbidden if the user isn't allowed to
-   */
-  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetters.replay(deadLetter)
-  }
-
-  /**
-   * Deletes a dead letter
-   */
-  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetters.remove(deadLetter)
   }
 
   /**

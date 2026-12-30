@@ -2,7 +2,9 @@ import {
   EndpointNotFound,
   FAILURE_HEADER,
   ResourcesNotProvisioned,
-  TransportDeadLetter
+  TransportDeadLetter,
+  TransportDeadLetters,
+  TransportReadDeadLettersOptions
 } from '@node-ts/bus-core'
 import { escapeLiteral, Pool, QueryResult } from 'pg'
 import { explainError } from './explain-error'
@@ -39,7 +41,7 @@ export interface PostgresDeadLetterTables {
  * Reads, replays and removes the dead letters of one queue. Reading holds and changes nothing, and each change is one
  * statement, so it's done or it isn't.
  */
-export class PostgresDeadLetters {
+export class PostgresDeadLetters implements TransportDeadLetters {
   /**
    * @param postgres the transport's pool
    * @param queueName the queue whose dead letters it's for
@@ -53,7 +55,9 @@ export class PostgresDeadLetters {
     private readonly notifySql: (cte: string) => string
   ) {}
 
-  async *read(ids: string[] | undefined): AsyncGenerator<TransportDeadLetter> {
+  async *read({
+    ids
+  }: TransportReadDeadLettersOptions): AsyncGenerator<TransportDeadLetter> {
     // The ids come first, since sorting the queue again for each page takes minutes with 500,000
     const { rows } = await this.query(
       `
@@ -80,8 +84,8 @@ export class PostgresDeadLetters {
       }[]) {
         yield {
           id: row.id,
-          movedFrom: { endpoint: this.queueName, isCertain: true },
-          failureHeader: row.failure ?? undefined,
+          movedFrom: this.queueName,
+          failureHeader: row.failure,
           messageId: row.message_id ?? undefined,
           body: row.body,
           raw: undefined

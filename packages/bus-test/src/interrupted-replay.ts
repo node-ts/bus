@@ -29,9 +29,10 @@ export const runInterruptedReplay = async (
   transport: Transport
 ): Promise<void> => {
   const { REPLAY_REPORT, REPLAY_KILL_AFTER_MS } = process.env
-  const replay = transport.replayDeadLetter!.bind(transport)
+  const deadLetters = transport.deadLetters!
+  const replay = deadLetters.replay.bind(deadLetters)
   let count = 0
-  transport.replayDeadLetter = async deadLetter => {
+  deadLetters.replay = async deadLetter => {
     if (++count === KILL_AT) {
       setTimeout(
         () => process.kill(process.pid, 'SIGKILL'),
@@ -45,9 +46,9 @@ export const runInterruptedReplay = async (
     .withTransport(transport)
     .withHandler(handlerFor(DeadLetterTestEvent, () => undefined))
     .build()
-  const { deadLetters } = await bus.listDeadLetters({ limit: IDS_PER_PROCESS })
+  const listed = await bus.listDeadLetters({ limit: IDS_PER_PROCESS })
   await bus.replayDeadLetters({
-    ids: deadLetters.map(({ id }) => id),
+    ids: listed.deadLetters.map(({ id }) => id),
     // Written before it's replayed, as the kill gives no chance to later
     onChanging: id => appendFileSync(REPLAY_REPORT!, `${id}\n`)
   })

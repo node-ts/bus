@@ -3,7 +3,7 @@
  */
 export class RedisDeadLettersForbidden extends Error {
   readonly help =
-    'A service only needs to add dead letters, so its user may not be allowed to read them. Use a user that also has `+xrange`, on top of the rules that `bus provision --permissions` lists for the service: `ACL SETUSER <user> +xrange`.'
+    'A service only needs to add dead letters, so its user may not be allowed to read them. Use a user that also has `+xrange` and `+xrevrange`, on top of the rules that `bus provision --permissions` lists for the service: `ACL SETUSER <user> +xrange +xrevrange`.'
 
   /**
    * Tells the bus that the dead letter is as it was

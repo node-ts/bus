@@ -3,7 +3,7 @@
  * message's body, attributes, headers or return address, or the error's stack.
  *
  * Every field but `id` comes from the message, so check it before relying on it, and escape it before showing it: a
- * sender can set some of them to anything. Texts are cut off at 1,000 characters.
+ * sender can set some of them to anything. Texts other than the `messageId` are cut off at 1,000 characters.
  */
 export interface DeadLetter {
   /**
@@ -55,14 +55,8 @@ export interface DeadLetterError {
  */
 export interface OtherDeadLetters {
   /**
-   * - `endpoint`: those of the service named in `endpoint`
-   * - `unknown`: those that don't say whose they are, such as one put there by hand
-   * - `rest`: those of every other service, once there are more than can be listed
-   */
-  kind: 'endpoint' | 'unknown' | 'rest'
-
-  /**
-   * The name of the other service's queue. It's only set for the kind `endpoint`.
+   * The name of the other service's queue. It's left out for those that don't say whose they are, such as one put there by
+   * hand.
    */
   endpoint?: string
 
@@ -90,13 +84,35 @@ export interface DeadLetterList {
 
   /**
    * Whether there may be dead letters that couldn't be seen, such as because someone else is looking at them on RabbitMQ or
-   * SQS. Look again a little later.
+   * SQS. Finding none then doesn't mean that there are none, so look again a little later.
    */
   incomplete: boolean
 
   /**
-   * The dead letters of other services on the same queue, for as much of it as was read. They're never changed. The 20
-   * with the most are named.
+   * The dead letters of other services on the same queue, for as much of it as was read, the most first. They're never
+   * changed. A sender can make up any number of names, so don't show them all.
    */
   others: OtherDeadLetters[]
+}
+
+/**
+ * What `bus.replayDeadLetters()` or `bus.removeDeadLetters()` did
+ */
+export interface DeadLettersChange {
+  /**
+   * The ids of those it replayed or removed
+   */
+  changed: string[]
+
+  /**
+   * The ids it didn't find. They're gone or aren't of this service, unless the look was `incomplete`: then they can still
+   * be there too. It doesn't have those that it didn't get to because the `signal` was aborted.
+   */
+  notFound: string[]
+
+  /**
+   * Whether there may be dead letters that it couldn't see, such as because someone else holds them. It's always `false` if
+   * every id was found.
+   */
+  incomplete: boolean
 }

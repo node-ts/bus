@@ -1,13 +1,17 @@
-import { Message } from '@node-ts/bus-messages'
 import { Logger } from '../logger'
 import { fromFailureHeader } from '../recoverability'
-import { MessageSerializer } from '../serialization'
-import { EndpointNotFound, Transport, TransportDeadLetter } from '../transport'
+import {
+  EndpointNotFound,
+  Transport,
+  TransportDeadLetter,
+  TransportDeadLetters
+} from '../transport'
 import { readOr } from '../util/error-text'
 import {
   DeadLetter,
   DeadLetterError,
   DeadLetterList,
+  DeadLettersChange,
   OtherDeadLetters
 } from './dead-letter'
 import {
@@ -27,20 +31,7 @@ const DEFAULT_LIST_LIMIT = 100
  */
 const MAX_CHANGED = 1_000
 
-/**
- * The most other services that are named, since a sender can make up any number of them
- */
-const MAX_OTHERS = 20
-
 const MAX_TEXT_LENGTH = 1_000
-
-type DeadLetterTransport = Transport<unknown> &
-  Required<
-    Pick<
-      Transport<unknown>,
-      'readDeadLetters' | 'replayDeadLetter' | 'removeDeadLetter'
-    >
-  >
 
 /**
  * Reads a text that came from the broker, where a sender may have put anything
@@ -86,24 +77,23 @@ const readFailure = (
 }
 
 /**
- * Decides whose a dead letter is, which is the only place that's decided. What the broker recorded comes first. If a
- * sender could have written that, and the failure names another service, nobody can tell.
+ * Decides whose a dead letter is, which is the only place that's decided. What the broker recorded comes first.
  * @returns the name of a service's queue, or `undefined` if it can't be told
  */
 const ownerOf = ({
   movedFrom,
   failureHeader
-}: TransportDeadLetter): string | undefined => {
-  const { endpoint } = readFailure(failureHeader)
-  if (!movedFrom) {
-    return endpoint
-  }
-  return movedFrom.isCertain ||
-    endpoint === undefined ||
-    endpoint === movedFrom.endpoint
-    ? movedFrom.endpoint
-    : undefined
-}
+}: TransportDeadLetter): string | undefined =>
+  movedFrom ?? readFailure(failureHeader).endpoint
+
+/**
+ * Reads the `$name` of a message, which every serializer writes as JSON. The bus' own could refuse the rest of the body.
+ */
+const readName = (body: string | undefined): string | undefined =>
+  readOr(
+    () => textOf((JSON.parse(body ?? '') as { $name?: unknown } | null)?.$name),
+    undefined
+  )
 
 const assertDate = (name: string, date: Date | undefined): void => {
   if (
@@ -119,23 +109,34 @@ const assertDate = (name: string, date: Date | undefined): void => {
 
 const describeOthers = (
   others: Map<string | undefined, number>
-): OtherDeadLetters[] => {
-  const unknown = others.get(undefined) ?? 0
-  const named = [...others]
-    .filter((other): other is [string, number] => other[0] !== undefined)
+): OtherDeadLetters[] =>
+  [...others]
     .sort(([, a], [, b]) => b - a)
-  const rest = named
-    .slice(MAX_OTHERS)
-    .reduce((total, [, count]) => total + count, 0)
-  return [
-    ...named.slice(0, MAX_OTHERS).map(([endpoint, count]) => ({
-      kind: 'endpoint' as const,
-      endpoint: textOf(endpoint)!,
-      count
-    })),
-    ...(rest ? [{ kind: 'rest' as const, count: rest }] : []),
-    ...(unknown ? [{ kind: 'unknown' as const, count: unknown }] : [])
-  ]
+    .map(([endpoint, count]) =>
+      endpoint === undefined
+        ? { count }
+        : { endpoint: textOf(endpoint)!, count }
+    )
+
+/**
+ * Takes what may be shown of a dead letter
+ */
+const describe = ({
+  id,
+  messageId,
+  body,
+  failureHeader
+}: TransportDeadLetter): DeadLetter => {
+  const { failedAt, failedAttempts, error } = readFailure(failureHeader)
+  return {
+    id,
+    // Not cut off, or it wouldn't find the dead letter
+    messageId: typeof messageId === 'string' ? messageId : undefined,
+    messageName: readName(body),
+    failedAt,
+    failedAttempts,
+    error
+  }
 }
 
 /**
@@ -145,7 +146,6 @@ const describeOthers = (
 export class DeadLetters {
   constructor(
     private readonly transport: Transport<any>,
-    private readonly messageSerializer: MessageSerializer,
     private readonly logger: Logger
   ) {}
 
@@ -154,7 +154,7 @@ export class DeadLetters {
    * @throws DeadLettersNotSupported if it can't read its dead letters
    */
   assertSupported(): void {
-    this.supportedTransport()
+    this.transportDeadLetters()
   }
 
   async list({
@@ -174,7 +174,7 @@ export class DeadLetters {
     assertDate('failedAfter', failedAfter)
     assertDate('failedBefore', failedBefore)
 
-    const transport = this.supportedTransport()
+    const { endpointName } = this.transport
     const wanted = ids && new Set(ids)
     const foundIds = new Set<string>()
     const others = new Map<string | undefined, number>()
@@ -183,22 +183,22 @@ export class DeadLetters {
     let more = false
     signal?.throwIfAborted()
     // Reading one more than the limit says whether there are more
-    for await (const raw of transport.readDeadLetters({
+    for await (const raw of this.transportDeadLetters().read({
       ids,
       onIncomplete: () => (incomplete = true)
     })) {
       signal?.throwIfAborted()
       const owner = ownerOf(raw)
-      if (owner !== transport.endpointName) {
+      if (owner !== endpointName) {
         others.set(owner, (others.get(owner) ?? 0) + 1)
         continue
       }
       if (wanted?.has(raw.id)) {
         foundIds.add(raw.id)
-      } else if (wanted && !wanted.has(raw.messageId as string)) {
+      } else if (wanted && !wanted.has(raw.messageId!)) {
         continue
       }
-      const deadLetter = this.describe(raw)
+      const deadLetter = describe(raw)
       const { failedAt } = deadLetter
       if (
         (messageName !== undefined && deadLetter.messageName !== messageName) ||
@@ -224,19 +224,20 @@ export class DeadLetters {
       more = found.length > limit
     }
     return {
-      endpoint: transport.endpointName,
+      endpoint: endpointName,
       deadLetters: found.slice(0, limit),
       more,
-      incomplete,
+      // What it couldn't see doesn't matter once all it looked for was found
+      incomplete: incomplete && foundIds.size !== wanted?.size,
       others: describeOthers(others)
     }
   }
 
-  async replay(selection: DeadLettersSelection): Promise<string[]> {
+  async replay(selection: DeadLettersSelection): Promise<DeadLettersChange> {
     return this.change('replay', selection)
   }
 
-  async remove(selection: DeadLettersSelection): Promise<string[]> {
+  async remove(selection: DeadLettersSelection): Promise<DeadLettersChange> {
     return this.change('remove', selection)
   }
 
@@ -246,41 +247,38 @@ export class DeadLetters {
   private async change(
     action: 'replay' | 'remove',
     { ids, signal, onChanging }: DeadLettersSelection
-  ): Promise<string[]> {
+  ): Promise<DeadLettersChange> {
     if (ids.length > MAX_CHANGED) {
       throw new DeadLettersOptionsInvalid(
         `${ids.length} ids were given, and the most is ${MAX_CHANGED}`,
         `Change up to ${MAX_CHANGED} dead letters at once. Check that those you replayed are handled before you replay more.`
       )
     }
-    const transport = this.supportedTransport()
+    const { endpointName } = this.transport
+    const deadLetters = this.transportDeadLetters()
     const left = new Set(ids)
     const changed: string[] = []
+    const gone: string[] = []
+    let incomplete = false
     let inHand: string | undefined
     try {
       if (left.size && !signal?.aborted) {
-        for await (const deadLetter of transport.readDeadLetters({
-          ids: [...left]
+        for await (const deadLetter of deadLetters.read({
+          ids: [...left],
+          onIncomplete: () => (incomplete = true)
         })) {
           if (signal?.aborted) {
             break
           }
           const { id } = deadLetter
-          if (
-            ownerOf(deadLetter) !== transport.endpointName ||
-            !left.delete(id)
-          ) {
+          if (ownerOf(deadLetter) !== endpointName || !left.delete(id)) {
             continue
           }
           onChanging?.(id)
           inHand = id
-          const isChanged = await (action === 'replay'
-            ? transport.replayDeadLetter(deadLetter)
-            : transport.removeDeadLetter(deadLetter))
+          const isChanged = await deadLetters[action](deadLetter)
           inHand = undefined
-          if (isChanged) {
-            changed.push(id)
-          }
+          ;(isChanged ? changed : gone).push(id)
           if (!left.size) {
             break
           }
@@ -294,7 +292,7 @@ export class DeadLetters {
           ? new EndpointNotFound(
               error.transportName,
               error.transportError,
-              transport.endpointName
+              endpointName
             )
           : error
       throw changed.length || inDoubt !== undefined
@@ -302,7 +300,12 @@ export class DeadLetters {
         : cause
     }
     this.logChanged(action, changed)
-    return changed
+    const isStopped = !!signal?.aborted
+    return {
+      changed,
+      notFound: isStopped ? gone : [...gone, ...left],
+      incomplete: incomplete && !!left.size && !isStopped
+    }
   }
 
   private logChanged(
@@ -316,46 +319,12 @@ export class DeadLetters {
     )
   }
 
-  /**
-   * Takes what may be shown of a dead letter
-   */
-  private describe({
-    id,
-    messageId,
-    body,
-    failureHeader
-  }: TransportDeadLetter): DeadLetter {
-    const { failedAt, failedAttempts, error } = readFailure(failureHeader)
-    return {
-      id,
-      messageId: textOf(messageId),
-      messageName: textOf(this.readName(body)),
-      failedAt,
-      failedAttempts,
-      error
+  private transportDeadLetters(): TransportDeadLetters {
+    const { deadLetters } = this.transport
+    if (!deadLetters) {
+      throw new DeadLettersNotSupported(this.transport.constructor.name)
     }
-  }
-
-  private readName(body: string | undefined): unknown {
-    return readOr(
-      () =>
-        body === undefined
-          ? undefined
-          : (this.messageSerializer.deserialize(body) as Message | null)?.$name,
-      undefined
-    )
-  }
-
-  private supportedTransport(): DeadLetterTransport {
-    const { transport } = this
-    if (
-      !transport.readDeadLetters ||
-      !transport.replayDeadLetter ||
-      !transport.removeDeadLetter
-    ) {
-      throw new DeadLettersNotSupported(transport.constructor.name)
-    }
-    return transport as DeadLetterTransport
+    return deadLetters
   }
 }
 

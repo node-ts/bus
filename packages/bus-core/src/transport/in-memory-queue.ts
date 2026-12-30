@@ -10,7 +10,6 @@ import {
   MessageFailure,
   toFailureHeader
 } from '../recoverability'
-import { MessageSerializer } from '../serialization'
 import { CoreDependencies, Milliseconds } from '../util'
 import { EventEmitter, randomUUID } from '../util/node-builtins'
 import {
@@ -27,6 +26,7 @@ import { InMemoryQueueConfiguration } from './in-memory-queue-configuration'
 import {
   Transport,
   TransportDeadLetter,
+  TransportDeadLetters,
   TransportInitializationOptions
 } from './transport'
 import { TransportMessage } from './transport-message'
@@ -59,6 +59,8 @@ export interface InMemoryMessage {
   headers: TransportHeaders
 }
 
+type DeadMessage = TransportMessage<InMemoryMessage>
+
 /**
  * An in-memory message queue. This isn't intended for production use as all messages
  * are kept in memory and hence will be wiped when the application or host restarts.
@@ -86,7 +88,23 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   private retryTimeouts = new Set<NodeJS.Timeout>()
   private isDisposed = false
   private logger!: Logger
-  private deadLetterSerializer!: MessageSerializer
+
+  /**
+   * Reads and changes the dead letter queue, which only has this queue's own dead letters
+   */
+  readonly deadLetters: TransportDeadLetters = {
+    read: () => this.readDeadLetters(),
+    replay: async ({ raw }) => {
+      const { domainMessage, attributes, raw: received } = raw as DeadMessage
+      const isRemoved = this.takeDeadLetter(raw as DeadMessage)
+      if (isRemoved) {
+        const { [FAILURE_HEADER]: _failure, ...headers } = received.headers
+        this.enqueue(domainMessage, attributes, { headers })
+      }
+      return isRemoved
+    },
+    remove: async ({ raw }) => this.takeDeadLetter(raw as DeadMessage)
+  }
 
   /**
    * The `endpointName` from the configuration
@@ -105,7 +123,6 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     this.logger = coreDependencies.loggerFactory(
       '@node-ts/bus-core:in-memory-queue'
     )
-    this.deadLetterSerializer = coreDependencies.messageSerializer
   }
 
   /**
@@ -289,48 +306,6 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   }
 
   /**
-   * Reads the dead letter queue, which only has this queue's own dead letters
-   */
-  async *readDeadLetters(): AsyncGenerator<
-    TransportDeadLetter<TransportMessage<InMemoryMessage>>
-  > {
-    for (const deadLetter of this.deadLetterQueue) {
-      yield {
-        id: deadLetter.id!,
-        movedFrom: { endpoint: this.endpointName, isCertain: true },
-        failureHeader: deadLetter.raw.headers[FAILURE_HEADER],
-        messageId: deadLetter.attributes.messageId,
-        // The bus only reads the name, and the rest may not be JSON
-        body: this.deadLetterSerializer.serialize({
-          $name: deadLetter.domainMessage.$name,
-          $version: 0
-        }),
-        raw: deadLetter
-      }
-    }
-  }
-
-  /**
-   * Puts a dead letter back in the queue, without its failure or failed attempts
-   */
-  async replayDeadLetter({
-    raw
-  }: TransportDeadLetter<TransportMessage<InMemoryMessage>>): Promise<boolean> {
-    const isRemoved = this.takeDeadLetter(raw)
-    if (isRemoved) {
-      const { [FAILURE_HEADER]: _failure, ...headers } = raw.raw.headers
-      this.enqueue(raw.domainMessage, raw.attributes, { headers })
-    }
-    return isRemoved
-  }
-
-  async removeDeadLetter({
-    raw
-  }: TransportDeadLetter<TransportMessage<InMemoryMessage>>): Promise<boolean> {
-    return this.takeDeadLetter(raw)
-  }
-
-  /**
    * Waits until the queue has nothing left to handle: no message queued, being handled or waiting to be retried. A
    * message is only removed once the bus has finished handling it, after the messages its handlers sent were queued,
    * so a test can send a message to a started bus and await this instead of listening for the handler to finish.
@@ -399,12 +374,25 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     return this.queue.filter(m => !m.raw.inFlight).length
   }
 
+  private async *readDeadLetters(): AsyncGenerator<TransportDeadLetter> {
+    for (const deadLetter of this.deadLetterQueue) {
+      const { id, domainMessage, attributes, raw } = deadLetter
+      yield {
+        id: id!,
+        movedFrom: this.endpointName,
+        failureHeader: raw.headers[FAILURE_HEADER],
+        messageId: attributes.messageId,
+        // The bus only reads the name, and the rest may not be JSON
+        body: JSON.stringify({ $name: domainMessage.$name }),
+        raw: deadLetter
+      }
+    }
+  }
+
   /**
    * @returns whether it was still there
    */
-  private takeDeadLetter(
-    deadLetter: TransportMessage<InMemoryMessage>
-  ): boolean {
+  private takeDeadLetter(deadLetter: DeadMessage): boolean {
     const index = this._deadLetterQueue.indexOf(deadLetter)
     if (index < 0) {
       return false

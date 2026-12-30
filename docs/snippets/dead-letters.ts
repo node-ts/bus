@@ -18,12 +18,12 @@ const { deadLetters, more, incomplete, others } = await bus.listDeadLetters({
   failedAfter: new Date('2026-12-30T03:00:00Z')
 })
 
-// Puts them back in the service's queue, and returns the ids of those it replayed
-const replayed = await bus.replayDeadLetters({
+// Puts them back in the service's queue. Unless it's `incomplete`, those in `notFound` are gone.
+const { changed, notFound } = await bus.replayDeadLetters({
   ids: deadLetters.map(({ id }) => id)
 })
 // #endregion api
 
-console.log(replayed, more, incomplete, others)
+console.log(changed, notFound, more, incomplete, others)
 
 await bus.dispose()

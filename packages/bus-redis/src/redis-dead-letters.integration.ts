@@ -71,7 +71,6 @@ describe('RedisTransport dead letters', () => {
       ])
 
     beforeAll(async () => {
-      await allow('+ping', '+xadd', '+xdel', '+eval', '+evalsha')
       await redis.xAdd(queueKey, '*', { body: '{}' })
       await redis.xAdd(deadLetterKey, '*', {
         body: JSON.stringify(DeadLetterTestEvent({ value: 'restricted' })),
@@ -101,22 +100,93 @@ describe('RedisTransport dead letters', () => {
     })
 
     it('should name what is missing to list them', async () => {
+      await allow('+ping', '+xadd', '+xdel', '+eval', '+evalsha')
       const listing = sut.listDeadLetters()
       await expect(listing).rejects.toThrow(RedisDeadLettersForbidden)
       await expect(listing).rejects.toMatchObject({
-        message: expect.stringContaining('xrange'),
-        help: expect.stringContaining('+xrange')
+        message: expect.stringContaining('xrevrange'),
+        help: expect.stringContaining('+xrange +xrevrange')
       })
     })
 
     it('should not add a copy when it cannot remove the dead letter', async () => {
-      await allow('+ping', '+xadd', '+xrange', '+eval', '+evalsha')
+      await allow(
+        '+ping',
+        '+xadd',
+        '+xrange',
+        '+xrevrange',
+        '+eval',
+        '+evalsha'
+      )
       const {
         deadLetters: [{ id }]
       } = await sut.listDeadLetters()
       await expect(sut.replayDeadLetters({ ids: [id] })).rejects.toThrow(/xdel/)
       expect(await redis.xLen(queueKey)).toEqual(1)
       expect(await redis.xLen(deadLetterKey)).toEqual(1)
+    })
+  })
+
+  describe('when there are more than it reads at once', () => {
+    const queueName = 'bus-test-pages'
+    const deadLetterKey = `${keyPrefix}:{${queueName}}:dead-letter`
+    const COUNT = 1_001
+    let sut: BusInstance
+
+    const add = async (value: string) =>
+      redis.xAdd(deadLetterKey, '*', {
+        body: JSON.stringify(DeadLetterTestEvent({ value })),
+        attributes: JSON.stringify({ messageId: value }),
+        headers: '{}'
+      })
+
+    beforeAll(async () => {
+      await Promise.all(
+        Array.from({ length: COUNT }, async (_, i) => add(`m-${i}`))
+      )
+      sut = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(
+          new RedisTransport({
+            queueName,
+            keyPrefix,
+            connection: { url: redisUrl }
+          })
+        )
+        .withHandler(handlerFor(DeadLetterTestEvent, () => undefined))
+        .build()
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should list each one once', async () => {
+      const { deadLetters, more } = await sut.listDeadLetters({ limit: 2_000 })
+      expect(
+        new Set(deadLetters.map(({ messageId }) => messageId)).size
+      ).toEqual(COUNT)
+      expect(deadLetters).toHaveLength(COUNT)
+      expect(more).toEqual(false)
+    })
+
+    it('should end while more keep arriving', async () => {
+      const transport = new RedisTransport({
+        queueName,
+        keyPrefix,
+        connection: { url: redisUrl }
+      })
+      await Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(transport)
+        .build()
+        .dispose()
+      await transport.connect()
+      let read = 0
+      for await (const _ of transport.deadLetters.read({})) {
+        read++
+        await add(`new-${read}`)
+      }
+      await transport.dispose()
+      expect(read).toEqual(COUNT)
     })
   })
 })

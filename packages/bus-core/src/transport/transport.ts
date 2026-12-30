@@ -167,7 +167,8 @@ export interface TransportReadDeadLettersOptions {
   ids?: string[] | undefined
 
   /**
-   * Call it if there may be dead letters this read can't see, such as those another reader holds
+   * Call it, at the latest before the loop ends, if there may be dead letters this read didn't see, such as those another
+   * reader holds. The bus then never says that one is gone, or that there are none.
    */
   onIncomplete?: (() => void) | undefined
 }
@@ -184,27 +185,14 @@ export interface TransportDeadLetter<TRaw = unknown> {
   id: string
 
   /**
-   * The queue the broker says that it was dead-lettered from. Leave it out if the broker doesn't say, or if what it
-   * says is about an earlier time than the `bus-failure` header.
+   * The `endpointName` of the service it was dead-lettered from, if the broker recorded that. It wins over the
+   * `bus-failure` header, so leave it out if a sender could have written it and the two disagree, or if it's about an
+   * earlier time. If only the name is the same, such as that of a queue in another account, give the queue's full address.
    */
-  movedFrom?:
-    | {
-        /**
-         * The `endpointName` of the service that receives from the queue. If only the name is the same, such as that of a
-         * queue in another account, give the queue's full address.
-         */
-        endpoint: string
-
-        /**
-         * Whether no sender can have written it. Otherwise the dead letter is only taken to be of this service if the
-         * `bus-failure` header doesn't name another one.
-         */
-        isCertain: boolean
-      }
-    | undefined
+  movedFrom?: string | undefined
 
   /**
-   * The value of the `bus-failure` header (`FAILURE_HEADER`), as it was received
+   * The `bus-failure` header (`FAILURE_HEADER`) as the broker has it. The bus only reads it if it's a string.
    */
   failureHeader: unknown
 
@@ -226,11 +214,57 @@ export interface TransportDeadLetter<TRaw = unknown> {
 }
 
 /**
- * An error of `replayDeadLetter()` or `removeDeadLetter()` which says that the dead letter is as it was, so nobody has to
- * check whether it's in two places. An adapter sets the field on its own error, or on that of its driver.
+ * An error of `replay()` or `remove()` which says that the dead letter is as it was, so nobody has to check whether it's in
+ * two places. An adapter sets the field on its own error, or on that of its driver.
  */
 export interface DeadLetterUnchangedError extends Error {
   isDeadLetterUnchanged: true
+}
+
+/**
+ * What a transport does with its dead letter queue, for `bus.listDeadLetters()`, `replayDeadLetters()` and
+ * `removeDeadLetters()`. The bus calls it after `connect()`, but maybe without `initialize()`, and while it receives and
+ * sends.
+ */
+export interface TransportDeadLetters {
+  /**
+   * Reads the dead letter queue from the front.
+   *
+   * Yield every dead letter that's there when it begins, those of other services too, then end, even if more keep arriving.
+   * What's yielded is held until the loop ends, so that the bus can change it. If a broker can't show a message without
+   * taking it, put everything back that wasn't changed when the loop ends, also when it ends early, and wait until it's
+   * there. If looking could lose or move a dead letter, throw instead, before taking any.
+   *
+   * Throw if reading fails part way, or if the broker doesn't answer while they're put back, as the changes before may not
+   * have lasted either. One message with headers that nobody expects must never stop it.
+   * @param options what the bus looks for
+   * @returns the dead letters, in a stable order if the broker has one
+   */
+  read(
+    options: TransportReadDeadLettersOptions
+  ): AsyncIterable<TransportDeadLetter>
+
+  /**
+   * Puts a dead letter in this transport's own service queue, and removes it from the dead letter queue. The copy keeps its
+   * body, attributes, headers and `messageId`, without the `bus-failure` header, and starts with no failed attempts.
+   *
+   * The copy has to be stored before the dead letter is removed, unless both happen at once. Then a crash can repeat
+   * it, but not lose it. Never send it to an address read from the message, by the transport or by the broker.
+   * @param deadLetter what `read()` yielded, while its loop hasn't ended
+   * @returns whether it was replayed: `false` if it's gone, such as because someone else replayed it
+   * @throws EndpointNotFound if the service queue doesn't exist. The dead letter must still be there.
+   * @throws DeadLetterUnchangedError if it's certain that nothing was changed, such as when a permission is missing. After
+   * any other error, the bus says that the dead letter may be in both queues.
+   */
+  replay(deadLetter: TransportDeadLetter): Promise<boolean>
+
+  /**
+   * Deletes a dead letter
+   * @param deadLetter what `read()` yielded, while its loop hasn't ended
+   * @returns whether it was deleted: `false` if it's gone
+   * @throws DeadLetterUnchangedError if it's certain that it wasn't deleted
+   */
+  remove(deadLetter: TransportDeadLetter): Promise<boolean>
 }
 
 /**
@@ -263,6 +297,12 @@ export interface Transport<TransportMessageType = {}> {
    * @default false
    */
   readonly hasMessageTopics?: boolean | undefined
+
+  /**
+   * Lets an operator list, replay and remove this transport's dead letters, with `bus failed --source dead-letters` or the
+   * bus. Leave it out if the transport can't do that.
+   */
+  readonly deadLetters?: TransportDeadLetters | undefined
 
   /**
    * Publishes an event to the underlying transport. This is generally done to a topic or some other
@@ -608,46 +648,6 @@ export interface Transport<TransportMessageType = {}> {
    * })
    */
   prune?(options: TransportPruneOptions): Promise<PruningPlan>
-
-  /**
-   * Reads the dead letter queue from the front, for `bus.listDeadLetters()`, `replayDeadLetters()` and
-   * `removeDeadLetters()`. The bus calls it after `connect()`, but maybe without `initialize()`, and while it receives and
-   * sends. Implement it with `replayDeadLetter()` and `removeDeadLetter()`, or none of them.
-   *
-   * Yield every dead letter, those of other services too, and end once there are no more. What's yielded is held until the
-   * loop ends, so that the bus can change it. If a broker can't show a message without taking it, put everything back that
-   * wasn't changed when the loop ends, also when it ends early, and wait until it's there. If looking could lose or move
-   * a dead letter, throw instead, before taking any.
-   *
-   * Throw if reading fails part way, or the rest would seem not to be there. Don't throw while putting back: log that.
-   * @param options what the bus looks for
-   * @returns the dead letters, in a stable order if the broker has one
-   */
-  readDeadLetters?(
-    options: TransportReadDeadLettersOptions
-  ): AsyncIterable<TransportDeadLetter>
-
-  /**
-   * Puts a dead letter in this transport's own service queue, and removes it from the dead letter queue. The copy keeps its
-   * body, attributes, headers and `messageId`, without the `bus-failure` header, and starts with no failed attempts.
-   *
-   * The copy has to be stored before the dead letter is removed, unless both happen at once. Then a crash can repeat
-   * it, but not lose it. Never send it to an address read from the message.
-   * @param deadLetter what `readDeadLetters()` yielded, while its loop hasn't ended
-   * @returns whether it was replayed: `false` if it's gone, such as because someone else replayed it
-   * @throws EndpointNotFound if the service queue doesn't exist. The dead letter must still be there.
-   * @throws DeadLetterUnchangedError if it's certain that nothing was changed, such as when a permission is missing. After
-   * any other error, the bus says that the dead letter may be in both queues.
-   */
-  replayDeadLetter?(deadLetter: TransportDeadLetter): Promise<boolean>
-
-  /**
-   * Deletes a dead letter
-   * @param deadLetter what `readDeadLetters()` yielded, while its loop hasn't ended
-   * @returns whether it was deleted: `false` if it's gone
-   * @throws DeadLetterUnchangedError if it's certain that it wasn't deleted
-   */
-  removeDeadLetter?(deadLetter: TransportDeadLetter): Promise<boolean>
 
   /**
    * An optional function that closes what the transport opened, such as its connections. The bus calls it from

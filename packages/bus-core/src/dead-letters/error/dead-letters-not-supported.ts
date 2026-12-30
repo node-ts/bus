@@ -10,7 +10,7 @@ export class DeadLettersNotSupported extends Error {
    */
   constructor(readonly transportName: string) {
     super(`${transportName} can't list or replay dead letters`)
-    this.help = `If ${transportName} comes from a package, update that, since an older version can't do it either. For Azure Service Bus, use the script at https://node-ts.github.io/bus/guide/dead-letters#azure-service-bus. In a transport of your own, implement readDeadLetters(), replayDeadLetter() and removeDeadLetter().`
+    this.help = `If ${transportName} comes from a package, update that, since an older version can't do it either. For Azure Service Bus, use the script at https://node-ts.github.io/bus/guide/dead-letters#azure-service-bus. In a transport of your own, implement deadLetters.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

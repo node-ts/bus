@@ -1,6 +1,7 @@
 import {
   InMemoryQueue,
   TransportDeadLetter,
+  TransportDeadLetters,
   TransportReadDeadLettersOptions
 } from '../transport'
 
@@ -27,12 +28,23 @@ export class DeadLetterQueue extends InMemoryQueue {
     super({ receiveTimeoutMs: 100, endpointName })
   }
 
-  async *readDeadLetters(
-    options?: TransportReadDeadLettersOptions
-  ): AsyncGenerator<TransportDeadLetter<any>> {
-    if (this.isIncomplete) {
-      options?.onIncomplete?.()
+  override readonly deadLetters: TransportDeadLetters = {
+    read: options => this.read(options),
+    replay: async ({ id }) => {
+      await this.onChange(id)
+      this.replayed.push(id)
+      return true
+    },
+    remove: async ({ id }) => {
+      await this.onChange(id)
+      this.removed.push(id)
+      return true
     }
+  }
+
+  private async *read({
+    onIncomplete
+  }: TransportReadDeadLettersOptions): AsyncGenerator<TransportDeadLetter> {
     try {
       for (const [index, deadLetter] of [...this.stored].entries()) {
         yield {
@@ -46,18 +58,9 @@ export class DeadLetterQueue extends InMemoryQueue {
       }
     } finally {
       this.releases++
+      if (this.isIncomplete) {
+        onIncomplete?.()
+      }
     }
-  }
-
-  async replayDeadLetter({ id }: TransportDeadLetter): Promise<boolean> {
-    await this.onChange(id)
-    this.replayed.push(id)
-    return true
-  }
-
-  async removeDeadLetter({ id }: TransportDeadLetter): Promise<boolean> {
-    await this.onChange(id)
-    this.removed.push(id)
-    return true
   }
 }

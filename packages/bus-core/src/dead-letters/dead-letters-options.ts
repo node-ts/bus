@@ -57,7 +57,8 @@ export interface DeadLettersSelection {
 
   /**
    * Called with the `id` of each dead letter just before it's changed. Write it down at once: if the process is killed, the
-   * last one is the only one that can be in doubt, and those before it are done. They don't come in the order of `ids`.
+   * last one is the only one that can be in doubt, and those before it are done, unless the broker crashed too. They don't
+   * come in the order of `ids`.
    */
   onChanging?: ((id: string) => void) | undefined
 }

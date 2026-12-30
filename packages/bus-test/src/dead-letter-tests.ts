@@ -155,7 +155,7 @@ class TestService {
 
 /**
  * A suite of tests of `bus.listDeadLetters()`, `bus.replayDeadLetters()` and `bus.removeDeadLetters()`, for a transport
- * that implements `readDeadLetters()`, `replayDeadLetter()` and `removeDeadLetter()`. The services and the operators
+ * that has `deadLetters`. The services and the operators
  * that act on their dead letters have a bus and a transport each, as they do when an operator runs `bus failed`.
  * @param createTransport Creates a transport that reads the queue it's given. If services share a dead letter queue, so
  * should these, with nothing else that uses it.
@@ -197,7 +197,7 @@ export const deadLetterTests = (
       (await operator.listDeadLetters({ limit: 1_000 })).deadLetters
 
     const othersOf = (queueName: string, count: number) =>
-      isShared ? [{ kind: 'endpoint', endpoint: queueName, count }] : []
+      isShared ? [{ endpoint: queueName, count }] : []
 
     let sut: BusInstance
     let other: BusInstance
@@ -306,15 +306,20 @@ export const deadLetterTests = (
         .map(({ id }) => id)
         // Redis can give two services' dead letters the same id, when they fail in the same millisecond
         .filter(id => !own.includes(id))
-      expect(await sut.replayDeadLetters({ ids })).toEqual([])
-      expect(await sut.removeDeadLetters({ ids })).toEqual([])
+      const unchanged = { changed: [], notFound: ids, incomplete: false }
+      expect(await sut.replayDeadLetters({ ids })).toEqual(unchanged)
+      expect(await sut.removeDeadLetters({ ids })).toEqual(unchanged)
       expect(await listAll(other)).toHaveLength(VALUES.length)
     })
 
     it('should give one that is replayed all its attempts', async () => {
       const [{ id, messageId }] = await listAll(sut)
       const handledBefore = service.handled.length
-      expect(await sut.replayDeadLetters({ ids: [id] })).toEqual([id])
+      expect(await sut.replayDeadLetters({ ids: [id] })).toEqual({
+        changed: [id],
+        notFound: [],
+        incomplete: false
+      })
       await service.untilFailed(VALUES.length + 1)
 
       expect(service.handled.length - handledBefore).toEqual(ATTEMPTS)
@@ -322,7 +327,10 @@ export const deadLetterTests = (
         .deadLetters
       expect(again.id).not.toEqual(id)
       expect(again.failedAttempts).toEqual(ATTEMPTS)
-      expect(await sut.replayDeadLetters({ ids: [id] })).toEqual([])
+      expect(await sut.replayDeadLetters({ ids: [id] })).toMatchObject({
+        changed: [],
+        notFound: [id]
+      })
     })
 
     it('should replay one as it was sent, to its service alone', async () => {
@@ -358,8 +366,13 @@ export const deadLetterTests = (
     it('should remove one without its service getting it', async () => {
       const handledBefore = service.handled.length
       const [{ id }] = await listAll(sut)
-      expect(await sut.removeDeadLetters({ ids: [id] })).toEqual([id])
-      expect(await sut.removeDeadLetters({ ids: [id] })).toEqual([])
+      expect(await sut.removeDeadLetters({ ids: [id] })).toMatchObject({
+        changed: [id]
+      })
+      expect(await sut.removeDeadLetters({ ids: [id] })).toMatchObject({
+        changed: [],
+        notFound: [id]
+      })
       expect((await listAll(sut)).map(found => found.id)).not.toContain(id)
       expect(service.handled).toHaveLength(handledBefore)
     })
@@ -387,15 +400,23 @@ export const deadLetterTests = (
         const ids = (await listAll(sut)).map(({ id }) => id)
         const changed = (
           await Promise.all(
-            [sut, second].map(async operator =>
-              operator.replayDeadLetters({ ids })
-            )
+            [sut, second].map(async operator => {
+              const result = await operator.replayDeadLetters({ ids })
+              if (!result.incomplete) {
+                // So they're gone, not held by the other
+                const left = (await listAll(operator)).map(({ id }) => id)
+                expect(left.filter(id => result.notFound.includes(id))).toEqual(
+                  []
+                )
+              }
+              return result.changed
+            })
           )
         ).flat()
         expect(new Set(changed).size).toEqual(changed.length)
 
         // Each may have missed what the other held
-        changed.push(...(await sut.replayDeadLetters({ ids })))
+        changed.push(...(await sut.replayDeadLetters({ ids })).changed)
         expect([...changed].sort()).toEqual([...ids].sort())
         await service.until(() =>
           values.every(value => service.countOf(value) > ATTEMPTS)
@@ -444,7 +465,8 @@ export const deadLetterTests = (
           expect(exits).toEqual(KILL_AFTER_MS.map(() => 'SIGKILL'))
 
           const ids = (await listAll(sut)).map(({ id }) => id)
-          expect(await sut.replayDeadLetters({ ids })).toHaveLength(ids.length)
+          const { changed } = await sut.replayDeadLetters({ ids })
+          expect(changed).toHaveLength(ids.length)
           await service.until(() =>
             values.every(value => service.countOf(value) > ATTEMPTS)
           )

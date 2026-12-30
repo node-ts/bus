@@ -2,7 +2,8 @@ import { summarizeError } from '../../util/error-text'
 
 /**
  * Thrown by `bus.replayDeadLetters()` and `bus.removeDeadLetters()` when they stopped part way, such as because the
- * connection was lost. No dead letter is lost by that. The ones in neither `changed` nor `inDoubt` are as they were.
+ * connection was lost. No dead letter is lost by that. The ones in neither `changed` nor `inDoubt` are still dead letters,
+ * though the broker can take a while to show them again.
  */
 export class DeadLettersIncomplete extends Error {
   readonly help: string
@@ -33,7 +34,7 @@ export class DeadLettersIncomplete extends Error {
               ? `RabbitMQ or SQS may have put ${inDoubt} in the service's queue and kept the dead letter too. List the dead letters again: if it's still there, check whether the service has handled it before you replay it, since that would repeat it.`
               : `${inDoubt} may be removed or not. List the dead letters again to see.`
           ]),
-      'The rest are as they were, so run it again for those.'
+      'The rest are still dead letters. List them again, then run it for those.'
     ].join(' ')
 
     Object.setPrototypeOf(this, new.target.prototype)

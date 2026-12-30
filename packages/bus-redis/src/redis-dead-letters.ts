@@ -1,7 +1,8 @@
 import {
   EndpointNotFound,
   FAILURE_HEADER,
-  TransportDeadLetter
+  TransportDeadLetter,
+  TransportDeadLetters
 } from '@node-ts/bus-core'
 import { ErrorReply } from 'redis'
 import { RedisDeadLettersForbidden } from './error'
@@ -28,7 +29,7 @@ export interface RedisCommands {
  * Reads, replays and removes the dead letters of one queue. Reading holds and changes nothing, and each change is one
  * command or script, so it's done or it isn't.
  */
-export class RedisDeadLetters {
+export class RedisDeadLetters implements TransportDeadLetters {
   /**
    * @param redis runs its commands
    * @param queueName the queue whose dead letters it's for
@@ -43,20 +44,11 @@ export class RedisDeadLetters {
   ) {}
 
   async *read(): AsyncGenerator<TransportDeadLetter> {
+    // New ones that keep arriving would otherwise keep it reading
+    const [newest] = await this.readRange('XREVRANGE', '+', '-', 1)
     let from = '-'
-    while (true) {
-      const start = from
-      const page = await this.run(
-        async () =>
-          this.redis.send([
-            'XRANGE',
-            this.deadLetterKey,
-            start,
-            '+',
-            'COUNT',
-            String(PAGE_SIZE)
-          ]) as Promise<[id: string, fields: string[]][]>
-      )
+    while (newest) {
+      const page = await this.readRange('XRANGE', from, newest[0], PAGE_SIZE)
       for (const [id, fields] of page) {
         const field = (name: string): string | undefined => {
           const index = fields.findIndex(
@@ -66,7 +58,7 @@ export class RedisDeadLetters {
         }
         yield {
           id,
-          movedFrom: { endpoint: this.queueName, isCertain: true },
+          movedFrom: this.queueName,
           failureHeader: field(FAILURE_HEADER),
           messageId: readMessageId(field('attributes')),
           body: field('body'),
@@ -99,6 +91,26 @@ export class RedisDeadLetters {
       (await this.run(async () =>
         this.redis.send(['XDEL', this.deadLetterKey, id])
       )) === 1
+    )
+  }
+
+  private async readRange(
+    command: 'XRANGE' | 'XREVRANGE',
+    from: string,
+    to: string,
+    count: number
+  ): Promise<[id: string, fields: string[]][]> {
+    const { deadLetterKey } = this
+    return this.run(
+      async () =>
+        this.redis.send([
+          command,
+          deadLetterKey,
+          from,
+          to,
+          'COUNT',
+          String(count)
+        ]) as Promise<[id: string, fields: string[]][]>
     )
   }
 

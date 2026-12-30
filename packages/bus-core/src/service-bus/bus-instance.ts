@@ -3,6 +3,7 @@ import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
 import {
   DeadLetterList,
+  DeadLettersChange,
   DeadLettersSelection,
   ListDeadLettersOptions
 } from '../dead-letters'
@@ -292,11 +293,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.logger
     )
     this.parkedMessages = new ParkedMessages(persistence, this.logger)
-    this.deadLetters = new DeadLetters(
-      transport,
-      dependencies.messageSerializer,
-      this.logger
-    )
+    this.deadLetters = new DeadLetters(transport, this.logger)
     this.outboxRunner = new OutboxRunner(
       persistence,
       this.outboxPersistence,
@@ -684,9 +681,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * `messageId` and attributes, and gets all its attempts again. A started bus of the service handles them.
    *
    * They're replayed one at a time, and the copy is stored before the dead letter is removed. So if this is stopped part
-   * way, none is lost, and at most one is in both places.
+   * way, none is lost, and at most one is in both places. If RabbitMQ itself crashes, those it just removed can come back.
    * @param selection the ids of the dead letters, 1,000 at most
-   * @returns the ids of those it replayed. The others are gone, or aren't this service's.
+   * @returns the ids of those it replayed, those it didn't find, and whether there may be some that it couldn't see
    * @throws DeadLettersIncomplete if it failed after some were replayed, or with one in doubt
    * @throws EndpointNotFound if the service's queue doesn't exist
    * @throws DeadLettersNotSupported if the transport can't read its dead letters
@@ -696,7 +693,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * const { deadLetters } = await bus.listDeadLetters()
    * await bus.replayDeadLetters({ ids: deadLetters.map(({ id }) => id) })
    */
-  async replayDeadLetters(selection: DeadLettersSelection): Promise<string[]> {
+  async replayDeadLetters(
+    selection: DeadLettersSelection
+  ): Promise<DeadLettersChange> {
     return this.onDeadLetters(async deadLetters =>
       deadLetters.replay(selection)
     )
@@ -705,13 +704,15 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   /**
    * Deletes dead letters of this bus' service for good
    * @param selection the ids of the dead letters, 1,000 at most
-   * @returns the ids of those it deleted. The others are gone, or aren't this service's.
+   * @returns the ids of those it deleted, those it didn't find, and whether there may be some that it couldn't see
    * @throws DeadLettersIncomplete if it failed after some were removed, or with one in doubt
    * @throws DeadLettersNotSupported if the transport can't read its dead letters
    * @throws DeadLettersOptionsInvalid if there are more than 1,000 ids
    * @throws InvalidOperation if the bus is send-only or a scheduler, or has been disposed
    */
-  async removeDeadLetters(selection: DeadLettersSelection): Promise<string[]> {
+  async removeDeadLetters(
+    selection: DeadLettersSelection
+  ): Promise<DeadLettersChange> {
     return this.onDeadLetters(async deadLetters =>
       deadLetters.remove(selection)
     )

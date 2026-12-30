@@ -14,14 +14,13 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
-  TransportDeadLetter,
+  TransportDeadLetters,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
   TransportProvisionOptions,
-  TransportReadDeadLettersOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
 import {
@@ -178,7 +177,11 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   private readonly sockets = new PostgresSockets()
   private readonly pollIntervalMs: Milliseconds
   private readonly channel: string
-  private readonly deadLetters: PostgresDeadLetters
+  /**
+   * Reads, replays and removes the dead letters of this queue. It needs `SELECT` and `DELETE` on `transport_dead_letters`,
+   * which a running service doesn't.
+   */
+  readonly deadLetters: TransportDeadLetters
   private isStarted = false
   /**
    * Reads waiting for a message. Each poll, notification or message received wakes one of them, so an idle process
@@ -633,32 +636,6 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       transportMessage.raw as PostgresTransportMessage,
       failure
     )
-  }
-
-  /**
-   * Reads the dead letters of this queue, oldest first, without holding or changing any. It needs `SELECT` on
-   * `transport_dead_letters`, which a running service doesn't.
-   */
-  readDeadLetters({
-    ids
-  }: TransportReadDeadLettersOptions): AsyncIterable<TransportDeadLetter> {
-    return this.deadLetters.read(ids)
-  }
-
-  /**
-   * Moves a dead letter back to its queue without its failure, in one statement. It needs `DELETE` on
-   * `transport_dead_letters`.
-   * @throws EndpointNotFound if the queue isn't provisioned
-   */
-  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetters.replay(deadLetter)
-  }
-
-  /**
-   * Deletes a dead letter. It needs `SELECT` and `DELETE` on `transport_dead_letters`.
-   */
-  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetters.remove(deadLetter)
   }
 
   /**

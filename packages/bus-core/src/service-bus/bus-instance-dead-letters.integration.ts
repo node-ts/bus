@@ -70,10 +70,6 @@ describe('BusInstance dead letters', () => {
   })
 
   describe('when it is decided whose a dead letter is', () => {
-    const own = { endpoint: 'billing', isCertain: true }
-    const ownUncertain = { endpoint: 'billing', isCertain: false }
-    const others = { endpoint: 'shipping', isCertain: true }
-
     it.each<[string, Partial<TransportDeadLetter>, string | undefined]>([
       ['its failure names', { failureHeader: failureOf('billing') }, 'billing'],
       [
@@ -81,26 +77,16 @@ describe('BusInstance dead letters', () => {
         { failureHeader: failureOf('shipping') },
         'shipping'
       ],
-      ['the broker recorded', { movedFrom: own }, 'billing'],
+      ['the broker recorded', { movedFrom: 'billing' }, 'billing'],
       [
-        'the broker recorded for certain, whatever the failure says',
-        { movedFrom: own, failureHeader: failureOf('shipping') },
+        'the broker recorded, whatever the failure says',
+        { movedFrom: 'billing', failureHeader: failureOf('shipping') },
         'billing'
       ],
       [
-        'the broker recorded for certain, whatever a sender claims',
-        { movedFrom: others, failureHeader: failureOf('billing') },
+        'the broker recorded, whatever a sender claims',
+        { movedFrom: 'shipping', failureHeader: failureOf('billing') },
         'shipping'
-      ],
-      [
-        'the broker recorded, if the failure says nothing else',
-        { movedFrom: ownUncertain },
-        'billing'
-      ],
-      [
-        'both name',
-        { movedFrom: ownUncertain, failureHeader: failureOf('billing') },
-        'billing'
       ]
     ])('should be the service that %s', async (_, stored, owner) => {
       const { deadLetters, others: left } = await (
@@ -108,18 +94,12 @@ describe('BusInstance dead letters', () => {
       ).listDeadLetters()
       expect(deadLetters).toHaveLength(owner === 'billing' ? 1 : 0)
       expect(left).toEqual(
-        owner === 'billing'
-          ? []
-          : [{ kind: 'endpoint', endpoint: owner, count: 1 }]
+        owner === 'billing' ? [] : [{ endpoint: owner, count: 1 }]
       )
     })
 
     it.each<[string, Partial<TransportDeadLetter>]>([
       ['nothing says', {}],
-      [
-        'the broker and a failure disagree, and a sender could have written either',
-        { movedFrom: ownUncertain, failureHeader: failureOf('shipping') }
-      ],
       ['its failure has no text as endpoint', { failureHeader: failureOf(1) }],
       ['its failure cannot be read', { failureHeader: '{' }]
     ])('should be unknown when %s', async (_, stored) => {
@@ -127,31 +107,25 @@ describe('BusInstance dead letters', () => {
       const sut = build(transport)
       const list = await sut.listDeadLetters()
       expect(list.deadLetters).toEqual([])
-      expect(list.others).toEqual([{ kind: 'unknown', count: 1 }])
-      expect(await sut.replayDeadLetters({ ids: ['id-0'] })).toEqual([])
-      expect(await sut.removeDeadLetters({ ids: ['id-0'] })).toEqual([])
+      expect(list.others).toEqual([{ count: 1 }])
+      const unchanged = { changed: [], notFound: ['id-0'], incomplete: false }
+      const ids = ['id-0']
+      expect(await sut.replayDeadLetters({ ids })).toEqual(unchanged)
+      expect(await sut.removeDeadLetters({ ids })).toEqual(unchanged)
       expect([...transport.replayed, ...transport.removed]).toEqual([])
     })
 
-    it('should name the 20 services with the most, and add up the rest', async () => {
+    it('should count those of each service, the most first', async () => {
       const sut = await listing(
-        ...Array.from({ length: 25 }, (_, service) =>
-          Array.from({ length: service + 1 }, () => ({
-            failureHeader: failureOf(`service-${service}`)
-          }))
-        ).flat(),
+        { failureHeader: failureOf('shipping') },
+        {},
+        ...[1, 2, 3].map(() => ({ failureHeader: failureOf('stock') })),
         {}
       )
-      const { others: left } = await sut.listDeadLetters()
-      expect(left).toHaveLength(22)
-      expect(left[0]).toEqual({
-        kind: 'endpoint',
-        endpoint: 'service-24',
-        count: 25
-      })
-      expect(left.slice(20)).toEqual([
-        { kind: 'rest', count: 1 + 2 + 3 + 4 + 5 },
-        { kind: 'unknown', count: 1 }
+      expect((await sut.listDeadLetters()).others).toEqual([
+        { endpoint: 'stock', count: 3 },
+        { count: 2 },
+        { endpoint: 'shipping', count: 1 }
       ])
     })
   })
@@ -204,7 +178,8 @@ describe('BusInstance dead letters', () => {
         failedAttempts: undefined,
         error: { name: 'Error', message: expect.stringMatching(/^x{999}…$/) }
       })
-      expect(second.messageId).toHaveLength(1_000)
+      // It's needed to find the dead letter
+      expect(second.messageId).toEqual(long)
       expect(second.messageName).toBeUndefined()
     })
   })
@@ -261,23 +236,60 @@ describe('BusInstance dead letters', () => {
       )
       expect(await idsOf(sut, { ids: ['id-1'] })).toEqual(['id-1'])
       expect(await idsOf(sut, { ids: ['shared'] })).toEqual(['id-1', 'id-2'])
-      expect(await sut.replayDeadLetters({ ids: ['shared'] })).toEqual([])
+      expect(await sut.replayDeadLetters({ ids: ['shared'] })).toMatchObject({
+        changed: [],
+        notFound: ['shared']
+      })
     })
 
-    it('should pass on that not all of them can be seen', async () => {
-      const transport = new DeadLetterQueue('billing')
+    it('should pass on that not all of them can be seen, unless it found what it looked for', async () => {
+      const transport = new DeadLetterQueue('billing', stored)
       transport.isIncomplete = true
-      expect(await build(transport).listDeadLetters()).toMatchObject({
-        incomplete: true
-      })
+      const sut = build(transport)
+      const isIncomplete = async (
+        options?: Parameters<BusInstance['listDeadLetters']>[0]
+      ) => (await sut.listDeadLetters(options)).incomplete
+      expect(await isIncomplete()).toEqual(true)
+      expect(await isIncomplete({ limit: 1 })).toEqual(true)
+      expect(await isIncomplete({ ids: ['id-0', 'id-9'] })).toEqual(true)
+      // Another dead letter can have the same messageId
+      expect(await isIncomplete({ ids: ['m-1'] })).toEqual(true)
+      expect(await isIncomplete({ ids: ['id-0', 'id-1'] })).toEqual(false)
+    })
+
+    it('should read the name of a message that the serializer refuses', async () => {
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(
+          new DeadLetterQueue('billing', [
+            {
+              failureHeader: failureOf('billing'),
+              body: JSON.stringify({ $name: DeadLetterCommand.NAME })
+            }
+          ])
+        )
+        .withSerializer({
+          serialize: JSON.stringify,
+          deserialize: () => {
+            throw new Error('Refused')
+          },
+          toPlain: message => message,
+          toClass: message => message as never
+        })
+        .withHandler(handlerFor(DeadLetterCommand, () => undefined))
+        .build()
+      buses.push(sut)
+      expect(await idsOf(sut, { messageName: DeadLetterCommand.NAME })).toEqual(
+        ['id-0']
+      )
     })
 
     it('should put back what it took and reject when the signal is aborted', async () => {
       const transport = new DeadLetterQueue('billing', stored)
       const stopping = new AbortController()
-      const reading = transport.readDeadLetters.bind(transport)
-      transport.readDeadLetters = async function* () {
-        for await (const deadLetter of reading()) {
+      const { read } = transport.deadLetters
+      transport.deadLetters.read = async function* (options) {
+        for await (const deadLetter of read(options)) {
           yield deadLetter
           stopping.abort()
         }
@@ -324,9 +336,56 @@ describe('BusInstance dead letters', () => {
           ids,
           signal: stopping.signal
         })
-      ).toEqual(['id-0'])
+      ).toEqual({ changed: ['id-0'], notFound: [], incomplete: false })
       expect(transport.replayed).toEqual(['id-0'])
       expect(transport.releases).toEqual(1)
+    })
+
+    it('should say which it did not find, and whether that is because it could not see all', async () => {
+      const transport = three()
+      transport.isIncomplete = true
+      const sut = build(transport)
+      expect(await sut.replayDeadLetters({ ids: ['id-0', 'id-9'] })).toEqual({
+        changed: ['id-0'],
+        notFound: ['id-9'],
+        incomplete: true
+      })
+      expect(await sut.removeDeadLetters({ ids: ['id-1'] })).toEqual({
+        changed: ['id-1'],
+        notFound: [],
+        incomplete: false
+      })
+    })
+
+    it('should not say it found one that is gone when it is changed', async () => {
+      const transport = three()
+      transport.deadLetters.replay = async ({ id }) => id !== 'id-1'
+      expect(await build(transport).replayDeadLetters({ ids })).toEqual({
+        changed: ['id-0', 'id-2'],
+        notFound: ['id-1'],
+        incomplete: false
+      })
+    })
+
+    it('should fail, and say what it changed, when the transport cannot put back the others', async () => {
+      const transport = three()
+      const cause = new Error('Not back')
+      const { read } = transport.deadLetters
+      transport.deadLetters.read = async function* (options) {
+        try {
+          yield* read(options)
+        } finally {
+          await Promise.reject(cause)
+        }
+      }
+      await expect(
+        build(transport).replayDeadLetters({ ids: ['id-0'] })
+      ).rejects.toMatchObject({
+        constructor: DeadLettersIncomplete,
+        changed: ['id-0'],
+        inDoubt: undefined,
+        cause
+      })
     })
 
     it('should tell of each one before it is changed', async () => {
@@ -425,7 +484,7 @@ describe('BusInstance dead letters', () => {
       const transport = new DeadLetterQueue('billing')
       let isConnected = false
       const old = Object.assign(transport, {
-        readDeadLetters: undefined,
+        deadLetters: undefined,
         connect: async () => {
           isConnected = true
         }
@@ -490,12 +549,17 @@ describe('BusInstance dead letters', () => {
       expect(messageName).toEqual(DeadLetterCommand.NAME)
       isFixed = true
       logger.logs.length = 0
-      expect(await sut.replayDeadLetters({ ids: [id] })).toEqual([id])
+      expect(await sut.replayDeadLetters({ ids: [id] })).toMatchObject({
+        changed: [id]
+      })
       await queue.idle()
 
       expect(handled).toEqual(2)
       expect((await sut.listDeadLetters()).deadLetters).toEqual([])
-      expect(await sut.replayDeadLetters({ ids: [id] })).toEqual([])
+      expect(await sut.replayDeadLetters({ ids: [id] })).toMatchObject({
+        changed: [],
+        notFound: [id]
+      })
       expect(logger.holding(id)).not.toEqual([])
       expect(logger.holding(SECRET)).toEqual([])
     })
