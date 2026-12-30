@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type DefaultTheme } from 'vitepress'
 import llmstxt from 'vitepress-plugin-llms'
+import { checkMarkdownLinks, makeMarkdownLinksAbsolute } from './markdown-links'
 import { writeRedirectStubs } from './redirect-stubs'
 
 // Served by GitHub Pages as the node-ts/bus project site
@@ -12,6 +13,25 @@ const REPOSITORY_URL = 'https://github.com/node-ts/bus'
 const TITLE = '@node-ts/bus'
 const DESCRIPTION =
   'Reliable events and sagas between TypeScript services, on the broker and database you already run.'
+
+const readText = (path: string) =>
+  readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+
+/**
+ * What the home page is about, for search engines
+ */
+const STRUCTURED_DATA = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareSourceCode',
+  name: TITLE,
+  description: `A service bus for Node.js and TypeScript. ${DESCRIPTION}`,
+  url: `${SITE_URL}/`,
+  image: `${SITE_URL}/og.png`,
+  codeRepository: REPOSITORY_URL,
+  programmingLanguage: 'TypeScript',
+  runtimePlatform: 'Node.js',
+  license: `${REPOSITORY_URL}/blob/master/LICENSE`
+}
 
 /**
  * The API reference sidebar that typedoc writes next to the generated pages. It only exists once `docs:api` has run,
@@ -228,8 +248,8 @@ const apiSidebars = (): DefaultTheme.SidebarMulti => {
 }
 
 /**
- * The sidebar as one list for llms.txt, with each group's overview page as its first item. The API reference is left
- * out of llms.txt, but its pages are in llms-full.txt and have their own .md.
+ * The sidebar as one list for llms.txt, with each group's overview page as its first item. Of the API reference, it only
+ * has the first page, which leads to the .md of the others.
  */
 const llmsSidebar = (): DefaultTheme.SidebarItem[] =>
   [...gettingStarted, ...tutorial, ...guide, referenceGroup].map(group => ({
@@ -262,8 +282,11 @@ export default defineConfig({
     ['meta', { property: 'og:image', content: `${SITE_URL}/og.png` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }]
   ],
-  buildEnd(siteConfig) {
-    const count = writeRedirectStubs(siteConfig.outDir, SITE_URL)
+  buildEnd({ outDir }) {
+    makeMarkdownLinksAbsolute(outDir, SITE_URL)
+    const links = checkMarkdownLinks(outDir, SITE_URL)
+    console.log(`Checked ${links} links in the markdown for agents`)
+    const count = writeRedirectStubs(outDir, SITE_URL)
     console.log(`Wrote redirect stubs for ${count} old paths`)
   },
   // The whole title, with the page's titleTemplate, which is only known once the page is rendered
@@ -289,6 +312,13 @@ export default defineConfig({
         }
       ]
     )
+    if (pageData.relativePath === 'index.md') {
+      pageData.frontmatter.head.push([
+        'script',
+        { type: 'application/ld+json' },
+        JSON.stringify(STRUCTURED_DATA)
+      ])
+    }
   },
   themeConfig: {
     logo: { src: '/logo.svg', alt: '' },
@@ -363,12 +393,19 @@ export default defineConfig({
   vite: {
     plugins: [
       llmstxt({
-        title: TITLE,
-        description: DESCRIPTION,
+        customLLMsTxtTemplate: readText('./llms.template.md'),
+        customTemplateVariables: {
+          example: `\`\`\`ts\n${readText('../snippets/order-saga.ts').trim()}\n\`\`\``
+        },
         // The plugin adds the base
         domain: ORIGIN,
         ignoreFiles: ['README.md', 'snippets/**', 'scripts/**', 'typedoc/**'],
-        ignoreFilesPerOutput: { llmsTxt: ['api/**'] },
+        ignoreFilesPerOutput: {
+          llmsTxt: ['api/**'],
+          // Agents read this file whole, so it only has what they need to use the bus. The plugin has the first page of
+          // the API reference as api.md.
+          llmsFullTxt: ['api.md', 'api/**', 'upgrading/**']
+        },
         sidebar: llmsSidebar(),
         // Keep the text of components such as <Card>, which strips with the HTML
         stripHTML: false
