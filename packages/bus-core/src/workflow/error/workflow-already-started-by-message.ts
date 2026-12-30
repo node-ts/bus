@@ -1,5 +1,8 @@
 import { Message, MessageDeclaration } from '@node-ts/bus-messages'
 
+/**
+ * Thrown when a workflow is given two `startedBy` handlers for the same message
+ */
 export class WorkflowAlreadyStartedByMessage extends Error {
   constructor(
     readonly workflowName: string,

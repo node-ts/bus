@@ -37,6 +37,9 @@ import {
   TransportSendOptions
 } from './transport-send-options'
 
+/**
+ * What an `InMemoryQueue` keeps about a message, which is the `raw` of its `TransportMessage`
+ */
 export interface InMemoryMessage {
   /**
    * If the message is currently being handled and not visible to other consumers

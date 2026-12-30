@@ -50,6 +50,9 @@ export type WorkflowHandler<
   | WorkflowHandlerResult<WorkflowStateType>
   | Promise<WorkflowHandlerResult<WorkflowStateType>>
 
+/**
+ * Gets the method of a class workflow that handles a message once the workflow has started
+ */
 export type WhenHandler<
   WorkflowStateType extends WorkflowState,
   WorkflowType extends Workflow<WorkflowStateType>

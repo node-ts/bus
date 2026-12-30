@@ -1,3 +1,6 @@
+/**
+ * Thrown when `returnMessage()` is called while the bus it's called on isn't handling a message
+ */
 export class ReturnMessageOutsideHandlingContext extends Error {
   constructor(
     readonly help = `Calling .returnMessage() with a message indicates that the message received from the
