@@ -64,8 +64,9 @@ export interface ParsedCron {
 export const parseCron = (cron: string): ParsedCron => {
   const fields = cron.trim().split(/\s+/)
   if (fields.length !== 5) {
+    const numFields = cron.trim() ? fields.length : 0
     throw new Error(
-      `it has ${cron.trim() ? fields.length : 0} fields, and needs 5: minute, hour, day of the month, month and day of the week`
+      `it has ${numFields} ${numFields === 1 ? 'field' : 'fields'}, and needs 5: minute, hour, day of the month, month and day of the week`
     )
   }
   const minutes = parseField(fields[0], MINUTE)
