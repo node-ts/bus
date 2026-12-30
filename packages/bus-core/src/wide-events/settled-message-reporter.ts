@@ -1,5 +1,5 @@
 import { Logger } from '../logger'
-import { OutgoingContext } from '../middleware'
+import { OutboxedMessage } from '../outbox/outboxed-message'
 import { MessageFailure } from '../recoverability'
 import { describeError } from '../recoverability/describe-error'
 import { MessageLeaseEnded } from '../recoverability/error'
@@ -193,24 +193,23 @@ export class SettledMessageReporter {
   /**
    * Follows a message that's being sent, and notes it once it's been handed on
    * @param message the message being handled, if there is one
+   * @param outgoing the message as it's sent, which middleware can no longer change
    */
   sending(
     message: TransportMessage<unknown> | undefined,
-    outgoing: OutgoingContext
+    outgoing: OutboxedMessage
   ): void {
     const record = message && this.records.get(message)
     if (!record) {
       return
     }
-    void outgoing.dispatched.then(
-      () =>
-        record.addSent(
-          withoutUndefined({
-            kind: outgoing.kind,
-            messageName: outgoing.message.$name,
-            messageId: textOf(outgoing.attributes.messageId)
-          })
-        ),
+    const sent = withoutUndefined({
+      kind: outgoing.kind,
+      messageName: outgoing.message.$name,
+      messageId: textOf(outgoing.attributes.messageId)
+    })
+    void outgoing.settle.promise.then(
+      () => record.addSent(sent),
       // One that wasn't sent isn't listed, and whoever sent it knows why
       () => undefined
     )

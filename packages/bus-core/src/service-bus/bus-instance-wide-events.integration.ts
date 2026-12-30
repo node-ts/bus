@@ -590,6 +590,38 @@ describe('BusInstance', () => {
     })
   })
 
+  describe('when outgoing middleware changes a message after it was sent', () => {
+    it.each([
+      ['replaces', { messageId: 'changed-id' }],
+      ['removes', undefined]
+    ])(
+      'should list it as it was sent, if it %s the attributes',
+      async (_name, attributes) => {
+        await start(
+          handleWith(
+            async ctx => ctx.publish(new TestEvent(), { messageId: 'sent-id' }),
+            configuration =>
+              configuration.withMiddleware({
+                outgoing: async (context, next) => {
+                  await next()
+                  if (context.message.$name === TestEvent.NAME) {
+                    // JavaScript can set it to anything
+                    context.attributes = attributes as typeof context.attributes
+                  }
+                }
+              })
+          )
+        )
+        await bus.send(new TestCommand())
+        const [event] = await events.waitFor(1)
+        expect(event).toMatchObject({
+          outcome: MessageOutcome.Handled,
+          sent: [{ messageName: TestEvent.NAME, messageId: 'sent-id' }]
+        })
+      }
+    )
+  })
+
   describe('when a workflow handles a message', () => {
     it('should report its name, and the fields its handler added', async () => {
       const workflow = defineWorkflow(TestWorkflowState).startedBy(

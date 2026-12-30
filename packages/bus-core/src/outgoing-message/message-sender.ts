@@ -272,6 +272,7 @@ export class MessageSender {
     const outbox = this.outboxRunner.current()
     // Slow middleware may finish after the outbox has closed, and its send mustn't reject then either
     const openOutbox = outbox?.state === OutboxState.Open ? outbox : undefined
+    const messageBeingHandled = this.messageHandlingContext.getReceived()
     const settle = Promise.withResolvers<void>()
     // Middleware may never look at it, so a rejection mustn't be reported as unhandled
     void settle.promise.catch(() => undefined)
@@ -283,10 +284,6 @@ export class MessageSender {
       ...(delayedUntil ? { dueAt: delayedUntil } : {}),
       dispatched: settle.promise
     } as OutgoingContext
-    this.settledMessages.sending(
-      this.messageHandlingContext.getReceived(),
-      context
-    )
     let dispatched = false
     let refusedInOutbox = false
     let outboxed: OutboxedMessage | undefined
@@ -314,6 +311,7 @@ export class MessageSender {
             throw error
           }
         }
+        this.settledMessages.sending(messageBeingHandled, outgoingMessage)
         if (this.readsItsQueue) {
           this.unrestoredValueWarning.checkSentMessage(outgoingMessage.message)
         }
