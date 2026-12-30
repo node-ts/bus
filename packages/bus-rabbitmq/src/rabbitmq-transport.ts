@@ -13,6 +13,7 @@ import {
   serializeError,
   Transport,
   TransportConnectionOptions,
+  TransportDeadLetters,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
@@ -33,6 +34,7 @@ import { RabbitMqBindingPruner } from './rabbitmq-binding-pruner'
 import { RabbitMqConnection } from './rabbitmq-connection'
 import { RabbitMqConnectionRecoveryConfiguration } from './rabbitmq-connection-recovery-configuration'
 import { RabbitMqConsumer } from './rabbitmq-consumer'
+import { RabbitMqDeadLetterReader } from './rabbitmq-dead-letter-reader'
 import { limitsOf, RabbitMqLimits } from './rabbitmq-limits'
 import { RabbitMqManagementClient } from './rabbitmq-management-client'
 import { RabbitMqMessageCopier } from './rabbitmq-message-copier'
@@ -98,6 +100,12 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
    */
   readonly endpointName: string
 
+  /**
+   * Reads, replays and removes the dead letters of this service. Services can share the queue, and AMQP can't show a message
+   * without taking it. So nobody else sees the dead letters until a look ends, and on a quorum queue their order can change.
+   */
+  readonly deadLetters: TransportDeadLetters
+
   constructor(private readonly configuration: RabbitMqTransportConfiguration) {
     this.endpointName = configuration.queueName
     this.definition = new RabbitMqTopologyDefinition(
@@ -108,6 +116,18 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     this.persistentMessages = configuration.persistentMessages ?? true
     this.limits = limitsOf(configuration)
     this.stopPeriod = new StopPeriod(this.limits.stopTimeoutMs)
+    this.deadLetters = new RabbitMqDeadLetterReader(
+      this.definition,
+      () => this.connection,
+      () => this.publisher,
+      () => {
+        const { managementUrl, connectionString } = configuration
+        return managementUrl
+          ? this.createManagementClient(managementUrl, connectionString)
+          : undefined
+      },
+      this.limits
+    )
   }
 
   prepare(coreDependencies: CoreDependencies): void {
@@ -315,7 +335,8 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
   }
 
   /**
-   * Creates the client of the management API that `prune()` lists bindings with
+   * Creates the client of the management API that `prune()` lists bindings with, and that the delivery limit of the dead letter
+   * queue is read with
    * @param managementUrl the URL of the management API
    * @param connectionString the AMQP URL, for the vhost, and the credentials unless `managementUrl` has its own
    */

@@ -15,10 +15,14 @@ export interface RabbitMqTransportConfiguration extends TransportConfiguration {
   connectionString: string
 
   /**
-   * The URL of RabbitMQ's management API, which `bus prune` (`bus.prune()`) needs to list the bindings of the service
-   * queue, since AMQP can't. Its user and vhost come from `connectionString`, unless the URL has a user of its own.
-   * The user needs the management tag and access to the vhost. It must be the management API of the same broker as
-   * `connectionString`: bindings are listed through the one and removed through the other. Nothing else uses it.
+   * The URL of RabbitMQ's management API, for what AMQP can't tell. Only two commands use it:
+   *
+   * - `bus prune` (`bus.prune()`) lists the bindings of the service queue
+   * - `bus failed --source dead-letters` (`bus.listDeadLetters()`) reads the delivery limit of the dead letter queue. Before
+   *   RabbitMQ 4.3 it needs that, since every look at a dead letter counts as a delivery. From 4.3 it's optional.
+   *
+   * Its user and vhost come from `connectionString`, unless the URL has a user of its own. The user needs the management tag
+   * and access to the vhost. It must be the management API of the same broker as `connectionString`.
    * @example http://rabbitmq:15672
    */
   managementUrl?: string | undefined

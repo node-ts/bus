@@ -6,18 +6,19 @@ A RabbitMQ transport (amqplib), for RabbitMQ 3.13 and 4.x. Read the root `CLAUDE
 
 Each piece of state is written by one class, and the others ask it. Calls go down this list, never up, other than the two interfaces the publisher implements: `RabbitMqConnectionWatcher` and `HeldMessages`.
 
-| File in `src`                 | What it owns                                                                                      |
-| ----------------------------- | ------------------------------------------------------------------------------------------------- |
-| `rabbitmq-transport.ts`       | The `Transport` methods, the wiring, and the order of connecting and stopping                     |
-| `rabbitmq-consumer.ts`        | The channel it consumes on, the one consumer, the messages that weren't read, and recovering them |
-| `rabbitmq-delivery-check.ts`  | When the consumer has been idle for long enough to check that the broker still delivers to it     |
-| `rabbitmq-message-copier.ts`  | Retries, dead letters, and messages that weren't read and can't be returned                       |
-| `rabbitmq-publisher.ts`       | Every send, on a confirm channel that `open-publish-channel.ts` opens                             |
-| `rabbitmq-service-queue.ts`   | Whether the service queue may be missing, getting it back, and what happens to messages meanwhile |
-| `rabbitmq-topology-keeper.ts` | Declaring and checking exchanges and queues, and which are known to exist                         |
-| `rabbitmq-deliveries.ts`      | The channel each message was received on, and settling it there                                   |
-| `rabbitmq-connection.ts`      | The connection, whether it's closing or given up on, and the waits between recovery attempts      |
-| `stop-period.ts`              | How long work gets once the transport stops                                                       |
+| File in `src`                    | What it owns                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `rabbitmq-transport.ts`          | The `Transport` methods, the wiring, and the order of connecting and stopping                     |
+| `rabbitmq-consumer.ts`           | The channel it consumes on, the one consumer, the messages that weren't read, and recovering them |
+| `rabbitmq-delivery-check.ts`     | When the consumer has been idle for long enough to check that the broker still delivers to it     |
+| `rabbitmq-message-copier.ts`     | Retries, dead letters, and messages that weren't read and can't be returned                       |
+| `rabbitmq-dead-letter-reader.ts` | Listing, replaying and removing dead letters, and the checks that looking can't delete any        |
+| `rabbitmq-publisher.ts`          | Every send, on a confirm channel that `open-publish-channel.ts` opens                             |
+| `rabbitmq-service-queue.ts`      | Whether the service queue may be missing, getting it back, and what happens to messages meanwhile |
+| `rabbitmq-topology-keeper.ts`    | Declaring and checking exchanges and queues, and which are known to exist                         |
+| `rabbitmq-deliveries.ts`         | The channel each message was received on, and settling it there                                   |
+| `rabbitmq-connection.ts`         | The connection, whether it's closing or given up on, and the waits between recovery attempts      |
+| `stop-period.ts`                 | How long work gets once the transport stops                                                       |
 
 Without state: `rabbitmq-topology.ts` (names, arguments and the plan), `rabbitmq-message-format.ts` (bus messages to and from AMQP, with `assert-sendable.ts`, `copy-headers.ts` and `headers-size.ts`), `rabbitmq-binding-pruner.ts` with `rabbitmq-management-client.ts` (`prune()`), `rabbitmq-limits.ts` (the time limits that tests shorten) and `broker-error.ts` (telling the broker's errors apart).
 
@@ -63,6 +64,17 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 - `failedAttempts` is our header. For messages returned by earlier versions, it falls back to `x-death` on the legacy retry exchange. A sender can set either to anything.
 - `deadLetterPending` marks a dead letter that waits, and its value is the `failedAt` of its failure, not `true`. An older version would copy `true` to its own dead letter, and every replay would go straight back to the dead letter queue.
 - Retry queues are per power of four from 64 ms (`retry-delay.ts`), since a TTL only expires at the head of a queue. More would let a message wait less behind a longer one, but on 3.13 each quorum queue reserves three file handles, and the broker hangs when it runs out.
+
+**Looking at dead letters** (#381, `rabbitmq-dead-letter-reader.ts`)
+
+- A quorum queue deletes a dead letter that's returned more often than its limit allows, and a policy can lower that without AMQP showing it. Before 4.3 every return counts, so the limit is read from the management API and has to be 1,000 or more. From 4.3 a `nack` doesn't count, but a closed channel does.
+- **To put messages back on a quorum queue: cancel the consumer, wait for the answer, `nack`, and only then close.** Without the cancel, the broker delivers them to it again, and closing the channel counts for all of them. A list of one deleted 50 dead letters at the 21st look.
+- **Someone else must see a consumer for as long as one holds dead letters**, or they take the rest for all there are. A quorum queue counts a cancelled consumer until it holds nothing, but a classic one doesn't. So there, close the channel with its consumer: that returns everything at once. Which type it is shows in the count after a cancel, as the management API may not be configured. A new block's consumer starts before the last one is cancelled.
+- Look past the ack before saying that a message was replayed: an ack on a channel that has closed does nothing, and shows no error. A passive declare on the same channel is answered by the queue's leader, so it proves that the queue has it. `prefetch` is answered by the connection's node: when a leader died, 20 acks passed for done. A classic queue can still forget acks in a crash, which the docs say.
+- `read` is `incomplete` when someone else consumes, fewer were found than counted, or one that came meanwhile was delivered before. A broker that doesn't answer is an error (`RabbitMqDeadLettersInterrupted`), also while messages are put back.
+- From 4.3, a queue goes on from the `x-delivery-count` of a message that the broker moved, so it can't be told from one that a sender made up. `assertMayReturn` obeys every one, since ignoring it could delete a message.
+- Blocks start small, since nobody knows how large the messages are. Only delivery tags are kept.
+- A copy leaves out `CC` and `BCC` (`copy-headers.ts`), or the broker would also send it there.
 
 **Deliveries that didn't finish** (#372). bus-core decides what they lead to; the transport only reports `abandonedDeliveries` and implements `setAside`.
 

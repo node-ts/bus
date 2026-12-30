@@ -1,4 +1,5 @@
 export * from './container'
+export * from './dead-letters'
 export * from './error'
 export * from './handler'
 export * from './health'
