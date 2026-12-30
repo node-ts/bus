@@ -153,6 +153,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.connection,
       this.topology,
       this.stopPeriod,
+      this.limits,
       this.logger
     )
   }

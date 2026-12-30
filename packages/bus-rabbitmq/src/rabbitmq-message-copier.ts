@@ -195,7 +195,8 @@ export class RabbitMqMessageCopier {
   /**
    * Copies a message so that it comes back to the service queue, then acks it. It's dead-lettered instead if the bus stops
    * while its queue may be missing.
-   * @param delay how long until it's redelivered, or undefined to put it at the back of the service queue
+   * @param requestedDelay how long until it's redelivered, or undefined to put it at the back of the service queue. It's
+   * lengthened if the service queue may not be bound by then.
    * @param counts the headers that count its deliveries, for the copy
    * @param isOptional whether to leave the message unsettled if no queue takes the copy
    * @returns whether the message was settled
@@ -203,10 +204,14 @@ export class RabbitMqMessageCopier {
    */
   private async copyBack(
     message: RabbitMqMessage,
-    delay: Milliseconds | undefined,
+    requestedDelay: Milliseconds | undefined,
     counts: Record<string, number>,
     isOptional = false
   ): Promise<boolean> {
+    const delay =
+      requestedDelay === undefined
+        ? undefined
+        : toRetryDelay(this.serviceQueue.delayUntilBound(requestedDelay))
     const meta = { ...counts, messageId: message.properties.messageId }
     // A replayed dead letter carries the failure metadata of its last failure, which is stale once it's retried
     const {
@@ -224,9 +229,7 @@ export class RabbitMqMessageCopier {
       )
     }
     const copies = [
-      ...(delay === undefined
-        ? []
-        : [this.retryCopy(message, toRetryDelay(delay), headers)]),
+      ...(delay === undefined ? [] : [this.retryCopy(message, delay, headers)]),
       this.lastCopy(headers)
     ]
     const [{ queue: firstQueue }] = copies
