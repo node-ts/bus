@@ -14,6 +14,8 @@
 // run, with Docker: first with `npm run dev` or `npm run start:dev`, and then
 // in containers. Each is sent a command, as the app's README says, and stopped
 // after the workflow's timeout: with one Ctrl+C, and with `docker compose stop`.
+// Those are done one after another, beside the ones that aren't run, since they
+// mostly wait. So each line of output starts with the app that it's about.
 //
 //   --framework <name>  Of the combinations that aren't given, skip those that
 //                       aren't on this one, which is none or nestjs
@@ -184,6 +186,7 @@ const movePorts = directory => {
 }
 
 const runApp = async (combination, options) => {
+  const name = nameOf(combination)
   if (portOffset) {
     movePorts(options.cwd)
   }
@@ -218,7 +221,7 @@ const runApp = async (combination, options) => {
       combination.framework === 'nestjs' ? restartAndAsk : ask,
       pid => process.kill(-pid, 'SIGINT')
     )
-    console.log(`  npm run ${framework.run} works`)
+    console.log(`${name}: npm run ${framework.run} works`)
 
     await compose('down', '--volumes')
     // Not with Ctrl+C: Compose can take one for two, and then kills the app
@@ -249,60 +252,99 @@ const runApp = async (combination, options) => {
         `The app's container was asked to stop at ${stoppedAt}, and didn't by itself: ${JSON.stringify(state)}\n${output}`
       )
     }
-    console.log('  docker compose up works')
+    console.log(`${name}: docker compose up works`)
   } finally {
     await compose('down', '--volumes', '--rmi', 'local')
+  }
+}
+
+/**
+ * Creates an app, as someone who runs `npm create @node-ts/bus-app` does
+ * @returns where it is, and the environment for its commands
+ */
+const create = async (combination, env) => {
+  const name = nameOf(combination)
+  await run(
+    'npm',
+    [
+      'create',
+      '@node-ts/bus-app',
+      name,
+      '--',
+      // The default isn't given, as it wasn't before there was a choice
+      ...(combination.framework === DEFAULT_FRAMEWORK
+        ? []
+        : ['--framework', combination.framework]),
+      '--transport',
+      combination.transport,
+      '--persistence',
+      combination.persistence
+    ],
+    { cwd: workDir, env }
+  )
+  return { cwd: join(workDir, name), env }
+}
+
+/**
+ * Installs, compiles and tests an app, and runs it if it was given
+ */
+const check = async (combination, options) => {
+  const name = nameOf(combination)
+  const startedAt = Date.now()
+  await run('npm', ['install'], options)
+  await run('npm', ['test'], options)
+  if (combination.framework !== DEFAULT_FRAMEWORK) {
+    // The plain apps compile their tests too, and every option is run on them
+    await run('npx', ['tsc', '--noEmit'], options)
+    // Reads the settings, so a wrong name fails here without running the app
+    await run('npm', ['run', 'provision', '--', '--dry-run'], options)
+  }
+  console.log(`${name}: compiles, and its tests pass`)
+  if (toRun.includes(name)) {
+    await runApp(combination, options)
+  }
+  console.log(`${name}: took ${Math.round((Date.now() - startedAt) / 1_000)} s`)
+}
+
+/**
+ * Checks apps one after another, and stops at the first that fails
+ */
+const checkInTurn = async apps => {
+  for (const { combination, options } of apps) {
+    try {
+      await check(combination, options)
+    } catch (error) {
+      // Not thrown, so that what's running beside it finishes, and removes its containers
+      console.error(`${nameOf(combination)}: failed. ${error.stack}`)
+      process.exitCode = 1
+      return
+    }
   }
 }
 
 let registry
 try {
   registry = await startRegistry({ reachableFromDocker: toRun.length > 0 })
-  const { env } = registry
-  for (const combination of COMBINATIONS) {
-    const name = nameOf(combination)
-    const isCreated =
-      toRun.includes(name) ||
+  const selected = COMBINATIONS.filter(
+    combination =>
+      toRun.includes(nameOf(combination)) ||
       (!values['only-run'] &&
         combination.isDefault &&
         (values.framework ?? combination.framework) === combination.framework)
-    if (!isCreated) {
-      continue
-    }
-    const startedAt = Date.now()
-    await run(
-      'npm',
-      [
-        'create',
-        '@node-ts/bus-app',
-        name,
-        '--',
-        // The default isn't given, as it wasn't before there was a choice
-        ...(combination.framework === DEFAULT_FRAMEWORK
-          ? []
-          : ['--framework', combination.framework]),
-        '--transport',
-        combination.transport,
-        '--persistence',
-        combination.persistence
-      ],
-      { cwd: workDir, env }
-    )
-    const options = { cwd: join(workDir, name), env }
-    await run('npm', ['install'], options)
-    await run('npm', ['test'], options)
-    if (combination.framework !== DEFAULT_FRAMEWORK) {
-      // The plain apps compile their tests too, and every option is run on them
-      await run('npx', ['tsc', '--noEmit'], options)
-      // Reads the settings, so a wrong name fails here without running the app
-      await run('npm', ['run', 'provision', '--', '--dry-run'], options)
-    }
-    console.log(`${name}: compiles, and its tests pass`)
-    if (toRun.includes(name)) {
-      await runApp(combination, options)
-    }
-    console.log(`  ${Math.round((Date.now() - startedAt) / 1_000)} s`)
+  )
+  // One at a time, since npm installs create-bus-app into one folder of its cache for all of them
+  const apps = []
+  for (const combination of selected) {
+    apps.push({
+      combination,
+      options: await create(combination, registry.env)
+    })
   }
+  const isRun = ({ combination }) => toRun.includes(nameOf(combination))
+  await Promise.all([
+    checkInTurn(apps.filter(app => !isRun(app))),
+    checkInTurn(apps.filter(isRun))
+  ])
 } finally {
   registry?.close()
   rmSync(workDir, { recursive: true, force: true })
