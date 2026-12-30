@@ -75,6 +75,7 @@ export interface RabbitMqConnectionWatcher {
   connectionClosedByBroker(error: Error & { code: number }): void
   setBlocked(isBlocked: boolean): void
   connectionLost(): void
+  connectionRestored(): void
 }
 
 /**
@@ -379,5 +380,6 @@ export class RabbitMqConnection {
     // A connection that recovers emits 'disconnect' when it's lost, and one that doesn't emits 'close'
     connection.on('disconnect', () => watcher.connectionLost())
     connection.on('close', () => watcher.connectionLost())
+    connection.on('connect', () => watcher.connectionRestored())
   }
 }

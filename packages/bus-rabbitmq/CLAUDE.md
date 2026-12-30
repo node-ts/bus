@@ -48,6 +48,7 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 
 - A send only resolves on its confirm. What's written may still be in the process' buffers.
 - An ordinary send has no time limit, even after `stop()`: a workflow's state is already saved, and nothing would send its message again. Only stored messages have one (`timeoutMs`), and are never written after it.
+- `close()` still writes an ordinary send whose exchange check, or the channel it needs, is in progress, within its time limit. It doesn't wait for either once the connection is lost or blocked.
 - What's unconfirmed when a channel is lost is sent again, with the same `messageId`, ahead of the rest.
 - Only a close with a numeric `code` can be because of a message (`'ECONNRESET'` isn't one, and 320 is an operator). Then what was unconfirmed is sent in groups of 16 with a `basic.qos` after each. The broker handles a channel's requests in order, so an answer means it accepted the group, even if a queue never confirms it. A message alone is refused after one channel error, or two connection errors, since something else on the connection can cause one of those.
 - While the connection is blocked (an alarm), stored messages and copies are held back, or they'd arrive as well as what's sent in their place. Closing it would lose what was written, so `dispose()` waits. amqplib emits no `unblocked` when a blocked connection is lost.
@@ -119,4 +120,4 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 - Buses that handle the same message type get each other's messages, since test files share a broker. Give a file its own message types.
 - 3.13 needs more file handles than containers get. See `test-rabbitmq` in `.circleci/config.yml`.
 - Empty a full queue with a purge. RabbitMQ confirms what's in a queue when that's deleted, so a message can be lost with it.
-- Shorten a time limit with `withLimits(configuration, { stopTimeoutMs: 100 })`.
+- Shorten a time limit with `withLimits(configuration, { stopTimeoutMs: 100 })`. Don't in a test that the transport waits for confirms: on CI, 500 of them can take over 200 ms (#500).
