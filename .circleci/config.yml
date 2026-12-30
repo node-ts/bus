@@ -441,22 +441,6 @@ jobs:
           command: |
             npm install --global pnpm@12.10.0
       - run:
-          name: Authenticate with registry
-          command: echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" > ~/repo/.npmrc
-      - run:
-          name: Check npm token
-          # Runs on every deploy, so an expired or revoked NPM_TOKEN fails here
-          # even when there's nothing to publish. Prints only the npm username.
-          command: |
-            if [ -z "$NPM_TOKEN" ]; then
-              echo "NPM_TOKEN is not set. Add it to the CircleCI project (see CONTRIBUTING.md)." >&2
-              exit 1
-            fi
-            npm whoami --registry=https://registry.npmjs.org/ || {
-              echo "npm rejected NPM_TOKEN; it may have expired or been revoked. Replace it in the CircleCI project (see CONTRIBUTING.md)." >&2
-              exit 1
-            }
-      - run:
           name: Skip publish while changesets are pending
           # Packages are published only from the "version packages" merge,
           # which consumes every changeset. While any are pending, halt the job
@@ -468,9 +452,26 @@ jobs:
             }
       - run:
           name: Publish
-          # Publishes every package whose version isn't on npm yet. Tags are
-          # created by the GitHub Releases step, not locally.
-          command: pnpm changeset publish --no-git-tag
+          # Publishes every package whose version isn't on npm yet, so a rerun
+          # publishes only what's missing. Tags are created by the GitHub
+          # Releases step, not locally.
+          #
+          # npm trusts this job (see "Trusted publishing" in CONTRIBUTING.md):
+          # pnpm exchanges NPM_ID_TOKEN for a token of each package. There's no
+          # other credential, and NPM_TOKEN is ignored even if it's still set.
+          # As a fallback, it would hide a trusted publisher that doesn't work.
+          #
+          # --v2, as the claims npm checks aren't in version 3 of the token.
+          # Without a terminal as its input, `changeset publish` fails if npm
+          # asks for 2FA, rather than waiting for someone to approve it.
+          command: |
+            NPM_ID_TOKEN="$(circleci run oidc get --v2 --claims '{"aud": "npm:registry.npmjs.org"}')"
+            export NPM_ID_TOKEN
+            node .circleci/check-trusted-publishers.mjs
+            pnpm changeset publish --no-git-tag < /dev/null || {
+              echo 'Publishing failed. Fix the errors above (see "Trusted publishing" in CONTRIBUTING.md), then use "Rerun workflow from failed": it only publishes what is missing.' >&2
+              exit 1
+            }
       - run:
           name: Create GitHub Releases
           # Needs a GITHUB_TOKEN project environment variable (see CONTRIBUTING.md)
