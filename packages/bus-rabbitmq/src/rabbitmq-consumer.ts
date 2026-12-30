@@ -149,7 +149,7 @@ export class RabbitMqConsumer implements CheckedConsumer {
       const { version } = consumer.channel.connection.serverProperties
       const canBeLost =
         this.definition.queueType === 'quorum' && version.startsWith('3.')
-      if (this.current === consumer && this.isIdle && (waiting || canBeLost)) {
+      if (waiting || canBeLost) {
         await this.replace(consumer, waiting)
       }
     } catch (error) {
@@ -361,8 +361,8 @@ export class RabbitMqConsumer implements CheckedConsumer {
     if (!channel) {
       return
     }
-    if (this.current !== old) {
-      // Stopped, cancelled or lost meanwhile
+    if (this.current !== old || !this.deliveryCheck.isQuiet) {
+      // Stopped, cancelled or lost meanwhile, or it has just got a message, so it works and more may be on their way
       abandonChannel(channel)
       return
     }

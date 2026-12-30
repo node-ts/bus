@@ -40,6 +40,13 @@ export class RabbitMqDeliveryCheck {
   ) {}
 
   /**
+   * Whether the consumer has been idle for long enough to check it, and nothing was delivered since
+   */
+  get isQuiet(): boolean {
+    return this.idleCount >= IDLE_COUNT
+  }
+
+  /**
    * Starts checking, without keeping the process running
    */
   start(): void {
@@ -66,12 +73,12 @@ export class RabbitMqDeliveryCheck {
       return
     }
     this.idleCount = this.consumer.isIdle ? this.idleCount + 1 : 0
-    if (this.idleCount < IDLE_COUNT) {
+    if (!this.isQuiet) {
       return
     }
-    this.idleCount = 0
     this.isChecking = true
     await this.consumer.checkDelivery()
     this.isChecking = false
+    this.idleCount = 0
   }
 }
