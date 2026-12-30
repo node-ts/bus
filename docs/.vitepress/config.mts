@@ -162,6 +162,7 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Benchmarks', link: '/guide/benchmarks' },
       { text: 'Handling dead letters', link: '/guide/dead-letters' },
       { text: 'OpenTelemetry', link: '/guide/opentelemetry' },
+      { text: 'Wide events', link: '/guide/wide-events' },
       { text: 'Bundling', link: '/guide/bundling' }
     ]
   },

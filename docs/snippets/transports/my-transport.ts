@@ -59,6 +59,7 @@ export class MyTransport implements Transport<BrokerMessage> {
 
   private coreDependencies!: CoreDependencies
   private logger!: Logger
+  private reportUnreadableMessage: TransportInitializationOptions['reportUnreadableMessage']
   private startedAt: Date | undefined
   private answeredAt: Date | undefined
 
@@ -163,8 +164,10 @@ export class MyTransport implements Transport<BrokerMessage> {
     handledMessageNames,
     topicIdentifiers,
     sendOnly,
-    verifyResources
+    verifyResources,
+    reportUnreadableMessage
   }: TransportInitializationOptions): Promise<void> {
+    this.reportUnreadableMessage = reportUnreadableMessage
     if (sendOnly || !verifyResources) {
       return
     }
@@ -244,14 +247,15 @@ export class MyTransport implements Transport<BrokerMessage> {
       return this.toTransportMessage(raw)
     } catch (error) {
       // It can't be read however often it's delivered, so it would come back forever
-      await this.deadLetter(
-        raw,
-        createMessageFailure(error, {
-          failedAttempts: raw.deliveryCount,
-          endpoint: this.endpointName,
-          messageId: raw.headers.messageId
-        })
-      )
+      const failure = createMessageFailure(error, {
+        failedAttempts: raw.deliveryCount,
+        endpoint: this.endpointName,
+        messageId: raw.headers.messageId
+      })
+      const deadLettered = this.deadLetter(raw, failure)
+      // The bus doesn't see this message, so tell it for withWideEvents()
+      this.reportUnreadableMessage?.(failure, deadLettered)
+      await deadLettered
       return undefined
     }
   }

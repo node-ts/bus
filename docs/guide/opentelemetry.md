@@ -66,26 +66,45 @@ The process span is named `process <$name>`, after the message, rather than `pro
 
 An error that fails a handler is recorded on its span, and on the process span, with the span's status set to error and an `error.type` attribute of the error's class name. A [message with no handler](/guide/recoverability#messages-with-no-handler) has a process span with the `error.type` `HandlerNotRegistered` for each attempt, unless it's discarded, which is recorded as handled.
 
+The process span ends when the message's handling does, as it did before the outcome was recorded on it. It's only exported once the message is settled, so that the span can say how. If [`dispose()` stops waiting](/getting-started/shutting-down) for a message, its span ends then.
+
+The bus handles messages, and sends [stored](/guide/delayed-delivery) and [recurring](/guide/recurring-messages) ones, outside of the span that's active when you call `bus.start()`. A startup span, or that of the request that started the bus, doesn't become their parent. `bus.receive()` does keep the active span, such as a Lambda invocation's, which becomes the parent of a message that carries no trace context.
+
 The handler span is named after the handler, so give function handlers a name:
 
 <<< @/snippets/opentelemetry-options.ts#handler-name
 
 Spans have these attributes:
 
-| Attribute                             | Value                                                                                                                                                                                                                              |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `messaging.system`                    | The `messagingSystem` option. `node_ts_bus` by default                                                                                                                                                                             |
-| `messaging.operation.name`            | `send`, `publish`, `reply` or `process`                                                                                                                                                                                            |
-| `messaging.operation.type`            | `send` for a send, publish or reply, and `process` for a received message                                                                                                                                                          |
-| `messaging.destination.name`          | The message's `$name` where it's sent or published, the requester's return address (`replyTo`) for a reply, and the `endpointName` option where it's received                                                                      |
-| `messaging.message.id`                | The [message id](/guide/message-attributes/message-id)                                                                                                                                                                             |
-| `messaging.message.conversation_id`   | The [correlation id](/guide/message-attributes#correlation-id)                                                                                                                                                                     |
-| `node_ts_bus.message.name`            | The message's `$name`                                                                                                                                                                                                              |
-| `node_ts_bus.handler.name`            | The handler's name, on handler spans                                                                                                                                                                                               |
-| `node_ts_bus.dropped.reason`          | Why a message was never sent, on send spans: `handler-failed`, `message-failed-or-returned`, `middleware-skipped`, `rejected` (which also records the error), `outbox-flush-failed` or `duplicate`                                 |
-| `node_ts_bus.message.failed_attempts` | How many earlier attempts at handling the message failed, on process spans. `0` on the first attempt                                                                                                                               |
-| `node_ts_bus.message.due_at`          | When a message sent with `deliverAfter` or `deliverAt` is due, as an ISO 8601 timestamp, on its send span                                                                                                                          |
-| `error.type`                          | The class name of the error, when one was thrown. For several failed handlers, it's `HandlerDispatchRejected`, and for a message a handler failed or returned without throwing, `FailMessageRequested` or `ReturnMessageRequested` |
+| Attribute                                  | Value                                                                                                                                                                                                                              |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messaging.system`                         | The `messagingSystem` option. `node_ts_bus` by default                                                                                                                                                                             |
+| `messaging.operation.name`                 | `send`, `publish`, `reply` or `process`                                                                                                                                                                                            |
+| `messaging.operation.type`                 | `send` for a send, publish or reply, and `process` for a received message                                                                                                                                                          |
+| `messaging.destination.name`               | The message's `$name` where it's sent or published, the requester's return address (`replyTo`) for a reply, and the `endpointName` option where it's received                                                                      |
+| `messaging.message.id`                     | The [message id](/guide/message-attributes/message-id)                                                                                                                                                                             |
+| `messaging.message.conversation_id`        | The [correlation id](/guide/message-attributes#correlation-id)                                                                                                                                                                     |
+| `node_ts_bus.message.name`                 | The message's `$name`                                                                                                                                                                                                              |
+| `node_ts_bus.handler.name`                 | The handler's name, on handler spans                                                                                                                                                                                               |
+| `node_ts_bus.dropped.reason`               | Why a message was never sent, on send spans: `handler-failed`, `message-failed-or-returned`, `middleware-skipped`, `rejected` (which also records the error), `outbox-flush-failed` or `duplicate`                                 |
+| `node_ts_bus.message.failed_attempts`      | How many earlier attempts at handling the message failed, on process spans. `0` on the first attempt                                                                                                                               |
+| `node_ts_bus.message.due_at`               | When a message sent with `deliverAfter` or `deliverAt` is due, as an ISO 8601 timestamp, on its send span                                                                                                                          |
+| `node_ts_bus.message.outcome`              | How the attempt ended, on process spans: `handled`, `duplicate`, `retried`, `dead-lettered`, `set-aside`, `settlement-failed` or `abandoned`. [Wide events](/guide/wide-events#what-an-event-holds) explains each                  |
+| `node_ts_bus.message.retry_delay_ms`       | How long until a retried message is delivered again, on process spans                                                                                                                                                              |
+| `node_ts_bus.message.queue_time_ms`        | From when the message was first sent until it was received, on process spans                                                                                                                                                       |
+| `node_ts_bus.message.abandoned_deliveries` | How many deliveries before this one ended without the message being settled, on process spans, if any did                                                                                                                          |
+| `node_ts_bus.message.lease_ended`          | `true` if the broker may have delivered the message again while it was handled, on process spans                                                                                                                                   |
+| `node_ts_bus.settlement.error.type`        | The class name of the error that stopped the message from being settled, on process spans                                                                                                                                          |
+| `node_ts_bus.fields.<name>`                | [Your own fields](#your-own-fields), on process spans                                                                                                                                                                              |
+| `error.type`                               | The class name of the error, when one was thrown. For several failed handlers, it's `HandlerDispatchRejected`, and for a message a handler failed or returned without throwing, `FailMessageRequested` or `ReturnMessageRequested` |
+
+### Your own fields
+
+Handlers, workflow handlers and middleware can add fields to the process span with `ctx.addWideEventFields()`:
+
+<<< @/snippets/wide-events.ts#fields
+
+They become the attributes `node_ts_bus.fields.roomId`, `node_ts_bus.fields.bookingId` and `node_ts_bus.fields.reserveMs`, even if the attempt fails. A field that's `null` is left out, since an attribute can't be. This needs no `withWideEvents()`, whose sampling doesn't affect spans. [Wide events](/guide/wide-events#adding-your-own-fields) has the types and limits.
 
 ## Trace context
 
@@ -113,7 +132,7 @@ Metrics have the span attributes that don't identify a single message: `messagin
 A message is counted as sent when it reaches the transport: for one sent from a handler, that's when the outbox the message's handlers share is flushed after they resolve, and a delayed one is counted as scheduled instead, when it's stored. With the [transactional outbox](/guide/outbox), a message is counted as sent when its transaction is committed, since it's sent from the persistence if it can't be sent straight away, and a delayed one is still counted as scheduled. A message that's never sent, such as one from a handler that failed, isn't counted. Critical time is measured from the message's [`sentAt`](/guide/message-attributes/message-id), so it's only as accurate as the clocks of the sending and receiving hosts agree. A message without a `sentAt`, such as one from outside the bus, isn't measured.
 
 ::: info Retried or dead-lettered
-An attempt where a handler called `failMessage()` or `returnMessage()` is recorded as failed: the process span has an error status, its duration and `node_ts_bus.failed.messages` have an `error.type` of `FailMessageRequested` or `ReturnMessageRequested`, and no critical time is recorded. Whether the recoverability policy then retried a failed message, and with what delay, or dead-lettered it isn't recorded: the bus decides that after the middleware has finished, so it isn't known to middleware.
+An attempt where a handler called `failMessage()` or `returnMessage()` is recorded as failed: the process span has an error status, its duration and `node_ts_bus.failed.messages` have an `error.type` of `FailMessageRequested` or `ReturnMessageRequested`, and no critical time is recorded. The span's `node_ts_bus.message.outcome` says whether the [recoverability policy](/guide/recoverability) then retried the message or dead-lettered it. Metrics don't, since they're recorded before the message is settled.
 :::
 
 ## Options
@@ -137,6 +156,7 @@ Span, metric and attribute names follow the [OpenTelemetry messaging semantic co
 ## See also
 
 - [Middleware](/guide/middleware)
+- [Wide events](/guide/wide-events), for one log record per message
 - [Message ids and idempotent handlers](/guide/message-attributes/message-id)
 - [Correlation id](/guide/message-attributes#correlation-id)
 - [`openTelemetry`](/api/bus-opentelemetry/functions/openTelemetry) and [`OpenTelemetryOptions`](/api/bus-opentelemetry/interfaces/OpenTelemetryOptions) in the API reference
