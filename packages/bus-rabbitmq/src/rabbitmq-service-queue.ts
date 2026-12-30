@@ -1,5 +1,6 @@
 import {
   Logger,
+  Milliseconds,
   ResourcesNotProvisioned,
   serializeError
 } from '@node-ts/bus-core'
@@ -12,6 +13,7 @@ import {
   isTemporaryRefusal
 } from './broker-error'
 import { abandonChannel, RabbitMqConnection } from './rabbitmq-connection'
+import { RabbitMqLimits } from './rabbitmq-limits'
 import {
   DEFAULT_EXCHANGE,
   OutgoingRabbitMqMessage
@@ -61,7 +63,8 @@ export interface HeldMessages {
  *
  * - A message this service handles waits, or is rejected if somebody has to fix the queue first (`refusalFor`). That's only
  *   known when the bus provisioned at startup.
- * - A retry waits, since it comes back through the queue's exchange, unless the queue is still consumed from.
+ * - A retry waits, since it comes back through the queue's exchange, unless the queue is still consumed from. Its
+ *   delay is lengthened if it could fall due before the queue is bound to that exchange (`delayUntilBound`).
  * - Anything else is sent, dead letters included.
  * - Once the time that stopping takes has passed, nothing waits. Sends are rejected, and retries dead-lettered.
  * - A message whose consumer the broker cancelled is copied, rather than left to the broker, when the bus stops before
@@ -85,6 +88,10 @@ export class RabbitMqServiceQueue {
    * so a copy of one would be another message.
    */
   private isUnavailable = false
+  /**
+   * When the queue was last found again after it was missing, on the clock of `performance.now()`
+   */
+  private foundAt = -Infinity
   private held: HeldMessages | undefined
   private readonly refusalLog: RepeatedErrorLog
 
@@ -93,6 +100,7 @@ export class RabbitMqServiceQueue {
    * @param connection the connection to check and declare the queue on
    * @param topology declares and checks what's on the broker
    * @param stopPeriod how long messages can wait once the transport stops
+   * @param limits how long a queue that's back may not be bound yet
    * @param logger the transport's logger
    */
   constructor(
@@ -100,6 +108,7 @@ export class RabbitMqServiceQueue {
     private readonly connection: RabbitMqConnection,
     private readonly topology: RabbitMqTopologyKeeper,
     private readonly stopPeriod: StopPeriod,
+    private readonly limits: RabbitMqLimits,
     private readonly logger: Logger
   ) {
     this.refusalLog = new RepeatedErrorLog(logger)
@@ -169,6 +178,23 @@ export class RabbitMqServiceQueue {
     return this.stopPeriod.isOverdue
       ? { ...refusal, isTemporary: false, hasStopped: true }
       : { ...refusal, isTemporary: true }
+  }
+
+  /**
+   * Lengthens the delay of a retry that could fall due before the queue is bound to its exchange, since RabbitMQ would
+   * drop it then. Provisioning declares a missing queue before it binds it, and AMQP can't tell whether that's done. When
+   * the bus provisioned at startup, it binds the queue itself before the queue counts as found.
+   * @param delay how long until the retry falls due, in milliseconds
+   * @returns the same delay, unless the queue is missing or was until a moment ago
+   */
+  delayUntilBound(delay: Milliseconds): Milliseconds {
+    if (this.topology.declaresAtRuntime) {
+      return delay
+    }
+    const now = performance.now()
+    // While the queue is missing, the retry isn't sent until it's found
+    const foundAt = this.currentRefusal ? now : this.foundAt
+    return Math.max(delay, foundAt + this.limits.bindingTimeMs - now)
   }
 
   /**
@@ -339,6 +365,7 @@ export class RabbitMqServiceQueue {
       return
     }
     this.currentRefusal = undefined
+    this.foundAt = performance.now()
     if (this.refusalLog.reset()) {
       this.logger.info('RabbitMQ topology restored', {
         queueName: this.definition.queueName
