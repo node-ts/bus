@@ -53,6 +53,16 @@ Class handlers and workflows can also be registered by listing them in `BusModul
 
 <<< @/snippets/nestjs.ts#for-feature
 
+### Factory providers
+
+A decorated class can also be provided by a `useFactory` provider of any scope, with the class as its token:
+
+<<< @/snippets/nestjs.ts#factory-provider
+
+A request-scoped or transient factory creates nothing until a message is handled, so the token is all that names the class. Under another token, such as a string, the bus can't find it or warn about it, so its messages aren't handled.
+
+The bus warns at startup about a decorated class it can't register, such as one whose factory returns an object that isn't an instance of it, which is how a test can replace a handler. To register it anyway, list it in `BusModule.forFeature()`.
+
 ### Messages that need generated types
 
 A message or workflow state with a field that JSON can't restore, such as a `Date`, needs [generated message types](/guide/serializers/message-types). The compiler can't see from a feature module whether the bus has them, so it rejects these registrations, naming the fields, until you set `generatedTypes: true`. The decorators, `forFeature()` and `forFeatureAsync()` all take it:
