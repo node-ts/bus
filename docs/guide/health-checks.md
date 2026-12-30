@@ -72,7 +72,9 @@ Alert when `status` is `unhealthy` for longer than a restart of the broker takes
 - `persistence` is the connection to the database.
 - `dispatcher` is the sending of stored messages, such as [delayed](/guide/delayed-delivery) ones. It's only there on a bus that sends them. If [a dedicated scheduler](/guide/delayed-delivery#running-a-dedicated-scheduler) does that for your service, probe the scheduler too, and alert on [messages that are overdue](/guide/scaling-and-monitoring#what-to-alert-on).
 
-An `unknown` part has nothing to go by, such as a transport that hasn't been started. It doesn't make the bus unhealthy.
+An `unknown` part has nothing to go by, such as a transport that hasn't been started. It doesn't make the bus unhealthy, or not ready.
+
+With [`withOutbox()`](/guide/outbox) on Postgres, handlers that use up the connection pool look like an outage of the database after 10 seconds, since the bus can't ask for stored messages either. Make the pool larger than the bus' concurrency.
 
 Also [alert on the queue](/guide/scaling-and-monitoring), which shows a service that isn't running at all.
 
@@ -95,12 +97,12 @@ The bus waits for 5 seconds after it notices an outage before `status` changes, 
 | [Postgres](/transports/postgres), as the transport or persistence | 11 seconds             | 11 seconds                                   |
 | [MongoDB](/persistence/mongodb)                                   | 5 seconds              | 10 seconds                                   |
 
-Once the broker or database answers again, `status` is `healthy` as soon as the bus has reconnected. That took up to 25 seconds, since it waits longer between attempts the longer an outage lasts.
+Once the broker or database answers again, `status` is `healthy` as soon as the bus has reconnected. That took up to 25 seconds for a broker, and it can take up to a minute for a persistence, since the bus waits longer between attempts the longer an outage lasts.
 
 It can take longer:
 
 - **On Amazon SQS and Postgres, while every worker is handling a message.** Nothing is read meanwhile, so nothing fails.
-- **On a persistence, when the bus doesn't send stored messages.** A bus that does asks the database every second. Any other only notices an outage of Postgres when a message needs it, and one of MongoDB that stops answering after about 40 seconds.
+- **On a persistence, when the bus doesn't send stored messages.** A bus that does asks the database every second. Any other never notices an outage of Postgres, so its `persistence` is always `unknown`, and notices that MongoDB stopped answering after about 40 seconds.
 
 On [AWS Lambda](/transports/sqs-lambda), Lambda reads the queue, so `transport` is `unknown`, and there's nothing to probe.
 
