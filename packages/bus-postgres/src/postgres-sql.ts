@@ -147,7 +147,7 @@ const CONNECTION_REFUSED_SQL_STATE = /^(08|28|3D|53300|57P)/
 /**
  * Whether an error is Postgres answering a statement, rather than one of connecting
  */
-const isStatementError = (error: unknown): boolean => {
+export const isStatementError = (error: unknown): boolean => {
   const { code } = (error ?? {}) as { code?: unknown }
   return (
     typeof code === 'string' &&

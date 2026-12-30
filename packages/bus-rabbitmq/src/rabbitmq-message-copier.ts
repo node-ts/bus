@@ -8,7 +8,6 @@ import {
   Milliseconds,
   serializeError
 } from '@node-ts/bus-core'
-import { Message } from '@node-ts/bus-messages'
 import { Message as RabbitMqMessage } from 'amqplib'
 import { isChannelLost } from './broker-error'
 import {
@@ -34,7 +33,8 @@ import {
   DEFAULT_EXCHANGE,
   getAbandonedDeliveries,
   getFailedAttempts,
-  isDeliveryUncounted
+  isDeliveryUncounted,
+  messageNameOf
 } from './rabbitmq-message-format'
 import { RabbitMqPublisher } from './rabbitmq-publisher'
 import { RabbitMqServiceQueue } from './rabbitmq-service-queue'
@@ -94,18 +94,6 @@ interface RabbitMqCopy {
    * Declares or checks the queue
    */
   prepare?: () => Promise<void>
-}
-
-/**
- * Reads the `$name` of a received message, for errors
- */
-const messageNameOf = ({ content }: RabbitMqMessage): string | undefined => {
-  try {
-    const message = JSON.parse(content.toString()) as Message | null
-    return typeof message?.$name === 'string' ? message.$name : undefined
-  } catch {
-    return undefined
-  }
 }
 
 /**

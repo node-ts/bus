@@ -14,7 +14,8 @@ export enum RabbitMqNotConfirmedReason {
   Refused = 'refused',
 
   /**
-   * The bus' time limit for a stored message passed. The bus sends it again later.
+   * The bus' time limit for a stored message passed, and the bus sends it again later. Or that for replaying a dead letter
+   * did.
    */
   TimedOut = 'timed-out',
 
@@ -43,8 +44,12 @@ const HELP: Record<RabbitMqNotConfirmedReason, string> = {
     'A message the bus has stored is sent by another instance, or once the bus restarts. Any other has to be sent again. To avoid that, await each send before disposing the bus, or use withOutbox().'
 }
 
-const STOPPED_COPY_HELP =
-  'The message is still on the service queue, so RabbitMQ delivers it again and nothing needs to be done, unless that queue was deleted.'
+const COPY_HELP: Partial<Record<RabbitMqNotConfirmedReason, string>> = {
+  [RabbitMqNotConfirmedReason.Stopped]:
+    'The message is still on the service queue, so RabbitMQ delivers it again and nothing needs to be done, unless that queue was deleted.',
+  [RabbitMqNotConfirmedReason.TimedOut]:
+    'Check that RabbitMQ is reachable and has no memory or disk alarm. While it has one, it takes no messages.'
+}
 
 /**
  * Thrown by a send, publish or reply when RabbitMQ didn't confirm that it has the message
@@ -60,8 +65,7 @@ export class RabbitMqMessageNotConfirmed extends Error {
    * @param reason why it wasn't confirmed
    * @param mayArrive whether a queue may have it, or get it later, so sending it again could repeat it
    * @param error the error of the broker, the connection or amqplib, if there was one
-   * @param isCopy whether it's the retry or dead letter copy of a received message, which stays on the service queue until
-   * a copy is confirmed
+   * @param isCopy whether it's a copy of a received message, which stays on its queue until the copy is confirmed
    */
   constructor(
     readonly messageName: string | undefined,
@@ -76,10 +80,7 @@ export class RabbitMqMessageNotConfirmed extends Error {
     super(
       `RabbitMQ ${DESCRIPTIONS[reason]}: ${isCopy ? 'the copy of ' : ''}message ${messageName ?? 'of an unknown type'} (${messageId ?? 'no id'}) to ${destination}${cause}`
     )
-    this.help =
-      isCopy && reason === RabbitMqNotConfirmedReason.Stopped
-        ? STOPPED_COPY_HELP
-        : HELP[reason]
+    this.help = (isCopy && COPY_HELP[reason]) || HELP[reason]
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

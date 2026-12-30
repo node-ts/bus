@@ -9,7 +9,7 @@ const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
 /**
  * Escapes what could move the cursor or hide text in a terminal, since ids and errors can hold what others chose
  */
-const printable = (text: string): string =>
+export const printable = (text: string): string =>
   text.replace(CONTROL_CHARACTERS, character =>
     character
       .split('')
@@ -20,7 +20,7 @@ const printable = (text: string): string =>
 /**
  * Writes a report as JSON, with the characters that JSON leaves in but a terminal may act on escaped too
  */
-export const toJson = (report: StoredFailedListReport): string =>
+export const toJson = (report: object): string =>
   JSON.stringify(report, undefined, 2).split('\n').map(printable).join('\n')
 
 const describeCount = (count: number): string =>
