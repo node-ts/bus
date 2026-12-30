@@ -22,7 +22,9 @@ import {
   createUser,
   deleteUser,
   messageTypes,
+  REPLIES,
   setPermissions,
+  TcpProxy,
   TestMissingQueueCommand,
   TestMissingQueueTask
 } from './test'
@@ -93,6 +95,7 @@ describe('RabbitMqTransport', () => {
     events.setMaxListeners(2 * HANDLING_COUNT)
     let handlingCount = 0
     const handled: string[] = []
+    const returned: string[] = []
     const logger = Mock.ofType<Logger>()
     const failures: { queueName: string; error: { message: string } }[] = []
     // Only the first failure is an error, and then one a minute
@@ -113,6 +116,9 @@ describe('RabbitMqTransport', () => {
       .setup(l => l.info('RabbitMQ consumer restored', It.isAny()))
       .callback(() => events.emit('restored'))
     logger
+      .setup(l => l.debug('RabbitMQ consumer restored', It.isAny()))
+      .callback(() => events.emit('replaced'))
+    logger
       .setup(l =>
         l.warn(
           It.is<string>(m => m.includes('Lost connection')),
@@ -132,6 +138,9 @@ describe('RabbitMqTransport', () => {
             TestMissingQueueCommand,
             async ({ value, holdHandler }, _attributes, ctx) => {
               handled.push(value)
+              if (bus.getHandlingContext()!.abandonedDeliveries) {
+                returned.push(value)
+              }
               received.emit(value)
               if (holdHandler) {
                 handlingCount++
@@ -186,6 +195,10 @@ describe('RabbitMqTransport', () => {
        * The value of each command that was handled, once for each time
        */
       handled,
+      /**
+       * The values of those that RabbitMQ had delivered before, without them being settled
+       */
+      returned,
       provision,
       queueName,
       deadLetterQueueName,
@@ -207,6 +220,10 @@ describe('RabbitMqTransport', () => {
       outlastRetries: async () => failed(MAX_RETRIES + 2),
       failed,
       restored: async () => once(events, 'restored'),
+      /**
+       * Resolves once a consumer that was idle is replaced
+       */
+      replaced: async () => once(events, 'replaced'),
       disconnected: async () => once(events, 'disconnected'),
       /**
        * Resolves once the handler holds a command that was sent with `holdHandler`. It fails or retries the command when released.
@@ -317,6 +334,12 @@ describe('RabbitMqTransport', () => {
     )
   }
 
+  /**
+   * Whether RabbitMQ is a version on which an idle consumer is replaced now and then, in case it was lost
+   */
+  const replacesIdle = () =>
+    connection.connection.serverProperties.version.startsWith('3.')
+
   const queueExists = async (queueName: string) =>
     isFound(async checkChannel => checkChannel.checkQueue(queueName))
 
@@ -398,6 +421,127 @@ describe('RabbitMqTransport', () => {
       })
     }
   )
+
+  describe('when the service queue is deleted, declared again and deleted again at once', () => {
+    const sut = createSut('deleted-twice', false)
+    const { arguments: queueArguments } = new RabbitMqTopologyDefinition(
+      sut.queueName,
+      sut.deadLetterQueueName,
+      'quorum'
+    ).serviceQueueDefinition()
+
+    beforeAll(async () => {
+      await sut.start()
+      await sut.sendAndReceive('before')
+      await Promise.all([
+        channel.deleteQueue(sut.queueName),
+        channel.assertQueue(sut.queueName, { arguments: queueArguments })
+      ])
+      // RabbitMQ 3.13 only loses the consumer once it lists it for the new queue
+      while (!(await sut.countConsumers())) {
+        await sleep(20)
+      }
+      const failed = sut.failed(1)
+      await channel.deleteQueue(sut.queueName)
+      await failed
+    })
+
+    afterAll(sut.dispose)
+
+    it('should report the missing queue', () => {
+      expect(sut.failures[0]).toMatchObject({ queueName: sut.queueName })
+    })
+
+    it('should receive once the queue exists', async () => {
+      await sut.provision()
+      await sut.sendAndReceive('recreated')
+      expect(await sut.countConsumers()).toEqual(1)
+    })
+  })
+
+  describe('when an idle consumer is replaced while RabbitMQ would refuse to declare the topology', () => {
+    const sut = createSut('replaced-refused', true)
+    const retryQueueName = `${sut.queueName}-retry-64ms`
+
+    beforeAll(async () => {
+      await sut.start()
+      // The first send declares the topology again, on its new channel
+      await sut.sendAndReceive('before')
+      await channel.deleteQueue(retryQueueName)
+      await channel.assertQueue(retryQueueName, {
+        arguments: { 'x-queue-type': 'classic' }
+      })
+      if (replacesIdle()) {
+        await Promise.race([sut.replaced(), sut.failed(1)])
+      }
+    })
+
+    afterAll(async () => {
+      await sut.dispose()
+      await channel.deleteQueue(retryQueueName)
+    })
+
+    it('should send and receive, and report nothing', async () => {
+      await sut.sendAndReceive('after')
+      expect(sut.failures).toEqual([])
+      expect(await sut.countConsumers()).toEqual(1)
+    })
+  })
+
+  describe('when an idle consumer is being replaced', () => {
+    let proxy: TcpProxy
+    let sut: ReturnType<typeof createSut>
+
+    beforeEach(async () => {
+      proxy = new TcpProxy(connectionString)
+      await proxy.listen()
+      sut = createSut('replacing', false, {
+        connectionString: proxy.connectionString
+      })
+      await sut.start()
+    })
+
+    afterEach(async () => {
+      proxy.release()
+      await sut.dispose()
+      await proxy.close()
+    })
+
+    /**
+     * Waits until RabbitMQ accepts the new consumer, and holds back what it or the bus sends from then on
+     */
+    const accepted = async (hold: 'requests' | 'replies') => {
+      if (replacesIdle()) {
+        proxy.holdFrom = { reply: REPLIES.consumerAccepted, hold }
+        await proxy.holding()
+      }
+    }
+
+    it('should handle messages that arrive meanwhile without returning any', async () => {
+      await accepted('requests')
+      // One for each consumer
+      for (const value of ['first', 'second']) {
+        channel.publish(
+          TestMissingQueueCommand.NAME,
+          '',
+          Buffer.from(JSON.stringify(new TestMissingQueueCommand(value)))
+        )
+      }
+      await sut.allDelivered()
+      proxy.release()
+      await sut.sendAndReceive('last')
+      expect([...sut.handled].sort()).toEqual(['first', 'last', 'second'])
+      expect(sut.returned).toEqual([])
+    })
+
+    it('should leave no consumer when it stops', async () => {
+      await accepted('replies')
+      const stopped = sut.bus.stop()
+      proxy.release()
+      await stopped
+      expect(await sut.countConsumers()).toEqual(0)
+    })
+  })
 
   describe('when messages wait in the queue for longer than a check for that takes, because the handler is slow', () => {
     const sut = createSut('slow-handler', false)

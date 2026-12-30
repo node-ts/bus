@@ -1,4 +1,5 @@
 import { Logger, Milliseconds, serializeError } from '@node-ts/bus-core'
+import { isNotFound } from './broker-error'
 
 /**
  * How many checks in a row must find messages that aren't delivered, before consuming again. One could be on its way.
@@ -30,13 +31,19 @@ export interface CheckedConsumer {
   readonly canBeLost: boolean
   /**
    * Asks the broker how many messages wait in the queue, other than those it has delivered
+   * @throws the broker's error if the queue can't be used
    */
   countWaiting(): Promise<number>
   /**
-   * Replaces the consumer
+   * Replaces the consumer, or leaves it as it is if the broker refuses that
    * @param waiting how many messages wait in the queue, if it's known that they aren't delivered
+   * @throws the broker's error if it refuses
    */
-  consumeAgain(waiting?: number): void
+  consumeAgain(waiting?: number): Promise<void>
+  /**
+   * Restores the queue and the consumer, since the queue is missing
+   */
+  queueMissing(): void
 }
 
 /**
@@ -126,18 +133,18 @@ export class RabbitMqDeliveryCheck {
       if (this.waitingChecks >= this.checksNeeded) {
         this.checksNeeded = Math.min(this.checksNeeded * 2, MAX_CHECKS)
         this.reset()
-        this.consumer.consumeAgain(waiting)
-      } else if (
-        this.idleChecks >= IDLE_CHECKS &&
-        !waiting &&
-        this.consumer.canBeLost
-      ) {
+        await this.consumer.consumeAgain(waiting)
+      } else if (this.idleChecks >= IDLE_CHECKS && this.consumer.canBeLost) {
         this.reset()
-        this.consumer.consumeAgain()
+        await this.consumer.consumeAgain()
       }
     } catch (error) {
       this.reset()
-      this.logger.debug('Could not check for messages that are not delivered', {
+      if (isNotFound(error)) {
+        this.consumer.queueMissing()
+        return
+      }
+      this.logger.debug('Could not check that messages are delivered', {
         error: serializeError(error)
       })
     } finally {
