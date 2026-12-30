@@ -53,7 +53,11 @@ export const createRecordingHandlerContext = (
   overrides: HandlerContextOverrides,
   requestName: string
 ): RecordingHandlerContext => {
-  const { replyTo, ...contextOverrides } = overrides
+  const {
+    replyTo,
+    signal = new AbortController().signal,
+    ...contextOverrides
+  } = overrides
   const destination = Object.hasOwn(overrides, 'replyTo')
     ? replyTo
     : TEST_RETURN_ADDRESS
@@ -64,6 +68,7 @@ export const createRecordingHandlerContext = (
     >
   > = {
     correlationId: undefined,
+    signal,
     sent: [],
     published: [],
     replied: [],

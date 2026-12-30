@@ -19,7 +19,7 @@ export const isMessageInvalid = (error: unknown): boolean =>
   )
 
 /**
- * Whether SNS refused a request because the caller isn't allowed to make it
+ * Whether SNS or SQS refused a request because the caller isn't allowed to make it
  */
 export const isAccessDenied = (error: unknown): boolean =>
   [

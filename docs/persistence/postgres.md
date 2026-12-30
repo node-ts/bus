@@ -41,13 +41,28 @@ Create a `PostgresPersistence` and pass it to the bus configuration:
 | `connection` | The [pg `Pool`](https://node-postgres.com/apis/pool) settings, such as `connectionString` and `max`.                                                                                           |
 | `schemaName` | The schema of the workflow tables, such as `workflows`. Provisioning creates it if it doesn't exist. The name is quoted, so it's case-sensitive and used exactly as given. `public` works too. |
 
-To share a pool with the rest of your application, pass your `Pool` as the second constructor argument. Give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`: `pg` emits `error` when an idle connection is lost, as in a restart or failover, and without a listener that ends the process.
+To share a pool with the rest of your application, pass your `Pool` as the second constructor argument. Give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`: `pg` emits `error` when an idle connection is lost, as in a restart or failover, and without a listener that ends the process. Turn on [TCP keepalive](#when-the-database-stops-answering) for it too.
 
 `bus.dispose()` closes the pool, so dispose the bus after everything else that uses it. The bus disposes itself on `SIGINT` and `SIGTERM`, unless [your application listens for them](/getting-started/shutting-down#shutting-down-yourself).
 
 ## Lost connections
 
 When an idle connection of the pool that the persistence makes is lost, it logs a warning, and the pool connects again when a connection is needed. If the connection of a [transaction](#transactions) is lost, the persistence logs a warning on any pool, and the message being handled fails and is retried.
+
+### When the database stops answering
+
+A server that freezes or drops off the network doesn't close its connections, and a query that waits for its answer could wait forever, even once a replacement has taken its address, as in a failover. So the persistence and the [transport](/transports/postgres) turn on TCP keepalive for the connections they make, with a delay of 10 seconds. A waiting query then fails within about 20 seconds of the server's host being gone or replaced, and the bus goes on with a new connection.
+
+Your own `keepAlive` and `keepAliveInitialDelayMillis` in `connection` are used instead if you set them. A pool that you pass in keeps its own settings, and `pg` leaves keepalive off by default, so turn it on:
+
+<<< @/snippets/postgres-shared-pool.ts
+
+Keepalive doesn't end every query:
+
+- **A server that's frozen while its host still answers**, such as a process that's stopped or a disk that hangs. The host answers keepalive, so the query waits until the server answers, or its host is gone or replaced.
+- **A query sent just after the host was gone.** The operating system keeps sending it instead of checking the connection. Linux gives up after about 15 minutes (`net.ipv4.tcp_retries2`). If a replacement takes the address before then, the query fails the next time it's sent, up to 2 minutes later.
+
+`query_timeout` in `connection`, or in your pool's settings, ends a query in both cases. It isn't set by default, because it also ends your own long queries that use the same connections, such as those of handlers with [`postgresTransaction(ctx)`](#transactions). Set it well above your slowest query.
 
 ## Tables
 

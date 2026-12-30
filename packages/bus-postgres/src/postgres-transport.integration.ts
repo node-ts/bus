@@ -457,6 +457,8 @@ describe('PostgresTransport', () => {
       }
       const bus = configure
         .withLogger(silentLogger)
+        // Some of these handlers outlast the timeout on purpose. The lease tests cover renewing it.
+        .withMaxLeaseRenewal(0)
         .withMessageTypes(messageTypes)
         .withTransport(
           options.pool
@@ -1081,6 +1083,7 @@ describe('PostgresTransport', () => {
           .withPersistence(new PostgresPersistence(outboxConfiguration))
           .withOutbox()
           .withConcurrency(2)
+          .withMaxLeaseRenewal(0)
           .withAutoProvision()
           .withMiddleware({
             incoming: async (_, next) => {

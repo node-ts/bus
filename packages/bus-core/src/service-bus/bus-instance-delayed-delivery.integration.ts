@@ -886,4 +886,63 @@ describe('BusInstance delayed delivery', () => {
       expect(steps).toEqual(['sent', 'transport stopped'])
     })
   })
+
+  describe('when the store works again after an outage, with nothing due', () => {
+    const delay = 200
+    const events = new EventEmitter()
+    let bus: BusInstance
+    let sentAt: number
+    let receivedAt: number
+
+    /**
+     * An in-memory persistence whose first claims of sends and publishes fail
+     */
+    class RecoveringPersistence extends InMemoryPersistence {
+      private failuresLeft = 2
+
+      async claimDueOutgoingMessages(
+        options: ClaimOutgoingMessagesOptions
+      ): Promise<OutgoingMessage[]> {
+        if (options.replies === false) {
+          if (this.failuresLeft > 0) {
+            this.failuresLeft--
+            throw new Error('The store is down')
+          }
+          events.emit('claimed')
+        }
+        return super.claimDueOutgoingMessages(options)
+      }
+    }
+
+    beforeAll(async () => {
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(silentLogger)
+        .withTransport(fastQueue())
+        .withPersistence(new RecoveringPersistence())
+        .withHandler(
+          handlerFor(TestCommand, async () => {
+            events.emit('received')
+          })
+        )
+        .build()
+      await bus.initialize()
+      const claimed = once(events, 'claimed')
+      await bus.start()
+      await claimed
+
+      const received = once(events, 'received')
+      sentAt = Date.now()
+      await bus.send(new TestCommand(), { deliverAfter: delay })
+      await received
+      receivedAt = Date.now()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should send the next message when it is due, without waiting for a pause to end', () => {
+      // The next check of a dispatcher that's still paused is 2 seconds later
+      expect(receivedAt - sentAt).toBeLessThan(delay + 1_000)
+    })
+  })
 })

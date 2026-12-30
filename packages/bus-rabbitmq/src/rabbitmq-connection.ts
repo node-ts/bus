@@ -174,12 +174,14 @@ export class RabbitMqConnection {
    * Closes the connection, if there is one. If the broker doesn't answer in time, or is still being connected to, its
    * socket is destroyed, since it would keep the process running.
    * @param deadline when to stop waiting for the broker, as a timestamp in milliseconds
+   * @param signal aborted once the bus doesn't wait for this any more
    */
-  async close(deadline: number): Promise<void> {
+  async close(deadline: number, signal?: AbortSignal): Promise<void> {
     if (this.connection) {
       await settleBy(
         this.connection.close().catch(ignoreIllegalOperation),
-        deadline
+        deadline,
+        signal
       )
     }
     this.destroy()
@@ -190,6 +192,8 @@ export class RabbitMqConnection {
    */
   destroy(): void {
     this.startClosing()
+    // Or amqplib takes the connection for lost, and makes others that keep the process running
+    this.connection?.close().catch(() => undefined)
     this.sockets.abort()
   }
 

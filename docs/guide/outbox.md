@@ -104,6 +104,8 @@ A handler that uses `mongoSession(ctx)` is tested the same way with `mongoTestSe
 
 The messages the work sends through its context are sent once the transaction is committed, and it returns what the work returns. If the work throws, the transaction is rolled back, nothing is sent, and the error is thrown. Called from inside a handler, it joins the handler's transaction, and if the work throws, the whole transaction is rolled back, even if the handler catches the error, and the message fails with `TransactionRolledBack`.
 
+If the connection is lost while the transaction is being committed, the call rejects although the database may have committed it. So look before you run the work again, or give it an id that the database only accepts once.
+
 It works on [send-only buses](/guide/delayed-delivery#send-only-buses-and-lambda) too. They send the messages straight away like any other bus, and leave any they can't send to a started bus that uses the same persistence. It throws `OutboxNotEnabled` on a bus without `withOutbox()`.
 
 ## Connections (Postgres)
@@ -122,6 +124,7 @@ When several workflows handle the same message, their states are saved one at a 
 
 ## Limits
 
+- **On MongoDB, a handler has 60 seconds.** MongoDB ends a transaction after its `transactionLifetimeLimitSeconds`, however long the message is held, so a handler that takes longer can never finish. Raise it on the server, or [do the work outside the handler](/guide/long-running-processes).
 - The transport isn't part of the transaction, which is why messages are stored first and sent after the commit. There are no distributed (XA) transactions.
 - Delivery is at least once. The inbox handles each message once by each endpoint, but only messages with a `messageId`, and only within 7 days.
 - An incoming middleware that throws after `next()` has its message retried, but the handlers' transaction has already been committed and their messages sent, so the inbox skips the retry's handlers.

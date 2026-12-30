@@ -1,8 +1,13 @@
-import { handlerFor } from '@node-ts/bus-core'
+import { Bus, handlerFor } from '@node-ts/bus-core'
 import { EncodeVideo, VideoEncodingStarted } from './messages/index.js'
 import { taskScheduler } from './services/index.js'
 
 declare const videoService: { encode(videoId: string): Promise<void> }
+
+// #region renewal
+// Handlers take up to 15 minutes
+Bus.configure().withMaxLeaseRenewal(15 * 60_000)
+// #endregion renewal
 
 // #region naive
 // Not recommended: the work is lost if it fails or the service restarts

@@ -29,13 +29,15 @@ import {
 import { ResourceVerificationOptions } from '../provisioning'
 import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
+import { DEFAULT_MAX_LEASE_RENEWAL_MS } from '../recoverability/message-lease'
 import {
   DefaultMessageSerializer,
   JsonSerializer,
   Serializer
 } from '../serialization'
 import { InMemoryQueue, Transport } from '../transport'
-import { ClassConstructor, CoreDependencies } from '../util'
+import { ClassConstructor, CoreDependencies, Milliseconds } from '../util'
+import { MAX_TIMER_MS } from '../util/max-timer-ms'
 import { Persistence } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
@@ -47,6 +49,9 @@ import {
   BusAlreadyInitialized,
   ConcurrencyInvalid,
   InvalidOperation,
+  LeaseRenewalNotSupported,
+  MaxLeaseRenewalInvalid,
+  ShutdownTimeoutInvalid,
   TransportAlreadyInUse,
   UnhandledMessagesOptionsInvalid
 } from './error'
@@ -90,6 +95,9 @@ export class BusConfiguration {
   private middleware: BusMiddleware[] = []
   private recoverability: RecoverabilityPolicy = defaultRecoverability()
   private abandonedMessageLimit = 10
+  // Undefined until withMaxLeaseRenewal() is called
+  private maxLeaseRenewalMs: Milliseconds | undefined
+  private shutdownTimeoutMs: Milliseconds | undefined
   private discardUnhandled: UnhandledMessagesOptions['discard'] = false
   private delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean } = {
     dispatch: true
@@ -111,6 +119,8 @@ export class BusConfiguration {
    * @throws BusAlreadyInitialized if the bus has already been built
    * @throws ContainerNotRegistered if the constructor of a class handler or class workflow takes arguments and no
    * container is registered
+   * @throws LeaseRenewalNotSupported if `withMaxLeaseRenewal()` was called with more than 0, and the transport doesn't
+   * renew messages for the bus, or they come from a `Receiver`
    * @throws TransportAlreadyInUse if the transport is already used by another bus
    * @throws OutboxNotSupported if `withOutbox()` was called and the persistence doesn't support it
    * @throws MessageTypesConflict if the message types passed to `withMessageTypes()` define a `$name` or type
@@ -142,6 +152,15 @@ export class BusConfiguration {
     const transport: Transport = this.configuredTransport || new InMemoryQueue()
     if (TRANSPORTS_IN_USE.has(transport)) {
       throw new TransportAlreadyInUse(transport.constructor.name)
+    }
+
+    const requiresLeaseRenewal =
+      !!this.maxLeaseRenewalMs && !this.sendOnly && !this.scheduler
+    if (requiresLeaseRenewal && (this.receiver || !transport.renewLease)) {
+      throw new LeaseRenewalNotSupported(
+        transport.constructor.name,
+        !!this.receiver
+      )
     }
 
     const serializer = this.serializer ?? new JsonSerializer()
@@ -203,6 +222,8 @@ export class BusConfiguration {
       messageLifecycleContext,
       this.recoverability,
       this.abandonedMessageLimit,
+      this.maxLeaseRenewalMs ?? DEFAULT_MAX_LEASE_RENEWAL_MS,
+      this.shutdownTimeoutMs,
       this.persistence,
       this.delayedDelivery,
       this.scheduler,
@@ -212,7 +233,8 @@ export class BusConfiguration {
         autoProvision: this.autoProvision,
         verifyResources: this.verifyResources,
         verifySentMessages: this.verifySentMessages,
-        sentMessageNames: this.sentMessageNames
+        sentMessageNames: this.sentMessageNames,
+        requiresLeaseRenewal
       }
     )
     return this.busInstance
@@ -644,6 +666,76 @@ export class BusConfiguration {
     }
 
     this.concurrency = concurrency
+    return this
+  }
+
+  /**
+   * Sets how long the bus keeps a message from being delivered again while it's still being handled. SQS, PostgreSQL and
+   * Redis only hide a message for a while (30 seconds by default). The bus renews that time every third of it, until the
+   * message is settled or this long has passed since it was read.
+   *
+   * `ctx.signal` is then aborted with `MessageLeaseEnded`, a third of that time before the message is delivered again. It
+   * never shortens the transport's own time. Set it above how long your slowest handler takes. A message whose handler
+   * hangs is only tried again once it has passed.
+   *
+   * `InMemoryQueue`, RabbitMQ, Azure Service Bus and a `Receiver` hold messages in ways of their own, so with those,
+   * `build()` throws `LeaseRenewalNotSupported` if this isn't 0. Call it where you choose the transport.
+   * @param maxRenewalMs how long, in milliseconds, or 0 to renew nothing
+   * @default 300_000 (5 minutes)
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws MaxLeaseRenewalInvalid if it isn't a finite number of 0 or more
+   * @example
+   * // Handlers take up to 15 minutes
+   * Bus.configure().withMaxLeaseRenewal(15 * 60_000)
+   */
+  withMaxLeaseRenewal(maxRenewalMs: Milliseconds): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    if (!Number.isFinite(maxRenewalMs) || maxRenewalMs < 0) {
+      throw new MaxLeaseRenewalInvalid(maxRenewalMs)
+    }
+
+    this.maxLeaseRenewalMs = maxRenewalMs
+    return this
+  }
+
+  /**
+   * Limits how long the bus takes to stop. `stop()` and `dispose()` share this time, added up. The time between them isn't
+   * counted, and `start()` gives it back.
+   *
+   * Shortly before it's up (a fifth of it, and 5 seconds at most), `ctx.signal` is aborted with `BusShuttingDown`, so that
+   * handlers can stop. When it's up, `stop()` resolves, and `dispose()` closes the connections. What a handler still saves
+   * or sends after that is dropped, and its message is delivered again. A send outside a handler, once the bus was told to
+   * stop, rejects with `SendTimedOutAtShutdown` when the time is up. If `stop()` used up all of it, a send has 1 second until
+   * `start()` is called.
+   *
+   * Without it, the bus waits for handlers for as long as they take, and then for up to 25 seconds in `stop()`, and again in
+   * `dispose()`, for its broker and database. Set it 5 seconds below what your platform gives a process to end, which is
+   * 30 seconds by default on Kubernetes and ECS, and 10 for `docker stop`.
+   * @param timeoutMs how long, in milliseconds
+   * @default no limit
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws ShutdownTimeoutInvalid if it isn't a number above 0 that a timer can wait for (about 24 days)
+   * @example
+   * // Kubernetes kills the process after 30 seconds
+   * Bus.configure().withShutdownTimeout(25_000)
+   */
+  withShutdownTimeout(timeoutMs: Milliseconds): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    if (
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs <= 0 ||
+      timeoutMs > MAX_TIMER_MS
+    ) {
+      throw new ShutdownTimeoutInvalid(timeoutMs, MAX_TIMER_MS)
+    }
+
+    this.shutdownTimeoutMs = timeoutMs
     return this
   }
 

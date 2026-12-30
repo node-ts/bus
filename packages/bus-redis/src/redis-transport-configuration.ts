@@ -46,7 +46,8 @@ export interface RedisTransportConfiguration extends Omit<
   /**
    * How long a message that's been received is left with its receiver while it's handled, in milliseconds. If it's
    * neither deleted, returned nor dead-lettered by then, such as when the process stopped, another receiver takes it
-   * over and it's handled again, counting a failed attempt. Set it longer than your slowest handler takes.
+   * over and it's handled again, counting a failed attempt. The bus renews it while the message is handled, so it needn't
+   * be longer than your handlers take. For handlers that take over 5 minutes, raise `withMaxLeaseRenewal()`.
    * @default 30000
    */
   visibilityTimeoutMs?: number | undefined

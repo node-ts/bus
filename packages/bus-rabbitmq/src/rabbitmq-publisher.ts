@@ -330,9 +330,10 @@ export class RabbitMqPublisher {
    * While the broker isn't reading from the connection, it waits for as long as that takes, with a warning, if there are
    * messages nothing else would send. Closing the connection would lose what the broker hasn't read yet.
    * @param timeoutMs how long to wait for the broker while it's reading
+   * @param signal aborted once the bus doesn't wait for this any more
    * @returns when that time is up, as a timestamp in milliseconds
    */
-  async close(timeoutMs: Milliseconds): Promise<number> {
+  async close(timeoutMs: Milliseconds, signal?: AbortSignal): Promise<number> {
     if (!this.isClosing) {
       // Nothing else will send these, and the broker may be about to take them
       for (const send of [...this.queue.ofKind('ordinary')]) {
@@ -358,7 +359,7 @@ export class RabbitMqPublisher {
         await this.changed.promise
         deadline = Date.now() + timeoutMs
       } else {
-        await settleBy(this.changed.promise, deadline)
+        await settleBy(this.changed.promise, deadline, signal)
       }
     }
 
@@ -370,7 +371,8 @@ export class RabbitMqPublisher {
       // It fails if the channel is already closing
       await settleBy(
         this.channel.close().catch(() => undefined),
-        deadline
+        deadline,
+        signal
       )
     }
     return deadline

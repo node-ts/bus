@@ -214,6 +214,23 @@ return 1
 )
 
 /**
+ * Holds a message that's being handled for another visibility timeout, by starting its idle time again. Its delivery
+ * count stays the same, since the receipt is checked with it.
+ *
+ * KEYS: queue stream. ARGV: group, consumer, entry id, deliveries.
+ * Returns 1 if it's held, or 0 if the receipt no longer holds it.
+ */
+export const RENEW_SCRIPT = script(
+  'renew',
+  `${PRELUDE}
+if not isPendingTo(KEYS[1], ARGV[1], ARGV[3], ARGV[2], ARGV[4]) then
+  return 0
+end
+return #redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3], 'IDLE', 0, 'RETRYCOUNT', ARGV[4], 'JUSTID')
+`
+)
+
+/**
  * Removes this consumer from the group when nothing is pending to it, so stopped processes don't leave consumers
  * behind. One with messages pending is left for other receivers to take them over.
  *

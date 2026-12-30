@@ -19,6 +19,7 @@ import {
   InMemoryQueue,
   Logger,
   MessageTypesMissing,
+  SendTimedOutAtShutdown,
   handlerFor,
   retry
 } from '@node-ts/bus-core'
@@ -564,6 +565,77 @@ describe('BusModule', () => {
       expect(queue.calls).toEqual(['start', 'delete', 'stop', 'dispose'])
     })
   })
+
+  describe.each([
+    ['beforeApplicationShutdown', false],
+    ['onApplicationShutdown', false],
+    ['beforeApplicationShutdown', true]
+  ] as const)(
+    'when %s sends to a broker that does not answer, with withShutdownTimeout() (send-only: %p)',
+    (hook, sendOnly) => {
+      const timeoutMs = 6_000
+
+      /**
+       * A queue whose broker never confirms a message
+       */
+      class FrozenQueue extends ProvisionedQueue {
+        async publish(): Promise<void> {
+          return new Promise(() => undefined)
+        }
+      }
+      const errors: unknown[] = []
+      const queue = new FrozenQueue()
+      let app: TestingModule
+
+      beforeAll(async () => {
+        const farewell = {
+          [hook]: async () => {
+            for (let order = 1; order <= 5; order++) {
+              await app
+                .get(BusInstance)
+                .publish(new OrderPlaced(`order-${order}`))
+                .catch((error: unknown) => errors.push(error))
+            }
+          }
+        }
+        class FarewellModule {}
+        app = await startApp({
+          imports: [
+            {
+              module: FarewellModule,
+              providers: [{ provide: 'farewell', useValue: farewell }]
+            },
+            BusModule.forRoot({
+              configure: configuration => {
+                configuration
+                  .withTransport(queue)
+                  .withShutdownTimeout(timeoutMs)
+                return sendOnly ? configuration.asSendOnly() : configuration
+              }
+            })
+          ]
+        })
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+      })
+
+      afterAll(() => jest.useRealTimers())
+
+      it('should close within that time and about a second, and reject every send', async () => {
+        let isClosed = false
+        const closing = app.close().then(() => (isClosed = true))
+        await jest.advanceTimersByTimeAsync(timeoutMs - 1)
+        expect(isClosed).toEqual(false)
+        await jest.advanceTimersByTimeAsync(1_600)
+        expect(isClosed).toEqual(true)
+        await closing
+        expect(errors).toHaveLength(5)
+        errors.forEach(error =>
+          expect(error).toBeInstanceOf(SendTimedOutAtShutdown)
+        )
+        expect(queue.calls.at(-1)).toEqual('dispose')
+      })
+    }
+  )
 
   describe('when configure() returns a configuration it was not given', () => {
     const logger = new RecordingLogger()

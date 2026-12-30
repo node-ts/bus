@@ -2267,7 +2267,8 @@ describe('sqs-transport', () => {
                 Action: [
                   'sqs:ReceiveMessage',
                   'sqs:DeleteMessage',
-                  'sqs:ChangeMessageVisibility'
+                  'sqs:ChangeMessageVisibility',
+                  'sqs:GetQueueAttributes'
                 ],
                 Resource: [queueArn]
               }),

@@ -67,8 +67,6 @@ interface BusRegistrations {
   registeredBy: Set<string>
 }
 
-const STARTED_STATES = [BusState.Started, BusState.Starting]
-
 const DECORATORS = [
   {
     decorator: BUS_HANDLER_METADATA,
@@ -262,14 +260,16 @@ export class BusLifecycleHost
   }
 
   /**
-   * Stops the bus, if it's started, waiting for the messages it's handling. It runs after the `onModuleDestroy` of
+   * Stops the bus, waiting for the messages it's handling. It runs after the `onModuleDestroy` of
    * every module that isn't global, since `BusModule` is.
    */
   async onModuleDestroy(): Promise<void> {
     if (this.provisioning || !this.builtBus) {
       return
     }
-    if (STARTED_STATES.includes(this.builtBus.state)) {
+    // Even if it was never started, so that withShutdownTimeout() limits what's sent from later hooks. One that's already
+    // stopping, such as because a signal arrived, is waited for when it's disposed.
+    if (this.builtBus.state !== BusState.Stopping) {
       await this.builtBus.stop()
     }
   }

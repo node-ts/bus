@@ -51,6 +51,13 @@ export interface TransportInitializationOptions {
    * bus' message types or `withSentMessages()`. Otherwise it must create nothing at runtime.
    */
   autoProvision: boolean
+
+  /**
+   * Whether `withMaxLeaseRenewal()` was called, so that `initialize()` throws if the transport can't find out `leaseMs`. A
+   * transport otherwise logs a warning and leaves that undefined, and messages are handled without being renewed.
+   * @default false
+   */
+  requiresLeaseRenewal?: boolean | undefined
 }
 
 export interface TransportProvisionOptions {
@@ -459,6 +466,40 @@ export interface Transport<TransportMessageType = {}> {
     message: TransportMessage<TransportMessageType>,
     delay: Milliseconds
   ): Promise<void>
+
+  /**
+   * How long the transport holds a message for its receiver, from when it's read or renewed, before it delivers it again.
+   * Leave it `undefined` if the message is held for as long as the connection is, or if it isn't known. The bus reads it
+   * for each message, once that's been read from the queue.
+   *
+   * While a message is handled, the bus calls `renewLease()` every third of it, for up to `withMaxLeaseRenewal()`. It
+   * aborts `ctx.signal` when the message is about to be delivered again.
+   * @default undefined
+   */
+  readonly leaseMs?: Milliseconds | undefined
+
+  /**
+   * Holds a message that's being handled for another `leaseMs` from now, without changing how often it was delivered or
+   * failed. Implement it with `leaseMs`. A message is then only delivered again while it's handled if its process stops, or
+   * the maximum is reached.
+   *
+   * The bus doesn't wait for it before it calls `deleteMessage()`, `returnMessage()`, `setAside()` or `fail()`, or before it
+   * calls it again. So make sure that one that arrives late changes nothing, such as by checking a receipt that settling
+   * the message removes. If the broker can't check that, have `returnMessage()` wait for the renewal first.
+   * @param message the message, as it was read from the queue
+   * @returns true if it's held for `leaseMs` from when this was called. False only if this receiver certainly doesn't hold
+   * it any more, such as when another has it: the bus then stops asking.
+   * @throws any error if it isn't known. The bus tries again after a third of the lease.
+   * @example
+   * async renewLease({ raw }: TransportMessage<MyMessage>): Promise<boolean> {
+   *   const { rowCount } = await this.pool.query(
+   *     'update messages set visible_at = clock_timestamp() + $3 * interval \'1 ms\' where id = $1 and receipt = $2',
+   *     [raw.id, raw.receipt, this.leaseMs]
+   *   )
+   *   return rowCount === 1
+   * }
+   */
+  renewLease?(message: TransportMessage<TransportMessageType>): Promise<boolean>
 
   /**
    * Gives the transport the logger factory and message serializer of the bus it belongs to. The bus calls it once, from
