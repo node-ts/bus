@@ -13,6 +13,7 @@ import {
   MessageNotSendable,
   ResourcesNotProvisioned,
   retry,
+  SendTimedOutAtShutdown,
   sleep
 } from '@node-ts/bus-core'
 import { Command, Event, MessageAttributes } from '@node-ts/bus-messages'
@@ -978,6 +979,65 @@ describe('RabbitMqPublisher', () => {
         await Promise.all(sends)
         await tasksReceived(...values)
       })
+    })
+  })
+
+  describe('when messages are sent after the bus was stopped, and the broker does not answer', () => {
+    const timeoutMs = 1_500
+
+    it('should reject them within the time of withShutdownTimeout(), and dispose the bus', async () => {
+      await startBus(c =>
+        c.withHandler(handleNothing).withShutdownTimeout(timeoutMs)
+      )
+      proxy.holdRequests = true
+      const startedAt = Date.now()
+      await bus.stop()
+      const errors: unknown[] = []
+      for (const value of range('late', 5)) {
+        errors.push(
+          await bus.send(new TestTask(value)).catch((e: unknown) => e)
+        )
+      }
+      await bus.dispose()
+      expect(Date.now() - startedAt).toBeLessThan(timeoutMs + 2_500)
+      errors.forEach(error =>
+        expect(error).toBeInstanceOf(SendTimedOutAtShutdown)
+      )
+    })
+
+    it('should wait for it without the setting, and lose nothing', async () => {
+      await startBus(c => c.withHandler(handleNothing))
+      await bus.stop()
+      proxy.holdRequests = true
+      const sent = bus.send(new TestTask('paused'))
+      await proxy.nextRequest()
+      // Longer than the transport waits when it stops
+      await sleep(3 * stopTimeoutMs)
+      expect(await isPending(sent)).toEqual(true)
+      proxy.release()
+      await sent
+      await tasksReceived('paused')
+    })
+  })
+
+  describe('when the bus is disposed with withShutdownTimeout(), and the broker has blocked what was sent', () => {
+    it('should leave the transport to wait for it shortly after the time is up', async () => {
+      await startBus(c =>
+        c.withHandler(handleNothing).withShutdownTimeout(1_000)
+      )
+      const blocked = logger.logged('stopped reading from the connection')
+      proxy.block()
+      await blocked
+      proxy.holdRequests = true
+      proxy.holdReplies = true
+      const sent = bus.send(new TestTask('blocked')).catch(() => undefined)
+      const startedAt = Date.now()
+      await bus.dispose()
+      expect(Date.now() - startedAt).toBeGreaterThan(900)
+      expect(Date.now() - startedAt).toBeLessThan(4_000)
+      proxy.unblock()
+      proxy.release()
+      await sent
     })
   })
 

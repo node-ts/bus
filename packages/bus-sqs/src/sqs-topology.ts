@@ -283,7 +283,9 @@ const runtimePolicy = (
       Action: [
         'sqs:ReceiveMessage',
         'sqs:DeleteMessage',
-        'sqs:ChangeMessageVisibility'
+        'sqs:ChangeMessageVisibility',
+        // To renew messages by the queue's own visibility timeout
+        'sqs:GetQueueAttributes'
       ],
       Resource: [names.queueArn]
     })

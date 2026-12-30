@@ -59,13 +59,14 @@ A send-only bus, or one with a [receiver](/transports/sqs-lambda), is never star
 
 ## In containers
 
-| Do                                                                       | Otherwise                                                                       |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| Start it with `node dist/index.js`, not `npm start`                      | npm can end without passing on the signal to stop, and messages are interrupted |
-| Run it with an init process, such as `docker run --init`                 | A signal that arrives while it's loading is lost, and a second one does nothing |
-| Give it at least 30 seconds to stop, and longer than its slowest handler | It's killed while it handles a message, which another instance then repeats     |
+| Do                                                                       | Otherwise                                                                                                                              |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Start it with `node dist/index.js`, not `npm start`                      | npm can end without passing on the signal to stop, and messages are interrupted                                                        |
+| Run it with an init process, such as `docker run --init`                 | A signal that arrives while it's loading is lost, and a second one does nothing                                                        |
+| Give it at least 30 seconds to stop, and longer than its slowest handler | It's killed while it handles a message, which another instance then repeats                                                            |
+| Call `withShutdownTimeout()` with 5 seconds less than that               | A handler that hangs, or a broker that doesn't answer, keeps it running until it's killed, and everything else it was doing is cut off |
 
-[Shutting down cleanly](/getting-started/shutting-down#in-a-container) has the setting of each platform, and what the bus does with that time. The [last page of the tutorial](/tutorial/containers) has a `Dockerfile` and a `compose.yaml` that do all of this, with a container that provisions first.
+[Shutting down cleanly](/getting-started/shutting-down#in-a-container) has the setting of each platform, and [Giving it a deadline](/getting-started/shutting-down#giving-it-a-deadline) what the bus does with that time. The [last page of the tutorial](/tutorial/containers) has a `Dockerfile` and a `compose.yaml` that do all of this, with a container that provisions first.
 
 ### On Kubernetes
 
@@ -121,7 +122,7 @@ spec:
     spec:
       # Gives the pod an init process
       shareProcessNamespace: true
-      # Longer than your slowest handler takes
+      # Longer than your slowest handler takes. The bus has withShutdownTimeout(55_000)
       terminationGracePeriodSeconds: 60
       containers:
         - name: reservations

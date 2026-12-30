@@ -15,6 +15,7 @@ import {
 import { parse } from '@aws-sdk/util-arn-parser'
 import {
   Logger,
+  Milliseconds,
   ResourcesNotProvisioned,
   serializeError,
   TransportProvisionOptions
@@ -343,6 +344,22 @@ export class SqsProvisioner {
       }
       throw error
     }
+  }
+
+  /**
+   * Reads how long the service queue hides a message once it's received
+   */
+  async readVisibilityTimeout(
+    abortSignal?: AbortSignal
+  ): Promise<Milliseconds> {
+    const { Attributes } = await this.sqs.send(
+      new GetQueueAttributesCommand({
+        QueueUrl: this.names.queueUrl,
+        AttributeNames: ['VisibilityTimeout']
+      }),
+      { abortSignal }
+    )
+    return Number(Attributes!.VisibilityTimeout) * 1000
   }
 
   /**

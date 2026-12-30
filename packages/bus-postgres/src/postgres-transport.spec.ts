@@ -257,7 +257,7 @@ describe('PostgresTransport', () => {
       logger.verify(
         l =>
           l.warn(
-            It.is<string>(message => message.includes('visibilityTimeoutMs')),
+            It.is<string>(message => message.includes('withMaxLeaseRenewal()')),
             It.isObjectWith({ messageId: 'bus-message-id' })
           ),
         Times.once()

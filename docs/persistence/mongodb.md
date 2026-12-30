@@ -109,7 +109,7 @@ MongoDB aborts a transaction, and nothing the message's handlers saved or sent i
 
 - an operation in it fails, even if the handler catches the error,
 - it writes a document that another open transaction has written: MongoDB fails the write with a write conflict rather than waiting for the other transaction,
-- it runs longer than `transactionLifetimeLimitSeconds`, 60 seconds by default, so keep handlers short, or
+- it runs longer than `transactionLifetimeLimitSeconds`, 60 seconds by default, however long the bus [holds the message](/guide/long-running-processes#how-long-a-handler-can-take), so a handler that takes longer can never finish, or
 - the replica set fails over to another primary.
 
 The commit then throws `TransactionRolledBack` with the reason `aborted-by-database`, and the message is retried by the [recoverability policy](/guide/recoverability). An error from an operation itself, such as a write conflict, fails the handler and the message is retried the same way. A conflict over workflow state is a `WorkflowStateVersionConflict`, as it is without a transaction.
@@ -119,6 +119,13 @@ The [inbox](/guide/outbox#the-inbox) waits for the other transaction instead of 
 To unit test such a handler, put `mongoTestSession(session)` on a fake context, and check the handler passed that session to a fake collection:
 
 <<< @/snippets/mongodb-outbox-testing.ts
+
+## When MongoDB doesn't answer at shutdown
+
+`bus.dispose()` closes the client's connections once the bus' [time to close](/getting-started/shutting-down#what-dispose-waits-for) is up, even if MongoDB doesn't answer. The driver can't close a connection that it's still making, though. It gives up on that after 30 seconds, and the process keeps running until then. Nothing more is saved or sent in that time. If the process has to end sooner:
+
+- **Set `connectTimeoutMS`** in the connection string, such as `mongodb://localhost:27017/?connectTimeoutMS=5000`. The driver then always gives up on a new connection after 5 seconds, so keep it above what your network needs.
+- **Or call `process.exit()`** after `dispose()`, if your application [shuts down the bus itself](/getting-started/shutting-down#shutting-down-yourself).
 
 ## Provisioning
 

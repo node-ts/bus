@@ -47,12 +47,13 @@ import {
 } from './assert-sendable'
 import {
   explainError,
+  isAccessDenied,
   isMessageInvalid,
   isQueueMissing,
   isRefusedBySnsPolicy,
   isTopicMissing
 } from './aws-error'
-import { SqsTransportDisposed } from './error'
+import { SqsTransportDisposed, SqsVisibilityTimeoutUnknown } from './error'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { resolveQueueUrl } from './queue-resolvers'
 import {
@@ -91,6 +92,11 @@ const UNKNOWN_RECEIVE_AGE_SECONDS: Seconds = 95 * 60
 const MILLISECONDS_IN_SECONDS = 1000
 const DEFAULT_WAIT_TIME_SECONDS = 10
 /**
+ * How long a read of the queue's visibility timeout may take before messages are received without renewing them. The AWS SDK
+ * has no limit of its own.
+ */
+const TIMEOUT_READ_MS = 5_000
+/**
  * How to fix a return address the transport doesn't send to
  */
 const RETURN_ADDRESS_HELP =
@@ -124,6 +130,46 @@ interface RegionalClient {
 }
 
 /**
+ * A time on both clocks. `performance.now()` never jumps, but it stands still while a machine is suspended, when only
+ * `Date.now()` moves on.
+ */
+interface Instant {
+  monotonic: Milliseconds
+  wall: Milliseconds
+}
+
+const getInstant = (): Instant => ({
+  monotonic: performance.now(),
+  wall: Date.now()
+})
+
+const millisecondsSince = ({ monotonic, wall }: Instant): Milliseconds =>
+  Math.max(performance.now() - monotonic, Date.now() - wall)
+
+/**
+ * What the transport keeps of a message it received
+ */
+interface SqsReceipt {
+  /**
+   * When it was received, on the clock of `performance.now()`
+   */
+  readonly receivedAt: Milliseconds
+  /**
+   * When its visibility timeout last started
+   */
+  heldSince: Instant
+  /**
+   * How long that timeout is, or undefined if it isn't known. Until it's renewed, the queue may have hidden it for longer.
+   */
+  leaseMs: Milliseconds | undefined
+  isRenewed?: boolean
+  /**
+   * The renewal that SQS hasn't answered yet. It never rejects.
+   */
+  renewal?: Promise<unknown>
+}
+
+/**
  * Sends messages through SNS topics, and receives them from an SQS queue that's subscribed to them
  */
 export class SqsTransport implements Transport<SQSMessage> {
@@ -151,10 +197,18 @@ export class SqsTransport implements Transport<SQSMessage> {
   private autoProvision = false
   private isDisposed = false
   /**
-   * When each message was received, on the clock of `performance.now()`, which never jumps. It's kept off the message,
-   * which is handed to users.
+   * What's known of each message this transport received. It's kept off the message, which is handed to users.
    */
-  private readonly receivedAt = new WeakMap<SQSMessage, Milliseconds>()
+  private readonly receipts = new WeakMap<SQSMessage, SqsReceipt>()
+  /**
+   * The visibility timeout of the queue, and when it was asked for on the clock of `performance.now()`
+   */
+  private visibilityTimeout: { ms: Milliseconds; readAt: number } | undefined
+  /**
+   * The read of it that's in progress, until one succeeds or isn't allowed. It never rejects.
+   */
+  private timeoutRead: Promise<void> | undefined
+  private numFailedTimeoutReads = 0
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -213,6 +267,14 @@ export class SqsTransport implements Transport<SQSMessage> {
   get endpointName(): string {
     const { queueName, queueArn } = this.sqsConfiguration
     return queueName ?? (queueArn ? parse(queueArn).resource : '')
+  }
+
+  /**
+   * How long the queue hides a message once it's received or renewed, as last read from the queue. It's `undefined` until
+   * the first message is received, and if reading it isn't allowed. Nothing is renewed then.
+   */
+  get leaseMs(): Milliseconds | undefined {
+    return this.visibilityTimeout?.ms
   }
 
   /**
@@ -706,8 +768,15 @@ export class SqsTransport implements Transport<SQSMessage> {
       MessageSystemAttributeNames: ['ApproximateReceiveCount', 'MessageGroupId']
     })
 
+    if (!this.visibilityTimeout) {
+      this.timeoutRead ??= this.tryReadVisibilityTimeout()
+      if (!this.numFailedTimeoutReads) {
+        // Only for the first, so that messages are still received if SQS doesn't answer it
+        await this.timeoutRead
+      }
+    }
     const result = await this.sqs.send(command)
-    const receivedAt = performance.now()
+    const heldSince = getInstant()
 
     if (!result.Messages || result.Messages.length === 0) {
       return undefined
@@ -728,7 +797,11 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
 
     const sqsMessage = result.Messages[0]
-    this.receivedAt.set(sqsMessage, receivedAt)
+    this.receipts.set(sqsMessage, {
+      receivedAt: heldSince.monotonic,
+      heldSince,
+      leaseMs: this.leaseMs
+    })
     this.logger.debug('Received message from SQS', {
       sqsMessageId: sqsMessage.MessageId
     })
@@ -795,12 +868,55 @@ export class SqsTransport implements Transport<SQSMessage> {
    * end within 12 hours (`MAX_SQS_VISIBILITY_TIMEOUT_SECONDS`) of when the message was received, less 30 seconds. A
    * message this transport didn't receive, such as one from a Lambda event, is taken to have been received 95 minutes
    * ago.
+   *
+   * It first waits for a renewal that SQS hasn't answered, which would otherwise undo the delay if it arrived last. A message
+   * whose visibility timeout has ended is left as it is: another receiver may have it, and SQS would show it to a third.
    */
   async returnMessage(
     message: TransportMessage<SQSMessage>,
     delay: Milliseconds
   ): Promise<void> {
+    const receipt = this.receipts.get(message.raw)
+    await receipt?.renewal
+    if (receipt && (await this.hasLeaseEnded(receipt))) {
+      this.logger.warn(
+        'Message was not returned, because its visibility timeout has ended, so SQS delivers it again anyway. If its handler takes long, have it stop on ctx.signal, or raise the limit of withMaxLeaseRenewal().',
+        {
+          sqsMessageId: message.raw.MessageId,
+          messageId: message.attributes.messageId
+        }
+      )
+      return
+    }
     await this.makeMessageVisible(message.raw, delay)
+  }
+
+  /**
+   * Hides a message that's being handled for another visibility timeout. SQS accepts that from a receiver that no longer
+   * has the message, so once its time has ended this doesn't renew it. It gets a third of the timeout to be answered.
+   *
+   * It first makes sure that it knows the timeout that the queue had when it hid the message, or this could shorten it.
+   * @param message the message to renew
+   * @returns whether the transport still holds it
+   * @throws an error from SQS, such as when the message would be hidden for over 12 hours since it was received
+   */
+  async renewLease({ raw }: TransportMessage<SQSMessage>): Promise<boolean> {
+    const receipt = this.receipts.get(raw)
+    if (!receipt) {
+      return false
+    }
+    // It may only have been read just after the message was received
+    receipt.leaseMs ??= this.leaseMs
+    if (!receipt.leaseMs) {
+      return false
+    }
+    const renewal = this.renew(
+      raw,
+      receipt,
+      AbortSignal.timeout(Math.ceil(receipt.leaseMs / 3))
+    )
+    receipt.renewal = renewal.catch(() => undefined)
+    return renewal
   }
 
   /**
@@ -813,8 +929,14 @@ export class SqsTransport implements Transport<SQSMessage> {
    *
    * The topics of custom handlers are managed outside the bus, so when it isn't allowed to read their subscriptions,
    * such as for a topic in another account, it logs a warning instead of failing.
+   *
+   * If `withMaxLeaseRenewal()` was called, it then checks that it can read the queue's visibility timeout, to renew
+   * messages with. Otherwise that's read before the first message is received, and if it isn't allowed, a warning is logged
+   * and nothing is renewed.
    * @param options the messages the bus handles and sends, and whether to check its resources
    * @throws ResourcesNotProvisioned if a queue, topic, subscription or the policy doesn't exist
+   * @throws SqsVisibilityTimeoutUnknown if it can't read the visibility timeout, and `withMaxLeaseRenewal()` was called.
+   * With `withResourceVerification(false)` it isn't checked.
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
     this.names.resolve(options.sendOnly)
@@ -823,13 +945,18 @@ export class SqsTransport implements Transport<SQSMessage> {
       // Before the first message is received, since checking its return address can't wait
       await this.loadClientEndpoint()
     }
-    if (!options.verifyResources || options.sendOnly) {
-      return
+    if (options.verifyResources && !options.sendOnly) {
+      await this.provisioner.verify(
+        planResources(this.names, this.sqsConfiguration, options)
+      )
     }
-
-    await this.provisioner.verify(
-      planResources(this.names, this.sqsConfiguration, options)
-    )
+    if (options.verifyResources && options.requiresLeaseRenewal) {
+      try {
+        await this.readVisibilityTimeout()
+      } catch (error) {
+        throw new SqsVisibilityTimeoutUnknown(this.names.queueArn, error)
+      }
+    }
   }
 
   /**
@@ -960,12 +1087,103 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
   }
 
+  private async renew(
+    message: SQSMessage,
+    receipt: SqsReceipt,
+    abortSignal: AbortSignal
+  ): Promise<boolean> {
+    await this.updateLease(receipt, abortSignal)
+    if (await this.hasLeaseEnded(receipt)) {
+      return false
+    }
+    const heldSince = getInstant()
+    const leaseMs = Math.max(receipt.leaseMs!, this.visibilityTimeout!.ms)
+    await this.sqs.send(
+      new ChangeMessageVisibilityCommand({
+        QueueUrl: this.queueUrl,
+        ReceiptHandle: message.ReceiptHandle!,
+        VisibilityTimeout: leaseMs / MILLISECONDS_IN_SECONDS
+      }),
+      { abortSignal }
+    )
+    Object.assign(receipt, { heldSince, leaseMs, isRenewed: true })
+    return true
+  }
+
+  /**
+   * Whether a message's visibility timeout has ended. It's taken not to have if that timeout isn't known.
+   */
+  private async hasLeaseEnded(receipt: SqsReceipt): Promise<boolean> {
+    const isOver = () =>
+      !!receipt.leaseMs &&
+      millisecondsSince(receipt.heldSince) >= receipt.leaseMs
+    if (!isOver()) {
+      return false
+    }
+    // If it can't be read, what's known counts
+    await this.updateLease(receipt).catch(() => undefined)
+    return isOver()
+  }
+
+  /**
+   * Corrects how long a message is hidden for, if the queue's visibility timeout was raised since it was last read. That's
+   * read again if it wasn't since the message was received, which is once for all that were received by then. It's never
+   * shortened, since the message may have been received before the queue's was.
+   * @throws an error from SQS if it can't be read
+   */
+  private async updateLease(
+    receipt: SqsReceipt,
+    abortSignal?: AbortSignal
+  ): Promise<void> {
+    if (receipt.isRenewed) {
+      return
+    }
+    if (this.visibilityTimeout!.readAt < receipt.receivedAt) {
+      await this.readVisibilityTimeout(abortSignal)
+    }
+    receipt.leaseMs = Math.max(receipt.leaseMs!, this.visibilityTimeout!.ms)
+  }
+
+  /**
+   * Reads the visibility timeout of the queue, which can differ from the configuration's if other tooling made the queue
+   */
+  private async readVisibilityTimeout(
+    abortSignal?: AbortSignal
+  ): Promise<void> {
+    const readAt = performance.now()
+    const ms = await this.provisioner.readVisibilityTimeout(abortSignal)
+    this.visibilityTimeout = { ms, readAt }
+  }
+
+  /**
+   * Reads the visibility timeout before the first message is received. It's tried again with the next receive, which doesn't
+   * wait for it, unless it isn't allowed.
+   */
+  private async tryReadVisibilityTimeout(): Promise<void> {
+    try {
+      await this.readVisibilityTimeout(AbortSignal.timeout(TIMEOUT_READ_MS))
+    } catch (error) {
+      const isDenied = isAccessDenied(error)
+      if (!isDenied) {
+        this.timeoutRead = undefined
+      }
+      this.numFailedTimeoutReads++
+      // One failure can be a hiccup. Several are only worth one warning, since every receive tries again.
+      this.logger[
+        isDenied || this.numFailedTimeoutReads === 2 ? 'warn' : 'debug'
+      ](
+        `Could not read the queue's visibility timeout, so messages are not renewed while they are handled. One whose handler outlasts it is handled again. ${isDenied ? 'Allow sqs:GetQueueAttributes on the queue.' : 'It is tried again with the next receive.'}`,
+        { queueArn: this.names.queueArn, error: serializeError(error) }
+      )
+    }
+  }
+
   private async makeMessageVisible(
     sqsMessage: SQSMessage,
     delay: Milliseconds
   ): Promise<void> {
     // SQS refuses a timeout that would end over 12 hours after the receive request, rather than cutting it
-    const receivedAt = this.receivedAt.get(sqsMessage)
+    const receivedAt = this.receipts.get(sqsMessage)?.receivedAt
     const age =
       receivedAt === undefined
         ? UNKNOWN_RECEIVE_AGE_SECONDS

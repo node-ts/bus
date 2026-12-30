@@ -345,11 +345,12 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
     await this.consumer?.unreadKept(signal)
     this.stopPeriod.freeze()
     this.connection.startClosing()
-    const deadline = (await this.publisher?.close(timeoutMs)) ?? Date.now()
+    const deadline =
+      (await this.publisher?.close(timeoutMs, signal)) ?? Date.now()
     if (!this.publisher?.isBlocked) {
-      await this.consumer?.close(deadline)
+      await this.consumer?.close(deadline, signal)
     }
-    await this.connection.close(deadline)
+    await this.connection.close(deadline, signal)
   }
 
   /**

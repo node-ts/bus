@@ -49,6 +49,7 @@ export class MessageSender {
   /**
    * @param messagesBeingHandled the messages the bus is handling right now, so a reply is only sent while its request is
    * being handled
+   * @param limitSend waits for a send made outside a message handling context for no longer than the bus has to stop
    * @param readsItsQueue whether the bus reads its queue, so replies can come back to it. A send-only bus and a
    * scheduler don't.
    */
@@ -69,8 +70,9 @@ export class MessageSender {
       MessageHandlingContext,
       'get' | 'getReceived'
     >,
-    private readonly messagesBeingHandled: ReadonlySet<
-      TransportMessage<unknown>
+    private readonly messagesBeingHandled: Pick<
+      ReadonlyMap<TransportMessage<unknown>, unknown>,
+      'has'
     >,
     private readonly delayedDelivery: Pick<
       DelayedDelivery,
@@ -84,6 +86,10 @@ export class MessageSender {
       TransportSender,
       'dispatchToTransport'
     >,
+    private readonly limitSend: (
+      send: () => Promise<void>,
+      messageName: string
+    ) => Promise<void>,
     private readonly unrestoredValueWarning: UnrestoredValueWarning,
     private readonly readsItsQueue: boolean,
     private readonly logger: Logger
@@ -313,14 +319,16 @@ export class MessageSender {
           outboxed = outgoingMessage
           return
         }
-        if (isDelayed(outgoingMessage)) {
-          await this.delayedDelivery.storeAndSettle([outgoingMessage])
-        } else {
-          await settleDispatched(
-            [outgoingMessage],
-            this.transportSender.dispatchToTransport(outgoingMessage)
-          )
-        }
+        const send = async () =>
+          isDelayed(outgoingMessage)
+            ? this.delayedDelivery.storeAndSettle([outgoingMessage])
+            : settleDispatched(
+                [outgoingMessage],
+                this.transportSender.dispatchToTransport(outgoingMessage)
+              )
+        await (this.messageHandlingContext.get()
+          ? send()
+          : this.limitSend(send, outgoingMessage.message.$name))
       })
     } catch (error) {
       // A middleware that throws after next() still rejects the send, so take back what was buffered

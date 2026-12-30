@@ -30,7 +30,7 @@ import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 const redisConfiguration: RedisTransportConfiguration = {
   queueName: 'reservations-service',
   connection: { url: 'redis://localhost:6379' },
-  // Longer than the slowest handler takes, or a message still being handled is received again
+  // How long a message waits after its process stopped. It's renewed while it's handled
   visibilityTimeoutMs: 30_000
 }
 const redisTransport = new RedisTransport(redisConfiguration)
@@ -53,13 +53,13 @@ The example uses top-level `await`, so it runs as an ES module. In CommonJS, wra
 
 ## Configuration
 
-| Option                  | Default             | Description                                                                                                                                                       |
-| ----------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queueName`             |                     | The queue this service receives from. It can't contain `{` or `}`.                                                                                                |
-| `connection`            | `{}` (localhost)    | node-redis' `createClient()` options, such as `url`, `username`, `password` and `socket` for TLS.                                                                 |
-| `keyPrefix`             | `bus`               | What every key starts with. Services that send each other messages must use the same prefix.                                                                      |
-| `visibilityTimeoutMs`   | `30000`             | How long a handler has, in milliseconds, before another receiver takes the message over and it's handled again. Set it above how long your slowest handler takes. |
-| `deadLetterRetentionMs` | `1209600000` (14 d) | How long dead-lettered messages are kept, in milliseconds. `0` or `Infinity` keeps them until you remove them.                                                    |
+| Option                  | Default             | Description                                                                                                                                      |
+| ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `queueName`             |                     | The queue this service receives from. It can't contain `{` or `}`.                                                                               |
+| `connection`            | `{}` (localhost)    | node-redis' `createClient()` options, such as `url`, `username`, `password` and `socket` for TLS.                                                |
+| `keyPrefix`             | `bus`               | What every key starts with. Services that send each other messages must use the same prefix.                                                     |
+| `visibilityTimeoutMs`   | `30000`             | How long a received message is held for, in milliseconds, before another receiver takes it over. The bus renews it while the message is handled. |
+| `deadLetterRetentionMs` | `1209600000` (14 d) | How long dead-lettered messages are kept, in milliseconds. `0` or `Infinity` keeps them until you remove them.                                   |
 
 Retried messages wait in a sorted set until they're due, and then go back to the queue's stream. How many attempts a message gets, and how long it waits between them, is up to the bus' recoverability policy. Dead-lettered messages go to a stream of the queue's own, with why they failed in a `bus-failure` field.
 

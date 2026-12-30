@@ -17,6 +17,11 @@ import { RecordedMessages } from './recorded-messages'
 export interface RecordingHandlerContext
   extends HandlerContext, RecordedMessages {
   /**
+   * The signal passed in the overrides, or one that's never aborted
+   */
+  readonly signal: AbortSignal
+
+  /**
    * Whether `failMessage` was called. On a bus the message would be dead-lettered, and what the handler sent dropped.
    */
   readonly messageFailed: boolean
@@ -38,7 +43,8 @@ export interface RecordingHandlerContext
  * `deliverAt` the bus would reject, and `reply` throws `DelayedReplyNotSupported` when it's given either, and
  * `ReturnAddressMissing` when the message being handled has no return address, which on a bus fails the message once its
  * handlers finish. Replies are recorded as sent to
- * `TEST_RETURN_ADDRESS` unless `replyTo` is given. The `correlationId` is `undefined` unless it's overridden.
+ * `TEST_RETURN_ADDRESS` unless `replyTo` is given. The `correlationId` is `undefined` unless it's overridden, and the
+ * `signal` is never aborted, so pass `AbortSignal.abort()` to test a handler that's told to stop.
  * @param overrides the members to replace, such as the `correlationId` of the message being handled, and its
  * `replyTo`. Replacing a function stops it from being recorded.
  * @returns a recording handler context

@@ -18,6 +18,11 @@ export interface RecordingWorkflowContext<
     WorkflowContext<TWorkflowState, TMessageAttributes>,
     RecordingHandlerContext {
   /**
+   * The signal passed in the overrides, or one that's never aborted
+   */
+  readonly signal: AbortSignal
+
+  /**
    * Whether `complete` was called
    */
   readonly completed: boolean
