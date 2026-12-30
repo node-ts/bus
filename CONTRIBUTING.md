@@ -156,19 +156,54 @@ When the domain lapses, the redirect stops, and links to bus.node-ts.com stop wo
 
 2. Review the diff, then open a PR titled `version packages` with the `no-issue` label (the description still needs the template's sections), and merge it.
 3. On `master`, the CircleCI `deploy` job then:
-   - checks `NPM_TOKEN` with `npm whoami`, on every deploy, so an expired token fails the job even when there's nothing to publish,
-   - runs `pnpm changeset publish`, which publishes every package whose version isn't on npm yet (`workspace:^` ranges are replaced with the real versions at publish time), and
+   - runs `.circleci/check-trusted-publishers.mjs`, which checks that npm trusts the job to publish every package whose version isn't on npm yet, and fails before anything is published if it doesn't,
+   - runs `pnpm changeset publish`, which publishes those packages (`workspace:^` ranges are replaced with the real versions at publish time), and
    - runs `.circleci/create-github-releases.mjs`, which creates a GitHub Release and a `<package>@<version>` tag for each published version, with that version's CHANGELOG section as the notes.
 
-**Publishing is gated on pending changesets.** While `.changeset/` holds any changeset (a `.md` file other than `README.md`), `.circleci/pending-changesets.mjs` lists them and the job stops successfully before publishing or creating releases. So only the `version packages` merge, which consumes them all, publishes anything, and versions that aren't ready (such as a new package's `0.0.0`) never reach npm. Pushes to `master` that don't bump a version publish nothing either. The `quick-start` job then installs the packages from npm in an empty directory and runs the documented quick start, with `.circleci/quick-start.mjs`. It does nothing while changesets are pending. If the publish or releases step fails, re-run the deploy job for the `version packages` commit (a later merge that adds a changeset won't publish): publishing skips versions already on npm, and the releases step only creates releases that don't exist yet.
+**Publishing is gated on pending changesets.** While `.changeset/` holds any changeset (a `.md` file other than `README.md`), `.circleci/pending-changesets.mjs` lists them and the job stops successfully before publishing or creating releases. So only the `version packages` merge, which consumes them all, publishes anything, and versions that aren't ready (such as a new package's `0.0.0`) never reach npm. Pushes to `master` that don't bump a version publish nothing either. The `quick-start` job then installs the packages from npm in an empty directory and runs the documented quick start, with `.circleci/quick-start.mjs`. It does nothing while changesets are pending. If the publish or releases step fails, use **Rerun workflow from failed** on the `version packages` commit's workflow (a later merge that adds a changeset won't publish): publishing skips versions already on npm, and the releases step only creates releases that don't exist yet.
 
 Packages are released only when they (or something they depend on) change, and their versions are **linked** (`linked` in `.changeset/config.json`). Packages released together get the same version: the highest bump in the release, applied to the highest current version. For example, if bus-core is bumped minor and bus-sqs patch in the same release, both become 2.1.0, while untouched packages stay where they are. That keeps the family's versions readable without republishing unchanged packages.
 
+### Trusted publishing
+
+CircleCI publishes as a [trusted publisher](https://docs.npmjs.com/trusted-publishers), without an npm token: the job gets an OIDC token from CircleCI, and npm exchanges it for one that can publish a single package. Each package on npm has its own configuration, with the IDs of the CircleCI organization, project and pipeline definition, and `github.com/node-ts/bus`.
+
+- **`NPM_TOKEN` isn't used**, even if it's set. pnpm would fall back to a token without failing, and hide that a trusted publisher doesn't work.
+- **A new configuration expires if it hasn't published within 2 days.** Create it just before you merge the `version packages` PR, and only for packages that are in the release. An expired one has to be revoked and created again.
+- npm doesn't check the IDs when you save them. If one is wrong, the job fails with the right ones.
+- npm refuses a job that was rerun with SSH.
+- Packages published from CircleCI have no provenance, as npm doesn't support it there.
+
+**Adding a package.** npm only trusts a publisher for a package that exists, so once the package is on `master`, and before you merge the `version packages` PR that releases it:
+
+1. Publish its `0.0.0` by hand from `master`. npm asks for 2FA.
+
+   ```sh
+   pnpm i && pnpm build
+   npm login
+   cd packages/<name> && pnpm publish
+   ```
+
+2. Configure its trusted publisher. The IDs are in CircleCI: **Org Settings → Overview**, **Project Settings → Overview** and **Project Settings → Project Setup**.
+
+   ```sh
+   npx npm@11.21.3 trust circleci @node-ts/<name> --org-id <id> --project-id <id> --pipeline-definition-id <id> --vcs-origin github.com/node-ts/bus --allow-publish
+   npx npm@11.21.3 trust list @node-ts/<name>
+   ```
+
+3. Merge the `version packages` PR within 2 days.
+4. Once it's published, choose **Require two-factor authentication and disallow tokens** in the package's settings on npm. Trusted publishers still work with it.
+
+**If publishing fails**, the log says which packages npm refused and which values it needs. Fix that and use **Rerun workflow from failed**: it publishes only what's missing. If CircleCI can't publish at all, do it by hand on the `version packages` commit, then rerun the job, which creates the GitHub Releases:
+
+```sh
+pnpm i && pnpm build && npm login && pnpm changeset publish --no-git-tag
+```
+
 ### CircleCI environment variables
 
-Set these in the CircleCI project settings (Project Settings → Environment Variables):
+Set this in the CircleCI project settings (Project Settings → Environment Variables):
 
-- `NPM_TOKEN`: an npm **granular access token** with **Read and write** permission on the `@node-ts` scope (select the scope, not individual packages, so it covers every package in it and can create new ones such as `@node-ts/bus-cli`). Enable **Bypass two-factor authentication** so CI can publish without an interactive 2FA prompt. Write tokens have an expiry date (npm caps it, 90 days at the time of writing): note it and replace the token before it lapses. The deploy job's `npm whoami` check fails once it has. **On 28 February 2027 npm plans to [expire every such token](https://github.blog/changelog/2026-12-14-npm-ending-bypass-2fa-direct-publishing-feb-28-2027-whats-next-ga/)**, so [trusted publishing](https://docs.npmjs.com/trusted-publishers) has to be set up before then, or CI can't publish. A new package can't use that for its first version: publish it by hand, with 2FA.
 - `GITHUB_TOKEN`: a fine-grained GitHub personal access token with access to `node-ts/bus` only and the **Contents: Read and write** permission. It's used to create the releases and tags.
 
 ## Versioning and support
