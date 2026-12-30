@@ -5,7 +5,7 @@ description: Trace messages across services and record messaging metrics with Op
 
 # OpenTelemetry
 
-`@node-ts/bus-opentelemetry` traces each message from the service that sends it to every handler that handles it, and records how many messages are sent, handled and failed, and how long they take. It's [middleware](/guide/middleware) that you add to the bus, and it works with any transport. This page covers adding it, the spans and metrics it records, and its options.
+`@node-ts/bus-opentelemetry` traces each message from the service that sends it to every handler that handles it, and records how many messages are sent, handled and failed, and how long they take. It's [middleware](/guide/middleware) that you add to the bus, and it works with any transport. This page covers adding it, the spans and metrics it records, and its options. If you don't use OpenTelemetry, or mostly query logs, see [which one you need](/guide/wide-events#which-one-do-i-need).
 
 <PackageBadge pkg="bus-opentelemetry" />
 
@@ -66,7 +66,9 @@ The process span is named `process <$name>`, after the message, rather than `pro
 
 An error that fails a handler is recorded on its span, and on the process span, with the span's status set to error and an `error.type` attribute of the error's class name. A [message with no handler](/guide/recoverability#messages-with-no-handler) has a process span with the `error.type` `HandlerNotRegistered` for each attempt, unless it's discarded, which is recorded as handled.
 
-The process span ends when the message's handling does, as it did before the outcome was recorded on it. It's only exported once the message is settled, so that the span can say how. If [`dispose()` stops waiting](/getting-started/shutting-down) for a message, its span ends then.
+The process span ends when the message's handling does, as it did before the outcome was recorded on it. It's only exported once the message is settled, so that the span can say how. If [`dispose()` stops waiting](/getting-started/shutting-down) for a message, its span ends then, with the outcome `abandoned`.
+
+So flush your spans after `bus.dispose()` or `bus.receive()` has resolved, rather than in middleware: after `await next()`, the message isn't settled yet, and its process span isn't there. If the broker takes long to settle a message, the span waits for that, and it's lost if the process is killed meanwhile.
 
 The bus handles messages, and sends [stored](/guide/delayed-delivery) and [recurring](/guide/recurring-messages) ones, outside of the span that's active when you call `bus.start()`. A startup span, or that of the request that started the bus, doesn't become their parent. `bus.receive()` does keep the active span, such as a Lambda invocation's, which becomes the parent of a message that carries no trace context.
 
@@ -156,7 +158,7 @@ Span, metric and attribute names follow the [OpenTelemetry messaging semantic co
 ## See also
 
 - [Middleware](/guide/middleware)
-- [Wide events](/guide/wide-events), for one log record per message
+- [Wide events](/guide/wide-events#which-one-do-i-need), for one log record per message instead
 - [Message ids and idempotent handlers](/guide/message-attributes/message-id)
 - [Correlation id](/guide/message-attributes#correlation-id)
 - [`openTelemetry`](/api/bus-opentelemetry/functions/openTelemetry) and [`OpenTelemetryOptions`](/api/bus-opentelemetry/interfaces/OpenTelemetryOptions) in the API reference

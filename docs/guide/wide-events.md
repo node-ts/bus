@@ -7,6 +7,16 @@ description: Log each message a service handles as one structured record with it
 
 A wide event is one record that holds everything about one piece of work, instead of many log lines that each hold a part. The bus can report one for each message it handles: what it was, which handlers ran, how long it took, how it ended, and fields of your own. Send them to a tool that can filter and group by any field, such as Honeycomb, Datadog, Axiom or ClickHouse. This page covers turning them on, what they hold, and keeping their number down.
 
+## Which one do I need?
+
+| Turn on                                   | What you get                                                                                               | For                                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| [`openTelemetry()`](/guide/opentelemetry) | Traces, metrics, and one span for each message with its outcome and [your fields](#adding-your-own-fields) | Tools that take OpenTelemetry. **Recommended** unless you have a reason not to |
+| [`withWideEvents()`](#turning-them-on)    | One log record for each message, through your own logger, with the same facts                              | Teams that mostly query logs, or don't use OpenTelemetry                       |
+| Neither                                   | The bus' [normal logs](/guide/loggers) and [`bus.health()`](/guide/health-checks)                          | A service that needs no more than that                                         |
+
+You rarely need both, since they say the same about each message. Whichever you choose, don't alert on events or spans that are [sampled](#sampling): use [metrics and the dead letter queue](/guide/scaling-and-monitoring).
+
 ## Turning them on
 
 Give `withWideEvents()` a function that passes each event on. This one logs them with [pino](https://getpino.io), and any logger that takes an object works:
@@ -76,6 +86,8 @@ There's one event for each attempt at handling a message, so a message that's re
 | `settlement-failed` | The broker or database failed to delete, return or dead-letter it, so it's likely to be delivered again. `settlementError` says why, and `error` if it also failed | No      |
 | `abandoned`         | [`dispose()` stopped waiting](/getting-started/shutting-down) for its handler. It's delivered again                                                                | No      |
 
+The outcome is what the bus asked the broker to do, and not every broker confirms that. RabbitMQ, for example, doesn't confirm that it deleted a message, and its transport can dead-letter one that's reported as `retried` or `set-aside`, such as when the service's queue is gone.
+
 The other fields are listed at [`WideEvent`](/api/bus-core/interfaces/WideEvent). These need some care:
 
 - `sent` has the first 20 messages that were sent while it was handled, and `sentCount` how many there were. Only messages that were handed to the broker, stored to send later or committed with the [outbox](/guide/outbox) count. Those that a failed attempt dropped don't.
@@ -89,7 +101,7 @@ A transport from before wide events were added, or a [custom one](/transports/cu
 
 An event never holds a message's body, attributes or return address, a workflow's state, or the broker's raw message. It does hold these, which can come from outside the bus:
 
-- **The text of errors.** The bus' own errors don't quote messages, but an error that your code or a library throws can say anything, such as a database's error that quotes the row. Only its name and the first 1,000 characters of its message are reported, without a stack. To keep it out, report a copy without it, as below.
+- **The text of errors.** The bus' own errors don't quote messages, but an error that your code or a library throws can say anything, such as a database's error that quotes the row. An error of a broker's or database's driver, including `settlementError`, can name its host and port. Only its name and the first 1,000 characters of its message are reported, without a stack. To keep it out, report a copy without it, as below.
 - **The message's ids.** Whoever sent the message chose its `messageId` and `correlationId`.
 - **Your fields**, which are reported as you add them.
 
@@ -117,11 +129,11 @@ Some advice on choosing a rate:
 
 ## With OpenTelemetry
 
-If you use [`@node-ts/bus-opentelemetry`](/guide/opentelemetry), you may not need wide events. Its process span is already one record for each attempt, and it gets the outcome and your fields as attributes, such as `node_ts_bus.fields.roomId`:
+With [`@node-ts/bus-opentelemetry`](/guide/opentelemetry), you rarely need wide events too. Its process span is already one record for each attempt, and it gets the outcome and your fields as attributes, such as `node_ts_bus.fields.roomId`:
 
 <<< @/snippets/wide-events.ts#opentelemetry
 
-This works without `withWideEvents()`, and that option's sampling doesn't apply to spans: use a sampler of the OpenTelemetry SDK, or tail sampling in the Collector, which can keep the spans whose `node_ts_bus.message.outcome` isn't `handled`. Use both if you want spans for tracing and events in your logs.
+This works without `withWideEvents()`, and that option's sampling doesn't apply to spans: use a sampler of the OpenTelemetry SDK, or tail sampling in the Collector, which can keep the spans whose `node_ts_bus.message.outcome` isn't `handled`.
 
 ## See also
 

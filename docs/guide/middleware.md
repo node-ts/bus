@@ -120,7 +120,7 @@ The delayed message plugin only delays a message with an `x-delay` header when i
 
 ## Outside of messages
 
-A middleware object can also have a `background` function. `bus.start()` calls it with a function that starts receiving messages, and sending stored and recurring ones, which run until the bus stops. Call that function straight away, inside a context that suits them. [OpenTelemetry](/guide/opentelemetry#spans) does this so that a span that's active when you call `bus.start()` doesn't become the parent of every message. Without it, they run in the async context of `bus.start()`, so an `AsyncLocalStorage` store set there is seen by handlers.
+A middleware object can also have a `background` function. It chooses the async context in which the bus receives messages, and sends stored and recurring ones, until it stops. `bus.start()` calls it with a function, `run`, and uses the context that you call `run` in. Call it before you return, not after an `await`: without it, `bus.start()` rejects with `MiddlewareRunNotCalled`, and nothing is started. [OpenTelemetry](/guide/opentelemetry#spans) does this so that a span that's active when you call `bus.start()` doesn't become the parent of every message. Without a `background` function, they run in the async context of `bus.start()`, so an `AsyncLocalStorage` store set there is seen by handlers.
 
 ## Testing middleware
 

@@ -1,4 +1,9 @@
-import { Bus, handlerContext, handlerFor } from '@node-ts/bus-core'
+import {
+  Bus,
+  handlerContext,
+  handlerFor,
+  MessageOutcome
+} from '@node-ts/bus-core'
 import { messageAttributes } from '@node-ts/bus-messages'
 import { openTelemetry } from '@node-ts/bus-opentelemetry'
 import { deepStrictEqual } from 'node:assert'
@@ -9,10 +14,18 @@ import { reservationService } from './services/index.js'
 // #region pino
 const logger = pino({ base: { service: 'reservations', version: '1.4.2' } })
 
+// A failure to settle a message, for one, has no event.error
+const usualOutcomes = [
+  MessageOutcome.Handled,
+  MessageOutcome.Duplicate,
+  MessageOutcome.SetAside
+]
+
 const bus = Bus.configure()
-  .withWideEvents(event =>
-    logger[event.error ? 'error' : 'info'](event, 'Message settled')
-  )
+  .withWideEvents(event => {
+    const level = usualOutcomes.includes(event.outcome) ? 'info' : 'error'
+    logger[level](event, 'Message settled')
+  })
   .build()
 // #endregion pino
 
