@@ -248,12 +248,12 @@ Left alone: 1 of shipping, 1 that doesn't say whose it is`
       expect((await runOn(sut, 'list', '--check')).exitCode).toEqual(3)
     })
 
-    it('should replay those that match, printing each as it is done', async () => {
+    it('should replay those that match, printing each before it is changed', async () => {
       const { exitCode, logs } = await runOn(sut, 'replay', '--all')
       expect(exitCode).toEqual(0)
       expect(sut.replayed).toEqual(['a', 'b'])
       expect(logs[0]).toContain('Replaying 2 dead letters of billing:')
-      expect(logs.slice(1, 3)).toEqual(['Replayed a', 'Replayed b'])
+      expect(logs.slice(1, 3)).toEqual(['Replaying a', 'Replaying b'])
       expect(logs.at(-1)).toContain(
         'Replayed 2 dead letters. They are in the queue billing'
       )
@@ -303,7 +303,7 @@ Left alone: 1 of shipping, 1 that doesn't say whose it is`
           { kind: 'unknown', count: 1 }
         ]
       })
-      expect(errors).toContain('Replayed a')
+      expect(errors).toContain('Replaying a')
       expect(text).not.toContain(ERROR_TEXT)
       expect(text).not.toContain(SECRET)
     })
@@ -371,7 +371,7 @@ Left alone: 1 of shipping, 1 that doesn't say whose it is`
       }
       const text = await runOn(sut, 'replay', '--all')
       expect(text.exitCode).toEqual(1)
-      expect(text.logs).toContain('Replayed a')
+      expect(text.logs).toContain('Replaying a')
       expect(text.logs.at(-1)).toContain('Replayed 1 dead letter.')
       expect(text.logs.at(-1)).toContain('In doubt: b.')
       expect(text.errors.join()).toContain('Connection lost')

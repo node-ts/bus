@@ -56,7 +56,8 @@ export interface DeadLettersSelection {
   signal?: AbortSignal | undefined
 
   /**
-   * Called with the `id` of each dead letter as soon as it's changed
+   * Called with the `id` of each dead letter just before it's changed. Write it down at once: if the process is killed, the
+   * last one is the only one that can be in doubt, and those before it are done. They don't come in the order of `ids`.
    */
-  onChanged?: ((id: string) => void) | undefined
+  onChanging?: ((id: string) => void) | undefined
 }

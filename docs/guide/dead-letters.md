@@ -60,7 +60,7 @@ An `--id` can also be the message's `messageId`, unless two dead letters have th
 
 **The service can keep running.** A message that fails again isn't replayed twice.
 
-**If it's interrupted**, no message is lost, but one can be both replayed and still a dead letter. Each id is printed once it's done, so that's only ever the one after the last id printed. When the command can still tell, it names it as `In doubt`. See whether that one was handled before you replay it again. `Ctrl+C` finishes the message in hand and puts the others back. Pressing it again ends the command at once.
+**If it's interrupted**, no message is lost, but one can be both replayed and still a dead letter. Each id is printed just before it's changed, so **only the last id printed can be in doubt**, and those before it are done. Unless the command was killed, it also names that one as `In doubt`. See whether it was handled before you replay it again. `Ctrl+C` finishes the message in hand and puts the others back. Pressing it again ends the command at once.
 
 **The body, attributes and headers of a message are never printed**, nor is the stack of its error. The error's message is, since you need it, but your code or a library wrote it, so it can quote the message. To see a message itself, use the broker's own tools.
 

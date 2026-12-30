@@ -155,9 +155,12 @@ const change = async (
   const select = {
     ids: foundIds,
     signal,
-    // If this is killed, only the one after the last that was printed can be in doubt
-    onChanged: (id: string) =>
-      print(`${action === 'replay' ? 'Replayed' : 'Removed'} ${printable(id)}`)
+    // Printed before it's changed, so that if this is killed, the last one printed is the only one that can be in doubt. The
+    // broker may give them in another order than they were listed in.
+    onChanging: (id: string) =>
+      print(
+        `${action === 'replay' ? 'Replaying' : 'Removing'} ${printable(id)}`
+      )
   }
   let report: DeadLetterChangeReport
   let failure: unknown

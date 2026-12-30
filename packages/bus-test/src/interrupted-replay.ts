@@ -48,7 +48,7 @@ export const runInterruptedReplay = async (
   const { deadLetters } = await bus.listDeadLetters({ limit: IDS_PER_PROCESS })
   await bus.replayDeadLetters({
     ids: deadLetters.map(({ id }) => id),
-    // Written before anything else can happen, as the kill gives no chance to later
-    onChanged: id => appendFileSync(REPLAY_REPORT!, `${id}\n`)
+    // Written before it's replayed, as the kill gives no chance to later
+    onChanging: id => appendFileSync(REPLAY_REPORT!, `${id}\n`)
   })
 }

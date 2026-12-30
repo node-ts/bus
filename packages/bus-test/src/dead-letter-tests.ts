@@ -335,7 +335,7 @@ export const deadLetterTests = (
       const [{ id }] = deadLetters
       await sut.replayDeadLetters({
         ids: [id],
-        onChanged: changedId => changed.push(changedId)
+        onChanging: changingId => changed.push(changingId)
       })
       await service.until(() => service.handled.length > handledBefore)
 
@@ -412,6 +412,10 @@ export const deadLetterTests = (
           const directory = await mkdtemp(join(tmpdir(), 'bus-test-replay-'))
           const report = join(directory, 'replayed')
           const exits: unknown[] = []
+          const messageIdOf = new Map(
+            (await listAll(sut)).map(({ id, messageId }) => [id, messageId])
+          )
+          const inDoubt: unknown[] = []
           try {
             for (const delay of KILL_AFTER_MS) {
               exits.push(
@@ -428,8 +432,11 @@ export const deadLetterTests = (
                 list = await sut.listDeadLetters({ limit: 1_000 })
               }
               const left = list.deadLetters.map(({ id }) => id)
-              const reported = (await readFile(report, 'utf8')).split('\n')
-              expect(left.filter(id => reported.includes(id))).toEqual([])
+              const told = (await readFile(report, 'utf8')).trim().split('\n')
+              // Only the last one that it told of can still be there
+              const last = told.pop()!
+              expect(left.filter(id => told.includes(id))).toEqual([])
+              inDoubt.push(messageIdOf.get(last))
             }
           } finally {
             await rm(directory, { recursive: true })
@@ -444,11 +451,19 @@ export const deadLetterTests = (
           // Sent last, so what was repeated has arrived once this has
           await service.publish('after')
           await service.until(() => service.countOf('after') > 0)
-          const repeated = values.reduce(
-            (total, value) => total + service.countOf(value) - ATTEMPTS - 1,
-            0
+          const repeated = values.filter(
+            value => service.countOf(value) > ATTEMPTS + 1
           )
-          expect(repeated).toBeLessThanOrEqual(KILL_AFTER_MS.length)
+          expect(repeated.length).toBeLessThanOrEqual(KILL_AFTER_MS.length)
+          expect(inDoubt).toEqual(
+            expect.arrayContaining(
+              repeated.map(
+                value =>
+                  service.handled.find(message => message.value === value)!
+                    .attributes.messageId
+              )
+            )
+          )
         })
       }
     })

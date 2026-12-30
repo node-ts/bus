@@ -319,17 +319,32 @@ describe('BusInstance dead letters', () => {
       const transport = three()
       const stopping = new AbortController()
       transport.onChange = () => stopping.abort()
-      const changed: string[] = []
       expect(
         await build(transport).replayDeadLetters({
           ids,
-          signal: stopping.signal,
-          onChanged: id => changed.push(id)
+          signal: stopping.signal
         })
       ).toEqual(['id-0'])
-      expect(changed).toEqual(['id-0'])
       expect(transport.replayed).toEqual(['id-0'])
       expect(transport.releases).toEqual(1)
+    })
+
+    it('should tell of each one before it is changed', async () => {
+      const transport = three()
+      const events: string[] = []
+      transport.onChange = id => {
+        events.push(`changes ${id}`)
+      }
+      await build(transport).replayDeadLetters({
+        ids: ['id-2', 'id-0'],
+        onChanging: id => events.push(`told of ${id}`)
+      })
+      expect(events).toEqual([
+        'told of id-0',
+        'changes id-0',
+        'told of id-2',
+        'changes id-2'
+      ])
     })
 
     it('should say which are done and which is in doubt when it fails part way', async () => {

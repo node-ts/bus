@@ -298,13 +298,13 @@ describe('RabbitMqTransport dead letters', () => {
         connectionString: proxy.connectionString
       })
       const ids = await idsOf(sut)
-      const done: string[] = []
+      const told: string[] = []
       const error = (await sut
         .replayDeadLetters({
           ids,
-          onChanged: id => {
-            done.push(id)
-            if (done.length === 5) {
+          onChanging: id => {
+            told.push(id)
+            if (told.length === 6) {
               proxy.drop()
             }
           }
@@ -312,8 +312,9 @@ describe('RabbitMqTransport dead letters', () => {
         .catch((thrown: unknown) => thrown)) as DeadLettersIncomplete
 
       expect(error).toBeInstanceOf(DeadLettersIncomplete)
+      const done = told.slice(0, 5)
       expect(error.changed).toEqual(done)
-      expect(done).toHaveLength(5)
+      expect(told).toHaveLength(6)
       const left = await idsOf(operatorOf(DEAD_LETTERS))
       expect(left.filter(id => done.includes(id))).toEqual([])
       expect(left).toHaveLength(15)

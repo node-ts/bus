@@ -245,7 +245,7 @@ export class DeadLetters {
    */
   private async change(
     action: 'replay' | 'remove',
-    { ids, signal, onChanged }: DeadLettersSelection
+    { ids, signal, onChanging }: DeadLettersSelection
   ): Promise<string[]> {
     if (ids.length > MAX_CHANGED) {
       throw new DeadLettersOptionsInvalid(
@@ -272,6 +272,7 @@ export class DeadLetters {
           ) {
             continue
           }
+          onChanging?.(id)
           inHand = id
           const isChanged = await (action === 'replay'
             ? transport.replayDeadLetter(deadLetter)
@@ -279,7 +280,6 @@ export class DeadLetters {
           inHand = undefined
           if (isChanged) {
             changed.push(id)
-            onChanged?.(id)
           }
           if (!left.size) {
             break
