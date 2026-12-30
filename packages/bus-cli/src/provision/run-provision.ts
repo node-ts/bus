@@ -9,6 +9,11 @@ import {
   loadBusConfiguration
 } from './load-bus-configuration'
 import { ProvisionReport } from './provision-report'
+import {
+  checkSentMessages,
+  describeUnknownMessages,
+  SentMessageCheck
+} from './sent-messages'
 
 export const PROVISION_USAGE = `Usage: bus provision <module> [options]
 
@@ -21,8 +26,14 @@ not built), or a function, sync or async, that returns one. It can also be a bus
 initialized, or a function that returns one, such as createBusForProvisioning() from @node-ts/bus-nestjs. It's loaded with import(), so it can be JavaScript,
 or TypeScript that Node can run by stripping its types.
 
+On a transport with a topic or exchange for each message, it also reads the module's TypeScript source, if it's there,
+and warns about messages that the code sends but the bus wasn't told about with withSentMessages().
+
 Options:
       --export <name>  The export to use (default: default)
+      --strict         Fail with exit code 3, and provision nothing, if the code sends a message the bus wasn't told
+                       about, or with 1 if that couldn't be checked, such as without the source. Use it in CI, with --dry-run
+      --source <path>  The module's TypeScript source, if it can't be found from its tsconfig.json or source map
       --dry-run        Print what would be provisioned, without connecting to anything or changing anything
       --permissions    Also print the permissions each adapter needs at runtime, such as an IAM policy
       --json           Print a JSON report (see https://node-ts.github.io/bus/guide/provisioning)
@@ -36,11 +47,54 @@ const parseOptions = (args: string[]) =>
       'dry-run': { type: 'boolean', default: false },
       permissions: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
+      strict: { type: 'boolean', default: false },
+      source: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false }
     },
     allowPositionals: true,
     strict: true
   })
+
+/**
+ * The exit code of `--strict` when the bus sends messages it wasn't told about, as `bus prune --check` has one of its own
+ */
+const UNKNOWN_MESSAGES_EXIT_CODE = 3
+
+/**
+ * Prints what the check of the messages the bus sends found
+ * @returns the exit code to stop with, before anything is provisioned, or `undefined` to go on
+ */
+const reportSentMessages = (
+  check: SentMessageCheck,
+  strict: boolean,
+  output: CommandOutput
+): number | undefined => {
+  if ('unknown' in check) {
+    if (!check.unknown.length) {
+      return undefined
+    }
+    const description = describeUnknownMessages(check.unknown)
+    output.error(
+      strict
+        ? `Nothing was provisioned. ${description}`
+        : `Warning: ${description}`
+    )
+    return strict ? UNKNOWN_MESSAGES_EXIT_CODE : undefined
+  }
+  const { notChecked, hasFailed } = check
+  if (strict) {
+    output.error(
+      `Nothing was provisioned, because --strict couldn't check the messages the bus sends: ${notChecked}`
+    )
+    return 1
+  }
+  if (hasFailed) {
+    output.error(
+      `Warning: the messages the bus sends couldn't be checked: ${notChecked}`
+    )
+  }
+  return undefined
+}
 
 /**
  * Runs `bus provision`
@@ -77,7 +131,9 @@ export const runProvision = async (
   const [modulePath] = positionals
   const dryRun = values['dry-run']
 
-  let plans: Awaited<ReturnType<BusInstance['provision']>>
+  let plans: Awaited<ReturnType<BusInstance['provision']>> = []
+  let exitCode: number | undefined
+  let unknownSentMessages: ProvisionReport['unknownSentMessages']
   try {
     const loaded = await loadBusConfiguration(
       modulePath,
@@ -92,12 +148,26 @@ export const runProvision = async (
       )
       return 1
     }
-    plans = await runAndDispose(bus, output, async () =>
-      bus.provision({ dryRun })
-    )
+    await runAndDispose(bus, output, async () => {
+      const check = await checkSentMessages(
+        bus,
+        values.source ?? modulePath,
+        values.export,
+        cwd
+      )
+      exitCode = reportSentMessages(check, values.strict, output)
+      if (exitCode === undefined) {
+        unknownSentMessages = 'unknown' in check ? check.unknown : undefined
+        plans = await bus.provision({ dryRun })
+      }
+    })
   } catch (error) {
     printFailure('Provisioning failed', error, output)
     return 1
+  }
+
+  if (exitCode !== undefined) {
+    return exitCode
   }
 
   const report: ProvisionReport = {
@@ -109,7 +179,8 @@ export const runProvision = async (
       ...(values.permissions && runtimePermissions
         ? { runtimePermissions }
         : {})
-    }))
+    })),
+    ...(unknownSentMessages ? { unknownSentMessages } : {})
   }
   output.log(
     values.json

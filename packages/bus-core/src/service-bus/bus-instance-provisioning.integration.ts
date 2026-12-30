@@ -651,6 +651,57 @@ describe('BusInstance provisioning', () => {
     })
   })
 
+  describe('when asked which messages it provisions', () => {
+    const SentCommand = defineCommand('@node-ts/bus-core/sent-command')()
+
+    it('should name those that provision() creates a topic for, without connecting', async () => {
+      const sut = configure().withSentMessages(SentCommand).build()
+      const names = await sut.getProvisionedMessageNames()
+      expect(names).toEqual(
+        expect.arrayContaining([TestEvent.NAME, SentCommand.NAME])
+      )
+      expect(transport.calls).toEqual([])
+
+      await sut.provision()
+      expect(names).toEqual(transport.provisionOptions?.messageNames)
+      await sut.dispose()
+    })
+
+    it('should not name any when they are created as they are sent', async () => {
+      const sut = configure().withAutoProvision().build()
+      expect(await sut.getProvisionedMessageNames()).toBeUndefined()
+      await sut.dispose()
+    })
+
+    it('should not name any on a scheduler, which can send any message', async () => {
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(new ProvisioningQueue())
+        .withPersistence(new InMemoryPersistence())
+        .asScheduler()
+        .build()
+      expect(await sut.getProvisionedMessageNames()).toBeUndefined()
+      await sut.dispose()
+    })
+
+    it('should not name any on a transport without a topic for each message', async () => {
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withHandler(handlerFor(SentCommand, () => undefined))
+        .build()
+      expect(await sut.getProvisionedMessageNames()).toBeUndefined()
+      await sut.dispose()
+    })
+
+    it('should reject once the bus is disposed', async () => {
+      const sut = configure().build()
+      await sut.dispose()
+      await expect(sut.getProvisionedMessageNames()).rejects.toBeInstanceOf(
+        InvalidOperation
+      )
+    })
+  })
+
   describe('when a scheduler is provisioned', () => {
     let sut: BusInstance
 

@@ -472,6 +472,22 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   }
 
   /**
+   * Gets the `$name` of every message that `provision()` creates a topic or exchange for: those the bus handles, has
+   * message types for or lists with `withSentMessages()`. `bus provision` from @node-ts/bus-cli compares them with what the
+   * bus' code sends. Like `provision()`, it works without `initialize()`, and it connects to nothing.
+   * @returns the names, or `undefined` if the bus doesn't have to know what it sends: its transport has no topic or
+   * exchange for each message, it's a scheduler, or it's configured with `withAutoProvision()`, which creates them as
+   * they're first sent to
+   * @throws InvalidOperation if the bus has been disposed
+   */
+  async getProvisionedMessageNames(): Promise<string[] | undefined> {
+    return this.inTurn(async () => {
+      this.assertNotDisposed()
+      return this.provisioner.getProvisionedMessageNames()
+    })
+  }
+
+  /**
    * Finds what the bus' transport has on the broker that its configuration no longer needs, such as a subscription
    * or binding of its queue to the topic or exchange of a message it stopped handling, and with `apply`, removes it.
    * Only what's attached to the bus' own queue is considered, never another service's, and no topic, exchange or

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { cpSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { ProvisionReport } from './provision-report'
@@ -62,7 +63,8 @@ describe('bus provision', () => {
             resources: [{ type: 'topic', name: 'fixture/order-placed' }],
             runtimePermissions: { format: 'list', document: ['publish'] }
           }
-        ]
+        ],
+        unknownSentMessages: []
       })
     })
   })
@@ -124,6 +126,70 @@ describe('bus provision', () => {
       expect(stderr).toContain(
         "The notABus export of test/provision/bus.ts isn't a bus configuration"
       )
+    })
+  })
+
+  describe('when the compiled module sends a message its bus was not told about', () => {
+    // Inside the package, so that @node-ts/bus-core resolves
+    const service = join(PACKAGE_DIRECTORY, 'tmp', 'sent-messages')
+    const module = 'tmp/sent-messages/dist/service.js'
+
+    beforeAll(async () => {
+      rmSync(service, { recursive: true, force: true })
+      cpSync(join(PACKAGE_DIRECTORY, 'test/sent-messages'), service, {
+        recursive: true
+      })
+      await promisify(execFile)(process.execPath, [
+        require.resolve('typescript/lib/tsc.js'),
+        '--project',
+        service
+      ])
+    })
+
+    afterAll(() => rmSync(service, { recursive: true, force: true }))
+
+    it('should warn on stderr, with where the source sends it, and provision', async () => {
+      const { exitCode, stdout, stderr } = await runBus('provision', module)
+      expect(stderr).toContain(
+        'fixture/room-reserved  tmp/sent-messages/src/service.ts:'
+      )
+      expect(stdout).toContain('Provisioned the bus')
+      expect(exitCode).toEqual(0)
+    })
+
+    it('should exit with 3 with --strict', async () => {
+      const { exitCode, stdout } = await runBus(
+        'provision',
+        module,
+        '--strict',
+        '--dry-run'
+      )
+      expect(stdout).toEqual('')
+      expect(exitCode).toEqual(3)
+    })
+
+    describe('and only the compiled code is there', () => {
+      beforeAll(() => {
+        rmSync(join(service, 'src'), { recursive: true })
+        rmSync(join(service, 'tsconfig.json'))
+      })
+
+      it('should provision without a warning', async () => {
+        const { exitCode, stderr } = await runBus('provision', module)
+        // The bus' own warning, that it was told nothing, doesn't need the source
+        expect(stderr).not.toContain('fixture/room-reserved')
+        expect(exitCode).toEqual(0)
+      })
+
+      it('should exit with 1 with --strict', async () => {
+        const { exitCode, stderr } = await runBus(
+          'provision',
+          module,
+          '--strict'
+        )
+        expect(stderr).toContain("wasn't found")
+        expect(exitCode).toEqual(1)
+      })
     })
   })
 })

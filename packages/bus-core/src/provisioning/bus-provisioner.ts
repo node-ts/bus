@@ -178,6 +178,18 @@ export class BusProvisioner {
     return this.provisionResources(options)
   }
 
+  /**
+   * Gets the messages that have a topic or exchange provisioned, as `BusInstance.getProvisionedMessageNames()` describes
+   */
+  async getProvisionedMessageNames(): Promise<string[] | undefined> {
+    await this.registerWorkflows()
+    return this.transport.hasMessageTopics &&
+      !this.options.scheduler &&
+      !this.options.autoProvision
+      ? this.getMessageNames()
+      : undefined
+  }
+
   private async provisionResources(
     options: ProvisionOptions
   ): Promise<ProvisioningPlan[]> {

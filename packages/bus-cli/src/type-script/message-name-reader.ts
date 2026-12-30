@@ -33,6 +33,7 @@ export class MessageNameReader {
     for (const declaration of nameProperty.declarations ?? []) {
       if (
         (ts.isPropertyDeclaration(declaration) ||
+          ts.isPropertyAssignment(declaration) ||
           ts.isVariableDeclaration(declaration)) &&
         declaration.initializer
       ) {
