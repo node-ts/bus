@@ -1,55 +1,11 @@
 ---
-title: Scaling and monitoring
-description: Run a service in production with queues of its own, choose its concurrency and instances, check its health, and know which metrics and logs to alert on.
+title: Monitoring and scaling
+description: Which queues, metrics and logs of a service to alert on, on each broker, and how to choose its concurrency and number of instances.
 ---
 
-# Scaling and monitoring
+# Monitoring and scaling
 
-A service on the bus scales by running more copies of itself, which share one queue. This page covers naming queues, how many messages to handle at once, deploying, health checks, and what to watch and alert on.
-
-## Naming queues
-
-**Every instance of a service uses the same `queueName`, and no other service does.** The broker gives each message in a queue to one of its readers. If two services share a queue, each gets some of the other's messages, which it has [no handler for](/guide/recoverability#messages-with-no-handler), so they're retried and can end up dead-lettered.
-
-Give each service its own dead letter queue too, with `deadLetterQueueName`. The default is one that every service shares, `dlq` on Amazon SQS and `dead-letter` on RabbitMQ and Azure Service Bus, so you can't alert on one service's failures or replay only its messages. Postgres and Redis keep each queue's dead letters apart.
-
-When environments such as staging and production share a broker, separate their topics or exchanges as well as their queues, or each receives the other's events. Use an AWS account, RabbitMQ virtual host, Service Bus namespace, Postgres schema or Redis `keyPrefix` for each. On Amazon SQS and Azure Service Bus, `resolveTopicName` can add a prefix instead.
-
-## Concurrency and instances
-
-A bus handles one message at a time by default. `withConcurrency()` sets how many each instance handles at once, so a service handles up to its instances times its concurrency.
-
-- **Raise the concurrency** when handlers mostly wait, such as for a database or an API. They share one Node.js process, so it doesn't help handlers that keep the CPU busy.
-- **Add instances** for those, and run at least two so that one can stop without holding up the queue. Scale on the number of messages waiting or the age of the oldest, rather than on CPU, which stays low while handlers wait.
-
-Before raising either, check that:
-
-- **What the handlers use can take it.** The total is what your database and APIs see. On Postgres, the pool needs [more connections than the concurrency](/guide/outbox#connections-postgres).
-- **Handlers don't rely on order.** Messages that are handled at once finish in any order, and a retried message comes after later ones.
-- **Workflows share a database.** The default `InMemoryPersistence` is separate in each instance, so a message would only find the workflows of the instance that received it. When two messages for one workflow are handled at once, [one is retried](/guide/workflows), so a busy workflow sees more retries as you scale.
-
-On Amazon SQS, each message handled at once is a separate request loop, which asks for messages every `waitTimeSeconds` even when there are none. Three instances with a concurrency of 10 make about 3 requests a second to an empty queue, or nearly 8 million a month.
-
-## Deploying
-
-Provision before the new version starts, and [prune](/guide/provisioning#when-to-prune) once the old one is gone. In between, both versions read the same queue:
-
-- An old instance can receive a message that only the new version handles. It's retried until a new instance takes it, if the deployment doesn't [take too long](/guide/recoverability#how-long-a-deployment-can-take).
-- Each version receives messages that the other sent. Messages of the old shape can also turn up long afterwards, from a dead letter queue or [delayed delivery](/guide/delayed-delivery). So make new fields optional, and stop using a field everywhere before you remove it. For any other change, declare a message with a new name, and handle both until the old one is no longer sent.
-
-Give each instance [time to finish its messages](/getting-started/shutting-down) before it's killed.
-
-## Health checks
-
-`bus.state` is `starting`, `started`, `stopping` or `stopped`. Use it for a readiness check, so that a rollout waits until the new instance is receiving messages:
-
-<<< @/snippets/health-check.ts#readiness
-
-`initialize()` rejects if the broker can't be reached or something [isn't provisioned](/guide/provisioning#checking-resources-at-startup), which ends this process, for the platform to start it again.
-
-**The state doesn't say whether the broker can be reached.** It stays `started` during an outage, while the bus keeps trying. So don't restart instances because the broker is down: they recover by themselves, unless you limit RabbitMQ's [`connectionRecovery`](/transports/rabbitmq#configuration), and a new one may not start until it's back. For liveness, check only that the process answers. To find a service that has stopped handling messages, alert on its queue, as below.
-
-A send-only bus, or one with a [receiver](/transports/sqs-lambda), is never started, so its state is always `stopped`.
+Alert on two things for every service: any message in its dead letter queue, and messages that wait too long in its queue. This page covers where to find those numbers on each broker, which logs to watch, and how to handle more messages.
 
 ## What to alert on
 
@@ -57,7 +13,7 @@ Watch these for each service, whichever broker it uses:
 
 | Signal                                                               | What it means                                                                                                                                                              |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Any message in the dead letter queue                                 | A message needs [someone to look at it](/guide/recoverability#replaying-dead-lettered-messages)                                                                            |
+| Any message in the dead letter queue                                 | A message needs [someone to look at it](/guide/dead-letters)                                                                                                               |
 | The oldest message keeps getting older, or the backlog keeps growing | The service has stopped, or can't keep up                                                                                                                                  |
 | Failed attempts rise                                                 | A dependency is down or a release is broken. You see it before the dead letters, which take 41 minutes with the [default policy](/guide/recoverability#the-default-policy) |
 
@@ -106,9 +62,34 @@ These come from the bus' [logger](/guide/loggers), and are worth an alert:
 
 `Message was unsuccessfully handled` is logged as an error for each failed attempt, including those that succeed when they're retried, so alert on its rate rather than on each one.
 
+## Concurrency and instances
+
+A bus handles one message at a time by default. `withConcurrency()` sets how many each instance handles at once, so a service handles up to its instances times its concurrency.
+
+- **Raise the concurrency** when handlers mostly wait, such as for a database or an API. They share one Node.js process, so it doesn't help handlers that keep the CPU busy.
+- **Add instances** for those, and run at least two so that one can stop without holding up the queue. Scale on the number of messages waiting or the age of the oldest, rather than on CPU, which stays low while handlers wait.
+
+Before raising either, check that:
+
+- **What the handlers use can take it.** The total is what your database and APIs see. On Postgres, the pool needs [more connections than the concurrency](/guide/outbox#connections-postgres).
+- **Handlers don't rely on order.** Messages that are handled at once finish in any order, and a retried message comes after later ones.
+- **Workflows share a database.** The default `InMemoryPersistence` is separate in each instance, so a message would only find the workflows of the instance that received it. When two messages for one workflow are handled at once, [one is retried](/guide/workflows), so a busy workflow sees more retries as you scale.
+
+On Amazon SQS, each message handled at once is a separate request loop, which asks for messages every `waitTimeSeconds` even when there are none. Three instances with a concurrency of 10 make about 3 requests a second to an empty queue, or nearly 8 million a month.
+
+<a id="deploying"></a>
+
+## Naming queues
+
+Instances of a service share one `queueName`, so adding one needs no other change. Services never share one. [Deploying](/guide/deploying#naming-queues) covers naming queues and dead letter queues, and separating environments.
+
+## Health checks
+
+`bus.state` says whether an instance is receiving, for a [readiness check](/guide/deploying#health-checks). It doesn't notice that the broker is down, so alert on the queue rather than restarting instances.
+
 ## See also
 
-- [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
-- [Shutting down cleanly](/getting-started/shutting-down)
-- [`BusState`](/api/bus-core/enumerations/BusState) in the API reference
+- [Handling dead letters](/guide/dead-letters), when there's one
+- [Deploying](/guide/deploying)
+- [OpenTelemetry](/guide/opentelemetry), for metrics and traces of every message
+- [Logging](/guide/loggers), to send the bus' logs to your own logger

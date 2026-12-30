@@ -1,9 +1,9 @@
 ---
-title: Serializers
+title: Dates and classes in messages
 description: How messages are written as JSON, which fields need generated message types to be restored, and how the compiler finds them.
 ---
 
-# Serializers
+# Dates and classes in messages
 
 A serializer writes messages to a string when they're sent, and reads them back when they're received. Workflow state goes through it too. This page covers what JSON restores on its own, the generated message types that restore the rest, and writing your own serializer.
 
@@ -110,5 +110,5 @@ A serializer implements `Serializer` from `@node-ts/bus-core`. The bus passes it
 ## See also
 
 - [Generating message types](/guide/serializers/message-types)
-- [Class serializer](/guide/serializers/class-serializer), which generated message types replaced in 2.0
+- [Upgrading to 2.0](/upgrading/v2#node-ts-bus-class-serializer), if you used `@node-ts/bus-class-serializer`
 - [`Serializer`](/api/bus-core/interfaces/Serializer) and [`generateMessageTypes`](/api/bus-cli/functions/generateMessageTypes) in the API reference

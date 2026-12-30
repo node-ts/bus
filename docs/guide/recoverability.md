@@ -1,9 +1,9 @@
 ---
-title: Recoverability
-description: Decide when a failed message is retried and when it goes to the dead letter queue, and read why it failed.
+title: Retries and dead letters
+description: Error handling for messages. Decide when a failed message is retried and when it goes to the dead letter queue, and read why it failed.
 ---
 
-# Recoverability
+# Retries and dead letters
 
 When a handler throws, the bus asks its recoverability policy what to do with the message: retry it after a delay, or move it to the dead letter queue. This page covers the default policy, writing your own, failing a message from a handler, messages that crash the process, and the failure metadata on every dead-lettered message.
 
@@ -11,7 +11,7 @@ Retrying helps when messages fail because of race conditions, a service being un
 
 <Diagram src="/diagrams/message-flow.svg" alt="A failed message is returned to the queue after the policy's delay, and goes to the dead letter queue once it's out of attempts." />
 
-## How a failed message is settled
+## Error handling, step by step {#how-a-failed-message-is-settled}
 
 Once the incoming middleware and every handler of a message have finished, the bus settles the message on the transport exactly once:
 
@@ -21,7 +21,7 @@ Once the incoming middleware and every handler of a message have finished, the b
 
 The bus, not the transport, counts the attempts and decides when a message is out of them, so every transport behaves the same. Each retry goes back through the queue, even with a delay of 0, so other messages are handled in the meantime.
 
-## The default policy
+## The default retry policy {#the-default-policy}
 
 By default the bus uses `defaultRecoverability()`. It handles a message up to 10 times, waiting an exponentially growing delay between attempts, from 5 ms to about 33 minutes, so the last attempt is about 41 minutes after the first. Each delay varies randomly by up to 10%, so messages that fail together, such as on a deadlock, don't keep retrying at the same moment.
 
@@ -37,11 +37,11 @@ Pass options to change the number of attempts, the delay, and the errors that ar
 
 An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid`, `TransportReplyNotSupported` and `EndpointNotFound`, `MessageNameMismatch`, for sending a message whose static `NAME` [isn't its `$name`](/guide/messages#declaring-messages), and `ReceivedMessageNotSendable`, for sending a message with a schema [as it was received](/guide/messages/schemas#input-and-output). No retry can fix these.
 
-A handler that sends a message the broker would refuse, such as one with a [sticky attribute](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) it can't hold, runs to its end, and then the message being handled fails with `MessageNotSendable`. That's retried by default, since an instance with another configuration may be able to send it. To dead-letter the message being handled on its first failure instead, add it to `unrecoverable`:
+A handler that sends a message the broker would refuse, such as one with a [sticky attribute](/guide/message-attributes#attributes-the-broker-refuses) it can't hold, runs to its end, and then the message being handled fails with `MessageNotSendable`. That's retried by default, since an instance with another configuration may be able to send it. To dead-letter the message being handled on its first failure instead, add it to `unrecoverable`:
 
 <<< @/snippets/recoverability.ts#not-sendable
 
-## Custom policies
+## Writing your own retry policy {#custom-policies}
 
 A policy is a plain function. It gets the `error`, the `message`, its `attributes`, and `failedAttempts`, which counts this failure, so it's `1` the first time a message fails. It returns `retry(delay)` or `deadLetter()`. Use `causedBy()` to look for a type of error, since the error from handlers is a `HandlerDispatchRejected` that lists each handler's error. Always stop retrying at some point: the policy also gets [messages with no handler](#messages-with-no-handler), which may never succeed.
 
@@ -80,7 +80,7 @@ With the default policy, a message's last attempts are about 98 seconds, 8 minut
 - The time counts from when the message is first read, not from the start of the deployment.
 - Old and new instances share the attempts. If only the old ones read a message until its last attempt, that's the first time its handler runs, and if it fails there the message is dead-lettered without a retry.
 - A message can wait about 33 minutes between its last two attempts, even if the deployment finishes in the meantime.
-- If old and new instances run together for longer, such as in a slow canary release, some messages are only read by old instances and end up in the dead letter queue. Where any instance is as likely as another to read each attempt, as on Postgres, about 1 message in 1,000 uses all 10 attempts on old instances when half are old, 1 in 18 when three quarters are, and 1 in 3 when 9 in 10 are. It's rarer on RabbitMQ and Redis, which give messages to waiting instances in turn. [Replay them](#replaying-dead-lettered-messages) once the deployment is done.
+- If old and new instances run together for longer, such as in a slow canary release, some messages are only read by old instances and end up in the dead letter queue. Where any instance is as likely as another to read each attempt, as on Postgres, about 1 message in 1,000 uses all 10 attempts on old instances when half are old, 1 in 18 when three quarters are, and 1 in 3 when 9 in 10 are. It's rarer on RabbitMQ and Redis, which give messages to waiting instances in turn. [Replay them](/guide/dead-letters) once the deployment is done.
 
 A policy with fewer attempts or shorter delays covers less: 5 attempts a second apart last 4 seconds. To give messages with no handler longer than other failures, wrap your policy:
 
@@ -92,7 +92,7 @@ On Amazon SQS, make the delays longer rather than going past 14 attempts, since 
 
 Provisioning never removes a subscription, so a queue stays subscribed to a message after you delete its last handler. Each of those messages is now retried, then moved to the dead letter queue. To find them, use any of these:
 
-- On Amazon SQS and RabbitMQ, [`bus prune`](/guide/provisioning#pruning) lists them. It changes nothing without `--apply`.
+- On Amazon SQS and RabbitMQ, [`bus prune`](/guide/pruning) lists them. It changes nothing without `--apply`.
 - On the other transports, compare the queue's subscriptions with those [`bus provision --dry-run`](/guide/provisioning) lists for the service. One it doesn't list is left over, unless you made it by hand.
 - The service logs a `No handlers were registered for message` warning with the `messageName`. Versions before 2.0 log the same text as an error, but their default logger only prints it when `DEBUG` is set.
 - Their dead letters have a `HandlerNotRegistered` error that names the message.
@@ -100,7 +100,7 @@ Provisioning never removes a subscription, so a queue stays subscribed to a mess
 ::: warning Subscriptions made by hand
 A [custom handler](/guide/messages/system-messages) without a `topicIdentifier` may get its messages through a subscription you made yourself. `bus provision --dry-run` never lists it, so check your custom handlers before you remove anything. `bus prune` refuses to run for such a bus by default.
 
-For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/provisioning#pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
+For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
 :::
 
 Once no running version of the service handles the message, remove the subscription. On Amazon SQS and RabbitMQ, `bus prune --apply` does it. To do it by hand:
@@ -141,7 +141,7 @@ The bus counts these deliveries apart from failed attempts. **After 10 of them i
 - No [middleware](/guide/middleware) runs for a message that's dead-lettered this way, since it could be what crashes. So there's no [OpenTelemetry](/guide/opentelemetry) span for it either.
 
 ::: warning Crashes that aren't a message's fault
-The bus can't tell why a process stopped. If a service crashes over and over for another reason, such as a memory limit that's too low, healthy messages that were being handled each time can reach the limit too. They're kept in the dead letter queue: [replay them](#replaying-dead-lettered-messages) once the service is stable. A deployment or a restart now and then doesn't come close to the limit.
+The bus can't tell why a process stopped. If a service crashes over and over for another reason, such as a memory limit that's too low, healthy messages that were being handled each time can reach the limit too. They're kept in the dead letter queue: [replay them](/guide/dead-letters) once the service is stable. A deployment or a restart now and then doesn't come close to the limit.
 :::
 
 What counts as a delivery that didn't finish depends on the transport:
@@ -183,15 +183,7 @@ Transports also add it to messages they dead-letter themselves because they can'
 
 ## Replaying dead-lettered messages
 
-Once the cause is fixed, move the messages back to the service queue with the broker's own tools: a [redrive](/transports/amazon-sqs#replaying-dead-letters) on Amazon SQS, a [shovel](/transports/rabbitmq#replaying-dead-letters) on RabbitMQ, the [redrive script](/transports/redis#retries-and-dead-letters) on Redis, a [query](/transports/postgres#retries-and-dead-letters) on Postgres, or a tool such as Service Bus Explorer in the Azure portal. The RabbitMQ and Azure Service Bus transports reset the attempt count of dead-lettered messages, so a replayed message gets all its attempts again.
-
-Before you replay a message:
-
-- **Read its [failure](#failure-metadata)**, and deploy the fix first, or it fails again.
-- **Check that it's still wanted.** An old command may no longer make sense. Delete a message you don't want instead.
-- **Check what its handlers did before they failed.** What they wrote to your own database is kept unless it was in the [outbox](/guide/outbox)'s transaction, so handlers that aren't [idempotent](/guide/message-attributes/message-id) do it again.
-
-Don't leave messages there for long: Amazon SQS and Redis delete dead letters after 14 days by default. Those that SQS dead-letters itself on a standard queue expire 14 days after they were sent, not after they were dead-lettered.
+Once the cause is fixed, move the messages back to the service queue, or delete them. [Handling dead letters](/guide/dead-letters) has the commands for each broker, how to tell whose a message is when services share the queue, and what to check first. A replayed message gets all its attempts again, except perhaps after an [SQS redrive](/guide/dead-letters#amazon-sqs-redrive).
 
 ## Receivers
 
@@ -203,6 +195,7 @@ The SQS transport still [provisions](/guide/provisioning) its queue with a redri
 
 ## See also
 
-- [Scaling and monitoring](/guide/scaling-and-monitoring#what-to-alert-on), to be told about dead letters
+- [Handling dead letters](/guide/dead-letters), when there's a message in one
+- [Monitoring and scaling](/guide/scaling-and-monitoring#what-to-alert-on), to be told about dead letters
 - [Middleware](/guide/middleware#logging-failures), to log failures, and to [audit handled messages](/guide/middleware#auditing-handled-messages)
 - [`defaultRecoverability`](/api/bus-core/functions/defaultRecoverability), [`RecoverabilityPolicy`](/api/bus-core/type-aliases/RecoverabilityPolicy) and [`MessageFailure`](/api/bus-core/interfaces/MessageFailure) in the API reference

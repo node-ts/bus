@@ -131,6 +131,7 @@ npx bus failed remove dist/bus-configuration.js --export busConfiguration --sour
 ## Learn more
 
 - [Generating message types](https://node-ts.github.io/bus/guide/serializers/message-types): what the generator reads, the types it supports, its known limits, and generating from code
-- [Serializers](https://node-ts.github.io/bus/guide/serializers), for how the bus uses the message types
+- [Dates and classes in messages](https://node-ts.github.io/bus/guide/serializers), for how the bus uses the message types
+- [Provisioning](https://node-ts.github.io/bus/guide/provisioning): `bus provision`, its JSON report, and checking resources at startup
+- [Pruning old queues and subscriptions](https://node-ts.github.io/bus/guide/pruning): `bus prune`, when to run it, and its JSON report
 - [Parked messages](https://node-ts.github.io/bus/guide/delayed-delivery#parked-messages): what `bus failed` lists, and what to check before replaying or removing it
-- [Provisioning](https://node-ts.github.io/bus/guide/provisioning): `bus provision`, its JSON report, checking resources at startup, and [pruning](https://node-ts.github.io/bus/guide/provisioning#pruning) with `bus prune`

@@ -56,6 +56,6 @@ Received messages are created from their class' prototype, without running the c
 
 ## Learn more
 
-- [Messages](https://node-ts.github.io/bus/guide/messages), including messages without a class
+- [Messages and handlers](https://node-ts.github.io/bus/guide/messages), including messages without a class
 - [Message attributes](https://node-ts.github.io/bus/guide/message-attributes)
 - [Generating message types](https://node-ts.github.io/bus/guide/serializers/message-types), to restore Dates and classes in messages

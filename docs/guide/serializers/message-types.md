@@ -33,7 +33,7 @@ Pass it to every bus that receives these messages, with `withMessageTypes()`:
 - **A message library**, a package of messages that several services share: re-export the file from the library's entry, with `export * from './message-types.generated.js'`, so the services that use the library can pass its `messageTypes` to their bus.
 - **Messages declared in the service that runs the bus**: import `messageTypes` from the generated file where the bus is configured.
 
-The generator warns if nothing in the project imports the generated file, since it then can't reach a bus. How the bus merges the message types of several libraries is covered in [Serializers](/guide/serializers#generated-message-types).
+The generator warns if nothing in the project imports the generated file, since it then can't reach a bus. How the bus merges the message types of several libraries is covered in [Dates and classes in messages](/guide/serializers#generated-message-types).
 
 ## Options
 
@@ -129,5 +129,5 @@ Some types that the compiler says need message types can't be generated either. 
 
 ## See also
 
-- [Serializers](/guide/serializers), for how the bus uses the message types
+- [Dates and classes in messages](/guide/serializers), for how the bus uses the message types
 - [`generateMessageTypes`](/api/bus-cli/functions/generateMessageTypes) in the API reference
