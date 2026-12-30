@@ -8,6 +8,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { messageTypes, TestCommand, TestEvent } from './helpers'
+import { expectOutageReported, healthOnce } from './outage'
 import { ServerAddress, UnreliableServer } from './unreliable-server'
 
 /**
@@ -24,6 +25,17 @@ export interface TransportConnectionTestOptions {
    * @default false
    */
   countsAbandonedDeliveries?: boolean | undefined
+  /**
+   * Whether the transport notices within a minute that its broker stopped answering. If it doesn't, test what it reports
+   * then in another way.
+   * @default true
+   */
+  noticesFrozenBroker?: boolean | undefined
+  /**
+   * What `bus.health()` may not show, such as the user and password it connects with. The address and the name of the
+   * queue are always checked.
+   */
+  confidential?: string[] | undefined
 }
 
 /**
@@ -37,6 +49,8 @@ export interface TransportConnectionTestOptions {
  *   - `dispose()` settles and closes every connection once its signal is aborted, whatever the transport is waiting for,
  *     and that all of it then rejects or settles
  *   - a message that couldn't be settled is delivered again
+ *   - `bus.health()` reports when the broker goes away or stops answering, and when it's back, without a restart, and that
+ * the bus stays live and ready meanwhile
  *   - with `countsAbandonedDeliveries`, that delivery is counted apart from failed attempts, until the message is retried
  * @param broker where the broker listens
  * @param createTransport Creates a transport that connects to the address it's given instead, which is a new one each time.
@@ -49,13 +63,16 @@ export const transportConnectionTests = (
   createTransport: (address: ServerAddress) => Transport,
   {
     keepsConnecting = false,
-    countsAbandonedDeliveries = false
+    countsAbandonedDeliveries = false,
+    noticesFrozenBroker = true,
+    confidential = []
   }: TransportConnectionTestOptions = {}
 ): void => {
   jest.setTimeout(60_000)
 
   describe('when the broker is not reliable', () => {
     let server: UnreliableServer
+    let address: ServerAddress
     let transport: Transport
     let bus: BusInstance
     let handled: EventEmitter
@@ -138,7 +155,8 @@ export const transportConnectionTests = (
       handled = new EventEmitter()
       held = undefined
       server = new UnreliableServer(broker)
-      bus = build(await server.listen())
+      address = await server.listen()
+      bus = build(address)
     })
 
     afterEach(async () => {
@@ -252,6 +270,30 @@ export const transportConnectionTests = (
       await bus.start()
       await expect(deliveredAgain).resolves.toBeDefined()
     })
+
+    it.each([
+      ['goes away', 'down' as const],
+      ...(noticesFrozenBroker
+        ? [['stops answering', 'frozen'] as [string, 'frozen']]
+        : [])
+    ])(
+      'should report when the broker %s, stay live and ready, and recover by itself',
+      async (_, mode) => {
+        expect(transport.connectionHealth?.()).toBeDefined()
+        expect(bus.health()).toMatchObject({ live: true, ready: false })
+        await bus.initialize()
+        await bus.start()
+        await healthOnce(bus, ({ status }) => status === 'healthy')
+        await expectOutageReported(bus, server, mode, 'transport', [
+          `${address.port}`,
+          address.host,
+          transport.endpointName,
+          ...confidential
+        ])
+        await isReceiving()
+      },
+      120_000
+    )
 
     if (countsAbandonedDeliveries) {
       it('should count that delivery as abandoned, even after the message is set aside, until it is retried', async () => {

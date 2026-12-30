@@ -6,6 +6,7 @@
 '@node-ts/bus-redis': minor
 '@node-ts/bus-postgres': minor
 '@node-ts/bus-mongodb': minor
+'@node-ts/bus-test': minor
 ---
 
 `bus.health()` says how a bus is doing, for the health probes of Kubernetes, Amazon ECS and others, and for alerts (#382). It works from what the bus and its adapters already know, so it asks the broker and database nothing and takes microseconds.
@@ -16,6 +17,6 @@
 
 An outage only changes `status`, so it restarts nothing and doesn't take an API in the same process out of its load balancer. The result also says how many messages are being handled, and for how long. It holds no hosts, users, or names of queues or messages. [The docs](https://node-ts.github.io/bus/guide/health-checks) have examples, and how soon each transport and persistence notices an outage.
 
-Update the transport, the persistence and `@node-ts/bus-core` together. With an older transport, the bus only goes by reads that fail. A custom transport or persistence can implement `connectionHealth()`, which is optional.
+Update the transport, the persistence and `@node-ts/bus-core` together. With an older transport, the bus only goes by reads that fail. A custom transport or persistence can implement `connectionHealth()`, which is optional. `transportConnectionTests` of `@node-ts/bus-test` now needs it, and the new `persistenceConnectionTests` tests it for a persistence.
 
 On SQS, the first request for messages after each `start()` is now a short poll, so that the bus knows at once whether it can receive. It's one more request each time.
