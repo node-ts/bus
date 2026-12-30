@@ -203,8 +203,7 @@ const recordSettlement = (span: Span, message: SettledMessage): void => {
 }
 
 /**
- * Ends a process span once its message has been settled too, so that it says how. It still ends at the time its handling
- * did.
+ * Ends a process span once its message has been settled, so that it says how. It still ends at the time its handling did.
  * @returns what to call when the handling ends
  */
 const endOnceSettled = (
@@ -216,21 +215,14 @@ const endOnceSettled = (
     return () => span.end()
   }
   let endedAt: number | undefined
-  let isSettled = false
-  const endIfDone = () => {
-    if (isSettled && endedAt !== undefined) {
-      span.end(endedAt)
-    }
-  }
-  // Called while it's still being handled if the bus is disposed without waiting for it
   incomingContext.onSettled(message => {
     recordSettlement(span, message)
-    isSettled = true
-    endIfDone()
+    // Still being handled if the bus was disposed without waiting for it. The span then ends now, since the handler may
+    // never finish.
+    span.end(endedAt)
   })
   return () => {
     endedAt = performance.now()
-    endIfDone()
   }
 }
 

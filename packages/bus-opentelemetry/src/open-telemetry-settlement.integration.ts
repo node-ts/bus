@@ -20,6 +20,7 @@ import { messageTypes, TestTelemetry, TracedCommand, TracedEvent } from './test'
 import { useContextManager } from './test/test-telemetry'
 
 const SLOW_DELETE_MS = 150
+const SHUTDOWN_TIMEOUT_MS = 200
 
 const everyMinute = defineSchedule('traced', {
   every: 60_000,
@@ -157,6 +158,38 @@ describe('openTelemetry', () => {
         `process ${TracedCommand.NAME}`
       ).duration
       expect(seconds * 1_000 + nanoseconds / 1e6).toBeLessThan(SLOW_DELETE_MS)
+    })
+  })
+
+  describe('when dispose() stops waiting for a message', () => {
+    it('should end its process span then, though its handler has not', async () => {
+      const handling = Promise.withResolvers<void>()
+      bus = buildBus(configuration =>
+        configuration.withShutdownTimeout(SHUTDOWN_TIMEOUT_MS).withHandler(
+          handlerFor(TracedCommand, async (_command, _attributes, ctx) => {
+            ctx.addTelemetryFields?.({ customerId: 'c-1' })
+            settled.emit('received')
+            await handling.promise
+          })
+        )
+      )
+      await bus.initialize()
+      await bus.start()
+      const received = once(settled, 'received')
+      await bus.send(new TracedCommand('hung'))
+      await received
+      await bus.dispose()
+      const spans = telemetry
+        .spans()
+        .filter(({ name }) => name === `process ${TracedCommand.NAME}`)
+      // Before the assertions, so that nothing hangs if they fail
+      handling.resolve()
+      expect(spans.map(({ attributes }) => attributes)).toMatchObject([
+        {
+          'node_ts_bus.message.outcome': 'abandoned',
+          'node_ts_bus.fields.customerId': 'c-1'
+        }
+      ])
     })
   })
 
