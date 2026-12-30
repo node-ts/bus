@@ -98,7 +98,7 @@ node dead-letters.mts delete reservations-service <id>
 node dead-letters.mts replay reservations-service all
 ```
 
-Save it as `dead-letters.mts` in an empty folder, and run it with Node.js 24, on a machine that can reach the broker. It reads the default dead letter queue. For another, set `DEAD_LETTER_QUEUE` to its name.
+Save it as `dead-letters.mts` in an empty folder, outside your projects, and run it there with Node.js 24, on a machine that can reach the broker. It reads the default dead letter queue. For another, set `DEAD_LETTER_QUEUE` to its name.
 
 - **The service can keep running.** `all` means the messages that are there when it starts, so one that fails again isn't replayed twice.
 - **If a replay is interrupted**, such as by a lost connection, no message is lost, but one can be in both queues. If `list` still shows the message after the last one that it printed, that service may have been sent it already. Replaying it again then handles it twice.
@@ -110,6 +110,7 @@ Save it as `dead-letters.mts` in an empty folder, and run it with Node.js 24, on
 Install the client in the script's folder, and set the address of the broker. For another virtual host than the default, end it with the name, such as `/prod`:
 
 ```sh
+npm init -y
 npm i amqplib
 export RABBITMQ_URL='amqp://guest:guest@localhost'
 ```
@@ -181,6 +182,7 @@ If **only one service uses the dead letter queue**, a [shovel](https://www.rabbi
 Install the client in the script's folder. It uses the credentials and region that the AWS CLI does:
 
 ```sh
+npm init -y
 npm i @aws-sdk/client-sqs
 export AWS_REGION=us-east-1
 ```
@@ -228,6 +230,7 @@ The dead letter queue is a queue of its own. It isn't the `$DeadLetterQueue` tha
 Install the client in the script's folder, and set a connection string that can listen and send:
 
 ```sh
+npm init -y
 npm i @azure/service-bus
 export SERVICE_BUS_CONNECTION_STRING='Endpoint=sb://…'
 ```
