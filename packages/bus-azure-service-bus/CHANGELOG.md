@@ -1,5 +1,31 @@
 # @node-ts/bus-azure-service-bus
 
+## 2.2.0
+
+### Minor Changes
+
+- e8b71fa: `bus.health()` says how a bus is doing, for the health probes of Kubernetes, Amazon ECS and others, and for alerts (#382). It works from what the bus and its adapters already know, so it asks the broker and database nothing and takes microseconds.
+
+  - `live` is for a liveness probe. It's only false once the transport has given up on its connection for good.
+  - `ready` is for a readiness probe. It becomes true once the bus has been seen receiving, and stays true until the bus stops, so a new version that can't receive holds up its rollout.
+  - `status` is for alerts. It's `unhealthy` once the broker or database has been down for 5 seconds.
+
+  An outage only changes `status`, so it restarts nothing and doesn't take an API in the same process out of its load balancer. The result also says how many messages are being handled, and for how long. It holds no hosts, users, or names of queues or messages. [The docs](https://node-ts.github.io/bus/guide/health-checks) have examples, and how soon each transport and persistence notices an outage.
+
+  Update the transport, the persistence and `@node-ts/bus-core` together. With an older transport, the bus only goes by reads that fail. The types of the new adapters need `ConnectionHealth` from the new `@node-ts/bus-core`, so with an older one they don't compile unless `skipLibCheck` is on.
+
+  A custom transport or persistence can implement `connectionHealth()`, which is optional. `transportConnectionTests` of `@node-ts/bus-test` tests it on a transport that has it, and with `noticesFrozenBroker: true`, also when the broker stops answering. The new `persistenceConnectionTests` tests what `bus.health()` reports with a persistence.
+
+  On SQS, the first request for messages after each `start()` is now a short poll, so that the bus knows at once whether it can receive. It's one more request each time.
+
+- d22112f: Say how to fix a send of a message whose topic or exchange wasn't provisioned (#483). The error names the message and says to add it to `withSentMessages()` and run `bus provision`.
+
+  The errors are the same ones as before, so code that checks for them keeps working. RabbitMQ and Azure Service Bus reject with `ResourcesNotProvisioned`, which now has the message's name in `messageName`. SQS rejects with SNS' `NotFoundException`, or with its `AuthorizationErrorException` when the service isn't allowed to publish to the topic, and Azure Service Bus with the client's `UnauthorizedAccess` error when it isn't allowed to send. Those have the explanation added to their message. A refusal doesn't say that the topic is missing, only that it can be.
+
+- d22112f: Refuse to start when the topic or exchange of a message the bus sends doesn't exist, with `withResourceVerification({ sentMessages: true })` (#483). `initialize()` then throws a `ResourcesNotProvisioned` that names each one that's missing, rather than each send failing later. It covers the messages in `withSentMessages()` and the bus' message types, and works on a send-only bus.
+
+  It's off by default, since a service may run today with a missing topic that it never sends to. On SQS it needs the `sns:GetTopicAttributes` permission, which the policy that `bus provision --permissions` prints includes once it's on. When the service isn't allowed to check a topic, `initialize()` throws `SqsTopicCheckRefused`, `RabbitMqResourceCheckRefused` or `AzureServiceBusTopicCheckRefused` instead. A custom transport with `hasMessageTopics` supports it by implementing `findMissingMessageTopics()`.
+
 ## 2.1.0
 
 ### Patch Changes

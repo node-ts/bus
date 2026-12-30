@@ -1,5 +1,13 @@
 # @node-ts/create-bus-app
 
+## 2.2.0
+
+### Minor Changes
+
+- e8b71fa: Apps created with NestJS have a `health.controller.ts`, which answers `/health/live` and `/health/ready` from `bus.health()`, for the health probes of Kubernetes and others (#382).
+- c0a2a99: New services stop within 25 seconds, with `withShutdownTimeout()` (#383).
+- d22112f: New services don't start when the topic or exchange of a message they list with `withSentMessages()` is missing, on a transport that has one for each message (#483). On SQS, a deployed service needs the `sns:GetTopicAttributes` permission for that, which `bus provision --permissions` prints.
+
 ## 2.1.0
 
 ### Minor Changes

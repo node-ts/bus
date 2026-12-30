@@ -1,5 +1,55 @@
 # @node-ts/bus-sqs
 
+## 2.2.0
+
+### Minor Changes
+
+- e8b71fa: `bus.health()` says how a bus is doing, for the health probes of Kubernetes, Amazon ECS and others, and for alerts (#382). It works from what the bus and its adapters already know, so it asks the broker and database nothing and takes microseconds.
+
+  - `live` is for a liveness probe. It's only false once the transport has given up on its connection for good.
+  - `ready` is for a readiness probe. It becomes true once the bus has been seen receiving, and stays true until the bus stops, so a new version that can't receive holds up its rollout.
+  - `status` is for alerts. It's `unhealthy` once the broker or database has been down for 5 seconds.
+
+  An outage only changes `status`, so it restarts nothing and doesn't take an API in the same process out of its load balancer. The result also says how many messages are being handled, and for how long. It holds no hosts, users, or names of queues or messages. [The docs](https://node-ts.github.io/bus/guide/health-checks) have examples, and how soon each transport and persistence notices an outage.
+
+  Update the transport, the persistence and `@node-ts/bus-core` together. With an older transport, the bus only goes by reads that fail. The types of the new adapters need `ConnectionHealth` from the new `@node-ts/bus-core`, so with an older one they don't compile unless `skipLibCheck` is on.
+
+  A custom transport or persistence can implement `connectionHealth()`, which is optional. `transportConnectionTests` of `@node-ts/bus-test` tests it on a transport that has it, and with `noticesFrozenBroker: true`, also when the broker stops answering. The new `persistenceConnectionTests` tests what `bus.health()` reports with a persistence.
+
+  On SQS, the first request for messages after each `start()` is now a short poll, so that the bus knows at once whether it can receive. It's one more request each time.
+
+- d2d32f3: `SqsTransport` can list, replay and remove its dead letters, with `bus failed --source dead-letters` or the bus. The credentials then also need `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` and `GetQueueAttributes` on the dead letter queue, and `SendMessage` on the service queue.
+
+  A dead letter that's too large with its failure now keeps a shorter one, without the stack, so that it still says which service it's from. It used to lose all of it.
+
+- c0a2a99: A message is no longer delivered again while a slow handler is still working on it (#383). On SQS, PostgreSQL and Redis, the bus renews its visibility timeout every third of it while it's being handled, for up to 5 minutes. Change that with `withMaxLeaseRenewal()`, where `0` turns it off. `ctx.signal` is aborted when the message can't be held any longer. Update the transport and `@node-ts/bus-core` together: an older one of either renews nothing.
+
+  What changes when you upgrade:
+
+  - **A handler that never finishes is tried again later.** With the default timeout of 30 seconds, its first retry comes after about 5.5 minutes instead of 30 seconds, and it's dead-lettered after about 55 minutes instead of 5 (on SQS, about 80 instead of 8). Give the calls it makes a timeout, or lower `withMaxLeaseRenewal()`.
+  - **On SQS, the service needs `sqs:GetQueueAttributes` on its queue.** Without it, the bus logs a warning and renews nothing, as before. `bus provision --dry-run --permissions` prints the policy. The bus reads the queue's own visibility timeout with it, also when you raise that while the service runs. Restart the service after you lower it.
+  - **On PostgreSQL, a pool that you share with the transport** needs more connections than the bus' concurrency, or there's none left to renew with.
+
+  A custom transport can implement `leaseMs` and `renewLease()`, and check them with `transportLeaseTests()` from `@node-ts/bus-test`. Without them it works as it did.
+
+- 2897310: `SqsTransport` makes fewer requests, which AWS bills for (#384). Messages of one type that are sent at the same moment are published up to 10 in a request, so a handler that publishes 100 events makes 10 requests instead of 100. Receiving and deleting still take a request for each message.
+
+  There's nothing to set, and it needs no new permissions. A message that's sent by itself leaves as soon as before. If SNS doesn't confirm one message of a request, only that one is sent again, and its `send()` or `publish()` rejects with the same error as before. If a request is throttled or gets no answer, every message in it rejects. FIFO topics still get a request for each message.
+
+  **If something of yours sits between the bus and SNS**, check that it handles `PublishBatchCommand` as well as `PublishCommand`. Middleware on your own `SNSClient`, and instrumentation of the AWS SDK, that only handle `PublishCommand` don't see messages that are sent together. Any trace context they add to each message is then missing. OpenTelemetry's `@opentelemetry/instrumentation-aws-sdk` is one of these. The bus never read that context, but the receive spans of that instrumentation link to it if `sqsExtractContextPropagationFromPayload` is on, and so can other subscribers of the topic. `@node-ts/bus-opentelemetry` still links each message to where it was sent.
+
+  Tests with a mock `SNSClient` that only stubs `PublishCommand` work as before. One that throws for any other command has to handle `PublishBatchCommand` too.
+
+  It was tested on LocalStack, and not on AWS itself.
+
+- d22112f: Say how to fix a send of a message whose topic or exchange wasn't provisioned (#483). The error names the message and says to add it to `withSentMessages()` and run `bus provision`.
+
+  The errors are the same ones as before, so code that checks for them keeps working. RabbitMQ and Azure Service Bus reject with `ResourcesNotProvisioned`, which now has the message's name in `messageName`. SQS rejects with SNS' `NotFoundException`, or with its `AuthorizationErrorException` when the service isn't allowed to publish to the topic, and Azure Service Bus with the client's `UnauthorizedAccess` error when it isn't allowed to send. Those have the explanation added to their message. A refusal doesn't say that the topic is missing, only that it can be.
+
+- d22112f: Refuse to start when the topic or exchange of a message the bus sends doesn't exist, with `withResourceVerification({ sentMessages: true })` (#483). `initialize()` then throws a `ResourcesNotProvisioned` that names each one that's missing, rather than each send failing later. It covers the messages in `withSentMessages()` and the bus' message types, and works on a send-only bus.
+
+  It's off by default, since a service may run today with a missing topic that it never sends to. On SQS it needs the `sns:GetTopicAttributes` permission, which the policy that `bus provision --permissions` prints includes once it's on. When the service isn't allowed to check a topic, `initialize()` throws `SqsTopicCheckRefused`, `RabbitMqResourceCheckRefused` or `AzureServiceBusTopicCheckRefused` instead. A custom transport with `hasMessageTopics` supports it by implementing `findMissingMessageTopics()`.
+
 ## 2.1.0
 
 ### Patch Changes
