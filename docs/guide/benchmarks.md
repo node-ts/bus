@@ -48,6 +48,11 @@ And with a database, on the in-memory queue with a concurrency of 10 and [`withO
 
 A handler that sends a message without an outbox or a database handled 10,056 messages a second.
 
+Two things to know when you read these:
+
+- **Some rounds stalled.** RabbitMQ's lowest number with a concurrency of 10 (1,074) and MongoDB's for a handler that sends (111) come from rounds that took 7 to 9 times as long as the median one. We don't know why. In another run of 12 rounds, RabbitMQ stalled once, for about 4 seconds. Go by the median there, and not by the low end of the range.
+- **The in-memory queue is mostly measured while it warms up.** It gets slower with a long backlog, so its rounds have at most 5,000 messages. With a handler that does nothing, those take about 0.2 seconds, in a process that has only just started. So its first three columns don't show what it can do for longer, nor what concurrency does to it.
+
 It ran on an AMD Ryzen AI 7 PRO 350 laptop with 16 threads and 54 GB of memory, with Linux and Node.js 24.11.1. The brokers and databases ran in containers on the same machine, with the settings in the repository's `docker-compose.yml`. Other work was running on it, with a load average of 1 to 6.
 
 ### What they say
@@ -68,11 +73,9 @@ AWS bills by the request, so for SQS the benchmarks count those. This is for eac
 | ------------------------------------------ | ------ | ----- |
 | Publishing, 100 messages of a type at once | 1      | 0.10  |
 | Receiving                                  | 1      | 1     |
-| Deleting, concurrency 1                    | 1      | 1     |
-| Deleting, concurrency 10                   | 1      | 0.89  |
-| Deleting, concurrency 50                   | 1      | 0.34  |
+| Deleting                                   | 1      | 1     |
 
-A bus only deletes messages together when it has many to delete at once, so the faster SQS answers, the fewer it saves. LocalStack is slow when it's busy. With a stand-in for SQS that answers every request after 10 ms, and handlers that take 5 to 50 ms, deleting took 0.90 requests for each message at a concurrency of 10, 0.57 at 50 and 0.32 at 100. Throughput was the same before and after. None of this was measured on AWS itself.
+Messages that are sent one after another, or have different types, still take a request each. None of this was measured on AWS itself.
 
 ## See also
 

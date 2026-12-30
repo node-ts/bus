@@ -2,8 +2,7 @@
 //
 //   pnpm bench [--only sqs,postgres] [--quick] [--against <folder>]
 //
-//   --only      The transports and persistences to measure. azure-service-bus is only measured when it's named, as its
-//               emulator needs `docker compose --profile azure-service-bus up -d`.
+//   --only      The transports and persistences to measure. The default is all of them.
 //   --quick     One short round of each scenario, to check that they work. Its numbers mean nothing.
 //   --against   Another checkout, already built, to compare this one with. Rounds of the two take turns.
 //
@@ -84,8 +83,7 @@ const { values: args } = parseArgs({
     against: { type: 'string' }
   }
 })
-const targets =
-  args.only?.split(',') ?? TARGETS.filter(name => name !== 'azure-service-bus')
+const targets = args.only?.split(',') ?? TARGETS
 const unknown = targets.filter(name => !TARGETS.includes(name))
 if (unknown.length) {
   console.error(`Unknown: ${unknown.join(', ')}. Use ${TARGETS.join(', ')}.`)

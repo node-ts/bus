@@ -138,8 +138,7 @@ const SCENARIOS = {
         // LocalStack isn't SQS, so how long it takes says nothing. How many requests are made does.
         const receives = requests.ReceiveMessage
         await bus.stop()
-        const { Publish = 0, PublishBatch = 0 } = requests
-        const { DeleteMessage = 0, DeleteMessageBatch = 0 } = requests
+        const { Publish = 0, PublishBatch = 0, DeleteMessage = 0 } = requests
         return {
           ms,
           measured: {
@@ -148,8 +147,7 @@ const SCENARIOS = {
                 (Publish + PublishBatch) / count
             }),
             'receives for each message': receives / count,
-            'deletes for each message':
-              (DeleteMessage + DeleteMessageBatch) / count
+            'deletes for each message': DeleteMessage / count
           }
         }
       }

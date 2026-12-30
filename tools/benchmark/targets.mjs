@@ -9,10 +9,7 @@ const {
   POSTGRES_URL = 'postgres://postgres:password@localhost:6432/postgres',
   MONGODB_URL = 'mongodb://localhost:27017/workflows?directConnection=true',
   REDIS_URL = 'redis://localhost:6380',
-  VALKEY_URL = 'redis://localhost:6381',
-  SERVICE_BUS_EMULATOR_HOST = 'localhost',
-  SERVICE_BUS_EMULATOR_AMQP_PORT = '5673',
-  SERVICE_BUS_EMULATOR_MANAGEMENT_PORT = '5300'
+  VALKEY_URL = 'redis://localhost:6381'
 } = process.env
 
 /**
@@ -24,8 +21,7 @@ export const ADDRESSES = {
   redis: REDIS_URL,
   valkey: VALKEY_URL,
   sqs: LOCALSTACK_ENDPOINT,
-  mongodb: MONGODB_URL,
-  'azure-service-bus': `amqp://${SERVICE_BUS_EMULATOR_HOST}:${SERVICE_BUS_EMULATOR_AMQP_PORT}`
+  mongodb: MONGODB_URL
 }
 
 const namesOf = (plans, type) =>
@@ -110,37 +106,6 @@ export const TRANSPORTS = {
   redis: createRedis.bind(undefined, REDIS_URL),
 
   valkey: createRedis.bind(undefined, VALKEY_URL),
-
-  'azure-service-bus': (load, id) => {
-    const { ServiceBusClient, ServiceBusAdministrationClient } =
-      load('@azure/service-bus')
-    const connectTo = port =>
-      `Endpoint=sb://${SERVICE_BUS_EMULATOR_HOST}:${port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`
-    const client = new ServiceBusClient(
-      connectTo(SERVICE_BUS_EMULATOR_AMQP_PORT)
-    )
-    const administration = new ServiceBusAdministrationClient(
-      connectTo(SERVICE_BUS_EMULATOR_MANAGEMENT_PORT)
-    )
-    return {
-      transport: new (load(
-        '@node-ts/bus-azure-service-bus'
-      ).AzureServiceBusTransport)(
-        { queueName: id, deadLetterQueueName: `${id}-dead-letter` },
-        client,
-        administration
-      ),
-      remove: async plans => {
-        await client.close()
-        for (const topic of namesOf(plans, 'azure-service-bus-topic')) {
-          await administration.deleteTopic(topic)
-        }
-        for (const queue of namesOf(plans, 'azure-service-bus-queue')) {
-          await administration.deleteQueue(queue)
-        }
-      }
-    }
-  },
 
   sqs: (load, id) => {
     const { SQSClient, DeleteQueueCommand } = load('@aws-sdk/client-sqs')

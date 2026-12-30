@@ -308,11 +308,19 @@ AWS bills SQS and SNS by the request, and each 64 kB of a request counts as one.
 
 - **Receiving:** one request for each message, and one every `waitTimeSeconds` for each message the bus could handle at once while there are none. See [Concurrency and instances](/guide/scaling-and-monitoring#concurrency-and-instances).
 - **Publishing:** messages of one type that are sent at the same moment go together, up to 10 in a request if they fit in `maxMessageSize`. That covers a `Promise.all()` of sends, and what a handler sends, with or without an [outbox](/guide/outbox). A handler that publishes 100 events of one type makes 10 requests. Messages of different types have different topics, so they never share a request.
-- **Deleting:** with 8 delete requests in progress, the next messages wait a moment for each other, and up to 10 are deleted in a request. A service with a concurrency of less than about 10 makes one request for nearly every message, and a busy one with a concurrency of 50 makes [about half as many](/guide/benchmarks#requests-on-amazon-sqs).
+- **Deleting:** one request for each message.
 
-Nothing waits to be sent with others while the bus isn't busy, so a message that's sent by itself leaves at once. Each message still has an outcome of its own. If SNS or SQS refuses one of a request, only that one is tried again by itself, and only its `send()` or `publish()` rejects.
+Nothing waits to be sent with others, so a message that's sent by itself leaves at once. If SNS doesn't confirm one message of a request, only that one is sent again by itself, and only its `send()` or `publish()` rejects if that fails too. A request that's throttled, or that SNS doesn't answer, fails for every message in it: they all reject, because sending them again could deliver them twice.
 
-It needs no settings or extra permissions: `sns:Publish` and `sqs:DeleteMessage` cover these requests. On FIFO queues and topics, every message has a request of its own.
+It needs no settings or extra permissions, since `sns:Publish` covers these requests. On FIFO topics, every message has a request of its own.
+
+### Client middleware and AWS SDK tracing
+
+Messages that are sent together go in a `PublishBatchCommand`. Middleware on an `SNSClient` of your own, and instrumentation of the AWS SDK, that only handle `PublishCommand` don't see them, so any trace context they add to each message is missing.
+
+OpenTelemetry's `@opentelemetry/instrumentation-aws-sdk` is one of these. The bus doesn't use the context it adds, which arrives in the envelope that SNS puts around a message. Without it, that instrumentation's receive spans no longer link to the publisher if you've turned on `sqsExtractContextPropagationFromPayload`, and neither can other subscribers of the topic.
+
+[`@node-ts/bus-opentelemetry`](/guide/opentelemetry) links each message to where it was sent, however it's published.
 
 ## Shutting down
 
