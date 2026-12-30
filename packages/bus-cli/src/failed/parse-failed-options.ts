@@ -2,10 +2,15 @@ import { parseArgs } from 'node:util'
 
 const DEFAULT_LIMIT = 100
 
+export type FailedSource = 'stored' | 'dead-letters'
+
 /**
  * The most messages the bus replays or removes at once
  */
-const MAX_CHANGED = 100
+const MAX_CHANGED: Record<FailedSource, number> = {
+  stored: 100,
+  'dead-letters': 1_000
+}
 
 const COMMON_OPTIONS = {
   source: { type: 'string' },
@@ -20,33 +25,53 @@ const SELECT_OPTIONS = {
   limit: { type: 'string' }
 } as const
 
-const DRY_RUN = { 'dry-run': { type: 'boolean', default: false } } as const
-
-/**
- * What each action takes, so that one it doesn't take is refused rather than ignored
- */
-const OPTIONS = {
-  list: {
-    ...COMMON_OPTIONS,
-    ...SELECT_OPTIONS,
-    check: { type: 'boolean', default: false }
-  },
-  replay: {
-    ...COMMON_OPTIONS,
-    ...SELECT_OPTIONS,
-    ...DRY_RUN,
-    all: { type: 'boolean', default: false }
-  },
-  remove: { ...COMMON_OPTIONS, ...DRY_RUN }
+const TIME_OPTIONS = {
+  'failed-after': { type: 'string' },
+  'failed-before': { type: 'string' }
 } as const
 
-export type FailedAction = keyof typeof OPTIONS
+const CHECK = { check: { type: 'boolean', default: false } } as const
+const DRY_RUN = { 'dry-run': { type: 'boolean', default: false } } as const
+const ALL = { all: { type: 'boolean', default: false } } as const
+const ERRORS = { errors: { type: 'boolean', default: false } } as const
+
+/**
+ * What each action takes on each source, so that one it doesn't take is refused rather than ignored
+ */
+const OPTIONS = {
+  stored: {
+    list: { ...COMMON_OPTIONS, ...SELECT_OPTIONS, ...CHECK },
+    replay: { ...COMMON_OPTIONS, ...SELECT_OPTIONS, ...DRY_RUN, ...ALL },
+    remove: { ...COMMON_OPTIONS, ...DRY_RUN }
+  },
+  'dead-letters': {
+    list: {
+      ...COMMON_OPTIONS,
+      ...SELECT_OPTIONS,
+      ...TIME_OPTIONS,
+      ...CHECK,
+      ...ERRORS
+    },
+    replay: {
+      ...COMMON_OPTIONS,
+      ...SELECT_OPTIONS,
+      ...TIME_OPTIONS,
+      ...DRY_RUN,
+      ...ALL,
+      ...ERRORS
+    },
+    remove: { ...COMMON_OPTIONS, ...DRY_RUN, ...ERRORS }
+  }
+} as const
+
+export type FailedAction = keyof (typeof OPTIONS)[FailedSource]
 
 /**
  * What `bus failed` was asked to do
  */
 export interface FailedOptions {
   action: FailedAction
+  source: FailedSource
   modulePath: string
   exportName: string
   /**
@@ -54,10 +79,16 @@ export interface FailedOptions {
    */
   ids: string[] | undefined
   messageName: string | undefined
+  failedAfter: Date | undefined
+  failedBefore: Date | undefined
   limit: number
   json: boolean
   check: boolean
   dryRun: boolean
+  /**
+   * Whether the JSON has the text of errors
+   */
+  errors: boolean
 }
 
 /**
@@ -71,7 +102,50 @@ export class FailedOptionsInvalid extends Error {
 }
 
 const isAction = (value: string | undefined): value is FailedAction =>
-  value !== undefined && Object.hasOwn(OPTIONS, value)
+  value !== undefined && Object.hasOwn(OPTIONS.stored, value)
+
+/**
+ * Finds the source before the other options are parsed, since it decides which those are
+ */
+const findSource = (args: string[]): FailedSource | undefined => {
+  const { source } = parseArgs({
+    args,
+    options: { source: { type: 'string' } },
+    allowPositionals: true,
+    strict: false
+  }).values
+  return typeof source === 'string' && Object.hasOwn(OPTIONS, source)
+    ? (source as FailedSource)
+    : undefined
+}
+
+/**
+ * A date, which starts at midnight UTC, or a time with its zone, since the time on the operator's computer may be another
+ * than the one in a log
+ */
+const TIME =
+  /^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/
+
+const parseTime = (
+  option: string,
+  time: string | undefined
+): Date | undefined => {
+  if (time === undefined) {
+    return undefined
+  }
+  const [, day] = TIME.exec(time) ?? []
+  const date = new Date(day === undefined ? NaN : time)
+  if (
+    Number.isNaN(date.getTime()) ||
+    // JavaScript takes 31 February as 3 March
+    !new Date(day).toISOString().startsWith(day)
+  ) {
+    throw new FailedOptionsInvalid(
+      `${option} takes a date, such as 2026-01-31, or a time with its zone, such as 2026-01-31T09:30:00Z`
+    )
+  }
+  return date
+}
 
 const parseLimit = (limit: string | undefined): number => {
   if (limit === undefined) {
@@ -98,14 +172,15 @@ export const parseFailedOptions = (
   }
   if (!isAction(action)) {
     throw new FailedOptionsInvalid(
-      `Pass what to do first: ${Object.keys(OPTIONS).join(', ')}`
+      `Pass what to do first: ${Object.keys(OPTIONS.stored).join(', ')}`
     )
   }
+  const source = findSource(rest)
   let parsed
   try {
     parsed = parseArgs({
       args: rest,
-      options: OPTIONS[action],
+      options: OPTIONS[source ?? 'stored'][action],
       allowPositionals: true,
       strict: true
     })
@@ -127,25 +202,33 @@ export const parseFailedOptions = (
         : 'Pass the module that exports the bus configuration'
     )
   }
-  if (values.source !== 'stored') {
+  if (!source) {
     throw new FailedOptionsInvalid(
-      'Pass where the messages are with --source: stored'
+      'Pass where the messages are with --source: stored or dead-letters'
     )
   }
   const givenIds = values.id as string[] | undefined
   const ids = givenIds && [...new Set(givenIds)]
   const messageName = values.name as string | undefined
   const limit = parseLimit(values.limit as string | undefined)
+  const failedAfter = parseTime(
+    '--failed-after',
+    values['failed-after'] as string | undefined
+  )
+  const failedBefore = parseTime(
+    '--failed-before',
+    values['failed-before'] as string | undefined
+  )
   if (action === 'remove' && !ids) {
     throw new FailedOptionsInvalid('Pass the messages to remove with --id')
   }
   if (action === 'replay') {
-    const selections = [ids, messageName, values.all || undefined].filter(
-      selection => selection !== undefined
-    )
-    if (selections.length !== 1) {
+    const hasFilter = !!(messageName ?? failedAfter ?? failedBefore)
+    if ([ids, hasFilter, values.all].filter(Boolean).length !== 1) {
       throw new FailedOptionsInvalid(
-        'Pass the messages to replay with one of --id, --name and --all'
+        source === 'stored'
+          ? 'Pass the messages to replay with one of --id, --name and --all'
+          : 'Pass the messages to replay with --id, with --all, or with any of --name, --failed-after and --failed-before'
       )
     }
     if (ids && values.limit !== undefined) {
@@ -154,20 +237,25 @@ export const parseFailedOptions = (
       )
     }
   }
-  if (action !== 'list' && Math.max(limit, ids?.length ?? 0) > MAX_CHANGED) {
+  const maxChanged = MAX_CHANGED[source]
+  if (action !== 'list' && Math.max(limit, ids?.length ?? 0) > maxChanged) {
     throw new FailedOptionsInvalid(
-      `Pass ${MAX_CHANGED} messages at most to ${action}${action === 'replay' ? ", and check that they're sent before you replay more" : ''}`
+      `Pass ${maxChanged} messages at most to ${action}${action === 'replay' ? `, and check that they're ${source === 'stored' ? 'sent' : 'handled'} before you replay more` : ''}`
     )
   }
   return {
     action,
+    source,
     modulePath: positionals[0],
     exportName: values.export as string,
     ids,
     messageName,
+    failedAfter,
+    failedBefore,
     limit,
     json: !!values.json,
     check: !!values.check,
-    dryRun: !!values['dry-run']
+    dryRun: !!values['dry-run'],
+    errors: !!values.errors
   }
 }

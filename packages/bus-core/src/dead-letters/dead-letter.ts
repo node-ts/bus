@@ -74,6 +74,11 @@ export interface OtherDeadLetters {
  */
 export interface DeadLetterList {
   /**
+   * The service they're of, which is the `endpointName` of the transport. Replaying puts them in this queue.
+   */
+  endpoint: string
+
+  /**
    * The service's own dead letters, in the order the broker gives them
    */
   deadLetters: DeadLetter[]

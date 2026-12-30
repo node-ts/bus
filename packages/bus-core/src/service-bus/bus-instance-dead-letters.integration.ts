@@ -272,6 +272,23 @@ describe('BusInstance dead letters', () => {
       })
     })
 
+    it('should put back what it took and reject when the signal is aborted', async () => {
+      const transport = new DeadLetterQueue('billing', stored)
+      const stopping = new AbortController()
+      const reading = transport.readDeadLetters.bind(transport)
+      transport.readDeadLetters = async function* () {
+        for await (const deadLetter of reading()) {
+          yield deadLetter
+          stopping.abort()
+        }
+      }
+      const error = await build(transport)
+        .listDeadLetters({ signal: stopping.signal })
+        .catch((thrown: unknown) => thrown)
+      expect(error).toBe(stopping.signal.reason)
+      expect(transport.releases).toEqual(1)
+    })
+
     it.each([
       { limit: 0 },
       { limit: 1.5 },

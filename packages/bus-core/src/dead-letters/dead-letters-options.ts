@@ -32,6 +32,12 @@ export interface ListDeadLettersOptions {
    * @default 100
    */
   limit?: number | undefined
+
+  /**
+   * Stops looking once it's aborted, and rejects with its reason after what was taken is back. On RabbitMQ and SQS, killing
+   * the process instead leaves that to the broker, which counts it as a delivery or hides them for 5 minutes.
+   */
+  signal?: AbortSignal | undefined
 }
 
 /**

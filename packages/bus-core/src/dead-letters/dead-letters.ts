@@ -162,7 +162,8 @@ export class DeadLetters {
     messageName,
     failedAfter,
     failedBefore,
-    limit = DEFAULT_LIST_LIMIT
+    limit = DEFAULT_LIST_LIMIT,
+    signal
   }: ListDeadLettersOptions): Promise<DeadLetterList> {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new DeadLettersOptionsInvalid(
@@ -180,11 +181,13 @@ export class DeadLetters {
     let found: DeadLetter[] = []
     let incomplete = false
     let more = false
+    signal?.throwIfAborted()
     // Reading one more than the limit says whether there are more
     for await (const raw of transport.readDeadLetters({
       ids,
       onIncomplete: () => (incomplete = true)
     })) {
+      signal?.throwIfAborted()
       const owner = ownerOf(raw)
       if (owner !== transport.endpointName) {
         others.set(owner, (others.get(owner) ?? 0) + 1)
@@ -221,6 +224,7 @@ export class DeadLetters {
       more = found.length > limit
     }
     return {
+      endpoint: transport.endpointName,
       deadLetters: found.slice(0, limit),
       more,
       incomplete,
