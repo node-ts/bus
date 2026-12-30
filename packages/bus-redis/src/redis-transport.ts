@@ -332,6 +332,10 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private client: RedisClient | undefined
   private reader: RedisClient | undefined
   /**
+   * The one that `stop()` is waiting for, which `dispose()` may have to destroy
+   */
+  private stoppingReader: RedisClient | undefined
+  /**
    * The clients that are connecting. The Redis client goes on trying until it can, so `dispose()` has to end them.
    */
   private readonly connecting = new Set<RedisClient>()
@@ -650,6 +654,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     this.isStarted = false
     const reader = this.reader
     this.reader = undefined
+    this.stoppingReader = reader
     const fetching = this.fetching
     if (
       fetching &&
@@ -786,7 +791,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   async dispose(options?: DisposeOptions): Promise<void> {
     this.connecting.forEach(destroyClient)
     this.stopWatchdog()
-    const { reader, client } = this
+    const { client } = this
     await closeOrDestroy(
       async () => {
         await this.stop()
@@ -801,7 +806,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       },
       () => {
         this.client = undefined
-        for (const open of [reader, client]) {
+        for (const open of [this.reader, this.stoppingReader, client]) {
           if (open) {
             destroyClient(open)
           }
