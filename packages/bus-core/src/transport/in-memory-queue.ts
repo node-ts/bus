@@ -4,6 +4,7 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
+import { ConnectionHealth } from '../health'
 import { Logger } from '../logger'
 import {
   FAILURE_HEADER,
@@ -117,6 +118,13 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   ) {
     this.endpointName =
       memoryQueueConfiguration.endpointName ?? DEFAULT_IN_MEMORY_ENDPOINT_NAME
+  }
+
+  /**
+   * It has no connection to lose, so it's up until it's disposed
+   */
+  connectionHealth(): ConnectionHealth {
+    return { status: this.isDisposed ? 'unknown' : 'up' }
   }
 
   prepare(coreDependencies: CoreDependencies): void {

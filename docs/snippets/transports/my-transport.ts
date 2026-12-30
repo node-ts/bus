@@ -1,5 +1,6 @@
 import {
   closeOrDestroy,
+  ConnectionHealth,
   CoreDependencies,
   createMessageFailure,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
@@ -58,6 +59,8 @@ export class MyTransport implements Transport<BrokerMessage> {
 
   private coreDependencies!: CoreDependencies
   private logger!: Logger
+  private startedAt: Date | undefined
+  private answeredAt: Date | undefined
 
   constructor(
     private readonly configuration: MyTransportConfiguration,
@@ -77,6 +80,29 @@ export class MyTransport implements Transport<BrokerMessage> {
 
   async connect(): Promise<void> {
     await this.client.connect()
+  }
+
+  // What bus.health() goes by. It only says what the client already knows.
+  connectionHealth(): ConnectionHealth {
+    const { startedAt, answeredAt } = this
+    const { lostAt } = this.client
+    if (lostAt) {
+      return {
+        status: 'down',
+        since: lostAt,
+        answeredAt,
+        reason: 'Lost the connection to the broker'
+      }
+    }
+    // Until the first answer, the bus isn't ready
+    return startedAt && !answeredAt
+      ? { status: 'down', since: startedAt, reason: 'No answer yet' }
+      : { status: 'up', answeredAt }
+  }
+
+  async start(): Promise<void> {
+    this.startedAt = new Date()
+    this.answeredAt = undefined
   }
 
   // Close what connect() opened, or destroy it once the bus' time to close is up
@@ -210,6 +236,7 @@ export class MyTransport implements Transport<BrokerMessage> {
     TransportMessage<BrokerMessage> | undefined
   > {
     const raw = await this.client.receive(this.configuration.queueName)
+    this.answeredAt = new Date()
     if (!raw) {
       return undefined
     }

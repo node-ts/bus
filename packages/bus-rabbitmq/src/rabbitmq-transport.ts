@@ -1,5 +1,6 @@
 import {
   closeOrDestroy,
+  ConnectionHealth,
   CoreDependencies,
   DEFAULT_DEAD_LETTER_QUEUE_NAME,
   DisposeOptions,
@@ -194,6 +195,24 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       throw error
     }
     this.logger.info('Connected to RabbitMQ')
+  }
+
+  /**
+   * Says whether it's connected and consumes, and whether RabbitMQ reads what it sends. It's `failed` once
+   * `connectionRecovery` has given up, or if it's disabled.
+   *
+   * A broker that stops answering without closing the connection is only noticed after two to three heartbeats that it
+   * misses. Set `?heartbeat=10` in the `connectionString` to notice sooner than with RabbitMQ's 60 seconds.
+   * @returns the state of the connection
+   */
+  connectionHealth(): ConnectionHealth {
+    if (!this.connection?.isOpened) {
+      return { status: 'unknown' }
+    }
+    const { acceptedAt: answeredAt } = this.consumer
+    const problem =
+      this.connection.problem ?? this.consumer.problem ?? this.publisher.problem
+    return problem ? { ...problem, answeredAt } : { status: 'up', answeredAt }
   }
 
   /**

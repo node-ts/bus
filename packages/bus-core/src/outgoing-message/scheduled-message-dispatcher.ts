@@ -1,4 +1,5 @@
 import throat from 'throat'
+import { ConnectionHealth } from '../health'
 import { Logger } from '../logger'
 import { MessageNotSendable } from '../transport/error'
 import { serializeError } from '../util'
@@ -61,6 +62,10 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
    */
   private lastFailedMessageId: string | undefined
   /**
+   * When a send last failed, other than because of its message
+   */
+  private lastSendFailedAt = -Infinity
+  /**
    * Messages the transport can't send. They're kept and retried when their leases end, since another bus that shares
    * the store, or this one once it's configured differently, may have a higher limit.
    */
@@ -100,6 +105,30 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
         context
       )
     )
+  }
+
+  /**
+   * Whether messages can be claimed from the store
+   */
+  get claims(): ConnectionHealth {
+    return this.loop.claims.health
+  }
+
+  /**
+   * Whether what's claimed can be sent. While failed sends pause it, only a message that's sent ends the pause, and there
+   * may be none due once the broker works again. So the pause only counts for as long as a message that failed can take to
+   * be tried again.
+   */
+  get sends(): ConnectionHealth {
+    const { maxLeaseMs, maxPauseMs } = this.options
+    return this.loop.isPausedBySends &&
+      Date.now() - this.lastSendFailedAt < maxLeaseMs + maxPauseMs
+      ? {
+          status: 'down',
+          since: this.loop.pausedSince,
+          reason: 'Stored messages could not be sent, so sending them is paused'
+        }
+      : { status: 'up' }
   }
 
   start(): void {
@@ -180,6 +209,7 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
       }
       sends++
       sawFailure = true
+      this.lastSendFailedAt = Date.now()
       this.loop.logWhilePaused('Sending a scheduled message failed again', {
         messageId: outgoingMessage.id,
         attempts: outgoingMessage.attempts,
@@ -238,6 +268,7 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
       this.notSendable.failed(error, outgoingMessage)
       return
     }
+    this.lastSendFailedAt = Date.now()
     if (this.loop.isPaused) {
       this.loop.logWhilePaused(
         'Sending a scheduled message failed while paused',

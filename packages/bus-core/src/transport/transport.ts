@@ -4,6 +4,7 @@ import {
   Message,
   MessageAttributes
 } from '@node-ts/bus-messages'
+import { ConnectionHealth } from '../health'
 import {
   ProvisionedResource,
   ProvisioningPlan,
@@ -540,6 +541,36 @@ export interface Transport<TransportMessageType = {}> {
    * }
    */
   renewLease?(message: TransportMessage<TransportMessageType>): Promise<boolean>
+
+  /**
+   * Says what the transport knows of its connection, for `bus.health()`. It mustn't ask the broker, wait or throw, since
+   * health probes call it. Give a fixed text as `reason`, never an error's, which can quote a host or user. An error's
+   * `code` can be given as it is: the bus leaves out one with anything but letters, digits, `_`, `.` and `-`.
+   *
+   * Return:
+   * - `down` as soon as the connection is lost, or a request has had no answer for too long, and until the broker
+   *   answers again. Leave `since` at when that began, whatever is tried meanwhile: the bus is only unhealthy after
+   *   5 seconds. Return it too from `start()` until the first read or consumer is accepted, since the bus isn't ready
+   *   before that.
+   * - `failed` only if the transport has given up, so that nothing but a new process helps. It fails liveness probes.
+   *   Never return it because the bus is stopping.
+   * - `up` otherwise. A read that waits for a message is no reason not to.
+   * - `unknown` if it can't tell, such as before it's connected.
+   *
+   * With `answeredAt`, give when the queue was last read or consumed from. A bus whose first probe comes during an outage
+   * is then still known to have been ready.
+   *
+   * The bus also counts the calls of `readNextMessage()` that reject. Without this method, that's all it goes by: an
+   * outage in which reads wait rather than reject isn't seen.
+   * @returns the state of the connection
+   * @example
+   * connectionHealth(): ConnectionHealth {
+   *   return this.lostAt
+   *     ? { status: 'down', since: this.lostAt, reason: 'Lost the connection to the broker' }
+   *     : { status: 'up' }
+   * }
+   */
+  connectionHealth?(): ConnectionHealth
 
   /**
    * Gives the transport the logger factory and message serializer of the bus it belongs to. The bus calls it once, from

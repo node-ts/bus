@@ -100,6 +100,12 @@ RabbitMQ confirms a message whose exchange has no queue bound to it, and then dr
 - RabbitMQ 4.3.1 needs `read` permission for a passive declare, so `runtimePermissions` covers what's checked.
 - `prune()` can't tell a hand-made binding of the bus' shape from its own; only `keep` saves it. It unbinds on a channel each, since the broker closes one whose unbind it refuses.
 
+**Health**
+
+- Each class keeps its own `problem`, and `connectionHealth()` returns the first of the connection's, the consumer's and the publisher's. The consumer has one until the broker has accepted it, and after a cancel until it consumes again. The publisher has one while the broker blocks the connection.
+- Only `maxRetries` running out, or recovery being off, is `failed`. The consumer's recovery never is, since it never gives up.
+- A broker that vanishes is only noticed by its missed heartbeats, about three minutes with the default of 60 s. The shared tests set `heartbeat=2`.
+
 ## Easy mistakes
 
 - Awaiting something in `stop()` or `dispose()` that a frozen or blocked broker never answers. Every wait needs a limit, and `dispose()` must abort the sockets (`destroy`), which amqplib leaves open.

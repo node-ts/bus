@@ -1,4 +1,5 @@
 import { Message } from '@node-ts/bus-messages'
+import { ConnectionHealth } from '../health'
 import { Logger } from '../logger'
 import { OutgoingMessageDropReason } from '../middleware'
 import { inboxCleanupFor } from '../outbox/inbox-cleanup'
@@ -133,6 +134,18 @@ export class DelayedDelivery {
    */
   get canDispatch(): boolean {
     return !!this.scheduledMessageDispatcher
+  }
+
+  /**
+   * Whether stored messages can be claimed and sent, or `undefined` if this bus doesn't send them
+   */
+  get health():
+    { claims: ConnectionHealth[]; sends: ConnectionHealth } | undefined {
+    const { scheduledMessageDispatcher: scheduled, replyDispatcher: replies } =
+      this
+    return scheduled && replies
+      ? { claims: [scheduled.claims, replies.claims], sends: scheduled.sends }
+      : undefined
   }
 
   /**

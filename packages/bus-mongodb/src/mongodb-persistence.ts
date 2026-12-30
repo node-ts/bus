@@ -1,6 +1,7 @@
 import {
   ClaimOutgoingMessagesOptions,
   closeOrDestroy,
+  ConnectionHealth,
   DisposeOptions,
   INBOX_RETENTION_MS,
   Logger,
@@ -48,6 +49,7 @@ import {
   TRANSACTION_OPTIONS
 } from './mongodb-persistence-transaction'
 import { OutgoingMessageDocument } from './outgoing-message-document'
+import { PrimaryState } from './primary-state'
 
 /**
  * The name of the field that stores workflow state as JSON in the database row.
@@ -134,15 +136,27 @@ export class MongodbPersistence implements Persistence {
   readonly durable = true
   private logger: Logger
   private database: Db
+  private readonly primary: PrimaryState
   constructor(
     private readonly configuration: MongodbConfiguration,
     private client: MongoClient = new MongoClient(configuration.connection)
-  ) {}
+  ) {
+    this.primary = new PrimaryState(client)
+  }
 
   prepare(dependencies: PersistenceDependencies): void {
     this.logger = dependencies.loggerFactory(
       '@node-ts/bus-mongodb:mongodb-persistence'
     )
+  }
+
+  /**
+   * Says whether the driver knows a server that can be written to. It notices at once when MongoDB closes its connections,
+   * and after about half a minute when MongoDB stops answering.
+   * @returns the state of the connection
+   */
+  connectionHealth(): ConnectionHealth {
+    return this.primary.health
   }
 
   /**
