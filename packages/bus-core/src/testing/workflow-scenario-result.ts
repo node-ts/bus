@@ -1,4 +1,5 @@
 import { Message } from '@node-ts/bus-messages'
+import { RecordedFieldValue } from '../wide-events'
 import { WorkflowState, WorkflowStatus } from '../workflow'
 import { RecordedMessages } from './recorded-messages'
 
@@ -51,4 +52,10 @@ export interface WorkflowScenarioResult<
    * scheduled message that `advanceTime()` delivered is scheduled again.
    */
   readonly messageReturned: boolean
+
+  /**
+   * The fields the handler added with `addTelemetryFields`, as they'd be reported. It keeps them if it fails or returns the
+   * message.
+   */
+  readonly telemetryFields: Readonly<Record<string, RecordedFieldValue>>
 }

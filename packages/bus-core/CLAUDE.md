@@ -14,7 +14,8 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - `recoverability/message-settler.ts`: `failMessage()`, `returnMessage()`, and deleting, retrying or dead-lettering.
 - `dead-letters/dead-letters.ts`: whose a dead letter is, which are listed, and replaying or removing them.
 - `health/health-reporter.ts`: works out `bus.health()`. `request-tracker.ts` tells from requests the bus makes anyway whether what they go to answers.
-- `middleware/middleware-pipeline.ts`: running the `incoming`, `handler` and `outgoing` stages.
+- `middleware/middleware-pipeline.ts`: running the `incoming`, `handler` and `outgoing` stages, and the async context that `background` chooses for what `start()` leaves running.
+- `wide-events/settled-message-reporter.ts`: `withWideEvents()` and `IncomingContext.onSettled()`. It has a `MessageRecord` for each message being handled, which the classes above tell what happens to it.
 - `outgoing-message/`: `message-sender.ts` takes `send`, `publish` and `reply` as far as the outbox, the store or the transport, and `transport-sender.ts` calls the transport. `delayed-delivery.ts` works out due times, stores messages, and runs the dispatchers and inbox cleanup. `scheduled-message-dispatcher.ts` and `reply-dispatcher.ts` decide what to claim and what a failure does, `dispatch-loop.ts` when to check the store and pause, and `stored-message-sender.ts` sends one claimed message. `refusal-recorder.ts` counts what the transport refuses, which parks it, and `parked-messages.ts` lists, replays and removes that.
 - `outbox/`: `outbox.ts` is what one message or `transaction()` buffers. `outbox-runner.ts` commits, flushes or rolls it back, and `committed-message-sender.ts` sends after a commit.
 - `schedule/`: `withSchedule()`. `define-schedule.ts`, `parse-cron.ts` and `occurrences.ts` are pure. `schedule-runner.ts` decides when to look and try again, `schedule-store.ts` reads and saves how far each has got, and `occurrence-sender.ts` has the transaction that sends one.
@@ -86,6 +87,16 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - A message with no handler fails with `HandlerNotRegistered` before the outbox and inbox, so it's retried and then dead-lettered: during a rolling deployment, a new instance can still take it (#371). Only `withUnhandledMessages()` deletes it, as the innermost incoming middleware, so user middleware sees it as handled. A workflow `when` that matches no instance does have a handler, so its message is deleted.
 - `InMemoryQueue` drops unhandled messages before queuing, since no other instance could read them.
 - A message with a `readError` is only reported as failed: no middleware, policy or settling.
+
+## Wide events
+
+- Every attempt ends in exactly one `SettledMessage`, whatever goes wrong. `MessageProcessor` reports it after settling, outside the message's async contexts, and `giveUp()` reports what's left when `dispose()` gives up. Whichever is first wins. A new way for a message to end needs a `MessageOutcome`.
+- Nothing about it can delay, fail or change a message: the function isn't awaited, what it throws or rejects with is only logged, and each consumer gets an object of its own.
+- **`onSettled` takes a function and not a promise**, since middleware that awaited one would wait for itself. It and `addTelemetryFields` are optional in the public types, so `CreatedByBus` in `handler-dispatcher.ts` has the compiler check that the bus' own contexts have them.
+- Messages a transport can't read never reach the bus, so it calls `reportUnreadableMessage()` of its `initialize()` options.
+- Only what the bus decides goes in an event, and never a body, attribute, return address or state. An error has no stack.
+- An event that nobody gets isn't built: sampling is decided from the outcome first. Without `withWideEvents()` or `onSettled()`, a message only costs its record.
+- **The `background` stage** (#508) lets `openTelemetry()` drop the span that's active in `start()`. The bus doesn't leave the async context by itself, since an application may rely on its own store there. `MiddlewarePipeline.enterBackground()` asks for the context once, before anything is started, so a `background` that throws or doesn't call `run()` leaves nothing to stop. Begin any new loop or timer of `start()` inside the function it returns.
 
 ## Sending
 

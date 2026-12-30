@@ -183,7 +183,8 @@ describe('AzureServiceBusTransport', () => {
         { list: [] as unknown as string },
         { a: 'x'.repeat(30_000), b: 'x'.repeat(30_000) }
       ]
-    }
+    },
+    { reportsUnreadableMessages: true }
   )
 
   describe('when a request on the queue has more sticky attributes than can be sent', () => {

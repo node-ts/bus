@@ -48,6 +48,42 @@ export const ATTR_MESSAGE_NAME = 'node_ts_bus.message.name'
 export const ATTR_FAILED_ATTEMPTS = 'node_ts_bus.message.failed_attempts'
 
 /**
+ * How the attempt ended, on process spans: a `MessageOutcome` of bus-core, such as `retried` or `dead-lettered`
+ */
+export const ATTR_OUTCOME = 'node_ts_bus.message.outcome'
+
+/**
+ * How long until a message that's retried is delivered again, in milliseconds, on process spans
+ */
+export const ATTR_RETRY_DELAY = 'node_ts_bus.message.retry_delay_ms'
+
+/**
+ * From when the message was sent until it was received, in milliseconds, on process spans
+ */
+export const ATTR_QUEUE_TIME = 'node_ts_bus.message.queue_time_ms'
+
+/**
+ * How many deliveries in a row ended without the message being settled before this one, on process spans that have any
+ */
+export const ATTR_ABANDONED_DELIVERIES =
+  'node_ts_bus.message.abandoned_deliveries'
+
+/**
+ * `true` on the process span of a message whose lease ended, so that it may have been delivered again meanwhile
+ */
+export const ATTR_LEASE_ENDED = 'node_ts_bus.message.lease_ended'
+
+/**
+ * The class name of the error the message couldn't be settled with, on process spans
+ */
+export const ATTR_SETTLEMENT_ERROR_TYPE = 'node_ts_bus.settlement.error.type'
+
+/**
+ * Starts the name of each field added with `ctx.addTelemetryFields()`, on process spans
+ */
+export const ATTR_FIELDS_PREFIX = 'node_ts_bus.fields.'
+
+/**
  * When a message sent with `deliverAfter` or `deliverAt` is due, as an ISO 8601 timestamp, on its send or publish
  * span
  */

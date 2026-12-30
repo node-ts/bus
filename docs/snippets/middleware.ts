@@ -131,6 +131,17 @@ Bus.configure().withMiddleware({
 })
 // #endregion audit
 
+// #region on-settled
+Bus.configure().withMiddleware({
+  incoming: async (context, next) => {
+    context.onSettled?.(({ messageName, outcome, retryDelayMs }) =>
+      console.log('Settled', { messageName, outcome, retryDelayMs })
+    )
+    await next()
+  }
+})
+// #endregion on-settled
+
 // #region handler-timing
 Bus.configure().withMiddleware({
   handler: async (context, next) => {

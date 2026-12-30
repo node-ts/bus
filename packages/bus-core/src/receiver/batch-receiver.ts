@@ -4,6 +4,7 @@ import { MessageSerializer } from '../serialization'
 import { MessageProcessor } from '../service-bus/message-processor'
 import { Transport, TransportMessage } from '../transport'
 import { serializeError } from '../util'
+import { MessageOutcome } from '../wide-events'
 import { ReceivedMessageFailure } from './received-message-failure'
 import { Receiver } from './receiver'
 
@@ -71,7 +72,7 @@ export class BatchReceiver<TTransportMessage> {
       const message = messagesToDispatch[index]
       if (result.status === 'rejected') {
         failures.push({ message, error: result.reason as Error })
-      } else if (result.value?.outcome === 'handled') {
+      } else if (result.value?.outcome === MessageOutcome.Handled) {
         handled.push(message)
       }
     })

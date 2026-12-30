@@ -230,7 +230,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     private readonly concurrency: number,
     private readonly workflowRegistry: WorkflowRegistry,
     private readonly dependencies: BusDependencies,
-    middlewarePipeline: MiddlewarePipeline,
+    private readonly middlewarePipeline: MiddlewarePipeline,
     private readonly handlerRegistry: HandlerRegistry,
     private readonly container: ContainerAdapter | undefined,
     private readonly sendOnly: boolean,
@@ -295,6 +295,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       },
       this.scheduledMessages,
       () => this.assertNotDisposed(),
+      dependencies.settledMessages,
       this.logger
     )
     const transportSender = new TransportSender(
@@ -359,6 +360,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
           ),
         unrestoredValueWarning,
         !sendOnly && !scheduler,
+        dependencies.settledMessages,
         this.logger
       )
     this.messageSender = createMessageSender(this.outboxRunner)
@@ -400,6 +402,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       messageHandlingContext,
       messageLifecycleContext,
       !!receiver,
+      dependencies.settledMessages,
       this.logger
     )
     const handlerDispatcher = new HandlerDispatcher(
@@ -411,6 +414,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.outboxRunner,
       unitOfWorkContext,
       this.leases,
+      dependencies.settledMessages,
       this.logger
     )
     this.messageProcessor = new MessageProcessor(
@@ -442,6 +446,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       },
       assertNotGivenUp,
       !!receiver,
+      dependencies.settledMessages,
       this.logger
     )
     this.batchReceiver =
@@ -979,6 +984,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidBusState if the bus is already started or in a starting state
    * @throws the persistence's error, or `ScheduleStoreTimedOut` if it doesn't answer, if the bus has schedules and they can't
    * be read or saved. It hasn't read a message then.
+   * @throws MiddlewareRunNotCalled if the `background` function of a middleware didn't call `run()`
    */
   async start(): Promise<void> {
     if (this.isInterrupted) {
@@ -1161,6 +1167,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.shutdownBudget.giveUp()
     // With a connection pool of the application's own, they would still be renewed
     this.leases.forEach(lease => lease.stop())
+    this.dependencies.settledMessages.giveUp()
   }
 
   /**
@@ -1330,6 +1337,15 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     this.hasLoggedTimeout = false
     this.logger.info('Bus starting...')
 
+    let runInBackground: ReturnType<MiddlewarePipeline['enterBackground']>
+    try {
+      runInBackground = this.middlewarePipeline.enterBackground()
+    } catch (error) {
+      // Nothing has been started yet
+      this.internalState = BusState.Stopped
+      throw error
+    }
+
     const { scheduleRunner } = this
     if (scheduleRunner) {
       await this.orStopped(call, async () =>
@@ -1345,12 +1361,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       // A scheduler doesn't read from a queue, and only sends scheduled messages
       this.internalState = BusState.Started
       this.stopping = new AbortController()
-      this.startSendingStored()
+      runInBackground(() => this.startSendingStored())
       this.logger.info('Scheduler started, sending scheduled messages')
       return
     }
 
-    await this.orStopped(call, async () => this.transport.start?.())
+    await this.orStopped(call, async () =>
+      runInBackground(() => this.transport.start?.())
+    )
     this.isTransportStarted = true
 
     if (this.wasStoppedSince(call)) {
@@ -1359,12 +1377,14 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
 
     this.internalState = BusState.Started
     this.stopping = new AbortController()
-    this.workers = Array.from({ length: this.concurrency }, async () =>
-      this.dependencies.workInProgress.runBusWork(async () =>
-        this.applicationLoop()
+    runInBackground(() => {
+      this.workers = Array.from({ length: this.concurrency }, async () =>
+        this.dependencies.workInProgress.runBusWork(async () =>
+          this.applicationLoop()
+        )
       )
-    )
-    this.startSendingStored()
+      this.startSendingStored()
+    })
 
     this.logger.info(`Bus started with concurrency ${this.concurrency}`)
   }

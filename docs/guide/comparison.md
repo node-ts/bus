@@ -10,7 +10,7 @@ outline: [2, 2]
 `@node-ts/bus` passes messages between services over a broker or database you already run, and coordinates them with workflows. Several other projects solve problems next to that one. This page says what each is, when it's the better choice, and when this library is, and ends with [what this library doesn't do](#what-this-library-doesn-t-do) and [how it's maintained](#maintenance-and-support).
 
 ::: info Where the facts come from
-Everything here about another project comes from its own documentation, read on **29 December 2026** and linked in its section. These projects change, so check their docs before you decide. If something is wrong or out of date, please [open an issue](https://github.com/node-ts/bus/issues).
+Everything here about another project comes from its own documentation, read between **29 and 31 December 2026** and linked in its section. These projects change, so check their docs before you decide. If something is wrong or out of date, please [open an issue](https://github.com/node-ts/bus/issues).
 :::
 
 | If you mainly need                                                                    | Look at                                    |
@@ -65,11 +65,11 @@ Sources: [What is BullMQ](https://docs.bullmq.io/), [introduction](https://docs.
 
 **What it is.** A job queue for Node.js on PostgreSQL. A job can be created in your own database transaction, with adapters for Drizzle, Knex, Kysely and Prisma, and a transactional worker commits what its handler writes together with the job's completion. It has cron schedules, priorities, rate limiting, dead letter queues, dependencies between jobs, publish and subscribe, and a web dashboard.
 
-**Choose pg-boss when** you have Postgres and want jobs that commit with your data. Its transactional workers do something this library's [Postgres transport](/transports/postgres#the-transactional-outbox) doesn't: that transport isn't part of the handler's transaction, so it needs the [outbox and inbox](/guide/outbox) for a similar result. Its schedules and dashboard have no equivalent here either.
+**Choose pg-boss when** you have Postgres and want jobs that commit with your data. Its transactional workers do something this library's [Postgres transport](/transports/postgres#the-transactional-outbox) doesn't: that transport isn't part of the handler's transaction, so it needs the [outbox and inbox](/guide/outbox) for a similar result. It can also add, change and remove schedules while it runs, where [ours](/guide/recurring-messages) are part of the code, and its dashboard has no equivalent here.
 
 **Choose `@node-ts/bus` when** services have databases of their own and need a broker between them, or may need one later: handlers and workflows stay the same when the transport changes. It also has workflows that keep state between messages.
 
-Sources: [pg-boss](https://pgboss.io/), [transaction adapters](https://pgboss.io/api/adapters), [workers](https://pgboss.io/api/workers), [pub-sub](https://pgboss.io/api/pubsub), [dashboard](https://pgboss.io/dashboard).
+Sources: [pg-boss](https://pgboss.io/), [transaction adapters](https://pgboss.io/api/adapters), [workers](https://pgboss.io/api/workers), [scheduling](https://pgboss.io/api/scheduling), [pub-sub](https://pgboss.io/api/pubsub), [dashboard](https://pgboss.io/dashboard).
 
 ## NestJS
 
@@ -112,7 +112,7 @@ Sources: [Inngest](https://www.inngest.com/docs), [durable workflows](https://ww
 
 **What it is.** A library for durable workflows on Postgres, for Python, TypeScript, Go, Java and Rust. Workflows and steps are functions, and each step's result is saved, so a workflow that's interrupted carries on from its last completed step. It has queues, cron schedules, messages to a workflow, and steps that commit their result with your own writes. There's no orchestration server. DBOS Conductor, a separate product, adds dashboards and recovers workflows across servers.
 
-**Choose DBOS when** you want a process written as a function and only want to run Postgres. Its schedules have no equivalent here, and a step that writes to your database can commit with the workflow's progress. For one application with long processes and no broker, it asks for less than this library does.
+**Choose DBOS when** you want a process written as a function and only want to run Postgres. A step that writes to your database can commit with the workflow's progress. Its schedules can be created and paused while it runs, and can run every time that was missed, where [ours](/guide/recurring-messages) are part of the code and only send the latest. For one application with long processes and no broker, it asks for less than this library does.
 
 **Choose `@node-ts/bus` when** the process spans services that each own their database and publish events for others, or when you want a broker between them.
 

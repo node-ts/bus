@@ -35,6 +35,7 @@ import {
 import { describeMessage } from '../transport/describe-message'
 import { isInstanceOf } from '../util/error-text'
 import { randomUUID } from '../util/node-builtins'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { assertMessageName } from './assert-message-name'
 import { assertNotReceived } from './assert-not-received'
 import { DelayedDelivery } from './delayed-delivery'
@@ -92,6 +93,7 @@ export class MessageSender {
     ) => Promise<void>,
     private readonly unrestoredValueWarning: UnrestoredValueWarning,
     private readonly readsItsQueue: boolean,
+    private readonly settledMessages: Pick<SettledMessageReporter, 'sending'>,
     private readonly logger: Logger
   ) {}
 
@@ -270,6 +272,7 @@ export class MessageSender {
     const outbox = this.outboxRunner.current()
     // Slow middleware may finish after the outbox has closed, and its send mustn't reject then either
     const openOutbox = outbox?.state === OutboxState.Open ? outbox : undefined
+    const messageBeingHandled = this.messageHandlingContext.getReceived()
     const settle = Promise.withResolvers<void>()
     // Middleware may never look at it, so a rejection mustn't be reported as unhandled
     void settle.promise.catch(() => undefined)
@@ -308,6 +311,7 @@ export class MessageSender {
             throw error
           }
         }
+        this.settledMessages.sending(messageBeingHandled, outgoingMessage)
         if (this.readsItsQueue) {
           this.unrestoredValueWarning.checkSentMessage(outgoingMessage.message)
         }

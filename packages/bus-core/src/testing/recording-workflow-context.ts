@@ -1,4 +1,5 @@
 import { MessageAttributes } from '@node-ts/bus-messages'
+import { TelemetryFields } from '../wide-events'
 import { WorkflowContext, WorkflowState } from '../workflow'
 import { UNNAMED_REQUEST } from './create-recording-handler-context'
 import { createRecordingWorkflowContext } from './create-recording-workflow-context'
@@ -21,6 +22,11 @@ export interface RecordingWorkflowContext<
    * The signal passed in the overrides, or one that's never aborted
    */
   readonly signal: AbortSignal
+
+  /**
+   * Records fields in `telemetryFields`, within the limits that a bus has
+   */
+  addTelemetryFields(fields: TelemetryFields): void
 
   /**
    * Whether `complete` was called

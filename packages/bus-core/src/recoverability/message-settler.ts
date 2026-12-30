@@ -12,6 +12,8 @@ import { MessageNotSendable, Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { Milliseconds, serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
+import { MessageOutcome } from '../wide-events'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { createMessageFailure } from './create-message-failure'
 import {
   FailMessageRequested,
@@ -30,13 +32,22 @@ import { RecoverabilityPolicy } from './recoverability-policy'
  * How a received message was settled on the transport once handling finished
  */
 export type Settlement =
-  | { outcome: 'handled' | 'deadLettered' | 'setAside' }
   | {
-      outcome: 'retried'
+      outcome:
+        | MessageOutcome.Handled
+        | MessageOutcome.DeadLettered
+        | MessageOutcome.SetAside
+    }
+  | {
+      outcome: MessageOutcome.Retried | MessageOutcome.Abandoned
       /**
        * Reported to a receiver host, so it doesn't delete the message
        */
       error: unknown
+      /**
+       * How long until it's delivered again, if that's up to the bus
+       */
+      retryDelayMs?: Milliseconds
     }
 
 /**
@@ -84,6 +95,7 @@ export class MessageSettler<TTransportMessage> {
     >,
     private readonly messageLifecycleContext: MessageLifecycleContext,
     private readonly hasReceiver: boolean,
+    private readonly settledMessages: Pick<SettledMessageReporter, 'failed'>,
     private readonly logger: Logger
   ) {}
 
@@ -197,7 +209,7 @@ export class MessageSettler<TTransportMessage> {
           ? handlingFailure.error
           : new FailMessageRequested(messageName)
       )
-      return { outcome: 'deadLettered' }
+      return { outcome: MessageOutcome.DeadLettered }
     }
 
     if (!handlingFailure && !messageReturnedToQueue) {
@@ -205,12 +217,13 @@ export class MessageSettler<TTransportMessage> {
         // Receivers assume that the host is responsible for deleting successful messages
         await this.transport.deleteMessage(message)
       }
-      return { outcome: 'handled' }
+      return { outcome: MessageOutcome.Handled }
     }
 
     const error = handlingFailure
       ? handlingFailure.error
       : new ReturnMessageRequested(messageName)
+    this.settledMessages.failed(message, error)
     if (isShuttingDown && this.transport.setAside && !this.hasReceiver) {
       return this.setAside(message, 0)
     }
@@ -219,7 +232,7 @@ export class MessageSettler<TTransportMessage> {
       : this.decideRecoverability(message, error)
     if (action.action === 'deadLetter') {
       await this.deadLetterMessage(message, error)
-      return { outcome: 'deadLettered' }
+      return { outcome: MessageOutcome.DeadLettered }
     }
 
     const failedAttempts = this.failedAttemptsOf(message)
@@ -239,8 +252,10 @@ export class MessageSettler<TTransportMessage> {
       failedAttempts,
       delay: action.delay
     })
+    let retryDelayMs: Milliseconds | undefined
     try {
       await this.transport.returnMessage(message, action.delay)
+      retryDelayMs = action.delay
     } catch (returnError) {
       if (isInstanceOf(returnError, MessageNotSendable)) {
         // A retry would fail the same way each time, so it's dead-lettered with the error it was to be retried for
@@ -253,7 +268,7 @@ export class MessageSettler<TTransportMessage> {
           }
         )
         await this.deadLetterMessage(message, error)
-        return { outcome: 'deadLettered' }
+        return { outcome: MessageOutcome.DeadLettered }
       }
       if (!this.hasReceiver) {
         throw returnError
@@ -265,10 +280,11 @@ export class MessageSettler<TTransportMessage> {
       })
     }
     return {
-      outcome: 'retried',
+      outcome: MessageOutcome.Retried,
       error: handlingFailure
         ? handlingFailure.error
-        : new ReceivedMessageReturnedToQueue(message)
+        : new ReceivedMessageReturnedToQueue(message),
+      ...(retryDelayMs === undefined ? {} : { retryDelayMs })
     }
   }
 
@@ -281,7 +297,7 @@ export class MessageSettler<TTransportMessage> {
     delay: Milliseconds
   ): Promise<Settlement> {
     await this.transport.setAside!(message, delay)
-    return { outcome: 'setAside' }
+    return { outcome: MessageOutcome.SetAside }
   }
 
   /**
@@ -299,7 +315,7 @@ export class MessageSettler<TTransportMessage> {
       ),
       message.failedAttempts ?? 0
     )
-    return { outcome: 'deadLettered' }
+    return { outcome: MessageOutcome.DeadLettered }
   }
 
   /**
@@ -363,6 +379,7 @@ export class MessageSettler<TTransportMessage> {
     error: unknown,
     failedAttempts = this.failedAttemptsOf(message)
   ): Promise<void> {
+    this.settledMessages.failed(message, error)
     const failure = createMessageFailure(error, {
       failedAttempts,
       endpoint: this.transport.endpointName,

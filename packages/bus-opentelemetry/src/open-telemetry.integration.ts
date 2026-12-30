@@ -131,7 +131,9 @@ describe('openTelemetry', () => {
         'messaging.message.id': 'message-1',
         'messaging.message.conversation_id': 'conversation-1',
         'node_ts_bus.message.name': TracedCommand.NAME,
-        'node_ts_bus.message.failed_attempts': 0
+        'node_ts_bus.message.failed_attempts': 0,
+        'node_ts_bus.message.outcome': 'handled',
+        'node_ts_bus.message.queue_time_ms': expect.any(Number)
       })
     })
 
@@ -326,7 +328,7 @@ describe('openTelemetry', () => {
           {
             incoming: async (context, next) => {
               await next()
-              handled.emit(context.message.$name)
+              context.onSettled!(() => handled.emit(context.message.$name))
             }
           },
           openTelemetry(telemetry.options()),

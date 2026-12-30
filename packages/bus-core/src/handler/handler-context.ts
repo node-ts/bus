@@ -1,4 +1,5 @@
 import { Message, MessageAttributesInput } from '@node-ts/bus-messages'
+import type { TelemetryFields } from '../wide-events'
 import { BusSender } from './bus-sender'
 
 /**
@@ -99,6 +100,25 @@ export interface HandlerContext extends BusSender {
    * the same transaction. `undefined` without `withOutbox()`, and in incoming middleware, which runs outside it.
    */
   readonly transaction?: unknown
+
+  /**
+   * Adds fields to what's reported about the message being handled once it's settled: its wide event on a bus with
+   * `withWideEvents()`, and its process span with `openTelemetry()` from `@node-ts/bus-opentelemetry`. They're reported even if
+   * the message then fails. Every handler and middleware of the message shares them, and a name that's added again gets the
+   * later value.
+   *
+   * It does nothing when neither is used. It never throws, so it can't fail the message. There can be 50 fields, whose text is
+   * cut off after 1,000 characters.
+   *
+   * It's always there on a bus and in the fakes. It's only optional so that a context of your own still compiles.
+   * @param fields the fields by name. They leave the service with your logs or traces, so don't add personal data that
+   * mustn't.
+   * @example
+   * const placeOrderHandler = handlerFor(PlaceOrder, async ({ customerId, items }, _attributes, ctx) => {
+   *   ctx.addTelemetryFields?.({ customerId, numItems: items.length })
+   * })
+   */
+  addTelemetryFields?(fields: TelemetryFields): void
 
   /**
    * Moves the message being handled to the dead letter queue once handling finishes, without retrying it, even if a

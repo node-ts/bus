@@ -43,5 +43,6 @@ A logger that throws doesn't stop the bus handling messages. The bus logs the me
 
 ## See also
 
+- [Wide events](/guide/wide-events), to log one record with everything about each message
 - [Middleware](/guide/middleware#adding-context-to-logs), to add a message's context to its logs
 - [`Logger`](/api/bus-core/interfaces/Logger) in the API reference

@@ -29,7 +29,15 @@ An outgoing middleware that throws before `next()` sends nothing. One that throw
 
 Incoming middleware runs for every message the bus receives, whether it polled the transport or a [receiver](/transports/sqs-lambda) passed it in. For a message with no handler, `next()` rejects with a `HandlerNotRegistered` error, or resolves if the message is [discarded](/guide/recoverability#discarding-them). Its context has the `message`, its `attributes` and the `transportMessage` the transport read, which are read-only, and `send`, `publish`, `failMessage` and `returnMessage` like a [handler's context](/getting-started/handling-messages). No handler is running yet, so its sends go straight to the transport.
 
-After `await next()`, `context.requestedSettlement()` says whether a handler or middleware called `failMessage()` (`RequestedSettlement.Failed`) or `returnMessage()` (`RequestedSettlement.Returned`), so an attempt that didn't throw but won't be deleted can be told from a successful one. Whether a returned message is then retried or dead-lettered is decided after the middleware chain, so it can't be read there.
+After `await next()`, `context.requestedSettlement()` says whether a handler or middleware called `failMessage()` (`RequestedSettlement.Failed`) or `returnMessage()` (`RequestedSettlement.Returned`), so an attempt that didn't throw but won't be deleted can be told from a successful one. Whether a returned message is then retried or dead-lettered is decided after the middleware chain.
+
+### Knowing how a message was settled
+
+`context.onSettled()` takes a function that's called once the message has been deleted, returned or dead-lettered. It gets the outcome, the delay of a retry, how long it all took, the handlers and the messages they sent, as a [`SettledMessage`](/api/bus-core/interfaces/SettledMessage):
+
+<<< @/snippets/middleware.ts#on-settled
+
+It's called once for each attempt, including one that [`dispose()` gives up on](/getting-started/shutting-down). The bus doesn't wait for the function, and logs what it throws. Don't wait for it inside the middleware either: the message is settled after the middleware has finished. To report every message to a logger or observability tool, use [wide events](/guide/wide-events), which also sample them.
 
 ### Timing messages
 
@@ -109,6 +117,10 @@ Setting a reserved name makes the `send()`, `publish()` or `reply()` throw `Tran
 ::: warning RabbitMQ delayed messages
 The delayed message plugin only delays a message with an `x-delay` header when its exchange has the plugin's `x-delayed-message` type. The RabbitMQ transport declares a fanout exchange for each message, so an `x-delay` header alone doesn't delay it. To send a message later on any transport, use [delayed delivery](/guide/delayed-delivery) instead.
 :::
+
+## Outside of messages
+
+A middleware object can also have a `background` function. It chooses the async context in which the bus receives messages, and sends stored and recurring ones, until it stops. `bus.start()` calls it with a function, `run`, and uses the context that you call `run` in. Call it before you return, not after an `await`: without it, `bus.start()` rejects with `MiddlewareRunNotCalled`, and nothing is started. [OpenTelemetry](/guide/opentelemetry#spans) does this so that a span that's active when you call `bus.start()` doesn't become the parent of every message. Without a `background` function, they run in the async context of `bus.start()`, so an `AsyncLocalStorage` store set there is seen by handlers.
 
 ## Testing middleware
 

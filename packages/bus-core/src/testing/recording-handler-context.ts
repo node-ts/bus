@@ -1,4 +1,5 @@
 import { HandlerContext } from '../handler'
+import { RecordedFieldValue, TelemetryFields } from '../wide-events'
 import {
   createRecordingHandlerContext,
   UNNAMED_REQUEST
@@ -30,14 +31,26 @@ export interface RecordingHandlerContext
    * Whether `returnMessage` was called. On a bus the message would be retried, and what the handler sent dropped.
    */
   readonly messageReturned: boolean
+
+  /**
+   * The fields added with `addTelemetryFields`, as they'd be reported: a `Date`, for example, is an ISO 8601 timestamp
+   * @example
+   * deepStrictEqual(ctx.telemetryFields, { customerId: '1' })
+   */
+  readonly telemetryFields: Readonly<Record<string, RecordedFieldValue>>
+
+  /**
+   * Records fields in `telemetryFields`, within the limits that a bus has
+   */
+  addTelemetryFields(fields: TelemetryFields): void
 }
 
 /**
  * Creates a `HandlerContext` to call a handler with in a test. It records what the handler sends, publishes and
  * replies with in `sent`, `published` and `replied`, each with the options it was given, such as `deliverAfter`,
- * and sets `messageFailed` or `messageReturned` when the handler calls `failMessage` or `returnMessage`. Nothing is
- * sent anywhere. `sentOf`, `publishedOf` and `repliedOf` narrow the recorded messages to one type, to read their
- * fields.
+ * and sets `messageFailed` or `messageReturned` when the handler calls `failMessage` or `returnMessage`. What it adds
+ * with `addTelemetryFields` is in `telemetryFields`. Nothing is sent anywhere. `sentOf`, `publishedOf` and `repliedOf`
+ * narrow the recorded messages to one type, to read their fields.
  *
  * It checks what the bus checks: `send` and `publish` throw `InvalidDeliveryOptions` for a `deliverAfter` or
  * `deliverAt` the bus would reject, and `reply` throws `DelayedReplyNotSupported` when it's given either, and

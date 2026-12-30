@@ -10,6 +10,11 @@ import { TestCommand, testCommandHandler, TestDefinedCommand } from '../test'
 import { TestEventClassHandler } from '../test/test-event-class-handler'
 import { InMemoryQueue } from '../transport'
 import { ClassConstructor } from '../util'
+import {
+  WideEventReporter,
+  WideEventsOptions,
+  WideEventsOptionsInvalid
+} from '../wide-events'
 import { Bus } from './bus'
 import { BusConfiguration } from './bus-configuration'
 import {
@@ -455,6 +460,66 @@ describe('BusConfiguration', () => {
         expect(error.help).toContain('withUnhandledMessages({ discard:')
       }
     )
+  })
+
+  describe('when withWideEvents() is given something it cannot use', () => {
+    it.each<[string, unknown, unknown, string]>([
+      ['no function', undefined, {}, 'a function as its first argument'],
+      [
+        'a rate of NaN',
+        () => undefined,
+        { sampleSuccesses: NaN },
+        'but was given NaN'
+      ],
+      [
+        'a percentage',
+        () => undefined,
+        { sampleSuccesses: 5 },
+        'from 0 to 1 as its sampleSuccesses'
+      ],
+      [
+        'a rate that is text',
+        () => undefined,
+        { sampleSuccesses: '0.1' },
+        "but was given '0.1'"
+      ],
+      [
+        'a time below 0',
+        () => undefined,
+        { slowerThanMs: -1 },
+        '0 or more as its slowerThanMs'
+      ],
+      [
+        'a time of NaN',
+        () => undefined,
+        { slowerThanMs: NaN },
+        'but was given NaN'
+      ]
+    ])(
+      'should throw WideEventsOptionsInvalid for %s',
+      (_, report, options, text) => {
+        const error = errorOf(() =>
+          sut.withWideEvents(
+            report as WideEventReporter,
+            options as WideEventsOptions
+          )
+        ) as WideEventsOptionsInvalid
+        expect(error).toBeInstanceOf(WideEventsOptionsInvalid)
+        expect(error.message).toContain(text)
+        expect(error.help).toContain('withWideEvents(event =>')
+      }
+    )
+  })
+
+  describe('when withWideEvents() is given options it can use', () => {
+    it.each([
+      undefined,
+      {},
+      { sampleSuccesses: 0 },
+      { sampleSuccesses: 1, slowerThanMs: 0 }
+    ])('should accept %p', options => {
+      expect(() => sut.withWideEvents(() => undefined, options)).not.toThrow()
+    })
   })
 
   describe('when withUnhandledMessages() is given a boolean or a function', () => {

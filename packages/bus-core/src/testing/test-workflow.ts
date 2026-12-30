@@ -429,7 +429,8 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
       published: isFailedOrReturned ? [] : [...context.published],
       replied: isFailedOrReturned ? [] : [...context.replied],
       messageFailed: context.messageFailed,
-      messageReturned: context.messageReturned
+      messageReturned: context.messageReturned,
+      telemetryFields: context.telemetryFields
     })
   }
 
@@ -494,7 +495,8 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
       published: [],
       replied: [],
       messageFailed: false,
-      messageReturned: false
+      messageReturned: false,
+      telemetryFields: {}
     })
   }
 

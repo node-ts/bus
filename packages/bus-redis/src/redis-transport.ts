@@ -325,6 +325,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
 
   private coreDependencies: CoreDependencies
   private logger: Logger
+  private reportUnreadableMessage: TransportInitializationOptions['reportUnreadableMessage']
   private readonly keys: RedisKeys
   private readonly deadLetterRetentionMs: Milliseconds
   /**
@@ -520,6 +521,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
+    this.reportUnreadableMessage = options.reportUnreadableMessage
     this.logger.info('Initializing redis transport')
     if (options.verifyResources && !options.sendOnly) {
       const missing = await this.findMissingResources(
@@ -1188,14 +1190,14 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
         'Could not parse message. It will be moved to the dead letter stream',
         { id: entry.id, error: serializeError(error) }
       )
-      await this.deadLetter(
-        raw,
-        createMessageFailure(error, {
-          failedAttempts: raw.failedAttempts + 1,
-          endpoint: this.endpointName,
-          messageId: attributes.messageId
-        })
-      )
+      const failure = createMessageFailure(error, {
+        failedAttempts: raw.failedAttempts + 1,
+        endpoint: this.endpointName,
+        messageId: attributes.messageId
+      })
+      const deadLettered = this.deadLetter(raw, failure)
+      this.reportUnreadableMessage?.(failure, deadLettered)
+      await deadLettered
       return undefined
     }
   }

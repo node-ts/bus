@@ -50,9 +50,25 @@ export interface BusMiddleware {
    * Not calling `next()` drops the message. A throw rejects the `send()` or `publish()`, and nothing is buffered.
    */
   outgoing?: Middleware<OutgoingContext> | undefined
+
+  /**
+   * Chooses the async context of what the bus does by itself from `start()` until it's stopped: reading messages, sending
+   * stored ones, and sending those of its schedules. All of it runs in the context that `run` is called in, which is that of
+   * `start()` otherwise. Use it to leave out context that belongs to starting the application rather than to each message,
+   * such as an active tracing span.
+   *
+   * It's called once each time the bus starts, before it reads anything, and has to call `run` before it returns, so not after
+   * an `await`. If it doesn't, `start()` rejects with `MiddlewareRunNotCalled`, and if it throws, with what it threw.
+   * @param run notes the context it's called in. It returns nothing, and the work begins once every middleware has returned.
+   * @example
+   * const withoutStartupRequest: BusMiddleware = {
+   *   background: run => requestContext.exit(run)
+   * }
+   */
+  background?: ((run: () => void) => void) | undefined
 }
 
 /**
  * The name of a middleware stage
  */
-export type MiddlewareStage = keyof BusMiddleware
+export type MiddlewareStage = Exclude<keyof BusMiddleware, 'background'>

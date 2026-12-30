@@ -3,6 +3,7 @@ import { ContainerAdapter } from '../container'
 import { HandlerRegistry } from '../handler'
 import { Serializer } from '../serialization'
 import { CoreDependencies } from '../util'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { WorkInProgress } from './work-in-progress'
 
 /**
@@ -24,4 +25,5 @@ export interface BusDependencies extends CoreDependencies {
   container: ContainerAdapter | undefined
   interruptSignals: NodeJS.Signals[]
   workInProgress: WorkInProgress
+  settledMessages: SettledMessageReporter
 }

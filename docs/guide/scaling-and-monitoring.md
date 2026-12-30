@@ -46,7 +46,7 @@ select count(*) from workflows.outgoing_messages where due_at < now() - interval
 
 On MongoDB, count the documents in `outgoingmessages` whose `dueAt` is more than 5 minutes ago. If the count grows, check that a bus that [sends stored messages](/guide/delayed-delivery#running-a-dedicated-scheduler) is running, then look for its `Failed to send` logs, which have the broker's error. Nothing is lost meanwhile. If it stays at a few, they're probably messages the broker refuses, or [replies that can't be delivered](/guide/delayed-delivery#replies-that-can-t-be-delivered). With [`parkAfterRefusals`](/guide/delayed-delivery#parked-messages), the bus stops trying those. `bus failed list --source stored --check` alerts on them, and this query then needs `and available_at <> 'infinity'` to leave them out.
 
-[`@node-ts/bus-opentelemetry`](/guide/opentelemetry#metrics) records failed attempts as `node_ts_bus.failed.messages`, and the time from sending a message to handling it as `node_ts_bus.critical_time`, on any transport.
+[`@node-ts/bus-opentelemetry`](/guide/opentelemetry#metrics) records failed attempts as `node_ts_bus.failed.messages`, and the time from sending a message to handling it as `node_ts_bus.critical_time`, on any transport. [Which one do I need?](/guide/wide-events#which-one-do-i-need) compares it with logging a record of each message.
 
 ### Logs
 
@@ -93,4 +93,5 @@ Instances of a service share one `queueName`, so adding one needs no other chang
 - [Benchmarks](/guide/benchmarks), for what concurrency does to throughput on each transport
 - [Deploying](/guide/deploying)
 - [OpenTelemetry](/guide/opentelemetry), for metrics and traces of every message
+- [Wide events](/guide/wide-events), to find out why messages fail or are slow
 - [Logging](/guide/loggers), to send the bus' logs to your own logger

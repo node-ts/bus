@@ -33,7 +33,7 @@ This skeleton adapts an imaginary broker client:
 A few rules the bus relies on:
 
 - `readNextMessage()` returns `undefined` when there's nothing to read, rather than throwing. The bus calls it from as many loops at once as its concurrency, so each call must return a different message.
-- `readNextMessage()` moves a message it can't parse to the dead letter queue, with a failure from `createMessageFailure()`, since it would fail the same way every time it's delivered.
+- `readNextMessage()` moves a message it can't parse to the dead letter queue, with a failure from `createMessageFailure()`, since it would fail the same way every time it's delivered. It also gives that failure, and the promise of the move, to the `reportUnreadableMessage?.()` that `initialize()` is given, so that [wide events](/guide/wide-events) report the message. An older bus-core doesn't have it, hence the `?.`.
 - `readNextMessage()` sets `failedAttempts` to how many times handling the message has failed before, `0` on its first delivery. Count it from the broker's delivery count, or a header the transport writes when it returns a message.
 - `readNextMessage()` can set `abandonedDeliveries` to how many deliveries in a row, before this one, ended without the message being settled, such as because the process stopped. The bus then dead-letters [a message that never finishes](/guide/recoverability#messages-that-never-finish). `failedAttempts` must leave those out, and returning a message must set `abandonedDeliveries` back to 0. Leave it out if the broker can't tell the two apart, and set a limit on deliveries in the broker instead.
 - Implement `setAside(message, delay)` with `abandonedDeliveries`. It puts a message back for `delay` milliseconds with both counts as they were. The bus calls it so that a message on its last attempt doesn't take others down with it.
@@ -102,7 +102,7 @@ Call `transportTests()` inside a `describe()` in your transport's integration te
 - the topic identifier of the system message, which the suite subscribes to with `withCustomHandler`.
 - `readAllFromDeadLetterQueue`, which waits for a message to be dead-lettered, then reads, deletes and returns every message on the dead letter queue, with the failure metadata from each one's `bus-failure` header read by `fromFailureHeader()`.
 - optionally, `attributeLimits`, when the broker limits attributes: lists of `accepted` and `refused` sticky attributes, with values just within and just over each limit. The suite sends messages with each, and checks that the accepted ones arrive, and that `assertSendable()` throws `MessageNotSendable` for the others. It does the same with replies. Give `replies` its own `accepted` and `refused` if the transport sends those another way, with other limits.
-- optionally, what the transport can't be tested for: `{ checksSubscriptions: false }` if the broker has no way to ask which topics a queue is subscribed to, as with AMQP, and `{ parsesMessages: false }` if it keeps message objects as they are, like `InMemoryQueue`.
+- optionally, what the transport can't be tested for: `{ checksSubscriptions: false }` if the broker has no way to ask which topics a queue is subscribed to, as with AMQP, and `{ parsesMessages: false }` if it keeps message objects as they are, like `InMemoryQueue`. Set `reportsUnreadableMessages: true` to test that it calls `reportUnreadableMessage()`.
 
 <<< @/snippets/transports/my-transport.integration.ts#suite
 

@@ -10,6 +10,7 @@ import {
   TransportInitializationOptions,
   TransportProvisionOptions
 } from '../transport'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { WorkflowStateNameReserved } from '../workflow/error'
 import { isWorkflowStateClass } from '../workflow/is-workflow-state-class'
 import { PersistedWorkflow, Persistence } from '../workflow/persistence'
@@ -96,6 +97,10 @@ export class BusProvisioner {
     private readonly options: BusProvisionerOptions,
     private readonly scheduledMessages: ScheduledMessages,
     private readonly assertNotDisposed: () => void,
+    private readonly settledMessages: Pick<
+      SettledMessageReporter,
+      'unreadable'
+    >,
     private readonly logger: Logger
   ) {}
 
@@ -154,7 +159,9 @@ export class BusProvisioner {
         sendOnly: this.options.sendOnly || this.options.scheduler,
         verifyResources,
         autoProvision,
-        requiresLeaseRenewal: this.options.requiresLeaseRenewal
+        requiresLeaseRenewal: this.options.requiresLeaseRenewal,
+        reportUnreadableMessage: (failure, deadLettered) =>
+          this.settledMessages.unreadable(failure, deadLettered)
       })
     }
     if (verifyResources) {

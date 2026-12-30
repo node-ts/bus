@@ -59,6 +59,7 @@
     "kysely": "^0.29.10",
     "mongodb": "^7.9.1 || ^8.0.0",
     "pg": "^8.23.0",
+    "pino": "^10.4.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "temporal-polyfill": "^1.0.9",

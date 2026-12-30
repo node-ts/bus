@@ -9,7 +9,8 @@ import {
   ResourcesNotProvisioned,
   retry,
   sleep,
-  Transport
+  Transport,
+  WideEvent
 } from '@node-ts/bus-core'
 import {
   Message,
@@ -121,6 +122,12 @@ export interface TransportTestOptions {
    * @default true
    */
   checksSubscriptions?: boolean | undefined
+  /**
+   * Whether the transport calls the `reportUnreadableMessage()` that `initialize()` is given for a message it can't parse, so that
+   * `withWideEvents()` reports it. Set it to true to have the suite check that.
+   * @default false
+   */
+  reportsUnreadableMessages?: boolean | undefined
 }
 
 /**
@@ -169,7 +176,8 @@ export const transportTests = (
   attributeLimits: TransportAttributeLimits = { accepted: [], refused: [] },
   {
     parsesMessages = true,
-    checksSubscriptions = true
+    checksSubscriptions = true,
+    reportsUnreadableMessages = false
   }: TransportTestOptions = {}
 ): void => {
   const testCommandHandlerEmitter = new EventEmitter()
@@ -227,6 +235,7 @@ export const transportTests = (
       return error
     }
   }
+  const wideEvents: WideEvent[] = []
   let unprovisionedError: unknown
   let unsubscribedError: unknown
   let bus: BusInstance
@@ -242,7 +251,7 @@ export const transportTests = (
     beforeAll(async () => {
       // With the fixtures' generated message types, this checks the transport (de)serializes through the
       // bus' serializer, so nested types survive the round trip
-      bus = roundTripReceiver
+      const configuration = roundTripReceiver
         .withHandlers(Bus.configure().withMessageTypes(messageTypes))
         .withSerializer(new TestSerializer())
         .withLogger(logger.factory)
@@ -356,7 +365,10 @@ export const transportTests = (
             ? retry(LONG_RETRY_DELAY)
             : recoverability(failure)
         )
-        .build()
+      if (reportsUnreadableMessages) {
+        configuration.withWideEvents(event => wideEvents.push(event))
+      }
+      bus = configuration.build()
 
       // Provisioned as a deploy would, so initialize() only checks the resources exist and creates nothing
       await bus.provision()
@@ -824,6 +836,21 @@ export const transportTests = (
             messageId
           })
         })
+
+        if (reportsUnreadableMessages) {
+          it('should report it once, as a wide event', () => {
+            expect(
+              wideEvents.filter(event => event.messageId === messageId)
+            ).toMatchObject([
+              {
+                outcome: 'dead-lettered',
+                attempt: 1,
+                endpoint: transport.endpointName,
+                error: { name: 'SyntaxError' }
+              }
+            ])
+          })
+        }
       })
     }
 

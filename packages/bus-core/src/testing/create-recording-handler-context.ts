@@ -3,6 +3,7 @@ import { DelayedReplyNotSupported, ReturnAddressMissing } from '../error'
 import { assertDeliveryOptions } from '../outgoing-message/assert-delivery-options'
 import { assertMessageName } from '../outgoing-message/assert-message-name'
 import { assertNotReceived } from '../outgoing-message/assert-not-received'
+import { FieldSet } from '../wide-events/field-set'
 import { HandlerContextOverrides } from './handler-context-overrides'
 import { RecordedMessages } from './recorded-messages'
 import type { RecordingHandlerContext } from './recording-handler-context'
@@ -61,6 +62,7 @@ export const createRecordingHandlerContext = (
   const destination = Object.hasOwn(overrides, 'replyTo')
     ? replyTo
     : TEST_RETURN_ADDRESS
+  const fieldSet = new FieldSet()
   const recorder: Writable<
     Omit<
       RecordingHandlerContext,
@@ -74,6 +76,7 @@ export const createRecordingHandlerContext = (
     replied: [],
     messageFailed: false,
     messageReturned: false,
+    telemetryFields: {},
     // Checked as the bus checks them, so a test fails on options and messages the bus would reject
     send: async (command, options = {}) => {
       assertDeliveryOptions(command, options)
@@ -111,6 +114,10 @@ export const createRecordingHandlerContext = (
     },
     returnMessage: async () => {
       recorder.messageReturned = true
+    },
+    addTelemetryFields: fields => {
+      fieldSet.add(fields)
+      recorder.telemetryFields = fieldSet.toObject()
     }
   }
   return Object.assign(withTypedAccess(recorder), contextOverrides)

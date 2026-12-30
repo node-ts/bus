@@ -44,6 +44,12 @@ import {
 import { InMemoryQueue, Transport } from '../transport'
 import { ClassConstructor, CoreDependencies, Milliseconds } from '../util'
 import { MAX_TIMER_MS } from '../util/max-timer-ms'
+import {
+  WideEventReporter,
+  WideEventsOptions,
+  WideEventsOptionsInvalid
+} from '../wide-events'
+import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { Persistence } from '../workflow'
 import { InMemoryPersistence } from '../workflow/persistence'
 import { WorkflowRegistry } from '../workflow/registry/workflow-registry'
@@ -119,6 +125,8 @@ export class BusConfiguration {
   private verifyResources = true
   private verifySentMessages = false
   private sendOnly = false
+  private wideEvents:
+    { report: WideEventReporter; options: WideEventsOptions } | undefined
   private interruptSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM']
   private receiver: Receiver | undefined
   // Undefined until withMessageTypes() is called
@@ -185,6 +193,11 @@ export class BusConfiguration {
 
     // Transports, persistence and handler lookups log through it too, so none of them can fail on a log
     const loggerFactory = createNonThrowingLoggerFactory(this.loggerFactory)
+    const settledMessages = new SettledMessageReporter(
+      this.wideEvents,
+      transport.endpointName,
+      loggerFactory('@node-ts/bus-core:settled-message-reporter')
+    )
     const coreDependencies: CoreDependencies = {
       loggerFactory,
       messageSerializer: new DefaultMessageSerializer(
@@ -201,7 +214,8 @@ export class BusConfiguration {
       messageTypes,
       hasMessageTypes: !!this.messageTypes,
       interruptSignals: this.interruptSignals,
-      workInProgress: new WorkInProgress()
+      workInProgress: new WorkInProgress(),
+      settledMessages
     }
 
     // Send-only buses use the persistence too, to store messages sent with deliverAfter or deliverAt
@@ -862,6 +876,66 @@ export class BusConfiguration {
     }
 
     this.middleware.push(...middleware)
+    return this
+  }
+
+  /**
+   * Reports each message the bus handles as one wide event: a single record with its name and ids, the handlers, the
+   * attempt, how long it waited and took, how it ended, the messages it sent, and the fields that handlers add with
+   * `ctx.addTelemetryFields()`. Pass it on to the logger or observability tool you already use.
+   *
+   * There's one for each attempt, once the message has been deleted, returned or dead-lettered. If `dispose()` stops waiting for
+   * a message, it's reported then. Only a process that's killed reports nothing, and the next attempt then says so in
+   * `abandonedDeliveries`. An event never holds the message's body, attributes or return address, or workflow state.
+   *
+   * What's reported is decided once the outcome is known. Failures are always reported. To report fewer successes, set
+   * `sampleSuccesses`. Calling this again replaces the function and options.
+   * @param report called with each event. It's not waited for, and if it throws or rejects, that's logged and the message isn't
+   * affected. It's called on the thread that handles messages, so do slow work elsewhere.
+   * @param options which successes to report
+   * @default no events
+   * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws WideEventsOptionsInvalid if `report` isn't a function, `sampleSuccesses` isn't a number from 0 to 1, or `slowerThanMs`
+   * isn't 0 or more
+   * @example
+   * Bus.configure().withWideEvents(event => logger.info(event))
+   * @example
+   * // 1% of the successes, all that took over a second, and everything that failed
+   * Bus.configure().withWideEvents(event => logger.info(event), {
+   *   sampleSuccesses: 0.01,
+   *   slowerThanMs: 1_000
+   * })
+   */
+  withWideEvents(
+    report: WideEventReporter,
+    options: WideEventsOptions = {}
+  ): this {
+    if (!!this.busInstance) {
+      throw new BusAlreadyInitialized()
+    }
+
+    if (typeof report !== 'function') {
+      throw new WideEventsOptionsInvalid('report', report)
+    }
+    const { sampleSuccesses, slowerThanMs } = options
+    if (
+      sampleSuccesses !== undefined &&
+      !(
+        typeof sampleSuccesses === 'number' &&
+        sampleSuccesses >= 0 &&
+        sampleSuccesses <= 1
+      )
+    ) {
+      throw new WideEventsOptionsInvalid('sampleSuccesses', sampleSuccesses)
+    }
+    if (
+      slowerThanMs !== undefined &&
+      !(typeof slowerThanMs === 'number' && slowerThanMs >= 0)
+    ) {
+      throw new WideEventsOptionsInvalid('slowerThanMs', slowerThanMs)
+    }
+
+    this.wideEvents = { report, options: { sampleSuccesses, slowerThanMs } }
     return this
   }
 
