@@ -203,7 +203,7 @@ When the queues and topics are created by other tooling, such as CDK, CloudForma
 
 ### Pruning
 
-[`bus prune`](/guide/provisioning#pruning) removes the service queue's subscriptions to topics the bus no longer handles, including the topics of custom handlers that were removed. SNS can't list the subscriptions of one queue, so the transport reads every subscription with `ListSubscriptions`, and only considers those whose endpoint is the service queue's ARN: other queues' subscriptions to the same topics are left as they are. It never deletes a topic or queue, or changes the queue policy.
+[`bus prune`](/guide/pruning) removes the service queue's subscriptions to topics the bus no longer handles, including the topics of custom handlers that were removed. SNS can't list the subscriptions of one queue, so the transport reads every subscription with `ListSubscriptions`, and only considers those whose endpoint is the service queue's ARN: other queues' subscriptions to the same topics are left as they are. It never deletes a topic or queue, or changes the queue policy.
 
 `ListSubscriptions` only returns the subscriptions owned by the caller's account, in the region of the transport's SNS client. A subscription of the queue made from another account, such as to a topic another account owns and subscribed from there, or to a topic in another region, is never found, so it's never pruned. Remove those by hand.
 
@@ -226,7 +226,7 @@ Attributes are sent as SNS message attributes named `attributes.<key>`, `stickyA
 
 ### Limits
 
-The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message that SNS would, with `MessageNotSendable`, before anything is sent or stored:
+The transport [refuses](/guide/message-attributes#attributes-the-broker-refuses) a message that SNS would, with `MessageNotSendable`, before anything is sent or stored:
 
 - One over **256 KiB**, which is its body and the name, type and value of each attribute. SNS topics accept up to 1 MiB if you raise their `MaximumMessageSize`. Once you've raised it for every topic the service sends to, set `maxMessageSize` to the same number of bytes. Give services that share a persistence the same value, since each sends the messages the others store.
 - One with an attribute or [header](/guide/middleware#transport-headers) whose **name**, with its prefix, is over 256 characters, or has anything but letters, digits, `_`, `-` and single periods between them.
@@ -235,7 +235,7 @@ The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-t
 
 SNS also reserves header names that start with `AWS.` or `Amazon.`, in any case. The transport doesn't check for those, since SNS defines some of its own.
 
-The attributes include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. A [reply](#replies) goes straight to an SQS queue with its attributes in its body, so only two limits apply: 1 MiB in all, and no `#xFFFE` or `#xFFFF` characters.
+The attributes include the [sticky attributes](/guide/message-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. A [reply](#replies) goes straight to an SQS queue with its attributes in its body, so only two limits apply: 1 MiB in all, and no `#xFFFE` or `#xFFFF` characters.
 
 ## Replies
 

@@ -3,7 +3,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /**
- * Old paths, from the GitBook site and the legacy GitHub Pages site, and the page each one moved to
+ * Old paths, from the GitBook site and the legacy GitHub Pages site, and the page each one moved to, with a `#section`
+ * when it became part of a page
  */
 interface RedirectMap {
   gitbook: Record<string, string>
@@ -23,15 +24,17 @@ const escapeHtml = (value: string) =>
 
 const redirectPage = (url: string) => {
   const href = escapeHtml(url)
+  const [page, section] = url.split('#')
+  const hash = section ? `#${section}` : ''
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>This page has moved</title>
     <meta name="robots" content="noindex" />
-    <link rel="canonical" href="${href}" />
+    <link rel="canonical" href="${escapeHtml(page)}" />
     <meta http-equiv="refresh" content="0; url=${href}" />
-    <script>location.replace(${JSON.stringify(url)} + location.hash)</script>
+    <script>location.replace(${JSON.stringify(page)} + (location.hash || ${JSON.stringify(hash)}))</script>
   </head>
   <body>
     <p>This page has moved to <a href="${href}">${href}</a>.</p>
@@ -44,7 +47,9 @@ const redirectPage = (url: string) => {
  * The markdown export of a page, as vitepress-plugin-llms writes it, or the docs index for the home page
  */
 const markdownPathOf = (path: string) =>
-  path === '/' ? '/llms.txt' : `${path.replace(/\/$/, '')}.md`
+  path === '/'
+    ? '/llms.txt'
+    : `${path.replace(/#.*$/, '').replace(/\/$/, '')}.md`
 
 const writeFile = (outDir: string, path: string, content: string) => {
   const file = join(outDir, path)

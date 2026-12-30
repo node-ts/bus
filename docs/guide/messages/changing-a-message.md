@@ -19,7 +19,7 @@ The reason for the care is that old and new always meet. Services are deployed a
 | Remove a field                                                    | Stop reading it in every receiver, then stop sending it                                                                         |
 | Rename a field, change its type or meaning, or rename the message | [Replace the message](#replacing-a-message)                                                                                     |
 | Add a message                                                     | [Provision](/guide/provisioning) and deploy the services that handle it first. A message that no service handles yet is dropped |
-| Remove a message                                                  | Stop sending it, wait until none are left, then remove its handlers and [prune](/guide/provisioning#pruning)                    |
+| Remove a message                                                  | Stop sending it, wait until none are left, then remove its handlers and [prune](/guide/pruning)                                 |
 
 "First" means that the deployment has finished, and that no instance of the old version is running. If a service both sends and receives the message, it counts as both.
 
@@ -57,7 +57,7 @@ Say that `OrderPlaced` has its address as one line of text, and it has to become
 
 3. **Remove the old message**
 
-   Wait until no sender uses it, and none are left: in the queues of the receivers, their [dead letter queues](/guide/dead-letters), and as [delayed messages](/guide/delayed-delivery) in a database. Then remove its handlers, deploy, and [prune](/guide/provisioning#when-to-prune) the subscriptions. Remove the class once nothing imports it.
+   Wait until no sender uses it, and none are left: in the queues of the receivers, their [dead letter queues](/guide/dead-letters), and as [delayed messages](/guide/delayed-delivery) in a database. Then remove its handlers, deploy, and [prune](/guide/pruning#when-to-prune) the subscriptions. Remove the class once nothing imports it.
 
 </Steps>
 

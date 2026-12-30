@@ -88,15 +88,6 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Events', link: '/guide/messages/events' },
       { text: 'Message attributes', link: '/guide/message-attributes' },
       {
-        text: 'Correlation id',
-        link: '/guide/message-attributes/correlation-id'
-      },
-      { text: 'Attributes', link: '/guide/message-attributes/attributes' },
-      {
-        text: 'Sticky attributes',
-        link: '/guide/message-attributes/sticky-attributes'
-      },
-      {
         text: 'Message ids and idempotent handlers',
         link: '/guide/message-attributes/message-id'
       },
@@ -110,7 +101,6 @@ const guide: DefaultTheme.SidebarItem[] = [
         text: 'Generating message types',
         link: '/guide/serializers/message-types'
       },
-      { text: 'Class serializer', link: '/guide/serializers/class-serializer' },
       {
         text: 'Messages from other systems',
         link: '/guide/messages/system-messages'
@@ -125,13 +115,11 @@ const guide: DefaultTheme.SidebarItem[] = [
         text: 'Writing a workflow',
         link: '/guide/workflows/creating-a-workflow'
       },
-      { text: 'Starting', link: '/guide/workflows/starting' },
       {
         text: "Finding a message's workflow",
         link: '/guide/workflows/handling'
       },
       { text: 'Workflow state', link: '/guide/workflows/state' },
-      { text: 'Completing', link: '/guide/workflows/completing' },
       { text: 'Timeouts', link: '/guide/workflows/timeouts' },
       { text: 'Request and reply', link: '/guide/workflows/request-reply' },
       { text: 'A complete workflow', link: '/guide/workflows/example' }
@@ -154,7 +142,6 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'NestJS', link: '/guide/nestjs' },
       { text: 'Middleware', link: '/guide/middleware' },
       { text: 'Logging', link: '/guide/loggers' },
-      { text: 'Custom loggers', link: '/guide/loggers/custom-loggers' },
       { text: 'Several buses in one process', link: '/guide/multiple-buses' }
     ]
   },
@@ -163,6 +150,7 @@ const guide: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Deploying', link: '/guide/deploying' },
       { text: 'Provisioning', link: '/guide/provisioning' },
+      { text: 'Pruning old queues and subscriptions', link: '/guide/pruning' },
       { text: 'Shutting down cleanly', link: '/getting-started/shutting-down' },
       {
         text: 'Monitoring and scaling',

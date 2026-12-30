@@ -28,7 +28,7 @@ Here, an order is shipped once it's paid for, and cancelled if it isn't paid for
 
 ## How the timeout finds its workflow
 
-A message sent from a workflow handler carries the instance's `$workflowId` in its [sticky attributes](/guide/message-attributes/sticky-attributes). The timeout keeps them while it waits, so when it arrives, its `when` handler, which has no mapping, finds the instance that sent it with the [default mapping](/guide/workflows/handling#default-mapping). Other instances of the workflow don't receive it, even when many orders are waiting for payment at once.
+A message sent from a workflow handler carries the instance's `$workflowId` in its [sticky attributes](/guide/message-attributes#sticky-attributes). The timeout keeps them while it waits, so when it arrives, its `when` handler, which has no mapping, finds the instance that sent it with the [default mapping](/guide/workflows/handling#default-mapping). Other instances of the workflow don't receive it, even when many orders are waiting for payment at once.
 
 The timeout is stored in the bus' [persistence](/persistence) until it's due, so it survives a restart only if the persistence does. Use one that stores delayed messages in a database, as described in [Choosing a persistence](/guide/delayed-delivery#choosing-a-persistence).
 
@@ -59,5 +59,5 @@ A start handler that [discards](/guide/workflows/state#discarding-state) the wor
 
 - [Delayed delivery](/guide/delayed-delivery), for how delayed messages are stored and sent
 - [Request and reply](/guide/workflows/request-reply#when-no-reply-arrives), to time out a request that's never answered
-- [Completing](/guide/workflows/completing)
+- [Completing](/guide/workflows/creating-a-workflow#completing-it)
 - [`SendOptions`](/api/bus-core/type-aliases/SendOptions) in the API reference

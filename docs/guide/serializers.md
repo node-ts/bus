@@ -110,5 +110,5 @@ A serializer implements `Serializer` from `@node-ts/bus-core`. The bus passes it
 ## See also
 
 - [Generating message types](/guide/serializers/message-types)
-- [Class serializer](/guide/serializers/class-serializer), which generated message types replaced in 2.0
+- [Upgrading to 2.0](/upgrading/v2#node-ts-bus-class-serializer), if you used `@node-ts/bus-class-serializer`
 - [`Serializer`](/api/bus-core/interfaces/Serializer) and [`generateMessageTypes`](/api/bus-cli/functions/generateMessageTypes) in the API reference

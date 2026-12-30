@@ -5,7 +5,7 @@ description: Declare commands and events in TypeScript as classes or plain defin
 
 # Messages and handlers
 
-Messages are small pieces of data passed between services. A message is either an instruction to do something, or a report that something has happened. This page covers what the kinds of message are and the two ways to declare them.
+Messages are small pieces of data passed between services. A message is either an instruction to do something, or a report that something has happened. This page covers the kinds of message, how to declare them, and what applies to every handler.
 
 A message is sent or published by one service and received by any number of others, depending on its kind:
 
@@ -51,6 +51,14 @@ Messages declared this way are plain objects, both when they're created and when
 ::: warning Constructors aren't run on receipt
 A received message is created from its class' prototype, and its fields are copied onto it. Don't rely on constructor logic or field initializers in message classes: a field missing from the payload stays `undefined`.
 :::
+
+## Handling messages
+
+A handler is a function declared with `handlerFor`, or a class that implements `Handler`. [Commands](/guide/messages/commands#handling-a-command) and [events](/guide/messages/events#handling-an-event) are handled the same way. When every handler of a message has resolved, it's deleted from the queue. If one throws, it's [retried](/guide/recoverability).
+
+**One message at a time.** To handle more, pass a positive integer to `withConcurrency()`. Anything else throws `ConcurrencyInvalid`, such as the `NaN` that `Number()` returns for an environment variable that isn't set. See [Concurrency and instances](/guide/scaling-and-monitoring#concurrency-and-instances) for what to set it to.
+
+**A class handler is constructed for each message.** Without a [container](/guide/dependency-injection), its constructor can't take arguments. Declare `handle` as a method, not as a property holding an arrow function: the bus reads it from the class without constructing it, and `withHandler()` throws `HandlerNotRecognized` for a class without one.
 
 ## See also
 

@@ -34,4 +34,4 @@ On `SIGINT` or `SIGTERM`, every bus finishes its messages and closes its own con
 
 - [Transports](/transports)
 - [Persistence](/persistence)
-- [Correlation id](/guide/message-attributes/correlation-id)
+- [Correlation id](/guide/message-attributes#correlation-id)

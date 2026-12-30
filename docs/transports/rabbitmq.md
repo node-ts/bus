@@ -155,9 +155,9 @@ A send rejects with `RabbitMqMessageNotConfirmed` when RabbitMQ doesn't accept t
 
 `mayArrive` says whether a queue may have the message anyway, or get it later. If it's `true`, sending the message again could deliver it twice, unless you give both the same `messageId` and the receiver uses the [inbox](/guide/outbox#the-inbox).
 
-A message whose attributes or headers can't be sent is [refused](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) before that, with `MessageNotSendable`, and nothing is sent or stored. That's one with:
+A message whose attributes or headers can't be sent is [refused](/guide/message-attributes#attributes-the-broker-refuses) before that, with `MessageNotSendable`, and nothing is sent or stored. That's one with:
 
-- **Over 56 KB of headers**, which include its attributes, and the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) of the message being handled. Put large data in the message itself.
+- **Over 56 KB of headers**, which include its attributes, and the [sticky attributes](/guide/message-attributes#attributes-the-broker-refuses) of the message being handled. Put large data in the message itself.
 - **A `correlationId`, `messageId`, `replyTo` or header name over 255 bytes.**
 - **A [native header](/guide/middleware#transport-headers) that's `NaN`, infinite or under -2^63.**
 
@@ -314,7 +314,7 @@ From RabbitMQ 4.3.1, a passive declare needs some permission on what it checks, 
 
 ### Pruning
 
-[`bus prune`](/guide/provisioning#pruning) removes the service queue's bindings to exchanges the bus no longer handles, including the exchanges of custom handlers that were removed. AMQP can't list bindings, so the transport reads them from the management API, at `managementUrl`:
+[`bus prune`](/guide/pruning) removes the service queue's bindings to exchanges the bus no longer handles, including the exchanges of custom handlers that were removed. AMQP can't list bindings, so the transport reads them from the management API, at `managementUrl`:
 
 <<< @/snippets/rabbitmq-pruning.ts#configuration
 

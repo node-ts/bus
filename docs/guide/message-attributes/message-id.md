@@ -18,7 +18,7 @@ Handlers read them from their attributes:
 
 <<< @/snippets/message-id.ts#read
 
-Unlike the [correlation id](/guide/message-attributes/correlation-id), they aren't copied to the messages a handler sends. Here, `CreditCardCharged` gets a new `messageId` and its own `sentAt`, not the ones of the `ChargeCreditCard` being handled.
+Unlike the [correlation id](/guide/message-attributes#correlation-id), they aren't copied to the messages a handler sends. Here, `CreditCardCharged` gets a new `messageId` and its own `sentAt`, not the ones of the `ChargeCreditCard` being handled.
 
 Both are optional in `MessageAttributes`, because a message that wasn't sent by a bus, such as [one from another system](/guide/messages/system-messages), may not have them.
 
@@ -34,5 +34,5 @@ The handler receives it unchanged. `sentAt` can be passed the same way, but is u
 
 ## See also
 
-- [Correlation id](/guide/message-attributes/correlation-id), which relates messages to each other
+- [Correlation id](/guide/message-attributes#correlation-id), which relates messages to each other
 - [`MessageAttributes`](/api/bus-messages/interfaces/MessageAttributes) in the API reference

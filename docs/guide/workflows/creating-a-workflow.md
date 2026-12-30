@@ -1,11 +1,11 @@
 ---
 title: Writing a workflow
-description: Declare a workflow's state, declare the workflow with functions or a class, and register it with the bus.
+description: Declare a workflow (saga) and its state, start it when a message arrives, complete it, and register it with the bus.
 ---
 
 # Writing a workflow
 
-This page declares the state of a workflow and the workflow itself, and registers it with the bus. Each time a workflow is started, a new instance of its state is created. Every step of the workflow receives the state, and changes it by returning the fields to update.
+A workflow is a class for its state, and a handler for each message that moves it on. This page declares both, starts and completes the workflow, and registers it with the bus. Each time it's started, a new instance of its state is created. Every step receives the state, and changes it by returning the fields to update.
 
 ## Declaring the state
 
@@ -27,7 +27,51 @@ With functions, `defineWorkflow(State)` returns a workflow that `startedBy` and 
 
 :::
 
-A function workflow reaches its dependencies through closures and needs no container. A class workflow is constructed with no arguments, or resolved from a [container](/guide/dependency-injection) when the bus has one, for each message it handles. Without a container, `build()` throws `ContainerNotRegistered` for a class workflow whose constructor takes arguments.
+A function workflow reaches its dependencies through closures and needs no container. A class workflow is constructed with no arguments, or resolved from a [container](/guide/dependency-injection) when the bus has one, for each message it handles. [Class workflows](#class-workflows) has the rules for those.
+
+## Starting it
+
+One or more types of message start a workflow. When one arrives, a new instance of the state is created, and the message is passed to its `startedBy` handler, which returns the initial state:
+
+::: code-group
+
+<<< @/snippets/workflows/starting.ts#function [Functions]
+
+<<< @/snippets/workflows/starting.ts#class [Class]
+
+:::
+
+Here, each `ItemPurchased` event starts a new fulfilment workflow, which sends `ShipItem` and saves the item and customer in its state. A command sent through the context carries the new workflow's id, so its replies [come back to it](/guide/workflows/handling).
+
+A function handler is called with the message, the state and a `WorkflowContext`. A class handler is called with the message, the state, the message attributes and a `HandlerContext`, and can declare fewer parameters. In a `startedBy` handler the state is new, with only its `$` fields set.
+
+A handler that returns nothing starts the workflow with that empty state. To not start one at all for some messages, [discard](/guide/workflows/state#discarding-state) it.
+
+## Completing it
+
+Mark a workflow that has finished its work as complete, after which it handles no more messages. Return `ctx.complete()` from a function, or `this.completeWorkflow()` from a class. Either can be given final changes to the state, which are saved with it:
+
+::: code-group
+
+<<< @/snippets/workflows/completing.ts#function [Functions]
+
+<<< @/snippets/workflows/completing.ts#class [Class]
+
+:::
+
+The completed state stays in the persistence, with its `$status` set to `complete`, but isn't found by later messages. A message for it that arrives later, such as a [timeout](/guide/workflows/timeouts) or a late reply, is ignored, and the bus logs it at `debug`.
+
+## Registering the workflow
+
+Register the workflow with `withWorkflow()`. If its state or messages have fields that JSON can't restore, such as a `Date`, the bus needs [message types](/guide/serializers#when-you-need-message-types), so call `withMessageTypes()` first. Generate them from the file that declares the state too: `initialize()` checks that every workflow state has an entry.
+
+<<< @/snippets/workflows/creating.ts#register
+
+Without `withPersistence()`, workflow state is kept in memory, which is only suitable for development. See [Persistence](/persistence) for durable options.
+
+## Class workflows
+
+Without a container, `build()` throws `ContainerNotRegistered` for a class workflow whose constructor takes arguments.
 
 The bus calls `configureWorkflow` once when it provisions or initializes, on an instance created from the class' prototype without running its constructor, so it can't use the workflow's fields or dependencies; use those in the handler methods. Declare it as a method, not as a property holding an arrow function, and pass the mapper the message, handler name and lookup directly rather than from a field. If it throws, or passes the mapper an undefined value, `provision()` or `initialize()` throws `WorkflowConfigurationFailed`, naming the workflow.
 
@@ -39,15 +83,9 @@ Type a class workflow's mapper with the class itself, as `WorkflowMapper<Fulfilm
 
 Name the class in the mapper's type. `WorkflowMapper<FulfilmentWorkflowState, this>` accepts no handler name, since `this` could be any subclass, and neither does a mapper typed with `any` or another workflow class. A generic workflow, such as `class FulfilmentWorkflow<TState extends FulfilmentWorkflowState>`, types its mapper with a concrete state, as `WorkflowMapper<FulfilmentWorkflowState, FulfilmentWorkflow<FulfilmentWorkflowState>>`.
 
-## Registering the workflow
-
-Register the workflow with `withWorkflow()`. If its state or messages have fields that JSON can't restore, such as a `Date`, the bus needs [message types](/guide/serializers#when-you-need-message-types), so call `withMessageTypes()` first. Generate them from the file that declares the state too: `initialize()` checks that every workflow state has an entry.
-
-<<< @/snippets/workflows/creating.ts#register
-
-Without `withPersistence()`, workflow state is kept in memory, which is only suitable for development. See [Persistence](/persistence) for durable options.
-
 ## See also
 
-- [Starting](/guide/workflows/starting) a workflow
+- [Finding a message's workflow](/guide/workflows/handling), for the messages that follow
+- [Workflow state](/guide/workflows/state)
+- [A complete workflow](/guide/workflows/example), with everything in one place
 - [`defineWorkflow`](/api/bus-core/functions/defineWorkflow) and [`Workflow`](/api/bus-core/classes/Workflow) in the API reference

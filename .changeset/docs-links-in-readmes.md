@@ -10,4 +10,4 @@
 '@node-ts/create-bus-app': patch
 ---
 
-The README's links use the new titles of the documentation's pages. The code is unchanged.
+Links in the README, and in `bus prune --help`, lead to the documentation's new pages and use their titles. Nothing else changes.

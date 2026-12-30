@@ -97,7 +97,7 @@ The transport creates nothing when the service starts. Create its entities at de
 
 A send-only bus only creates the topics of its messages. The topics of custom handlers are managed outside the bus, so they're subscribed to but not created. Provisioning is idempotent: an entity that exists is left as it is, except that the settings in the table are updated when they differ. Provisioning needs the Manage right, or the Azure Service Bus Data Owner role, on the namespace: Service Bus only lets an identity that can manage both a subscription and the queue it forwards to set up the forwarding.
 
-Provisioning never removes anything, and [`bus prune`](/guide/provisioning#pruning) doesn't support Azure Service Bus yet: it says there's nothing to prune without checking. A subscription for a message the service no longer handles stays until you delete it from the message's topic. Until then its messages are [retried and then dead-lettered](/guide/recoverability#leftover-subscriptions), as the service has no handler for them.
+Provisioning never removes anything, and [`bus prune`](/guide/pruning) doesn't support Azure Service Bus yet: it says there's nothing to prune without checking. A subscription for a message the service no longer handles stays until you delete it from the message's topic. Until then its messages are [retried and then dead-lettered](/guide/recoverability#leftover-subscriptions), as the service has no handler for them.
 
 ### Runtime permissions
 
@@ -145,14 +145,14 @@ The native message id and correlation id are always read as strings, and a binar
 
 A message, with its application properties, can be at most 256 KB on the Standard tier, or 1 MB by default on Premium. Service Bus rejects a larger one, and the transport throws `AzureServiceBusMessageTooLarge`, naming the message. Keep large payloads elsewhere, such as in blob storage, and send a reference to them.
 
-Its attributes and headers have limits of their own. The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message with any of these, with `MessageNotSendable`, before anything is sent or stored:
+Its attributes and headers have limits of their own. The transport [refuses](/guide/message-attributes#attributes-the-broker-refuses) a message with any of these, with `MessageNotSendable`, before anything is sent or stored:
 
 - Attributes and headers over **56 KB** in all. Service Bus allows 64 KB, and the rest is room for the failure if the message is dead-lettered. A failure over 7,000 bytes, such as one with a long error in Chinese, is shortened to fit.
 - An attribute or header that's text over **32,767 bytes**, or whose name is, with its prefix.
 - One that isn't a string, number or boolean, or is a whole number that doesn't fit in 64 bits.
 - A `messageId` over **128 characters**.
 
-They include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. `AzureServiceBusMessageTooLarge` is a `MessageNotSendable` too.
+They include the [sticky attributes](/guide/message-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. `AzureServiceBusMessageTooLarge` is a `MessageNotSendable` too.
 
 Other senders can fill all 64 KB, which leaves little or no room for what the transport adds to a message that fails. The transport estimates what its properties take, rounding up, and:
 

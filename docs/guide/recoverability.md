@@ -37,7 +37,7 @@ Pass options to change the number of attempts, the delay, and the errors that ar
 
 An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid`, `TransportReplyNotSupported` and `EndpointNotFound`, `MessageNameMismatch`, for sending a message whose static `NAME` [isn't its `$name`](/guide/messages#declaring-messages), and `ReceivedMessageNotSendable`, for sending a message with a schema [as it was received](/guide/messages/schemas#input-and-output). No retry can fix these.
 
-A handler that sends a message the broker would refuse, such as one with a [sticky attribute](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) it can't hold, runs to its end, and then the message being handled fails with `MessageNotSendable`. That's retried by default, since an instance with another configuration may be able to send it. To dead-letter the message being handled on its first failure instead, add it to `unrecoverable`:
+A handler that sends a message the broker would refuse, such as one with a [sticky attribute](/guide/message-attributes#attributes-the-broker-refuses) it can't hold, runs to its end, and then the message being handled fails with `MessageNotSendable`. That's retried by default, since an instance with another configuration may be able to send it. To dead-letter the message being handled on its first failure instead, add it to `unrecoverable`:
 
 <<< @/snippets/recoverability.ts#not-sendable
 
@@ -92,7 +92,7 @@ On Amazon SQS, make the delays longer rather than going past 14 attempts, since 
 
 Provisioning never removes a subscription, so a queue stays subscribed to a message after you delete its last handler. Each of those messages is now retried, then moved to the dead letter queue. To find them, use any of these:
 
-- On Amazon SQS and RabbitMQ, [`bus prune`](/guide/provisioning#pruning) lists them. It changes nothing without `--apply`.
+- On Amazon SQS and RabbitMQ, [`bus prune`](/guide/pruning) lists them. It changes nothing without `--apply`.
 - On the other transports, compare the queue's subscriptions with those [`bus provision --dry-run`](/guide/provisioning) lists for the service. One it doesn't list is left over, unless you made it by hand.
 - The service logs a `No handlers were registered for message` warning with the `messageName`. Versions before 2.0 log the same text as an error, but their default logger only prints it when `DEBUG` is set.
 - Their dead letters have a `HandlerNotRegistered` error that names the message.
@@ -100,7 +100,7 @@ Provisioning never removes a subscription, so a queue stays subscribed to a mess
 ::: warning Subscriptions made by hand
 A [custom handler](/guide/messages/system-messages) without a `topicIdentifier` may get its messages through a subscription you made yourself. `bus provision --dry-run` never lists it, so check your custom handlers before you remove anything. `bus prune` refuses to run for such a bus by default.
 
-For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/provisioning#pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
+For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
 :::
 
 Once no running version of the service handles the message, remove the subscription. On Amazon SQS and RabbitMQ, `bus prune --apply` does it. To do it by hand:

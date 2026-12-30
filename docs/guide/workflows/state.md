@@ -57,5 +57,5 @@ To run the workflow from message to message, with its state saved between them, 
 
 ## See also
 
-- [Completing](/guide/workflows/completing) a workflow
+- [Completing](/guide/workflows/creating-a-workflow#completing-it) a workflow
 - [`WorkflowState`](/api/bus-core/classes/WorkflowState) and [`workflowContext`](/api/bus-core/functions/workflowContext) in the API reference

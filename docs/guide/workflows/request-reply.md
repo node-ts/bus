@@ -62,7 +62,7 @@ Like `ctx.send()`, a reply runs the [outgoing middleware](/guide/middleware#outg
 The reply goes back to the workflow instance that sent the request, even when many orders are being checked at once:
 
 1. When `OrderSubmitted` starts a workflow, the instance gets a new `$workflowId`.
-2. `CheckCredit`, sent from the workflow, carries that id as the `workflowId` [sticky attribute](/guide/message-attributes/sticky-attributes), and the orders service's queue as its [return address](#the-return-address).
+2. `CheckCredit`, sent from the workflow, carries that id as the `workflowId` [sticky attribute](/guide/message-attributes#sticky-attributes), and the orders service's queue as its [return address](#the-return-address).
 3. The credit service handles `CheckCredit`. `ctx.reply()` sends `CreditChecked` to the return address, with the correlation id and sticky attributes of `CheckCredit` as they arrived. It carries the same `workflowId`, even when the credit service handles the request in a workflow of its own.
 4. `CreditChecked` arrives at the orders service. Its `when` handler has no mapping, so it uses the [default mapping](/guide/workflows/handling#default-mapping), which loads the running instance whose `$workflowId` matches.
 
@@ -85,7 +85,7 @@ Whoever sends the request chooses its return address, so a bad one doesn't make 
 - `ReturnAddressMissing` when it has no return address, such as one sent by a send-only bus, a scheduler, or a service that isn't on @node-ts/bus. A handler that answers those another way can check `replyTo` in its attributes first.
 - `ReturnAddressInvalid` when the return address isn't one the transport sends to, such as a URL on another host with [Amazon SQS](/transports/amazon-sqs#replies).
 
-A reply that the broker would refuse, such as for a [sticky attribute](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) of the request, fails the message the same way.
+A reply that the broker would refuse, such as for a [sticky attribute](/guide/message-attributes#attributes-the-broker-refuses) of the request, fails the message the same way.
 
 `DelayedReplyNotSupported`, `ReturnAddressMissing`, `TransportReplyNotSupported` and `ReturnAddressInvalid` can never succeed, so the default [recoverability policy](/guide/recoverability) moves the message to the dead letter queue on its first failure instead of retrying it.
 
@@ -145,5 +145,5 @@ If a caller needs an answer straight away, such as an HTTP request, either call 
 - [Workflows](/guide/workflows)
 - [Finding a message's workflow](/guide/workflows/handling), for the ways a message finds its workflow
 - [Timeouts](/guide/workflows/timeouts)
-- [Sticky attributes](/guide/message-attributes/sticky-attributes)
+- [Sticky attributes](/guide/message-attributes#sticky-attributes)
 - [`HandlerContext`](/api/bus-core/interfaces/HandlerContext) in the API reference

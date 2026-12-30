@@ -110,4 +110,5 @@ Run it with the version and exactly the environment the service runs with: an ou
 
 - [Generating message types](https://node-ts.github.io/bus/guide/serializers/message-types): what the generator reads, the types it supports, its known limits, and generating from code
 - [Dates and classes in messages](https://node-ts.github.io/bus/guide/serializers), for how the bus uses the message types
-- [Provisioning](https://node-ts.github.io/bus/guide/provisioning): `bus provision`, its JSON report, checking resources at startup, and [pruning](https://node-ts.github.io/bus/guide/provisioning#pruning) with `bus prune`
+- [Provisioning](https://node-ts.github.io/bus/guide/provisioning): `bus provision`, its JSON report, and checking resources at startup
+- [Pruning old queues and subscriptions](https://node-ts.github.io/bus/guide/pruning): `bus prune`, when to run it, and its JSON report
