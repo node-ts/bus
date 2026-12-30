@@ -35,7 +35,7 @@ An interface with JSDoc on every field. The README repeats these docs.
   - Running it more than once, and from several processes at once, must be safe.
   - Don't drop indexes it didn't create.
 - `initialize?({ workflows, verifyResources })` and `dispose?({ signal })`: open and close connections. Once `signal` is aborted, `dispose()` must destroy them, even while other calls wait (`closeOrDestroy()` from bus-core). `initialize()` creates nothing: when `verifyResources` is set, check with read-only calls that everything `provision()` creates exists and throw `ResourcesNotProvisioned('<Name>Persistence', missing)` naming each missing resource (`bus-postgres`'s `findMissingResources`).
-- `connectionHealth?()`: what `bus.health()` goes by: the driver's own monitoring if it has any (bus-mongodb's `primary-state.ts`), or else the outcome of the queries the bus makes anyway (bus-postgres' `query-outcomes.ts`). It never queries, waits or throws, and returns no host, user or text of an error. Import only the type `ConnectionHealth`.
+- `connectionHealth?()`: what `bus.health()` goes by: the driver's own monitoring (bus-mongodb's `primary-state.ts`). If the driver has none, leave it out, as bus-postgres does: the bus goes by its claims of stored messages. It never queries, waits or throws, and returns no host, user or text of an error. Import only the type `ConnectionHealth`.
 - `getWorkflowState({ workflowStateType, field, value, includeCompleted })`:
   - Return every state of the type whose `field` has the `value`. The bus runs the lookup, and only queries with a string, number or boolean. Match the type too: `5` must not find `'5'`, nor a list that contains it. `workflowStateRoundTripTests` checks this.
   - Return only `$status === 'running'` unless `includeCompleted` is true.
@@ -89,7 +89,7 @@ An interface with JSDoc on every field. The README repeats these docs.
   - Then call `scheduledMessageRoundTripTests(...)` with an instance on its own schema or database (the test's own running bus would otherwise send the suite's messages), and drop it in `afterAll`.
   - If it implements `beginTransaction()`, call `outboxTests(...)` and `inboxTests(...)` the same way, and test the accessor writing business data in a handler's transaction (`bus-postgres/src/postgres-transaction.integration.ts`).
 
-- `src/<name>-persistence-connection.integration.ts`, like bus-postgres', if it has `connectionHealth()`: `persistenceConnectionTests({ host, port }, address => new <Name>Persistence(…), confidential)`, which stops and freezes the database behind a proxy.
+- `src/<name>-persistence-connection.integration.ts`, like bus-postgres', if it stores outgoing messages: `persistenceConnectionTests({ host, port }, address => new <Name>Persistence(…), confidential)`, which stops and freezes the database behind a proxy.
 
 ## 6. Docs and wiring
 

@@ -2,7 +2,6 @@ import {
   BeginTransactionOptions,
   ClaimOutgoingMessagesOptions,
   closeOrDestroy,
-  ConnectionHealth,
   DisposeOptions,
   Logger,
   OutgoingMessage,
@@ -61,7 +60,6 @@ import {
   RUNTIME_ROLE
 } from './postgres-sql'
 import { TRANSPORT_RELATION_NAMES } from './postgres-transport-tables'
-import { QueryOutcomes } from './query-outcomes'
 
 /**
  * The name of the field that stores workflow state as JSON in the database row.
@@ -376,7 +374,6 @@ export class PostgresPersistence implements Persistence {
   private logger: Logger
   private readonly postgres: Pool
   private readonly sockets = new PostgresSockets()
-  private readonly outcomes = new QueryOutcomes()
 
   /**
    * @param configuration the schema and connection
@@ -398,15 +395,6 @@ export class PostgresPersistence implements Persistence {
     this.logger = dependencies.loggerFactory(
       '@node-ts/bus-postgres:postgres-persistence'
     )
-  }
-
-  /**
-   * Says whether Postgres could be reached by the last queries of the bus. A bus that sends stored messages makes one every
-   * second. Another only makes them as it handles messages, so without any it's `unknown` or what it last was.
-   * @returns the state of the connection
-   */
-  connectionHealth(): ConnectionHealth {
-    return this.outcomes.health
   }
 
   /**
@@ -588,17 +576,13 @@ export class PostgresPersistence implements Persistence {
   async getWorkflowState<TWorkflowState extends WorkflowState>(
     query: WorkflowStateQuery<TWorkflowState>
   ): Promise<TWorkflowState[]> {
-    return this.outcomes.track(async () =>
-      this.queryWorkflowState(this.postgres, query)
-    )
+    return this.queryWorkflowState(this.postgres, query)
   }
 
   async saveWorkflowState<WorkflowStateType extends WorkflowState>(
     workflowState: WorkflowStateType
   ): Promise<void> {
-    await this.outcomes.track(async () =>
-      this.writeWorkflowState(this.postgres, workflowState)
-    )
+    await this.writeWorkflowState(this.postgres, workflowState)
   }
 
   async storeOutgoingMessages(
@@ -607,12 +591,10 @@ export class PostgresPersistence implements Persistence {
     this.logger.debug('Storing outgoing messages', {
       numMessages: outgoingMessages.length
     })
-    return this.outcomes.track(async () =>
-      insertOutgoingMessages(
-        this.postgres,
-        this.outgoingMessagesTable(),
-        outgoingMessages
-      )
+    return insertOutgoingMessages(
+      this.postgres,
+      this.outgoingMessagesTable(),
+      outgoingMessages
     )
   }
 
@@ -622,12 +604,10 @@ export class PostgresPersistence implements Persistence {
   async claimDueOutgoingMessages(
     options: ClaimOutgoingMessagesOptions
   ): Promise<OutgoingMessage[]> {
-    const claimed = await this.outcomes.track(async () =>
-      claimOutgoingMessages(
-        this.postgres,
-        this.outgoingMessagesTable(),
-        options
-      )
+    const claimed = await claimOutgoingMessages(
+      this.postgres,
+      this.outgoingMessagesTable(),
+      options
     )
     if (claimed.length > 0) {
       this.logger.debug('Claimed due outgoing messages', {
@@ -746,26 +726,20 @@ export class PostgresPersistence implements Persistence {
   async beginTransaction(
     options?: BeginTransactionOptions
   ): Promise<PersistenceTransaction> {
-    // Together, since checking out an idle client asks Postgres nothing
-    const { client, stopLoggingErrors } = await this.outcomes.track(
-      async () => {
-        const checkedOut = await checkOutTransactionClient(
-          this.postgres,
-          this.logger
-        )
-        try {
-          // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
-          // and then skips it, where a stricter level fails it with a serialization error
-          await checkedOut.client.query('begin isolation level read committed')
-        } catch (error) {
-          // Destroys the client rather than returning a broken connection to the pool
-          checkedOut.stopLoggingErrors()
-          checkedOut.client.release(error as Error)
-          throw error
-        }
-        return checkedOut
-      }
+    const { client, stopLoggingErrors } = await checkOutTransactionClient(
+      this.postgres,
+      this.logger
     )
+    try {
+      // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
+      // and then skips it, where a stricter level fails it with a serialization error
+      await client.query('begin isolation level read committed')
+    } catch (error) {
+      // Destroys the client rather than returning a broken connection to the pool
+      stopLoggingErrors()
+      client.release(error as Error)
+      throw error
+    }
     this.logger.debug('Began transaction')
     const operations: TransactionOperations = {
       getWorkflowState: async query => this.queryWorkflowState(client, query),

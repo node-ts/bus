@@ -1,5 +1,6 @@
-import { Logger } from '@node-ts/bus-core'
+import { Bus, Logger } from '@node-ts/bus-core'
 import {
+  CrashTestCommand,
   persistenceConnectionTests,
   runUntilKilled,
   ServerAddress,
@@ -7,7 +8,6 @@ import {
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { setTimeout } from 'node:timers/promises'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
 import { PostgresPersistence } from './postgres-persistence'
@@ -64,61 +64,38 @@ describe('PostgresPersistence', () => {
       [user, schemaName]
     )
 
-    it('should go by its own queries on a bus that sends no stored messages', async () => {
+    it('should not know on a bus that sends no stored messages, which stays healthy and ready', async () => {
       const server = new UnreliableServer(databaseAddress)
-      const address = await server.listen()
-      const sut = new PostgresPersistence({
-        schemaName,
-        connection: connectionThrough(address)
-      })
-      sut.prepare({ loggerFactory: () => Mock.ofType<Logger>().object })
-      const begin = async () => {
-        const transaction = await sut.beginTransaction()
-        await transaction.rollback()
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withPersistence(
+          new PostgresPersistence({
+            schemaName,
+            connection: connectionThrough(await server.listen())
+          })
+        )
+        .withAutoProvision()
+        .asSendOnly()
+        .build()
+      const sendLater = async () =>
+        sut.send(CrashTestCommand({ value: 'later' }), {
+          deliverAfter: 60_000
+        })
+      const expected = {
+        ready: true,
+        status: 'healthy',
+        persistence: { status: 'unknown' }
       }
-      expect(sut.connectionHealth()).toEqual({ status: 'unknown' })
-      await begin()
-      expect(sut.connectionHealth().status).toEqual('up')
+      await sut.initialize()
+      await sendLater()
+      expect(sut.health()).toMatchObject(expected)
 
       server.mode = 'down'
       server.drop()
-      const statuses = new Set<string>()
-      while (sut.connectionHealth().status !== 'down') {
-        await begin().catch(() => undefined)
-        statuses.add(sut.connectionHealth().status)
-        await setTimeout(100)
-      }
-      expect([...statuses]).toEqual(['unknown', 'down'])
-      const { since, reason } = sut.connectionHealth()
-      expect(reason).toEqual('Postgres could not be reached')
-      expect(Date.now() - +since!).toBeGreaterThanOrEqual(5_000)
-      const shown = JSON.stringify(sut.connectionHealth())
-      expect(shown).not.toContain(user)
-      expect(shown).not.toContain(address.host)
-
-      server.mode = 'up'
-      await begin()
-      expect(sut.connectionHealth().status).toEqual('up')
+      await expect(sendLater()).rejects.toThrow()
+      expect(sut.health()).toMatchObject(expected)
       await sut.dispose()
       await server.close()
-    })
-
-    it('should be up when Postgres refuses a statement', async () => {
-      const sut = new PostgresPersistence({
-        schemaName: 'health_missing_schema',
-        connection: { connectionString }
-      })
-      sut.prepare({ loggerFactory: () => Mock.ofType<Logger>().object })
-      await expect(
-        sut.claimDueOutgoingMessages({
-          limit: 1,
-          leaseMs: 1,
-          maxLeaseMs: 1,
-          replies: false
-        })
-      ).rejects.toMatchObject({ code: '42P01' })
-      expect(sut.connectionHealth().status).toEqual('up')
-      await sut.dispose()
     })
   })
 

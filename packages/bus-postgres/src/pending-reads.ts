@@ -28,10 +28,6 @@ export class PendingReads {
     return this.lastAnswerAt
   }
 
-  get isEmpty(): boolean {
-    return !this.startedAts.size
-  }
-
   /**
    * When the read began that has had no answer for too long, or `undefined` if there's none
    */

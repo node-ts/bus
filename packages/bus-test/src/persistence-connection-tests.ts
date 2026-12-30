@@ -4,7 +4,8 @@ import { ServerAddress, UnreliableServer } from './unreliable-server'
 
 /**
  * A suite of tests of what `bus.health()` reports when the database of a persistence goes away or stops answering, and
- * when it's back. It runs the persistence through a TCP proxy, which it takes down and freezes.
+ * when it's back. It runs the persistence through a TCP proxy, which it takes down and freezes. The bus goes by its claims
+ * of stored messages too, so the persistence doesn't need `connectionHealth()`.
  * @param database where the database listens
  * @param createPersistence Creates a persistence that connects to the address it's given instead, which is a new one each
  * time. It has to store messages to send later.
@@ -21,16 +22,14 @@ export const persistenceConnectionTests = (
   describe('when the database is not reliable', () => {
     let server: UnreliableServer
     let address: ServerAddress
-    let persistence: Persistence
     let bus: BusInstance
 
     beforeEach(async () => {
       server = new UnreliableServer(database)
       address = await server.listen()
-      persistence = createPersistence(address)
       bus = Bus.configure()
         .withTransport(new InMemoryQueue({ receiveTimeoutMs: 100 }))
-        .withPersistence(persistence)
+        .withPersistence(createPersistence(address))
         .withLogger(() => ({
           debug: () => undefined,
           trace: () => undefined,
@@ -54,7 +53,6 @@ export const persistenceConnectionTests = (
     ])(
       'should report when the database %s, stay live and ready, and recover by itself',
       async (_, mode) => {
-        expect(persistence.connectionHealth?.()).toBeDefined()
         await bus.initialize()
         await bus.start()
         await healthOnce(
