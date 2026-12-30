@@ -953,7 +953,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       if (isRefusedBySnsPolicy(error)) {
         throw explainError(
           error,
-          `SqsTransport can't send ${message.$name}, because SNS doesn't allow the service to publish to ${topicArn}. SNS says the same of a topic that isn't provisioned, when the service's policy doesn't cover it. ${HOW_TO_PROVISION}, and give the service the policy that --permissions prints.`
+          `SqsTransport can't send ${message.$name}, because SNS doesn't allow the service to publish to ${topicArn}. SNS can say the same of a topic that isn't provisioned, when the service's policy doesn't cover it. ${HOW_TO_PROVISION}, and give the service the policy that --permissions prints.`
         )
       }
       throw error
