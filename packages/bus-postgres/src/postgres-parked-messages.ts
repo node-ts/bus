@@ -6,6 +6,9 @@ import {
 } from '@node-ts/bus-core'
 import { Queryable, queryStoredData } from './postgres-sql'
 
+// None of these statements waits for a row that another transaction has locked: they skip it, since that transaction is
+// changing it. Waiting could deadlock, as other statements, those of 2.0 included, lock several rows in any order.
+
 /**
  * The rows that are parked. Claims never return them, since they compare `available_at` with a time, and read them last
  * in the index they use.
@@ -54,19 +57,26 @@ export const recordRefusals = async (
   }))
   // Read from the row that's updated, so a refusal another process has just recorded is counted too
   const count = `(coalesce((outgoing.failure->>'refusals')::integer, 0) + 1)`
-  // Matching the attempts leaves a message alone if another process has claimed it since
+  // Matching the attempts leaves a message alone if another process has claimed it since. One that's skipped because
+  // it's locked is only not counted this time.
   const result = await queryStoredData(
     postgres,
     `
+      with refused as (
+        select outgoing.id, claimed.error
+        from ${table} as outgoing
+        join jsonb_to_recordset($1::jsonb) as claimed (id text, attempts integer, error jsonb)
+          on outgoing.id = claimed.id and outgoing.attempts = claimed.attempts
+        where outgoing.available_at <> 'infinity'
+        for update of outgoing skip locked
+      )
       update ${table} as outgoing
       set
         failure = jsonb_build_object('refusals', ${count}, 'error', refused.error, 'refusedAt', now())
           || case when ${count} >= $2::bigint then jsonb_build_object('parkedAt', now()) else '{}' end,
         available_at = case when ${count} >= $2::bigint then 'infinity' else outgoing.available_at end
-      from jsonb_to_recordset($1::jsonb) as refused (id text, attempts integer, error jsonb)
+      from refused
       where outgoing.id = refused.id
-        and outgoing.attempts = refused.attempts
-        and outgoing.available_at <> 'infinity'
       returning outgoing.id, outgoing.available_at = 'infinity' as parked;`,
     [JSON.stringify(rows), parkAfterRefusals]
   )
@@ -114,8 +124,8 @@ export const selectParkedMessages = async (
 }
 
 /**
- * Changes the rows of `ids` that are parked, and returns their ids. It locks them in the same order as every other
- * caller, so that two operators who choose the same messages can't deadlock.
+ * Changes the rows of `ids` that are parked, and returns their ids. When two operators choose the same messages, each
+ * is changed by one of them.
  */
 const changeParked = async (
   postgres: Queryable,
@@ -131,8 +141,7 @@ const changeParked = async (
       with parked as (
         select id from ${table}
         where id = any($1::text[]) and ${PARKED}
-        order by id
-        for update
+        for update skip locked
       )
       ${change}
       returning outgoing.id;`,

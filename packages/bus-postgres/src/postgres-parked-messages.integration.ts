@@ -316,6 +316,59 @@ describe('PostgresPersistence', () => {
     })
   })
 
+  // Waiting could deadlock with statements that lock several rows in another order, as 2.0's do
+  describe('when another transaction has locked some of the rows', () => {
+    let recorded: string[]
+    let replayed: string[]
+    let removed: string[]
+
+    beforeAll(async () => {
+      const schemaName = 'parking_locked'
+      const ids = ['locked', 'record', 'remove', 'replay']
+      const sut = await createSut(schemaName)
+      await sut.provision({ workflows: [], dryRun: false })
+      await sut.storeOutgoingMessages(ids.map(createMessage))
+      await claim(sut)
+
+      const refuse = async (refused: string[]) =>
+        sut.recordRefusedOutgoingMessages(
+          refused.map(id => ({ id, attempts: 1, error: REFUSED })),
+          1
+        )
+      const whileLocked = async (
+        change: () => Promise<string[]>
+      ): Promise<string[]> => {
+        const client = await pool.connect()
+        try {
+          await client.query('begin')
+          await client.query(
+            `select 1 from "${schemaName}"."outgoing_messages" where id = 'locked' for update`
+          )
+          // Waiting for the row would never end, and time out the test
+          return await change()
+        } finally {
+          await client.query('rollback')
+          client.release()
+        }
+      }
+
+      recorded = await whileLocked(async () => refuse(['locked', 'record']))
+      await refuse(['locked', 'remove', 'replay'])
+      replayed = await whileLocked(async () =>
+        sut.replayParkedOutgoingMessages(['locked', 'replay'])
+      )
+      removed = await whileLocked(async () =>
+        sut.removeParkedOutgoingMessages(['locked', 'remove'])
+      )
+    })
+
+    it('should skip those, and change the others', () => {
+      expect(recorded).toEqual(['record'])
+      expect(replayed).toEqual(['replay'])
+      expect(removed).toEqual(['remove'])
+    })
+  })
+
   describe('when a message is refused with an error Postgres can not store', () => {
     let listed: ParkedOutgoingMessage[]
 
