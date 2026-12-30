@@ -77,6 +77,8 @@ Before raising either, check that:
 
 On Amazon SQS, each message handled at once is a separate request loop, which asks for messages every `waitTimeSeconds` even when there are none. Three instances with a concurrency of 10 make about 3 requests a second to an empty queue, or nearly 8 million a month.
 
+<a id="deploying"></a>
+
 ## Naming queues
 
 Instances of a service share one `queueName`, so adding one needs no other change. Services never share one. [Deploying](/guide/deploying#naming-queues) covers naming queues and dead letter queues, and separating environments.

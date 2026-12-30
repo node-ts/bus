@@ -165,6 +165,8 @@ Any other started bus also sends the due messages in its persistence, whichever 
 
 Pass `{ dryRun: true }` to only work out the plan. It returns the same plans the JSON report is built from.
 
+<a id="when-to-prune"></a><a id="removing-a-queue"></a><a id="pruning-from-code"></a>
+
 ## Pruning
 
 Provisioning never removes anything. When a service stops handling a message, its queue still receives it until you prune: `bus prune` lists the subscriptions that the service no longer needs, and `bus prune --apply` removes them, once no instance of the old version is running. See [Pruning old queues and subscriptions](/guide/pruning).

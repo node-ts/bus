@@ -26,7 +26,7 @@ A **handler** is a function that's called with each message of one type. More in
 
 ## Queues and topics
 
-Messages wait in a **queue** until they're handled. Each service has one of its own, and a queue with the instances that read it is called an **endpoint**. A service is usually one endpoint, so when shipping is down, its messages wait for it, and nobody else notices.
+Messages wait in a **queue** until they're handled. Each service has one of its own, and a queue with the handlers that read it is called an **endpoint**. A service is usually one endpoint, so when shipping is down, its messages wait for it, and nobody else notices.
 
 A sender doesn't put a message in a queue itself. It sends it to the message's **topic**, which puts a copy in the queue of each service that handles that message.
 

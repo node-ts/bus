@@ -37,7 +37,7 @@ Messages are delivered at least once. Without [`withOutbox()`](/guide/outbox), a
 ## See also
 
 - [Writing a workflow](/guide/workflows/creating-a-workflow)
-- [A complete workflow](/guide/workflows/example), a complete workflow
+- [A complete workflow](/guide/workflows/example), the whole code of one
 - [Request and reply](/guide/workflows/request-reply), a workflow that asks another service and handles its reply
 - [Timeouts](/guide/workflows/timeouts), a step that times out if a message doesn't arrive in time
 - [Persistence](/persistence)
