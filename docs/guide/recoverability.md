@@ -183,7 +183,7 @@ Transports also add it to messages they dead-letter themselves because they can'
 
 ## Replaying dead-lettered messages
 
-Once the cause is fixed, move the messages back to the service queue, or delete them. [Handling dead letters](/guide/dead-letters) has the commands for each broker, and what to check first. A replayed message gets all its attempts again.
+Once the cause is fixed, move the messages back to the service queue, or delete them. [Handling dead letters](/guide/dead-letters) has the commands for each broker, how to tell whose a message is when services share the queue, and what to check first. A replayed message gets all its attempts again, except perhaps after an [SQS redrive](/guide/dead-letters#amazon-sqs-redrive).
 
 ## Receivers
 

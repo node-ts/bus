@@ -273,9 +273,9 @@ SQS can hide a message for at most 12 hours, counted from when it gets the reque
 
 ## Replaying dead letters
 
-A redrive moves the messages in the dead letter queue back to the service queue: [Handling dead letters](/guide/dead-letters#amazon-sqs) has the commands, and the permissions they need. Always name the service queue as its destination, since SQS doesn't know which queue the messages came from.
+[Handling dead letters](/guide/dead-letters#amazon-sqs) has a script that replays or deletes one message, or all those of one service, and the permissions it needs.
 
-A redrive moves every message in the queue. If services share a dead letter queue, that includes the messages of the others, so give each service its own.
+If each service has a dead letter queue of its own, an [SQS redrive](/guide/dead-letters#amazon-sqs-redrive) moves everything in it back to the service queue. It can't filter, so on a shared queue it sends the messages of every service to one of them. Always name the service queue as its destination, since SQS doesn't know which queue the messages came from.
 
 ## Messages that can't be read
 

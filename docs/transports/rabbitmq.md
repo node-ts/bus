@@ -296,9 +296,11 @@ RabbitMQ gives a handler 30 minutes, its [`consumer_timeout`](https://www.rabbit
 
 ## Replaying dead letters
 
-A [shovel](https://www.rabbitmq.com/docs/shovel) moves messages from the dead letter queue back to the service queue: [Handling dead letters](/guide/dead-letters#rabbitmq) has the commands. A shovel moves everything in the queue, or a number of messages from its front, so give each service a dead letter queue of [its own](#configuration).
+[Handling dead letters](/guide/dead-letters#rabbitmq) has a script that replays or deletes one message, or all those of one service.
 
-A replayed message keeps its attributes, `messageId` included, and gets all its attempts again. It still has the `bus-failure` header of the last time on its first attempt. If it's dead-lettered again, that's replaced with the new failure.
+If each service has a dead letter queue of [its own](#configuration), a [shovel](/guide/dead-letters#rabbitmq-shovel) moves everything in it back to the service queue. It can't filter, so on a shared queue it sends the messages of every service to one of them.
+
+A replayed message keeps its attributes, `messageId` included, and gets all its attempts again. After a shovel, it still has the `bus-failure` header of the last time on its first attempt. If it's dead-lettered again, that's replaced with the new failure.
 
 ## When the queue is missing or refused
 
