@@ -17,6 +17,9 @@
 //   Press Ctrl+C in the Sales terminal   Stops what runs there, which has to end by itself. Also "in every terminal".
 //
 // In output, `…` stands for anything.
+//
+// Whatever else a command prints is ignored, except for a message that failed or a service that crashed: that fails the
+// check, unless the page shows the failure.
 import { spawn, spawnSync } from 'node:child_process'
 import {
   cpSync,
@@ -119,11 +122,48 @@ const findOutput = (shown, output) => {
 }
 
 /**
+ * What failed, according to the output of a command: messages by their name, as the bus logs them, and containers
+ */
+const failuresIn = output => [
+  ...[
+    ...output.matchAll(
+      /Message was unsuccessfully handled|Moving message to the dead letter queue/g
+    )
+  ].map(({ index }) => {
+    const [, name] =
+      /messageName: '([^']+)'/.exec(output.slice(index, index + 500)) ?? []
+    return `the message ${name}`
+  }),
+  ...[...output.matchAll(/^.* exited with code [1-9]\d*/gm)].map(([line]) =>
+    line.trim()
+  )
+]
+
+/**
+ * Fails if something in the output failed that the page doesn't show failing. What it shows can still look right, such as
+ * when a handler throws after it printed its line.
+ * @param shown what the page shows of the output
+ */
+const assertNothingFailed = (command, output, shown = '') => {
+  const expected = failuresIn(shown)
+  const unexpected = failuresIn(output).filter(
+    failure => !expected.includes(failure)
+  )
+  if (unexpected.length) {
+    throw new Error(
+      `${command} shows a failure that the page doesn't: ${[...new Set(unexpected)].join(', ')}\nIt printed:\n${output}`
+    )
+  }
+}
+
+/**
  * A command that keeps running, in a process group of its own, all of which gets Ctrl+C as it does in a terminal
  */
 class Terminal {
   output = ''
   shownUntil = 0
+  shown = ''
+  isStopped = false
 
   constructor(name, command, options) {
     this.name = name
@@ -139,6 +179,7 @@ class Terminal {
   }
 
   async waitFor(shown) {
+    this.shown += `${shown}\n`
     const deadline = Date.now() + 180_000
     for (;;) {
       const end = findOutput(shown, this.output.slice(this.shownUntil))
@@ -155,7 +196,16 @@ class Terminal {
     }
   }
 
+  /**
+   * Presses Ctrl+C, and checks that nothing failed while it ran
+   */
   async stop() {
+    if (!this.isRunning) {
+      throw new Error(
+        `The ${this.name} terminal ended by itself. It printed:\n${this.output}`
+      )
+    }
+    this.isStopped = true
     process.kill(-this.child.pid, 'SIGINT')
     const timeout = setTimeout(() => this.kill(), 60_000)
     await this.closed
@@ -165,6 +215,11 @@ class Terminal {
         `${this.command} didn't end a minute after Ctrl+C:\n${this.output}`
       )
     }
+    assertNothingFailed(
+      `The ${this.name} terminal`,
+      this.output,
+      movePorts(this.shown)
+    )
   }
 
   kill() {
@@ -183,10 +238,11 @@ const follow = async (pages, cwd, env) => {
   const wrongHighlights = []
   let lastCommand = ''
   let lastOutput = ''
+  const laggingCommands = new Set()
 
   // It can fail too, until there's something to show
-  const runLagging = () =>
-    run('bash', ['-ec', lastCommand], options).catch(error => error.message)
+  const runLagging = (command = lastCommand) =>
+    run('bash', ['-ec', command], options).catch(error => error.message)
 
   const steps = {
     writeFile({ source, lines, path }) {
@@ -210,9 +266,10 @@ const follow = async (pages, cwd, env) => {
     },
     async runToEnd({ code }, next) {
       const isErrorShown =
-        next?.language === 'text' && !next.terminal && /Error/.test(next.code)
+        next?.language === 'text' && !next.terminal && /error/i.test(next.code)
       lastCommand = movePorts(code)
       if (LAGS_BEHIND.test(lastCommand)) {
+        laggingCommands.add(lastCommand)
         lastOutput = await runLagging()
         return
       }
@@ -221,6 +278,7 @@ const follow = async (pages, cwd, env) => {
           if (isErrorShown) {
             throw new Error(`${code} should fail, as the page shows`)
           }
+          assertNothingFailed(code, output)
           return output
         },
         error => {
@@ -232,7 +290,7 @@ const follow = async (pages, cwd, env) => {
       )
     },
     runInTerminal({ terminal: name, code }) {
-      if (terminals.get(name)?.isRunning) {
+      if (terminals.get(name)?.isStopped === false) {
         throw new Error(
           `The page doesn't say to stop the ${name} terminal before: ${code}`
         )
@@ -255,9 +313,20 @@ const follow = async (pages, cwd, env) => {
     },
     async stopTerminals({ stopped }) {
       for (const [name, terminal] of terminals) {
-        if (terminal.isRunning && (!stopped || stopped === name)) {
+        if (!terminal.isStopped && (!stopped || stopped === name)) {
           await terminal.stop()
         }
+      }
+    },
+    /**
+     * A failure is logged after what the handler printed, so it can come after the page's last output
+     */
+    async assertNoLateFailures() {
+      if (laggingCommands.size) {
+        await sleep(5_000)
+      }
+      for (const command of laggingCommands) {
+        assertNothingFailed(command, await runLagging(command))
       }
     }
   }
@@ -283,6 +352,8 @@ const follow = async (pages, cwd, env) => {
         `  ${page.slice(ROOT.length + 1)}: ${Math.round((Date.now() - startedAt) / 1_000)} s`
       )
     }
+    await steps.assertNoLateFailures()
+    await steps.stopTerminals({})
     if (wrongHighlights.length) {
       throw new Error(
         `Highlight the lines that changed: ${wrongHighlights.join(' ')}`

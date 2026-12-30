@@ -95,20 +95,40 @@ export const startRegistry = async ({ reachableFromDocker }) => {
 }
 
 /**
- * Runs a command to its end, showing its output only if it fails
+ * Long enough for the slowest command, which downloads images
+ */
+const COMMAND_TIMEOUT_MS = 10 * 60_000
+
+/**
+ * Runs a command to its end, showing its output only if it fails or takes more than 10 minutes
  */
 export const run = (command, args, { cwd, env }) =>
   new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env })
     let output = ''
+    const fail = reason => {
+      clearTimeout(timeout)
+      reject(new Error(`${command} ${args.join(' ')} ${reason}:\n${output}`))
+    }
+    const timeout = setTimeout(() => {
+      // Not waiting for it to close, since what it started can keep its output open
+      child.kill('SIGKILL')
+      child.stdout.destroy()
+      child.stderr.destroy()
+      fail('took more than 10 minutes')
+    }, COMMAND_TIMEOUT_MS)
     child.stdout.on('data', data => (output += data))
     child.stderr.on('data', data => (output += data))
-    child.on('error', reject)
-    child.on('close', code =>
-      code === 0
-        ? resolve(output)
-        : reject(
-            new Error(`${command} ${args.join(' ')} exited ${code}:\n${output}`)
-          )
-    )
+    child.on('error', error => {
+      clearTimeout(timeout)
+      reject(error)
+    })
+    child.on('close', code => {
+      if (code === 0) {
+        clearTimeout(timeout)
+        resolve(output)
+      } else {
+        fail(`exited ${code}`)
+      }
+    })
   })

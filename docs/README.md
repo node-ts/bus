@@ -94,6 +94,7 @@ The pages in `tutorial/` build `examples/order-fulfilment` from an empty folder.
 | ` ```text [Sales] `                                                             | Sees this in that terminal, in any order, after what was shown before. `…` stands for anything            |
 | `Press Ctrl+C in the Sales terminal`, or `in every terminal`                    | Stops what runs there, before starting something else in it                                               |
 
+- A message that fails, or a service that crashes, fails the check, unless the page shows it: the lines that name the message, such as `Message was unsuccessfully handled {` and `messageName: 'billing/request-payment',`.
 - Put blocks with a name in a `::: code-group`, which shows the name. GitHub doesn't know those, so leave them out in a README.
 - Show whole files, from `examples/order-fulfilment`. If a later page changes the file, put this page's version in `tutorial/steps/<page>/`, at the same path. After the last page, the files have to be those of the example.
 - After `pnpm build`, run `node tools/check-examples.mjs tutorial`, or the names of examples. It needs Docker. `--port-offset 30000` moves the ports, for when the usual ones are taken, and `COMPOSE_PROJECT_NAME` names the containers.
