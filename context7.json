@@ -2,14 +2,8 @@
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "@node-ts/bus",
   "description": "A service bus for Node.js and TypeScript: reliable events, sagas and a transactional outbox on RabbitMQ, Amazon SQS, Azure Service Bus, Redis, Postgres or MongoDB",
-  "folders": [
-    "docs/getting-started",
-    "docs/guide",
-    "docs/transports",
-    "docs/persistence",
-    "docs/tutorial",
-    "docs/snippets"
-  ],
+  "folders": ["docs"],
+  "excludeFolders": ["docs/.vitepress", "docs/README.md", "docs/upgrading"],
   "excludeFiles": ["message-types.generated.ts"],
   "rules": [
     "Install @node-ts/bus-core and @node-ts/bus-messages. No package is called just @node-ts/bus.",

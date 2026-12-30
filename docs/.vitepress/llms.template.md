@@ -36,7 +36,7 @@ npm create @node-ts/bus-app my-service -- --transport rabbitmq --persistence pos
 
 ## Example
 
-This saga ships an order once it's paid for, or cancels it if it isn't paid for in time. It runs in memory. Save it as `order.mts` and run it with `node order.mts`:
+This saga ships an order once it's paid for, or cancels it if it isn't paid for in time. It runs in memory. Save it as `order.mts` and run it with `node order.mts`. It ships `order-1`, and cancels `order-2` after 5 seconds. It first warns that the timeouts are only in memory, and it keeps running until you press Ctrl+C:
 
 {example}
 

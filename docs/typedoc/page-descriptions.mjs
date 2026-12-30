@@ -41,14 +41,18 @@ const summaryOf = model => {
   const comment = [model, ...(model.signatures ?? [])]
     .concat(type?.declaration.signatures ?? [])
     .find(({ comment }) => comment?.summary.length)?.comment
-  return (comment?.summary ?? [])
-    .map(({ text }) => text)
-    .join('')
-    .split(/\n\s*\n/)[0]
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[`*]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
+  return (
+    (comment?.summary ?? [])
+      .map(({ text }) => text)
+      .join('')
+      .split(/\n\s*\n/)[0]
+      // HTML, as in the JSDoc of the AWS SDK. Code is kept, for its type arguments
+      .replace(/(`[^`]*`)|<\/?[a-z][^<>]*>/gi, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[`*]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
 }
 
 /**

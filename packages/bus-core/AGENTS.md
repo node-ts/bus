@@ -5,7 +5,7 @@ For coding agents that write an application on [@node-ts/bus](https://node-ts.gi
 Version 2 differs a lot from version 1, so go by this file, the types and the docs rather than by memory:
 
 - [llms.txt](https://node-ts.github.io/bus/llms.txt) lists every page. Each has a markdown version at its address with `.md` added, such as [guide/workflows.md](https://node-ts.github.io/bus/guide/workflows.md).
-- The JSDoc in `node_modules/@node-ts/*/dist/*.d.ts` covers every option and error.
+- The JSDoc in `node_modules/@node-ts/*/dist/**/*.d.ts` covers every option and error.
 
 ## Messages
 
@@ -43,7 +43,7 @@ export class RoomReserved extends Event {
 }
 ```
 
-`defineCommand('reservations/reserve-room')<{ roomId: string }>()` and `defineEvent` declare one without a class.
+`defineCommand('reservations/reserve-room')<{ roomId: string }>()` and `defineEvent` declare one without a class. Create its messages by calling what they return, such as `ReserveRoom({ roomId })`, without `new`.
 
 ## Handlers
 
@@ -67,6 +67,8 @@ export const reserveRoomHandler = handlerFor(
 ```
 
 Register it with `Bus.configure().withHandler(reserveRoomHandler)`. Outside a handler, such as in an HTTP route, use `bus.send()` and `bus.publish()` once `bus.initialize()` has resolved. `bus.start()` begins handling messages.
+
+In a NestJS app, `BusModule` has the bus: register handlers and workflows as [NestJS](https://node-ts.github.io/bus/guide/nestjs.md) says, not with `Bus.configure()`.
 
 ## Workflows
 

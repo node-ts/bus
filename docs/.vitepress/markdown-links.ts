@@ -9,10 +9,10 @@ import { join, relative } from 'node:path'
 
 /**
  * Inline code, which is left alone, or a link's target after what comes before it: `](target)`, `[label]: target`, or
- * an attribute of an HTML tag or component
+ * an attribute of an HTML tag or component, in either quotes
  */
 const CODE_OR_LINK =
-  /(`+)(?!`).+?(?<!`)\1(?!`)|(\]\(<?|^\s*\[[^\]]+\]:\s+<?|\s(?:href|src|link)=")([^\s)>"]+)/g
+  /(`+)(?!`).+?(?<!`)\1(?!`)|(\]\(<?|^\s*\[[^\]]+\]:\s+<?|\s(?:href|src|link)=["'])((?<=')[^\s'>]+|[^\s)>"]+)/g
 
 const isFile = (path: string) => existsSync(path) && statSync(path).isFile()
 
@@ -70,8 +70,20 @@ export const makeMarkdownLinksAbsolute = (
   outDir: string,
   siteUrl: string
 ): void => {
-  const toAbsolute = (target: string, pageUrl: string) => {
-    if (/^([a-z][a-z\d+.-]*:|#)/i.test(target)) {
+  const toAbsolute = (
+    target: string,
+    pageUrl: string,
+    isManyPages: boolean
+  ) => {
+    // A link within its page needs the page's address in a file that has several
+    if (target.startsWith('#')) {
+      return isManyPages ? `${pageUrl}${target}` : target
+    }
+    // Another host, without a scheme
+    if (target.startsWith('//')) {
+      return `https:${target}`
+    }
+    if (/^[a-z][a-z\d+.-]*:/i.test(target)) {
       return target
     }
     const page = pageUrl.slice(siteUrl.length + 1).replace(/\.md$/, '')
@@ -79,15 +91,20 @@ export const makeMarkdownLinksAbsolute = (
     const folder = isFile(join(outDir, page, 'index.html'))
       ? `/${page}/`
       : `/${page}`
-    const { pathname, hash } = new URL(target, new URL(folder, siteUrl))
+    const { pathname, search, hash } = new URL(target, new URL(folder, siteUrl))
     const path = pathname.replace(/(\/index)?(\.md|\.html)?$|\/$/, '')
     return isFile(join(outDir, `${path}.md`))
-      ? `${siteUrl}${path}.md${hash}`
-      : `${siteUrl}${pathname}${hash}`
+      ? `${siteUrl}${path}.md${search}${hash}`
+      : `${siteUrl}${pathname}${search}${hash}`
   }
 
   for (const file of markdownFiles(outDir)) {
-    writeFileSync(file, replaceLinks(readFileSync(file, 'utf8'), toAbsolute))
+    const isManyPages = file.endsWith('llms-full.txt')
+    const markdown = replaceLinks(
+      readFileSync(file, 'utf8'),
+      (target, pageUrl) => toAbsolute(target, pageUrl, isManyPages)
+    )
+    writeFileSync(file, markdown)
   }
 }
 
@@ -111,7 +128,7 @@ export const checkMarkdownLinks = (outDir: string, siteUrl: string): number => {
       if (!/^([a-z][a-z\d+.-]*:|#)/i.test(target)) {
         report(`doesn't start with ${siteUrl}`)
       } else if (target === siteUrl || target.startsWith(`${siteUrl}/`)) {
-        const path = join(outDir, target.slice(siteUrl.length).split('#')[0])
+        const path = join(outDir, target.slice(siteUrl.length).split(/[?#]/)[0])
         if (![path, `${path}.html`, join(path, 'index.html')].some(isFile)) {
           report("isn't a page or file of the site")
         }
