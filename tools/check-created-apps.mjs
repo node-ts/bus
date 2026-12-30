@@ -155,10 +155,9 @@ const runUntilReleased = async (command, args, options, ask, stop) => {
 }
 
 /**
- * Expects the app to stop when it's started before it's provisioned, with the error that says how to do that
+ * Expects a built app to stop when it's started before it's provisioned, with the error that says how to do that
  */
 const expectNotProvisioned = async (main, options) => {
-  await run('npm', ['run', 'build'], options)
   const problem = await run('node', [main], options).then(
     () => 'It ended without an error',
     error => error.message
@@ -200,7 +199,10 @@ const runApp = async (combination, options) => {
   ])
   try {
     await compose('up', '-d', '--wait', ...services)
-    await expectNotProvisioned(framework.shared.main, options)
+    if (combination.framework !== DEFAULT_FRAMEWORK) {
+      // The plain apps start the bus themselves, which its own tests cover
+      await expectNotProvisioned(framework.shared.main, options)
+    }
     await run('npm', ['run', 'provision'], options)
     // Nest's watches the code, and has to end the old process before it starts
     // the new one, or that finds its port taken

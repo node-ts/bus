@@ -525,14 +525,14 @@ workflows:
           # Also creates, compiles and tests the plain apps that no job runs
           name: created-apps
           services: rabbitmq,postgres,localstack,mongodb
-          args: --framework none rabbitmq-postgres sqs-mongodb
+          args: --framework none rabbitmq-postgres sqs-mongodb postgres-postgres
       - created-apps:
           # Also creates, compiles and tests a Nest app for each transport. It
           # runs the one on SQS, since the AWS SDK reads its settings from the
           # environment and not from Nest's configuration.
           name: created-apps-2
           services: postgres,redis,mongodb,localstack
-          args: --framework nestjs postgres-postgres redis-mongodb nestjs-sqs-postgres
+          args: --framework nestjs redis-mongodb nestjs-sqs-postgres
       - examples
       - docs
       - build:
