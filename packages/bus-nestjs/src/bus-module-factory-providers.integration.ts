@@ -6,6 +6,7 @@ import { Test, TestingModule, TestingModuleBuilder } from '@nestjs/testing'
 import {
   BusInstance,
   Handler,
+  HandlerNotRecognized,
   InMemoryPersistence,
   InMemoryQueue,
   Workflow,
@@ -15,6 +16,7 @@ import {
 import { BusHandler } from './bus-handler'
 import { BusModule } from './bus-module'
 import { BusWorkflow } from './bus-workflow'
+import { BusNotRegistered } from './error'
 import { getBusToken } from './get-bus-token'
 import {
   CheckingQueue,
@@ -161,6 +163,47 @@ const run = async ({
 }
 
 type Result = Awaited<ReturnType<typeof run>>
+
+/**
+ * Initializes an application that should fail to, and gets why, with the errors it logged
+ */
+const failToStart = async (
+  providers: Provider[],
+  busModule = BusModule.forRoot({
+    configure: c => c.withTransport(new InMemoryQueue())
+  })
+) => {
+  const logger = new RecordingLogger()
+  const app = await Test.createTestingModule({
+    imports: [recorderModule(), busModule],
+    providers
+  })
+    .setLogger(logger)
+    .compile()
+  let error: Error | undefined
+  try {
+    await app.init()
+    await app.close()
+  } catch (e) {
+    error = e as Error
+  }
+  app.useLogger(testLogger())
+  return {
+    error,
+    errors: logger.calls.filter(([level]) => level === 'error')
+  }
+}
+
+type FailedStart = Awaited<ReturnType<typeof failToStart>>
+
+const startFailureLog = (name: string) => [
+  'error',
+  expect.stringContaining(
+    `The bus failed to start with ${name}, registered from factory providers`
+  ),
+  expect.objectContaining({ bus: 'default', providers: [name] }),
+  '@node-ts/bus-nestjs:bus-lifecycle-host'
+]
 
 const PROVISION =
   'run `bus provision` unless the bus auto-provisions, and if the bus has message types, generate them for its messages'
@@ -351,14 +394,38 @@ describe.each([
     }
   )
 
-  describe('when the class is of a bus that is not registered', () => {
+  describe.each(missed)(
+    'when the bus of a class whose factory %s is not registered',
+    (_variant, provide) => {
+      let failure: FailedStart
+      let name: string
+
+      beforeAll(async () => {
+        const type = createClass({ bus: 'billing' })
+        name = type.name
+        failure = await failToStart([provide(type)])
+      })
+
+      it('should fail to start, naming the bus and the class', () => {
+        expect(failure.error).toBeInstanceOf(BusNotRegistered)
+        expect(failure.error).toMatchObject({
+          busName: 'billing',
+          registeredBy: [name]
+        })
+      })
+    }
+  )
+
+  describe('when the bus of a stand-in for a class is not registered', () => {
     let result: Result
     let name: string
 
     beforeAll(async () => {
       const type = createClass({ bus: 'billing' })
       name = type.name
-      result = await run({ providers: [factoryOf(type)] })
+      result = await run({
+        providers: [{ provide: type, useFactory: () => standIn('stand-in') }]
+      })
     })
 
     it('should start, and say to register the bus too', () => {
@@ -448,31 +515,28 @@ describe('BusModule', () => {
       messageType = OrderPlaced
       handle = async (): Promise<void> => undefined
     }
-    let result: Result
+    let failure: FailedStart
 
     beforeAll(async () => {
       Injectable()(ArrowPropertyHandler)
       BusHandler()(ArrowPropertyHandler)
-      result = await run({
-        providers: [
-          {
-            provide: ArrowPropertyHandler,
-            scope: Scope.REQUEST,
-            useFactory: () => new ArrowPropertyHandler()
-          }
-        ]
-      })
+      failure = await failToStart([
+        {
+          provide: ArrowPropertyHandler,
+          scope: Scope.REQUEST,
+          useFactory: () => new ArrowPropertyHandler()
+        }
+      ])
     })
 
-    it('should start, and warn with what to fix', () => {
-      expect(result.warnings).toEqual([
-        [
-          expect.stringContaining(
-            "ArrowPropertyHandler can't be registered with the bus, so its messages aren't handled by it: "
-          ),
-          expect.objectContaining({ provider: 'ArrowPropertyHandler' })
-        ]
-      ])
+    it('should fail to start with what to fix', () => {
+      expect(failure.error).toBeInstanceOf(HandlerNotRecognized)
+    })
+
+    it('should log the class', () => {
+      expect(failure.errors).toContainEqual(
+        startFailureLog('ArrowPropertyHandler')
+      )
     })
   })
 
@@ -547,43 +611,21 @@ describe('BusModule', () => {
   ])(
     'when the bus of a newly registered class %s',
     (_description, createBusModule, expected) => {
-      let error: Error
+      let failure: FailedStart
       let name: string
-      let errors: unknown[][]
 
       beforeAll(async () => {
         const type = handlerClass()
         name = type.name
-        const logger = new RecordingLogger()
-        const app = await Test.createTestingModule({
-          imports: [recorderModule(), createBusModule()],
-          providers: [factoryOf(type)]
-        })
-          .setLogger(logger)
-          .compile()
-        try {
-          await app.init()
-          await app.close()
-        } catch (e) {
-          error = e as Error
-        }
-        errors = logger.calls.filter(([level]) => level === 'error')
-        app.useLogger(testLogger())
+        failure = await failToStart([factoryOf(type)], createBusModule())
       })
 
       it('should fail to start with what is missing', () => {
-        expect(error.message).toContain(expected)
+        expect(failure.error?.message).toContain(expected)
       })
 
       it('should log the class, and how to fix it', () => {
-        expect(errors).toContainEqual([
-          'error',
-          expect.stringContaining(
-            `The bus failed to start with ${name}, registered from factory providers`
-          ),
-          expect.objectContaining({ bus: 'default', providers: [name] }),
-          '@node-ts/bus-nestjs:bus-lifecycle-host'
-        ])
+        expect(failure.errors).toContainEqual(startFailureLog(name))
       })
     }
   )

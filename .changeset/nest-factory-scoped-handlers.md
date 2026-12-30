@@ -10,6 +10,6 @@ If you have one, these handlers now run when you upgrade:
 - If the bus has message types, add those of their messages.
 - Remove any `handlerFor()` function you added to call the class, or each message is handled twice.
 
-The application can fail to start until this is done, or if such a class clashes with the rest of the bus, such as on a bus configured with `asScheduler()`, or a workflow whose state has the same `$name` as another's. The bus logs which classes it newly registered above the error.
+The application can fail to start until this is done, or if the bus rejects such a class, its bus isn't registered, or it clashes with the rest of the bus, such as on a bus configured with `asScheduler()`, or a workflow whose state has the same `$name` as another's. The bus logs which classes it newly registered above the error.
 
 A decorated class that still can't be registered, such as one whose factory returns an object that isn't an instance of it, now logs a warning at startup.

@@ -180,6 +180,7 @@ export class BusLifecycleHost
    * @throws BusNotRegistered if handlers or workflows are registered with a bus that isn't
    * @throws BusFeatureNotStatic if a `forFeatureAsync()` factory injects a request-scoped or transient provider
    * @throws BusClassNotProvided if a class handler or workflow isn't a provider
+   * @throws HandlerNotRecognized or another error from bus-core if the bus rejects a handler or workflow
    * @throws BusCoreVersionNotSupported if the installed @node-ts/bus-core is too old
    */
   onModuleInit(): void {
@@ -407,8 +408,9 @@ export class BusLifecycleHost
    * Finds decorated classes that discovery by metadata misses, by their providers' tokens, which the bus resolves them
    * by. They're registered when it's certain the provider gives an instance of them: it has one, as with a factory in
    * Nest 11.0, or it's a request-scoped or transient factory, which has none until a message is handled.
-   * Any other gets a warning, as registering it could deliver messages to an object that was meant to replace it, such
-   * as a test's override. One that a bus already has is left alone.
+   * One for a bus that isn't registered is left for that check to reject. Any other gets a warning, as registering it
+   * could deliver messages to an object that was meant to replace it, such as a test's override. One that its bus
+   * already has is left alone.
    */
   private findFromTokens(
     registrations: Map<string, BusRegistrations>,
@@ -475,20 +477,28 @@ export class BusLifecycleHost
         // Only the decorated class itself, as discovery by metadata doesn't find subclasses either
         const options: BusRegistrationOptions & { generatedTypes?: boolean } =
           Reflect.getOwnMetadata(decorator.KEY, type)
-        if (!options || listed.has(type)) {
+        if (!options) {
           continue
         }
         const busName = options.bus ?? DEFAULT_BUS_NAME
         const isKnownBus = busNames.has(busName)
-        if (isKnownBus && canRegister) {
-          const own = registrations.get(busName) ?? this.emptyRegistrations()
-          registrations.set(busName, own)
-          own.fromTokens.set(type, kind)
-          own.needsMessageTypes ||= options.generatedTypes ?? false
+        if (canRegister) {
+          // A listed class is already registered, but the bus it's decorated for still has to exist
+          if (!isKnownBus || !listed.has(type)) {
+            const own = registrations.get(busName) ?? this.emptyRegistrations()
+            registrations.set(busName, own)
+            own.fromTokens.set(type, kind)
+            own.needsMessageTypes ||= options.generatedTypes ?? false
+            own.registeredBy.add(type.name)
+          }
           continue
         }
         // Every host sees every provider, so only one of them warns
-        if (this.name !== [...busNames][0] || calledBy.has(type)) {
+        if (
+          listed.has(type) ||
+          calledBy.has(type) ||
+          this.name !== [...busNames][0]
+        ) {
           continue
         }
         const listing = [
@@ -512,7 +522,8 @@ export class BusLifecycleHost
   }
 
   /**
-   * Registers the classes found by their providers' tokens. One the bus rejects gets a warning, with what to fix.
+   * Registers the classes found by their providers' tokens
+   * @throws if the bus rejects one, unless it already has it
    */
   private registerFromTokens(
     configuration: BusConfigurationWithMessageTypes,
@@ -533,14 +544,9 @@ export class BusLifecycleHost
           (error instanceof WorkflowNameAlreadyRegistered &&
             !error.workflows.length)
         if (!isRegistered) {
-          this.logger.warn(
-            `${type.name} can't be registered with the bus, so its messages aren't handled by it: ${(error as Error).message}`,
-            {
-              bus: this.name,
-              provider: type.name,
-              error: serializeError(error)
-            }
-          )
+          this.registeredFromTokens.push(type.name)
+          this.explainFailedStart()
+          throw error
         }
       }
     }

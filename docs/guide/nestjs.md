@@ -67,7 +67,7 @@ Versions of `@node-ts/bus-nestjs` before 2.1 skipped request-scoped and transien
 - If the bus has [message types](/guide/serializers/message-types), generate them again, so they cover the handler's messages.
 - If you worked around it with a `handlerFor()` function that resolves the class, remove it, or each message is handled twice.
 
-If the bus then fails to start, it logs which classes it newly registered, above the error.
+As with a class provider, the application fails to start if the bus rejects the class, such as one whose `handle` is an arrow function property, or if the bus it's decorated for isn't registered. When the bus fails to start, it logs which classes it newly registered, above the error.
 
 The bus warns at startup about a decorated class it can't register, such as one whose factory returns an object that isn't an instance of it. To register it anyway, list it in `BusModule.forFeature()`.
 
