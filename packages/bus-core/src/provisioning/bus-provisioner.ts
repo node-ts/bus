@@ -81,6 +81,13 @@ export class BusProvisioner {
   ) {}
 
   /**
+   * Whether the transport was connected, so that it can be used without taking turns with the bus' lifecycle steps
+   */
+  get isConnected(): boolean {
+    return this.isTransportConnected
+  }
+
+  /**
    * Registers the handlers of the bus' workflows, once, so provisioning and initializing know every message the
    * bus handles and every workflow state it stores. A send-only bus has no workflows. Registering is only tried
    * once: if it failed, calling this again rejects with the same error rather than skipping it.
@@ -264,7 +271,7 @@ export class BusProvisioner {
    * tries again. The bus runs one of those at a time, so calls don't overlap.
    * @throws InvalidOperation if the bus was disposed meanwhile, since nothing would close the connection
    */
-  private async connectTransport(): Promise<void> {
+  async connectTransport(): Promise<void> {
     if (this.isTransportConnected) {
       return
     }

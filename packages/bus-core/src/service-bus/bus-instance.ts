@@ -1,6 +1,12 @@
 import { Command, Event } from '@node-ts/bus-messages'
 import { ContainerAdapter } from '../container'
 import { assertContainerResolvesClasses } from '../container/assert-classes-resolvable'
+import {
+  DeadLetterList,
+  DeadLettersSelection,
+  ListDeadLettersOptions
+} from '../dead-letters'
+import { DeadLetters } from '../dead-letters/dead-letters'
 import { BusSender, HandlerRegistry } from '../handler'
 import { HandlerDispatcher } from '../handler/handler-dispatcher'
 import { Logger } from '../logger'
@@ -130,6 +136,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
   private readonly provisioner: BusProvisioner
   private readonly delayedDelivery: DelayedDelivery
   private readonly parkedMessages: ParkedMessages
+  private readonly deadLetters: DeadLetters
   /**
    * Settles once every lifecycle step that was called has finished. It never rejects.
    */
@@ -244,6 +251,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.logger
     )
     this.parkedMessages = new ParkedMessages(persistence, this.logger)
+    this.deadLetters = new DeadLetters(
+      transport,
+      dependencies.messageSerializer,
+      this.logger
+    )
     this.outboxRunner = new OutboxRunner(
       persistence,
       this.outboxPersistence,
@@ -560,6 +572,69 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     selection: ParkedMessagesSelection
   ): Promise<string[]> {
     return this.onParkedMessages(async parked => parked.remove(selection))
+  }
+
+  /**
+   * Reads the dead letters of this bus' service: the messages it received and couldn't handle. Several services can share
+   * a dead letter queue. Those of the others are only counted, and never changed.
+   *
+   * Like `provision()`, it works without `initialize()`: it connects the transport, but never the persistence, and doesn't
+   * start receiving. `bus failed list --source dead-letters` from @node-ts/bus-cli prints the same.
+   *
+   * RabbitMQ and SQS can't show a message without taking it. While this reads, nobody else sees the dead letters, and on
+   * RabbitMQ their order can change. So don't call it often: watch a metric of the broker instead.
+   * @param options which dead letters to return, up to 100 of any by default
+   * @returns the dead letters, whether there are more, and how many others there are
+   * @throws DeadLettersNotSupported if the transport can't read its dead letters
+   * @throws DeadLettersOptionsInvalid if `limit` isn't a whole number of 1 or more, or a time isn't a valid `Date`
+   * @throws InvalidOperation if the bus is send-only or a scheduler, or has been disposed
+   * @throws the transport's own error, such as when a permission is missing, or looking could delete dead letters
+   * @example
+   * const { deadLetters } = await bus.listDeadLetters({ messageName: 'my-app/charge-card' })
+   * console.log(deadLetters[0]?.error?.name)
+   */
+  async listDeadLetters(
+    options: ListDeadLettersOptions = {}
+  ): Promise<DeadLetterList> {
+    return this.onDeadLetters(async deadLetters => deadLetters.list(options))
+  }
+
+  /**
+   * Puts dead letters of this bus' service back in its own queue, once what made them fail is fixed. Each keeps its
+   * `messageId` and attributes, and gets all its attempts again. A started bus of the service handles them.
+   *
+   * They're replayed one at a time, and the copy is stored before the dead letter is removed. So if this is stopped part
+   * way, none is lost, and at most one is in both places.
+   * @param selection the ids of the dead letters, 1,000 at most
+   * @returns the ids of those it replayed. The others are gone, or aren't this service's.
+   * @throws DeadLettersIncomplete if it failed after some were replayed, or with one in doubt
+   * @throws EndpointNotFound if the service's queue doesn't exist
+   * @throws DeadLettersNotSupported if the transport can't read its dead letters
+   * @throws DeadLettersOptionsInvalid if there are more than 1,000 ids
+   * @throws InvalidOperation if the bus is send-only or a scheduler, or has been disposed
+   * @example
+   * const { deadLetters } = await bus.listDeadLetters()
+   * await bus.replayDeadLetters({ ids: deadLetters.map(({ id }) => id) })
+   */
+  async replayDeadLetters(selection: DeadLettersSelection): Promise<string[]> {
+    return this.onDeadLetters(async deadLetters =>
+      deadLetters.replay(selection)
+    )
+  }
+
+  /**
+   * Deletes dead letters of this bus' service for good
+   * @param selection the ids of the dead letters, 1,000 at most
+   * @returns the ids of those it deleted. The others are gone, or aren't this service's.
+   * @throws DeadLettersIncomplete if it failed after some were removed, or with one in doubt
+   * @throws DeadLettersNotSupported if the transport can't read its dead letters
+   * @throws DeadLettersOptionsInvalid if there are more than 1,000 ids
+   * @throws InvalidOperation if the bus is send-only or a scheduler, or has been disposed
+   */
+  async removeDeadLetters(selection: DeadLettersSelection): Promise<string[]> {
+    return this.onDeadLetters(async deadLetters =>
+      deadLetters.remove(selection)
+    )
   }
 
   /**
@@ -942,6 +1017,29 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
     return this.dependencies.workInProgress.runBusWork(async () =>
       work(this.parkedMessages)
     )
+  }
+
+  /**
+   * Reads or changes dead letters, which `dispose()` waits for. Only connecting is a step of the lifecycle.
+   */
+  private async onDeadLetters<T>(
+    work: (deadLetters: DeadLetters) => Promise<T>
+  ): Promise<T> {
+    if (this.isClosed) {
+      this.assertNotDisposed()
+    }
+    if (this.sendOnly || this.scheduler) {
+      throw new InvalidOperation(
+        `A ${this.sendOnly ? 'send-only bus' : 'scheduler'} receives no messages, so it has no dead letters. Use the bus of the service whose dead letters you want.`
+      )
+    }
+    return this.dependencies.workInProgress.runBusWork(async () => {
+      this.deadLetters.assertSupported()
+      if (!this.provisioner.isConnected) {
+        await this.inTurn(async () => this.provisioner.connectTransport())
+      }
+      return work(this.deadLetters)
+    })
   }
 
   private assertInitialized(action: string): void {

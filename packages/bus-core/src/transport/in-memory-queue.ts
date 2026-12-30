@@ -10,8 +10,9 @@ import {
   MessageFailure,
   toFailureHeader
 } from '../recoverability'
+import { MessageSerializer } from '../serialization'
 import { CoreDependencies, Milliseconds } from '../util'
-import { EventEmitter } from '../util/node-builtins'
+import { EventEmitter, randomUUID } from '../util/node-builtins'
 import {
   DEFAULT_IN_MEMORY_ENDPOINT_NAME,
   DefaultInMemoryQueueConfiguration
@@ -23,7 +24,11 @@ import {
   TransportHeaderReserved
 } from './error'
 import { InMemoryQueueConfiguration } from './in-memory-queue-configuration'
-import { Transport, TransportInitializationOptions } from './transport'
+import {
+  Transport,
+  TransportDeadLetter,
+  TransportInitializationOptions
+} from './transport'
 import { TransportMessage } from './transport-message'
 import { TransportOutgoingMessage } from './transport-outgoing-message'
 import {
@@ -81,6 +86,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   private retryTimeouts = new Set<NodeJS.Timeout>()
   private isDisposed = false
   private logger!: Logger
+  private deadLetterSerializer!: MessageSerializer
 
   /**
    * The `endpointName` from the configuration
@@ -99,6 +105,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
     this.logger = coreDependencies.loggerFactory(
       '@node-ts/bus-core:in-memory-queue'
     )
+    this.deadLetterSerializer = coreDependencies.messageSerializer
   }
 
   /**
@@ -201,6 +208,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   ): Promise<void> {
     this._deadLetterQueue.push({
       ...transportMessage,
+      id: randomUUID(),
       raw: {
         ...transportMessage.raw,
         headers: {
@@ -281,6 +289,48 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
   }
 
   /**
+   * Reads the dead letter queue, which only has this queue's own dead letters
+   */
+  async *readDeadLetters(): AsyncGenerator<
+    TransportDeadLetter<TransportMessage<InMemoryMessage>>
+  > {
+    for (const deadLetter of this.deadLetterQueue) {
+      yield {
+        id: deadLetter.id!,
+        movedFrom: { endpoint: this.endpointName, isCertain: true },
+        failureHeader: deadLetter.raw.headers[FAILURE_HEADER],
+        messageId: deadLetter.attributes.messageId,
+        // The bus only reads the name, and the rest may not be JSON
+        body: this.deadLetterSerializer.serialize({
+          $name: deadLetter.domainMessage.$name,
+          $version: 0
+        }),
+        raw: deadLetter
+      }
+    }
+  }
+
+  /**
+   * Puts a dead letter back in the queue, without its failure or failed attempts
+   */
+  async replayDeadLetter({
+    raw
+  }: TransportDeadLetter<TransportMessage<InMemoryMessage>>): Promise<boolean> {
+    const isRemoved = this.takeDeadLetter(raw)
+    if (isRemoved) {
+      const { [FAILURE_HEADER]: _failure, ...headers } = raw.raw.headers
+      this.enqueue(raw.domainMessage, raw.attributes, { headers })
+    }
+    return isRemoved
+  }
+
+  async removeDeadLetter({
+    raw
+  }: TransportDeadLetter<TransportMessage<InMemoryMessage>>): Promise<boolean> {
+    return this.takeDeadLetter(raw)
+  }
+
+  /**
    * Waits until the queue has nothing left to handle: no message queued, being handled or waiting to be retried. A
    * message is only removed once the bus has finished handling it, after the messages its handlers sent were queued,
    * so a test can send a message to a started bus and await this instead of listening for the handler to finish.
@@ -347,6 +397,20 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
    */
   get numberMessagesVisible(): number {
     return this.queue.filter(m => !m.raw.inFlight).length
+  }
+
+  /**
+   * @returns whether it was still there
+   */
+  private takeDeadLetter(
+    deadLetter: TransportMessage<InMemoryMessage>
+  ): boolean {
+    const index = this._deadLetterQueue.indexOf(deadLetter)
+    if (index < 0) {
+      return false
+    }
+    this._deadLetterQueue.splice(index, 1)
+    return true
   }
 
   /**
