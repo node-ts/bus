@@ -81,12 +81,19 @@ export class UnreliableServer {
   }
 
   /**
-   * Drops every connection, and stops listening if it was
+   * Drops every connection, as when the broker is stopped
    */
-  async close(): Promise<void> {
+  drop(): void {
     for (const socket of [...this.clients, ...this.upstreams]) {
       socket.destroy()
     }
+  }
+
+  /**
+   * Drops every connection, and stops listening if it was
+   */
+  async close(): Promise<void> {
+    this.drop()
     if (this.server.listening) {
       this.server.close()
       await once(this.server, 'close')

@@ -1,3 +1,4 @@
+import { ConnectionHealth } from '../../health'
 import { Logger } from '../../logger'
 import {
   TransactionNotActive,
@@ -101,6 +102,13 @@ export class InMemoryPersistence implements Persistence {
    */
   private heldIncomingMessages = new Map<string, Promise<void>>()
   private logger: Logger
+
+  /**
+   * It has no connection to lose, so it's always up
+   */
+  connectionHealth(): ConnectionHealth {
+    return { status: 'up' }
+  }
 
   prepare(dependencies: PersistenceDependencies): void {
     this.logger = dependencies.loggerFactory(

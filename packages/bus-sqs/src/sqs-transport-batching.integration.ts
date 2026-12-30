@@ -546,9 +546,12 @@ describe('SqsTransport', () => {
     describe('and SQS does not answer the request', () => {
       let silentServer: Server
       let numLeft: number
+      let healthWhileWaiting: string
 
       beforeAll(async () => {
-        silentServer = createServer(() => undefined).listen(0, '127.0.0.1')
+        silentServer = createServer(() => {
+          healthWhileWaiting = transport.connectionHealth().status
+        }).listen(0, '127.0.0.1')
         await once(silentServer, 'listening')
         const { port } = silentServer.address() as AddressInfo
         const sqs = new SQSClient({ endpoint, region: AWS_REGION })
@@ -565,12 +568,17 @@ describe('SqsTransport', () => {
           },
           { step: 'finalizeRequest', priority: 'low' }
         )
-        numLeft = await handleTogether(createTransport(undefined, {}, sqs))
+        const transport = createTransport(undefined, {}, sqs)
+        numLeft = await handleTogether(transport)
       })
 
       afterAll(() => {
         silentServer.closeAllConnections()
         silentServer.close()
+      })
+
+      it('should not take the connection for lost', () => {
+        expect(healthWhileWaiting).toEqual('up')
       })
 
       it('should delete each by itself after a while', () => {

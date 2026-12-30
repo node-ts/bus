@@ -51,6 +51,6 @@ With pnpm or yarn, change the `Dockerfile` to copy its lockfile instead of `pack
 
 ## Deploy it
 
-Build the `Dockerfile`, and set the variables that `transport.ts` and `persistence.ts` read. `.env` isn't in the image. Give the container 30 seconds to stop, as `compose.yaml` does.
+Build the `Dockerfile`, and set the variables that `transport.ts` and `persistence.ts` read. `.env` isn't in the image. Give the container 30 seconds to stop, as `compose.yaml` does. If your platform probes its containers, [add a health check](https://node-ts.github.io/bus/guide/health-checks).
 
 Before each new version starts, [provision](https://node-ts.github.io/bus/guide/provisioning) with credentials that can create queues and tables. `docker build --target build .` makes an image that can, with the `command` of `provision` in `compose.yaml`.

@@ -1,4 +1,5 @@
 import {
+  ConnectionHealth,
   EndpointNotFound,
   Logger,
   Milliseconds,
@@ -169,8 +170,11 @@ export class RabbitMqPublisher {
   private channel: ConfirmChannel | undefined
   private isOpening = false
   private isClosing = false
+  /**
+   * Since when the broker hasn't read from the connection, if it has stopped
+   */
+  private blockedSince: Date | undefined
   private isConnected = true
-  private isConnectionBlocked = false
   /**
    * The error the broker is closing the connection with
    */
@@ -236,7 +240,21 @@ export class RabbitMqPublisher {
    * Whether the broker has stopped reading from the connection, because it's low on memory or disk
    */
   get isBlocked(): boolean {
-    return this.isConnectionBlocked
+    return !!this.blockedSince
+  }
+
+  /**
+   * What's wrong while the broker has stopped reading, or `undefined` if it hasn't
+   */
+  get problem(): ConnectionHealth | undefined {
+    return this.isBlocked
+      ? {
+          status: 'down',
+          since: this.blockedSince,
+          reason:
+            'RabbitMQ stopped reading from the connection, as it does when it is low on memory or disk'
+        }
+      : undefined
   }
 
   /**
@@ -309,7 +327,9 @@ export class RabbitMqPublisher {
    * them once it does, as well as what the bus sends in their place.
    */
   setBlocked(isBlocked: boolean): void {
-    this.isConnectionBlocked = isBlocked
+    this.blockedSince = isBlocked
+      ? (this.blockedSince ?? new Date())
+      : undefined
     this.signalChange()
     this.pump()
   }
@@ -357,11 +377,8 @@ export class RabbitMqPublisher {
     this.pump()
 
     let deadline = Date.now() + timeoutMs
-    while (
-      this.isAnswerNeeded() &&
-      (this.isConnectionBlocked || Date.now() < deadline)
-    ) {
-      if (this.isConnectionBlocked) {
+    while (this.isAnswerNeeded() && (this.isBlocked || Date.now() < deadline)) {
+      if (this.isBlocked) {
         this.warnWaiting()
         await this.changed.promise
         deadline = Date.now() + timeoutMs
@@ -374,7 +391,7 @@ export class RabbitMqPublisher {
       this.rejectStopped(send)
     }
     this.stopWarning()
-    if (this.channel && !this.isConnectionBlocked) {
+    if (this.channel && !this.isBlocked) {
       // It fails if the channel is already closing
       await settleBy(
         this.channel.close().catch(() => undefined),
@@ -490,7 +507,7 @@ export class RabbitMqPublisher {
       return
     }
     while (this.probed || this.suspects.length) {
-      if (this.probed || this.isConnectionBlocked || !this.probe()) {
+      if (this.probed || this.isBlocked || !this.probe()) {
         return
       }
     }
@@ -560,7 +577,7 @@ export class RabbitMqPublisher {
   }
 
   private firstWritable(kind: SendKind): Send | undefined {
-    if (this.isConnectionBlocked && kind !== 'ordinary') {
+    if (this.isBlocked && kind !== 'ordinary') {
       return undefined
     }
     for (const send of this.queue.ofKind(kind)) {
@@ -956,7 +973,7 @@ export class RabbitMqPublisher {
             ...new Set(waiting.map(({ message }) => message.messageName))
           ],
           isConnected: !!this.channel,
-          isBlocked: this.isConnectionBlocked
+          isBlocked: this.isBlocked
         }
       )
     }
@@ -984,7 +1001,7 @@ export class RabbitMqPublisher {
    * else sends.
    */
   private isAnswerNeeded(): boolean {
-    return this.isConnectionBlocked
+    return this.isBlocked
       ? [...this.unconfirmed].some(({ kind }) => kind === 'ordinary')
       : this.unsettled.size > 0
   }

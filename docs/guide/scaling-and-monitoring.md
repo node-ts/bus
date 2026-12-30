@@ -85,7 +85,7 @@ Instances of a service share one `queueName`, so adding one needs no other chang
 
 ## Health checks
 
-`bus.state` says whether an instance is receiving, for a [readiness check](/guide/deploying#health-checks). It doesn't notice that the broker is down, so alert on the queue rather than restarting instances.
+[`bus.health()`](/guide/health-checks) says whether an instance receives messages, and whether it can reach its broker and database. Alert on its `status` to hear of an outage from each instance, next to the numbers above, which also show a service that isn't running at all. It takes a while to notice some outages, which [depends on the transport](/guide/health-checks#how-soon-it-notices).
 
 ## See also
 

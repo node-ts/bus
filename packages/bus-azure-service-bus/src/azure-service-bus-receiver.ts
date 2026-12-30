@@ -1,9 +1,11 @@
 import {
   DeadLetterOptions,
+  MessageHandlers,
   ServiceBusReceivedMessage,
   ServiceBusReceiver
 } from '@azure/service-bus'
 import {
+  ConnectionHealth,
   Logger,
   MessageNotSendable,
   Milliseconds,
@@ -15,6 +17,7 @@ import { DEFAULT_MAX_DELIVERY_COUNT } from './azure-service-bus-topology'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
 import { lastError } from './client-error'
 import { AzureServiceBusOperationTimedOut } from './error'
+import { LinkState } from './link-state'
 import {
   closeWithinLimit,
   OPERATION_TIMEOUT_MS,
@@ -29,6 +32,20 @@ enum ReceivedEvent {
 }
 
 /**
+ * What the client calls that its types leave out. Another version may not.
+ */
+interface InternalMessageHandlers extends MessageHandlers {
+  /**
+   * Called each time the client begins to open the link, which waits for it
+   */
+  preInitialize(): Promise<void>
+  /**
+   * Called each time the link is open, before the client asks for messages on it, which waits for it
+   */
+  postInitialize(): Promise<void>
+}
+
+/**
  * Receives from the service queue, and settles what it received.
  *
  * The client calls back with each message, and asks Service Bus for another once the callback returns. So the callback of
@@ -39,6 +56,7 @@ export class AzureServiceBusReceiver {
   private receiver: ServiceBusReceiver | undefined
   private subscription: { close(): Promise<void> } | undefined
   private isStarted = false
+  private link: LinkState | undefined
   /**
    * Messages Service Bus has delivered that `next()` hasn't returned yet
    */
@@ -74,6 +92,13 @@ export class AzureServiceBusReceiver {
   }
 
   /**
+   * Whether it receives, or `unknown` if it was never started
+   */
+  get health(): ConnectionHealth {
+    return this.link?.health ?? { status: 'unknown' }
+  }
+
+  /**
    * Starts receiving, on a new link
    * @param concurrency how many messages to hold at once
    */
@@ -91,6 +116,11 @@ export class AzureServiceBusReceiver {
     )
     this.isStarted = true
     this.concurrency = concurrency
+    const link = new LinkState(
+      () => this.clients.isConnectionOpen,
+      this.link?.saysWhenOpened
+    )
+    this.link = link
     this.receiver = this.clients
       .getClient()
       .createReceiver(this.configuration.queueName, {
@@ -104,19 +134,28 @@ export class AzureServiceBusReceiver {
         // transport converts dates itself.
         skipConvertingDate: true
       })
-    this.subscription = this.receiver.subscribe(
-      {
-        processMessage: async message => this.holdUntilSettled(message),
-        processError: async ({ error, errorSource, entityPath }) => {
-          this.logger.error('Error receiving from Service Bus', {
-            errorSource,
-            entityPath,
-            error: serializeError(error)
-          })
-        }
+    const handlers: InternalMessageHandlers = {
+      preInitialize: async () => link.opening(),
+      postInitialize: async () => link.opened(),
+      processMessage: async message => {
+        link.received()
+        await this.holdUntilSettled(message)
       },
-      { autoCompleteMessages: false, maxConcurrentCalls: this.concurrency }
-    )
+      processError: async ({ error, errorSource, entityPath }) => {
+        if (errorSource === 'receive') {
+          link.failed(error)
+        }
+        this.logger.error('Error receiving from Service Bus', {
+          errorSource,
+          entityPath,
+          error: serializeError(error)
+        })
+      }
+    }
+    this.subscription = this.receiver.subscribe(handlers, {
+      autoCompleteMessages: false,
+      maxConcurrentCalls: this.concurrency
+    })
   }
 
   /**

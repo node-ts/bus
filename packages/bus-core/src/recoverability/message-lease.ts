@@ -19,6 +19,10 @@ export const DEFAULT_MAX_LEASE_RENEWAL_MS: Milliseconds = 300_000
  * transport that settles nothing with a receipt that's no longer valid.
  */
 export class MessageLease<TTransportMessage = unknown> {
+  /**
+   * When the message was read, on the clock of `performance.now()`
+   */
+  readonly startedAt = performance.now()
   private readonly controller = new AbortController()
   private readonly renewUntil: number
   /**
@@ -52,7 +56,7 @@ export class MessageLease<TTransportMessage = unknown> {
     maxRenewalMs: Milliseconds,
     private readonly logger: Logger
   ) {
-    const now = performance.now()
+    const now = this.startedAt
     this.renewUntil = now + maxRenewalMs
     this.endsAt = now + this.leaseMs
     if (this.leaseMs) {
