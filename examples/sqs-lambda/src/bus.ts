@@ -26,3 +26,5 @@ export const busConfiguration = (): BusConfiguration =>
     .withInterruptSignals([])
     .withHandler(reserveRoomHandler)
     .withSentMessages(ReserveRoom, RoomReserved)
+    // Doesn't start if provisioning hasn't prepared the transport for one of them
+    .withResourceVerification({ sentMessages: true })

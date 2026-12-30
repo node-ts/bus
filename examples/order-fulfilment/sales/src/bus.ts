@@ -24,3 +24,5 @@ export const busConfiguration = (): BusConfiguration =>
     .withHandler(orderCancelledHandler)
     // What this service sends, so that provisioning prepares the transport for it
     .withSentMessages(PlaceOrder, OrderPlaced)
+    // Doesn't start if provisioning hasn't prepared the transport for one of them
+    .withResourceVerification({ sentMessages: true })

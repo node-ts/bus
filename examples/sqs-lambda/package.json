@@ -14,9 +14,9 @@
     "send": "npm run build && node dist/send-sample.js"
   },
   "dependencies": {
-    "@node-ts/bus-core": "^2.0.0",
+    "@node-ts/bus-core": "^2.2.0",
     "@node-ts/bus-messages": "^2.0.0",
-    "@node-ts/bus-sqs": "^2.0.0",
+    "@node-ts/bus-sqs": "^2.2.0",
     "@node-ts/bus-sqs-lambda": "^2.0.0"
   },
   "devDependencies": {
