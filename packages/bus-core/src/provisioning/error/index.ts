@@ -1,3 +1,4 @@
+export * from './message-topic-verification-not-supported'
 export * from './prune-incomplete'
 export * from './prune-refused'
 export * from './prune-resources-missing'

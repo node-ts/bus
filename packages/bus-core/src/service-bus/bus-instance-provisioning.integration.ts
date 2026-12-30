@@ -1,4 +1,9 @@
-import { defineCommand, Event, MessageTypes } from '@node-ts/bus-messages'
+import {
+  defineCommand,
+  defineEvent,
+  Event,
+  MessageTypes
+} from '@node-ts/bus-messages'
 import { It, Mock } from 'typemoq'
 import {
   handlerFor,
@@ -7,7 +12,11 @@ import {
 } from '../handler'
 import { Logger } from '../logger'
 import { DelayedDeliveryNotSupported } from '../outgoing-message'
-import { ProvisioningPlan, ResourcesNotProvisioned } from '../provisioning'
+import {
+  MessageTopicVerificationNotSupported,
+  ProvisioningPlan,
+  ResourcesNotProvisioned
+} from '../provisioning'
 import { MessageTypesMissing } from '../serialization'
 import { messageTypesFor, testMessageTypes } from '../test'
 import { TestCommand } from '../test/test-command'
@@ -271,6 +280,112 @@ describe('BusInstance provisioning', () => {
     it('should not ask the adapters to verify their resources', () => {
       expect(transport.initializationOptions?.verifyResources).toEqual(false)
       expect(persistence.initializationOptions?.verifyResources).toEqual(false)
+    })
+  })
+
+  describe('when the bus is configured with withResourceVerification({ sentMessages: true })', () => {
+    const SentEvent = defineEvent('@node-ts/bus-core/sent-event')()
+
+    /**
+     * A queue that says which messages have no topic
+     */
+    class VerifyingQueue extends ProvisioningQueue {
+      checkedMessageNames: string[] | undefined
+      messagesWithoutTopic: string[] = []
+
+      async findMissingMessageTopics(
+        messageNames: string[]
+      ): Promise<string[]> {
+        this.checkedMessageNames = messageNames
+        return messageNames
+          .filter(name => this.messagesWithoutTopic.includes(name))
+          .map(name => `topic ${name}`)
+      }
+    }
+
+    const configureSender = (queue: InMemoryQueue) =>
+      Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(queue)
+        .withSentMessages(SentEvent)
+        .withResourceVerification({ sentMessages: true })
+
+    // JavaScript can pass any value
+    it.each([
+      [undefined, false, false],
+      [null, false, false],
+      [0, false, false],
+      [false, false, false],
+      [true, true, false],
+      [{ sentMessages: true }, true, true]
+    ])(
+      'should, for withResourceVerification(%j), check resources: %s, and topics of sent messages: %s',
+      async (value, checksResources, checksMessageTopics) => {
+        const queue = new VerifyingQueue()
+        const sut = configureSender(queue)
+          .withResourceVerification(value as boolean)
+          .build()
+        await sut.initialize()
+        await sut.dispose()
+
+        expect(queue.initializationOptions?.verifyResources).toEqual(
+          checksResources
+        )
+        expect(queue.checkedMessageNames !== undefined).toEqual(
+          checksMessageTopics
+        )
+      }
+    )
+
+    it('should not initialize without the topic of a message it sends, naming it', async () => {
+      const queue = new VerifyingQueue()
+      const sut = configureSender(queue).asSendOnly().build()
+      await sut.provision()
+      queue.messagesWithoutTopic = [SentEvent.NAME]
+      const error: unknown = await sut.initialize().catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect(error).toMatchObject({
+        adapterName: 'VerifyingQueue',
+        missingResources: [`topic ${SentEvent.NAME}`]
+      })
+      await sut.dispose()
+    })
+
+    it('should check every message that has a topic provisioned, and say so as it provisions', async () => {
+      const queue = new VerifyingQueue()
+      const sut = configureSender(queue)
+        .withMessageTypes(testMessageTypes)
+        .withHandler(handlerFor(TestEvent, () => undefined))
+        .build()
+      await sut.provision()
+      await sut.initialize()
+      expect(queue.provisionOptions?.verifyMessageTopics).toEqual(true)
+      expect(queue.checkedMessageNames).toEqual(
+        queue.provisionOptions?.messageNames
+      )
+      await sut.dispose()
+    })
+
+    it('should not check them when the bus has just provisioned them', async () => {
+      const queue = new VerifyingQueue()
+      const sut = configureSender(queue).withAutoProvision().build()
+      await sut.initialize()
+      expect(queue.checkedMessageNames).toBeUndefined()
+      await sut.dispose()
+    })
+
+    it('should not initialize on a transport that has topics but cannot check them', async () => {
+      const sut = configureSender(new ProvisioningQueue()).build()
+      await expect(sut.initialize()).rejects.toThrow(
+        MessageTopicVerificationNotSupported
+      )
+      await sut.dispose()
+    })
+
+    it('should initialize on a transport without topics', async () => {
+      const sut = configureSender(new InMemoryQueue()).build()
+      await expect(sut.initialize()).resolves.toBeUndefined()
+      await sut.dispose()
     })
   })
 
@@ -560,6 +675,57 @@ describe('BusInstance provisioning', () => {
           new TopiclessQueue()
         )
       ).toEqual(0)
+    })
+  })
+
+  describe('when asked which messages it provisions', () => {
+    const SentCommand = defineCommand('@node-ts/bus-core/sent-command')()
+
+    it('should name those that provision() creates a topic for, without connecting', async () => {
+      const sut = configure().withSentMessages(SentCommand).build()
+      const names = await sut.getProvisionedMessageNames()
+      expect(names).toEqual(
+        expect.arrayContaining([TestEvent.NAME, SentCommand.NAME])
+      )
+      expect(transport.calls).toEqual([])
+
+      await sut.provision()
+      expect(names).toEqual(transport.provisionOptions?.messageNames)
+      await sut.dispose()
+    })
+
+    it('should not name any when they are created as they are sent', async () => {
+      const sut = configure().withAutoProvision().build()
+      expect(await sut.getProvisionedMessageNames()).toBeUndefined()
+      await sut.dispose()
+    })
+
+    it('should not name any on a scheduler, which can send any message', async () => {
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(new ProvisioningQueue())
+        .withPersistence(new InMemoryPersistence())
+        .asScheduler()
+        .build()
+      expect(await sut.getProvisionedMessageNames()).toBeUndefined()
+      await sut.dispose()
+    })
+
+    it('should not name any on a transport without a topic for each message', async () => {
+      const sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withHandler(handlerFor(SentCommand, () => undefined))
+        .build()
+      expect(await sut.getProvisionedMessageNames()).toBeUndefined()
+      await sut.dispose()
+    })
+
+    it('should reject once the bus is disposed', async () => {
+      const sut = configure().build()
+      await sut.dispose()
+      await expect(sut.getProvisionedMessageNames()).rejects.toBeInstanceOf(
+        InvalidOperation
+      )
     })
   })
 

@@ -1,11 +1,10 @@
 import { relative } from 'node:path'
 import type * as TS from 'typescript'
+import { isAbstract, MessageNameReader } from '../type-script'
 import { FieldModel, MessageTypesModel, TypeModel } from './message-types-model'
 
 const PLAIN = 'plain'
 type Described = FieldModel | typeof PLAIN
-
-const MAX_NAME_DEPTH = 10
 
 /**
  * A message read so far: the declaration it was read from and its type
@@ -99,6 +98,7 @@ export class MessageTypeReader {
   private readonly ts: typeof TS
   private readonly program: TS.Program
   private readonly checker: TS.TypeChecker
+  private readonly names: MessageNameReader
   private readonly problems: string[] = []
   private readonly warnings: string[] = []
   private readonly messages = new Map<string, ReadMessage>()
@@ -130,6 +130,7 @@ export class MessageTypeReader {
     this.ts = ts
     this.program = program
     this.checker = program.getTypeChecker()
+    this.names = new MessageNameReader(ts, this.checker)
     this.plainFlags =
       ts.TypeFlags.StringLike |
       ts.TypeFlags.NumberLike |
@@ -188,7 +189,7 @@ export class MessageTypeReader {
     for (const exportedSymbol of this.checker.getExportsOfModule(
       moduleSymbol
     )) {
-      const symbol = this.resolveAlias(exportedSymbol)
+      const symbol = this.names.resolveAlias(exportedSymbol)
       exported.add(symbol)
       // Re-exports are skipped, so a message is only read from the entry file that declares it
       if (
@@ -241,7 +242,7 @@ export class MessageTypeReader {
     }
     if (isAbstract(ts, declaration)) {
       // An abstract base whose $name is only declared is skipped quietly
-      const name = this.resolveName(nameProperty)
+      const name = this.names.resolveName(nameProperty)
       if (name !== undefined && name !== 'not-set') {
         this.warnings.push(
           `${this.describeLocation(symbol)}: it's abstract, so it isn't read as a message. Make it concrete, or leave its $name to the classes that extend it`
@@ -254,7 +255,7 @@ export class MessageTypeReader {
 
   private readMessage(symbol: TS.Symbol, nameProperty: TS.Symbol): void {
     const where = this.describeLocation(symbol)
-    const name = this.resolveName(nameProperty)
+    const name = this.names.resolveName(nameProperty)
     // A `$name` that is only declared, e.g. a data field of a nested class, doesn't make it a message
     if (name === 'not-set') {
       this.unsetNameClasses.push(symbol)
@@ -296,7 +297,7 @@ export class MessageTypeReader {
     const isOwn = (staticNameProperty.declarations ?? []).some(
       declaration => declaration.parent === classDeclaration
     )
-    const staticName = this.resolveName(staticNameProperty)
+    const staticName = this.names.resolveName(staticNameProperty)
     if (typeof staticName === 'string' && staticName !== 'not-set') {
       if (staticName !== name) {
         this.problems.push(
@@ -550,7 +551,7 @@ export class MessageTypeReader {
       if (!declaration || !nameProperty || isAbstract(ts, declaration)) {
         return undefined
       }
-      const name = this.resolveName(nameProperty)
+      const name = this.names.resolveName(nameProperty)
       return name === 'not-set' ? undefined : name
     }
     const nameProperties: (TS.Symbol | undefined)[] = []
@@ -631,64 +632,6 @@ export class MessageTypeReader {
       )
       read.add(symbol)
     }
-  }
-
-  private resolveName(nameProperty: TS.Symbol): string | 'not-set' | undefined {
-    const { ts } = this
-    const type = this.checker.getTypeOfSymbol(nameProperty)
-    if (type.isStringLiteral()) {
-      return type.value
-    }
-    for (const declaration of nameProperty.declarations ?? []) {
-      if (
-        (ts.isPropertyDeclaration(declaration) ||
-          ts.isVariableDeclaration(declaration)) &&
-        declaration.initializer
-      ) {
-        return this.evaluateString(declaration.initializer, 0)
-      }
-    }
-    return 'not-set'
-  }
-
-  private evaluateString(
-    expression: TS.Expression,
-    depth: number
-  ): string | undefined {
-    const { ts } = this
-    if (depth > MAX_NAME_DEPTH) {
-      return undefined
-    }
-    if (ts.isStringLiteralLike(expression)) {
-      return expression.text
-    }
-    if (
-      ts.isParenthesizedExpression(expression) ||
-      ts.isAsExpression(expression) ||
-      ts.isSatisfiesExpression(expression)
-    ) {
-      return this.evaluateString(expression.expression, depth + 1)
-    }
-    const type = this.checker.getTypeAtLocation(expression)
-    if (type.isStringLiteral()) {
-      return type.value
-    }
-    if (
-      ts.isIdentifier(expression) ||
-      ts.isPropertyAccessExpression(expression)
-    ) {
-      const symbol = this.checker.getSymbolAtLocation(expression)
-      const declaration = symbol && this.resolveAlias(symbol).valueDeclaration
-      if (
-        declaration &&
-        (ts.isPropertyDeclaration(declaration) ||
-          ts.isVariableDeclaration(declaration)) &&
-        declaration.initializer
-      ) {
-        return this.evaluateString(declaration.initializer, depth + 1)
-      }
-    }
-    return undefined
   }
 
   private classKey(symbol: TS.Symbol, where: string): string | undefined {
@@ -1038,7 +981,7 @@ export class MessageTypeReader {
     }
     const exported = this.checker
       .getExportsOfModule(moduleSymbol)
-      .find(candidate => this.resolveAlias(candidate) === symbol)
+      .find(candidate => this.names.resolveAlias(candidate) === symbol)
     const name = exported?.getName()
     return name === 'default' ? undefined : name
   }
@@ -1089,12 +1032,6 @@ export class MessageTypeReader {
     )
   }
 
-  private resolveAlias(symbol: TS.Symbol): TS.Symbol {
-    return symbol.flags & this.ts.SymbolFlags.Alias
-      ? this.checker.getAliasedSymbol(symbol)
-      : symbol
-  }
-
   private describeLocation(symbol: TS.Symbol): string {
     const declaration = symbol.declarations?.[0]
     return declaration
@@ -1122,9 +1059,6 @@ export class MessageTypeReader {
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
-
-const isAbstract = (ts: typeof TS, declaration: TS.ClassDeclaration): boolean =>
-  (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Abstract) !== 0
 
 /**
  * The checker gives a type it can't resolve, such as one from a missing import, the intrinsic `error` type

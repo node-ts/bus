@@ -22,7 +22,7 @@ The bus calls these one at a time, except for `dispose()` once its signal is abo
 
 It also has a readonly `endpointName`: the name of the endpoint the bus runs as, which is the name of the queue it receives from. It identifies the service, so it should be the same on every instance and across restarts. The SQS and RabbitMQ transports use their `queueName`, and `InMemoryQueue` uses its `endpointName` option, `in-memory` by default.
 
-Set `hasMessageTopics` to `true` if each message goes through a topic or exchange of its own, which must exist before it's sent. `bus provision` then warns when a bus hasn't said which messages it sends.
+Set `hasMessageTopics` to `true` if each message goes through a topic or exchange of its own, which must exist before it's sent. `bus provision` then warns when a bus hasn't said which messages it sends. When a topic turns out to be missing as a message is sent, throw `ResourcesNotProvisioned` with the message's `$name` as its third argument, so that the error says how to fix it. Implement `findMissingMessageTopics(messageNames)`, which returns the topics that don't exist and throws an error of your own when the service isn't allowed to check one, to support [`withResourceVerification({ sentMessages: true })`](/guide/provisioning#checking-the-messages-a-bus-sends); without it, a bus with that option fails to start with `MessageTopicVerificationNotSupported`. When `provision()` is given `verifyMessageTopics`, include what the check needs in the runtime permissions. `messageTopicTests()` from `@node-ts/bus-test` checks all of this.
 
 `prepare(coreDependencies)` is called by `build()`. It's given two things to keep: the bus' `messageSerializer`, to write and read message bodies so their Dates and classes are restored, and its `loggerFactory`. Log errors with `serializeError()` from `@node-ts/bus-core`, which never throws, so logging one can't stop a message from being settled. Never log a message's body, attributes or return address, or the broker's raw message, at any level: log its name and `messageId`. An error that quotes them is logged too, such as the `SyntaxError` of `JSON.parse`, so replace it.
 
@@ -123,4 +123,4 @@ The bus doesn't delete the messages that succeed, since the host does. If the ho
 ## See also
 
 - [Custom persistence](/persistence/custom)
-- [`Transport`](/api/bus-core/interfaces/Transport), [`transportTests`](/api/bus-test/functions/transportTests) and [`transportConnectionTests`](/api/bus-test/functions/transportConnectionTests) in the API reference
+- [`Transport`](/api/bus-core/interfaces/Transport), [`transportTests`](/api/bus-test/functions/transportTests), [`transportConnectionTests`](/api/bus-test/functions/transportConnectionTests) and [`messageTopicTests`](/api/bus-test/functions/messageTopicTests) in the API reference
