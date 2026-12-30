@@ -1,10 +1,7 @@
 import type { BusInstance, PruningPlan } from '@node-ts/bus-core'
 import { parseArgs } from 'node:util'
+import { describeError, printFailure, runAndDispose } from '../bus-command'
 import { CommandOutput } from '../generate-message-types/run-generate-message-types'
-import {
-  BusConfigurationModuleNotLoaded,
-  BusConfigurationNotExported
-} from '../provision/error'
 import {
   ImportModule,
   importModule,
@@ -81,12 +78,6 @@ const parseOptions = (args: string[]) =>
     strict: true
   })
 
-/**
- * Describes an error for the command's output
- */
-const describeError = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error)
-
 const toReport = (plans: PruningPlan[], applied: boolean): PruneReport => ({
   formatVersion: 1,
   applied,
@@ -124,16 +115,15 @@ interface PruneCommandOptions {
 
 /**
  * Finds what the bus no longer needs and, with `apply`, prints it before removing only what it printed, then
- * disposes the bus whether that succeeded or not. A failure to dispose it is only reported as a warning, so it
- * neither fails a prune that succeeded nor hides why one failed.
+ * disposes the bus
  */
 const prune = async (
   bus: BusInstance,
   { apply, ...options }: PruneCommandOptions,
   beforeRemoving: (plans: PruningPlan[]) => void,
   output: CommandOutput
-): Promise<PruningPlan[]> => {
-  try {
+): Promise<PruningPlan[]> =>
+  runAndDispose(bus, output, async () => {
     const found = await bus.prune({ ...options, apply: false })
     if (!apply || !hasResources(found)) {
       return found
@@ -144,16 +134,7 @@ const prune = async (
       apply: true,
       only: found.flatMap(({ resources }) => resources)
     })
-  } finally {
-    try {
-      await bus.dispose()
-    } catch (disposeError) {
-      output.error(
-        `Warning: the bus could not be disposed: ${describeError(disposeError)}`
-      )
-    }
-  }
-}
+  })
 
 /**
  * Runs `bus prune`
@@ -241,22 +222,12 @@ export const runPrune = async (
       output
     )
   } catch (error) {
-    if (
-      error instanceof BusConfigurationModuleNotLoaded ||
-      error instanceof BusConfigurationNotExported
-    ) {
-      output.error(`${error.message}\n\n${error.help}`)
-      return 1
-    }
     // Some of it was removed, so say exactly what, before why the rest wasn't
     const incomplete = incompletePlans(error)
     if (incomplete) {
       printReport(incomplete)
     }
-    const help = (error as { help?: unknown } | undefined)?.help
-    output.error(
-      `Pruning failed: ${describeError(error)}${typeof help === 'string' ? `\n\n${help}` : ''}`
-    )
+    printFailure('Pruning failed', error, output)
     return 1
   }
 

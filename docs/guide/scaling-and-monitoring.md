@@ -44,7 +44,7 @@ With [delayed delivery](/guide/delayed-delivery) or the [outbox](/guide/outbox),
 select count(*) from workflows.outgoing_messages where due_at < now() - interval '5 minutes';
 ```
 
-On MongoDB, count the documents in `outgoingmessages` whose `dueAt` is more than 5 minutes ago. If the count grows, check that a bus that [sends stored messages](/guide/delayed-delivery#running-a-dedicated-scheduler) is running, then look for its `Failed to send` logs, which have the broker's error. Nothing is lost meanwhile. If it stays at a few, they're probably messages the broker refuses, or [replies that can't be delivered](/guide/delayed-delivery#replies-that-can-t-be-delivered).
+On MongoDB, count the documents in `outgoingmessages` whose `dueAt` is more than 5 minutes ago. If the count grows, check that a bus that [sends stored messages](/guide/delayed-delivery#running-a-dedicated-scheduler) is running, then look for its `Failed to send` logs, which have the broker's error. Nothing is lost meanwhile. If it stays at a few, they're probably messages the broker refuses, or [replies that can't be delivered](/guide/delayed-delivery#replies-that-can-t-be-delivered). With [`parkAfterRefusals`](/guide/delayed-delivery#parked-messages), the bus stops trying those. `bus failed list --source stored --check` alerts on them, and this query then needs `and available_at <> 'infinity'` to leave them out.
 
 [`@node-ts/bus-opentelemetry`](/guide/opentelemetry#metrics) records failed attempts as `node_ts_bus.failed.messages`, and the time from sending a message to handling it as `node_ts_bus.critical_time`, on any transport.
 
@@ -57,6 +57,7 @@ These come from the bus' [logger](/guide/loggers), and are worth an alert:
 | `Moving message to the dead letter queue`                        | `warn`  | Logged for each message the bus dead-letters, with its `messageName`, `messageId` and `failure`                                                                                                                  |
 | `Failed to handle and dispatch message from transport`           | `error` | The bus couldn't read or settle a message, such as when the broker is down, the queue was deleted or a permission is missing                                                                                     |
 | `Earlier deliveries of a message ended without it being settled` | `warn`  | A message [may be crashing the service](/guide/recoverability#messages-that-never-finish). Not on Amazon SQS or Azure Service Bus, where the broker dead-letters these messages itself, without failure metadata |
+| `Parked stored messages`                                         | `error` | The transport kept refusing messages, so the bus [stopped sending them](/guide/delayed-delivery#parked-messages) until you replay them. `parkedSinceLastLog` has how many, and `bus failed list` prints them all |
 | `No handlers were registered for message`                        | `warn`  | Normal during a deployment. At other times, a [subscription is left over](/guide/recoverability#leftover-subscriptions)                                                                                          |
 
 `Message was unsuccessfully handled` is logged as an error for each failed attempt, including those that succeed when they're retried, so alert on its rate rather than on each one.

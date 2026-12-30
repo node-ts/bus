@@ -6,6 +6,8 @@ import {
   OutgoingMessageDispatcherOptions
 } from '../outgoing-message-dispatcher-options'
 import { OutgoingMessageStore } from '../outgoing-message-store'
+import { ParkingStore } from '../parking-store'
+import { RefusalRecorder } from '../refusal-recorder'
 import { ReplyDispatcher } from '../reply-dispatcher'
 import { ScheduledMessageDispatcher } from '../scheduled-message-dispatcher'
 import { OutgoingMessageSender } from '../stored-message-sender'
@@ -36,6 +38,10 @@ export interface TestDispatcherOptions {
    * Options that differ from the defaults
    */
   options?: Partial<OutgoingMessageDispatcherOptions>
+  /**
+   * How many refusals park a message, if the store parks them
+   */
+  parkAfterRefusals?: number
 }
 
 /**
@@ -46,7 +52,8 @@ export const createDispatcher = ({
   send,
   logger = Mock.ofType<Logger>().object,
   replies = false,
-  options
+  options,
+  parkAfterRefusals
 }: TestDispatcherOptions): TestDispatcher => {
   let paused = false
   const observedLogger: Logger = {
@@ -68,10 +75,24 @@ export const createDispatcher = ({
     fatal: (message, meta) => logger.fatal(message, meta)
   }
   const Dispatcher = replies ? ReplyDispatcher : ScheduledMessageDispatcher
-  const dispatcher = new Dispatcher(store, send, observedLogger, {
+  const dispatcherOptions = {
     ...DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
     ...options
-  })
+  }
+  const dispatcher = new Dispatcher(
+    store,
+    send,
+    observedLogger,
+    dispatcherOptions,
+    parkAfterRefusals === undefined
+      ? undefined
+      : new RefusalRecorder(
+          store as OutgoingMessageStore & ParkingStore,
+          parkAfterRefusals,
+          observedLogger,
+          dispatcherOptions.errorLogIntervalMs
+        )
+  )
   return {
     start: () => dispatcher.start(),
     stop: async () => dispatcher.stop(),

@@ -22,7 +22,10 @@ import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { OutboxNotSupported } from '../outbox'
 import { isOutboxPersistence } from '../outbox/outbox-persistence'
 import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
-import { DelayedDeliveryOptions } from '../outgoing-message'
+import {
+  DelayedDeliveryOptions,
+  InvalidParkingLimit
+} from '../outgoing-message'
 import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
 import {
@@ -87,7 +90,9 @@ export class BusConfiguration {
   private recoverability: RecoverabilityPolicy = defaultRecoverability()
   private abandonedMessageLimit = 10
   private discardUnhandled: UnhandledMessagesOptions['discard'] = false
-  private delayedDelivery: Required<DelayedDeliveryOptions> = { dispatch: true }
+  private delayedDelivery: DelayedDeliveryOptions & { dispatch: boolean } = {
+    dispatch: true
+  }
   private scheduler = false
   private outbox = false
   private autoProvision = false
@@ -677,9 +682,13 @@ export class BusConfiguration {
    * messages sends the scheduled messages in it once they're due. Turn `dispatch` off to leave that to another bus on
    * the same persistence, such as a dedicated scheduler, while this bus still schedules messages with `deliverAfter`
    * and `deliverAt`.
+   *
+   * Set `parkAfterRefusals` to stop retrying a stored message that the transport keeps refusing. Called again, it only
+   * changes the options it's given.
    * @param options how the bus takes part in delayed delivery
    * @default { dispatch: true }
    * @throws BusAlreadyInitialized if called after the bus has been built
+   * @throws InvalidParkingLimit if `parkAfterRefusals` isn't a whole number of 1 or more
    * @example
    * // A service whose scheduled messages are sent by a dedicated scheduler
    * Bus.configure()
@@ -691,8 +700,17 @@ export class BusConfiguration {
       throw new BusAlreadyInitialized()
     }
 
+    const { dispatch, parkAfterRefusals } = options
+    if (
+      parkAfterRefusals !== undefined &&
+      (!Number.isSafeInteger(parkAfterRefusals) || parkAfterRefusals < 1)
+    ) {
+      throw new InvalidParkingLimit(parkAfterRefusals)
+    }
     this.delayedDelivery = {
-      dispatch: options.dispatch ?? this.delayedDelivery.dispatch
+      dispatch: dispatch ?? this.delayedDelivery.dispatch,
+      parkAfterRefusals:
+        parkAfterRefusals ?? this.delayedDelivery.parkAfterRefusals
     }
     return this
   }

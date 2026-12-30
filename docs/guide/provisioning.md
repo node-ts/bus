@@ -35,7 +35,7 @@ A service that only sends, such as an API, adds `asSendOnly()`. It then has no q
 
 The topics of [custom handlers](/guide/messages/system-messages) belong to another system, so they're subscribed to but never created.
 
-Provisioning is idempotent: what exists is left as it is and what's missing is created, so it can run on every deploy. It never deletes anything. To remove the subscriptions and bindings of messages a service no longer handles, [prune](/guide/pruning) it after a rollout.
+Provisioning is idempotent: what exists is left as it is and what's missing is created, so it can run on every deploy. It never deletes anything. The Postgres persistence adds a column to its outgoing messages table when a bus starts to [park messages](/persistence/postgres#parked-messages). To remove the subscriptions and bindings of messages a service no longer handles, [prune](/guide/pruning) it after a rollout.
 
 ## Exporting the bus configuration
 

@@ -9,6 +9,7 @@
     "packages/*/src/**/*.ts",
     "packages/*/src/**/*.mts",
     "packages/*/test/**/*.ts",
+    "packages/*/test/**/*.mts",
     "test/**/*.ts",
     "jest.config.ts"
   ]
