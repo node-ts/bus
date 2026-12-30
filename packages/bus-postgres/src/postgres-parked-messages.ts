@@ -123,64 +123,43 @@ export const selectParkedMessages = async (
 }
 
 /**
- * Changes the rows of `ids` that are parked, and returns their ids. When two operators choose the same messages, each
- * is changed by one of them.
+ * Makes a function that changes the rows of `ids` that are parked, and returns their ids. When two operators choose the
+ * same messages, each is changed by one of them.
+ * @param change the start of the statement, on the table as `outgoing`, that takes the rows from `parked`
  */
-const changeParked = async (
-  postgres: Queryable,
-  table: string,
-  ids: string[],
-  change: string
-): Promise<string[]> => {
-  if (ids.length === 0) {
-    return []
+const changeParked =
+  (change: (table: string) => string) =>
+  async (
+    postgres: Queryable,
+    table: string,
+    ids: string[]
+  ): Promise<string[]> => {
+    const result = await postgres.query(
+      `
+        with parked as (
+          select id from ${table}
+          where id = any($1::text[]) and ${PARKED}
+          for update skip locked
+        )
+        ${change(table)} parked
+        where outgoing.id = parked.id
+        returning outgoing.id;`,
+      [ids]
+    )
+    return (result.rows as { id: string }[]).map(({ id }) => id)
   }
-  const result = await postgres.query(
-    `
-      with parked as (
-        select id from ${table}
-        where id = any($1::text[]) and ${PARKED}
-        for update skip locked
-      )
-      ${change}
-      returning outgoing.id;`,
-    [ids]
-  )
-  return (result.rows as { id: string }[]).map(({ id }) => id)
-}
 
 /**
- * Makes parked messages claimable straight away, by the database's clock, forgets their refusals, and returns the ids of
- * those that were parked
+ * Makes parked messages claimable straight away, by the database's clock, and forgets their refusals
  */
-export const replayParkedMessages = async (
-  postgres: Queryable,
-  table: string,
-  ids: string[]
-): Promise<string[]> =>
-  changeParked(
-    postgres,
-    table,
-    ids,
-    `update ${table} as outgoing
-      set available_at = now(), failure = null
-      from parked
-      where outgoing.id = parked.id`
-  )
+export const replayParkedMessages = changeParked(
+  table =>
+    `update ${table} as outgoing set available_at = now(), failure = null from`
+)
 
 /**
- * Deletes parked messages, and returns the ids of those that were parked
+ * Deletes parked messages
  */
-export const deleteParkedMessages = async (
-  postgres: Queryable,
-  table: string,
-  ids: string[]
-): Promise<string[]> =>
-  changeParked(
-    postgres,
-    table,
-    ids,
-    `delete from ${table} as outgoing
-      using parked
-      where outgoing.id = parked.id`
-  )
+export const deleteParkedMessages = changeParked(
+  table => `delete from ${table} as outgoing using`
+)
