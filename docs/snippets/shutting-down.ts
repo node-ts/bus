@@ -1,10 +1,10 @@
+// #region dispose
 import { Bus } from '@node-ts/bus-core'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 import { ReserveRoom } from './messages/reserve-room.js'
 
-// #region dispose
 const bus = Bus.configure().withHandler(reserveRoomHandler).build()
 await bus.initialize()
 await bus.start()

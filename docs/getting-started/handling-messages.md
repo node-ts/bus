@@ -61,7 +61,7 @@ docker run -d --name reservations-rabbitmq -p 5672:5672 rabbitmq:4.3
 npm i @node-ts/bus-rabbitmq
 ```
 
-Then, in `src/index.ts`, give the bus the transport where it's configured:
+Then, in `src/index.ts`, import the transport and give it to the bus where it's configured. Keep the import of `ReserveRoom`, and the rest of the file:
 
 <<< @/snippets/handling-messages-rabbitmq.ts#transport
 

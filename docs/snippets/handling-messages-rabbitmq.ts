@@ -1,8 +1,8 @@
+// #region transport
 import { Bus } from '@node-ts/bus-core'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
 import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 
-// #region transport
 const bus = Bus.configure()
   .withTransport(
     new RabbitMqTransport({
