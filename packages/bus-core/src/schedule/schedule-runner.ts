@@ -145,9 +145,10 @@ export class ScheduleRunner {
     let numFailures = 0
     while (!stopping.aborted) {
       if (!this.isDue(running)) {
-        const now = Date.now()
-        const untilNext = running.occurrences.next(now) - now
-        await sleepUnlessAborted(Math.min(untilNext, MAX_WAIT_MS), stopping)
+        await sleepUnlessAborted(
+          Math.min(untilNext(running), MAX_WAIT_MS),
+          stopping
+        )
         continue
       }
       await sleepUnlessAborted(Math.random() * MAX_JITTER_MS, stopping)
@@ -171,11 +172,12 @@ export class ScheduleRunner {
         }
         const retryInMs = Math.min(
           FIRST_RETRY_MS * 2 ** numFailures++,
-          MAX_WAIT_MS
+          MAX_WAIT_MS,
+          untilNext(running)
         )
         this.logger.error(
           isConflict
-            ? `Failed to save a schedule, since its stored state keeps being changed, or can't be updated. Look at the row or document in ${ScheduleState.NAME} whose scheduleId is this one. It's tried again until its next time.`
+            ? `Failed to save a schedule, since its stored state keeps being changed, is held by an instance that hangs, or can't be updated. Look at the row or document in ${ScheduleState.NAME} whose scheduleId is this one. It's tried again until its next time.`
             : "Failed to send a schedule's message. It's tried again until its next time.",
           { schedule: id, retryInMs, error: serializeError(error) }
         )
@@ -303,6 +305,11 @@ export class ScheduleRunner {
       leaveSlot()
     }
   }
+}
+
+const untilNext = ({ occurrences }: RunningSchedule): Milliseconds => {
+  const now = Date.now()
+  return occurrences.next(now) - now
 }
 
 const isAhead = (time: Milliseconds, now: Milliseconds): boolean =>

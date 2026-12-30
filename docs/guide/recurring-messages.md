@@ -84,7 +84,7 @@ A handler that takes minutes needs a transport that [renews its lease](/guide/lo
 
 ### When a process hangs
 
-A process that hangs, or whose host is gone, while it sends holds that schedule until the database ends its transaction. On Postgres that takes 10 seconds. On MongoDB it's up to a minute (`transactionLifetimeLimitSeconds`). The times in between are skipped, other than the latest.
+A process that hangs, or whose host is gone, while it sends holds that schedule until the database ends its transaction. On Postgres that takes 10 seconds. On MongoDB it takes 60 to 90 seconds, unless you lower the server's `transactionLifetimeLimitSeconds`. The times in between are skipped, other than the latest.
 
 ## Where to declare it
 

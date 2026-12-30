@@ -633,6 +633,20 @@ describe('BusInstance', () => {
       expect(logger.holding('bus_schedules')[0]).toContain('hourly-report')
     })
 
+    it('should not wait past the next time after many failures', async () => {
+      await start({ ...hourly, cron: '* * * * *' })
+      persistence.before = async call => {
+        if (call === 'getWorkflowState') {
+          throw new Error('down')
+        }
+      }
+      // It would try again 31 and 63 seconds after the first
+      await pass(MINUTE + 50_000)
+      persistence.before = undefined
+      await pass(11_000)
+      expect(queue.hours).toEqual(['2027-03-01T00:32:00.000Z'])
+    })
+
     it('should save a schedule again whose row was removed', async () => {
       await start()
       persistence.isEmptied = true
