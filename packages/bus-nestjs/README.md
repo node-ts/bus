@@ -1,6 +1,6 @@
 # @node-ts/bus-nestjs
 
-The [NestJS](https://nestjs.com) module for [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. Class handlers and workflows are providers, resolved from Nest's container with their dependencies, and the bus is started and stopped with the application.
+The [NestJS](https://nestjs.com) module for [@node-ts/bus](https://node-ts.github.io/bus), a service bus for Node.js: reliable events and sagas between TypeScript services, on the broker and database you already run. Class handlers and workflows are providers, resolved from Nest's container with their dependencies, and the bus is started and stopped with the application.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-nestjs)](https://www.npmjs.com/package/@node-ts/bus-nestjs)
 

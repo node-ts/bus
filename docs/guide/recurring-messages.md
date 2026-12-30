@@ -1,5 +1,6 @@
 ---
 title: Recurring messages
+titleTemplate: ':title on a cron schedule | @node-ts/bus'
 description: Send a message on a cron schedule or at an interval with defineSchedule() and withSchedule(), once for each time however many instances run.
 ---
 

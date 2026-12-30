@@ -1,5 +1,6 @@
 ---
 title: Deploying
+titleTemplate: ':title without losing messages | @node-ts/bus'
 description: Provision, roll out, then prune. How to deploy a new version of a service without losing messages, with health checks, in containers and on Kubernetes.
 ---
 

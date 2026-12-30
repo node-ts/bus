@@ -1,5 +1,6 @@
 ---
 title: Health checks
+titleTemplate: ':title for message consumers | @node-ts/bus'
 description: Use bus.health() for the liveness and readiness probes of Kubernetes, Amazon ECS and NestJS, and to alert when a service can't reach its broker or database.
 ---
 

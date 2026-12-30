@@ -1,6 +1,7 @@
 ---
 title: Retries and dead letters
-description: Error handling for messages. Decide when a failed message is retried and when it goes to the dead letter queue, and read why it failed.
+titleTemplate: ':title for failed messages | @node-ts/bus'
+description: Error handling for messages. Retry a failed message with exponential backoff, decide when it goes to the dead letter queue, and read why it failed.
 ---
 
 # Retries and dead letters
