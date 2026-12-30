@@ -21,10 +21,10 @@ curl -X POST http://localhost:3000/rooms/room-1/reservations
 
 It logs that it reserved the room, and releases it 10 seconds later, since nobody paid. Press Ctrl+C once to stop it. It finishes what it's doing first, which can take 10 seconds.
 
-- **After you change the code**, it restarts by itself.
+- **After you change the code**, it restarts by itself, once it has finished what it's doing.
 - **After you add a message, handler or workflow**, it stops with `ResourcesNotProvisioned`. Run `npm run provision`, then type `rs` and Enter where it runs, to restart it. That creates the queues and tables, and the service itself never does.
 - **To see what the bus does**, add `'debug'` to the `logger` levels in `main.ts`.
-- **If a port is taken**, change it in both `compose.yaml` and `.env`. In `compose.yaml`, that's the first of the two numbers. The service's own port, 3000, is `PORT` in `.env`.
+- **If a port is taken**, change it in both `compose.yaml` and `.env`. In `compose.yaml`, that's the first of its two port numbers. The service's own, 3000, is `PORT` in `.env`.
 
 `npm test` runs the tests, without Docker. `docker compose up --build` runs everything in containers instead, the service included, so stop the one that `npm run start:dev` runs first. `docker compose down --volumes` removes them and their data. Docker Compose doesn't read `.env.local`, so what's only there doesn't reach the containers.
 
@@ -40,7 +40,7 @@ With pnpm or yarn, change the `Dockerfile` to copy its lockfile instead of `pack
 | `reservations/reservation.workflow.ts`    | Starts on the event, and releases the room after a timeout                                        |
 | `reservations/reservations.module.ts`     | Registers these                                                                                   |
 | `app.module.ts`                           | Reads the settings from the environment, `.env.local` or `.env`, and configures the bus with them |
-| `transport.ts`, `persistence.ts`          | Connect the bus to {{transport}} and {{persistence}}                                              |
+| `transport.ts`, `persistence.ts`          | Create the bus' transport and persistence, with those settings                                    |
 | `main.ts`                                 | Runs the service, and the bus with it                                                             |
 | `provision-bus.ts`                        | Gives `npm run provision` the bus, without running the service                                    |
 

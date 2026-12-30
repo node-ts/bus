@@ -8,8 +8,8 @@
   },
   "scripts": {
     "build": "nest build",
-    "start": "nest start",
-    "start:dev": "nest start --watch",
+    "start": "nest start --no-shell",
+    "start:dev": "nest start --watch --no-shell",
     "start:prod": "node dist/main.js",
     "test": "vitest run",
     "provision": "nest build && bus provision dist/provision-bus.js"
