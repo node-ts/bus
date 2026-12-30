@@ -45,7 +45,7 @@ Then use them in `bus.ts`, add their packages to `package.json`, and let `index.
 
 ::: code-group
 
-<<< @/tutorial/steps/broker-and-database/sales/src/bus.ts{2-3,5,8,11-18} [sales/src/bus.ts]
+<<< @/tutorial/steps/broker-and-database/sales/src/bus.ts{2-3,5,8,11-20} [sales/src/bus.ts]
 
 <<< @/../examples/order-fulfilment/sales/package.json{9-10,16-17} [sales/package.json]
 
@@ -76,7 +76,7 @@ RabbitMqTransport (… resources)
 …
 ```
 
-It lists what it created, such as the queue `sales`. Most of the list are queues in which messages wait before they're retried. It's safe to run again, and you'll do so whenever you add a message, a handler or a service. If you forget it, the service stops at once with `ResourcesNotProvisioned`, which says what's missing.
+It lists what it created, such as the queue `sales`. Most of the list are queues in which messages wait before they're retried. It's safe to run again, and you'll do so whenever you add a message, a handler or a service. If you forget it, the service stops at once with `ResourcesNotProvisioned`, which says what's missing. `withResourceVerification({ sentMessages: true })` in `bus.ts` has it [check the messages it sends](/guide/provisioning#checking-the-messages-a-bus-sends) too.
 
 ## Run it
 

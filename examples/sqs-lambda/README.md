@@ -56,4 +56,4 @@ docker compose exec localstack awslocal logs filter-log-events --region ${AWS_RE
 
 ## On AWS
 
-Create the function and its trigger with what you deploy with, such as CDK or Terraform. Take over the settings in `deploy.ts`, with `nodejs24.x` as the runtime, and give its role [these permissions](https://node-ts.github.io/bus/transports/sqs-lambda#installation). Run `npm run provision` before each deployment, without `AWS_ENDPOINT_URL`. Any other service can send to it: a bus with the same messages, on the SQS transport.
+Create the function and its trigger with what you deploy with, such as CDK or Terraform. Take over the settings in `deploy.ts`, with `nodejs24.x` as the runtime, and give its role [these permissions](https://node-ts.github.io/bus/transports/sqs-lambda#installation). They include `sns:GetTopicAttributes`, since the bus doesn't start when the topic of a message it sends is missing. Run `npm run provision` before each deployment, without `AWS_ENDPOINT_URL`. Any other service can send to it: a bus with the same messages, on the SQS transport.

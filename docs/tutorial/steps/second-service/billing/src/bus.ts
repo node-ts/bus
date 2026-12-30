@@ -14,3 +14,5 @@ export const busConfiguration = (): BusConfiguration =>
     .withOutbox()
     .withHandler(requestPaymentHandler)
     .withSentMessages(PaymentReceived)
+    // Doesn't start if provisioning hasn't prepared the transport for one of them
+    .withResourceVerification({ sentMessages: true })

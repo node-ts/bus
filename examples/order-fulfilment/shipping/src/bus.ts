@@ -27,3 +27,5 @@ export const busConfiguration = (): BusConfiguration =>
       OrderCancelled,
       PaymentOverdue
     )
+    // Doesn't start if provisioning hasn't prepared the transport for one of them
+    .withResourceVerification({ sentMessages: true })
