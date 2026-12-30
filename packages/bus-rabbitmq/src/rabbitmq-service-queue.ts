@@ -1,5 +1,6 @@
 import {
   Logger,
+  Milliseconds,
   ResourcesNotProvisioned,
   serializeError
 } from '@node-ts/bus-core'
@@ -20,6 +21,11 @@ import { RabbitMqTopologyDefinition } from './rabbitmq-topology'
 import { RabbitMqTopologyKeeper } from './rabbitmq-topology-keeper'
 import { RepeatedErrorLog } from './repeated-error-log'
 import { StopPeriod } from './stop-period'
+
+/**
+ * How long provisioning can take to bind a queue that it has declared. It needs a few round trips to the broker.
+ */
+const BINDING_TIME_MS: Milliseconds = 10_000
 
 /**
  * Why the topology may be missing, so that RabbitMQ could confirm a message that needs it and then drop it
@@ -61,7 +67,8 @@ export interface HeldMessages {
  *
  * - A message this service handles waits, or is rejected if somebody has to fix the queue first (`refusalFor`). That's only
  *   known when the bus provisioned at startup.
- * - A retry waits, since it comes back through the queue's exchange, unless the queue is still consumed from.
+ * - A retry waits, since it comes back through the queue's exchange, unless the queue is still consumed from. One that's due
+ *   before the queue is sure to be bound to that exchange goes straight to the queue instead (`mayBeUnbound`).
  * - Anything else is sent, dead letters included.
  * - Once the time that stopping takes has passed, nothing waits. Sends are rejected, and retries dead-lettered.
  * - A message whose consumer the broker cancelled is copied, rather than left to the broker, when the bus stops before
@@ -85,6 +92,10 @@ export class RabbitMqServiceQueue {
    * so a copy of one would be another message.
    */
   private isUnavailable = false
+  /**
+   * When the queue was last found again after it was missing, as a timestamp in milliseconds
+   */
+  private foundAt = 0
   private held: HeldMessages | undefined
   private readonly refusalLog: RepeatedErrorLog
 
@@ -169,6 +180,21 @@ export class RabbitMqServiceQueue {
     return this.stopPeriod.isOverdue
       ? { ...refusal, isTemporary: false, hasStopped: true }
       : { ...refusal, isTemporary: true }
+  }
+
+  /**
+   * Whether the queue may not be bound to its exchange yet when a retry falls due, so that RabbitMQ would drop it.
+   * Provisioning declares a missing queue before it binds it, and AMQP can't tell whether that's done. When the bus
+   * provisioned at startup, it binds the queue itself before the queue counts as found.
+   * @param delay how long until the retry falls due, in milliseconds
+   */
+  mayBeUnbound(delay: Milliseconds): boolean {
+    if (this.topology.declaresAtRuntime) {
+      return false
+    }
+    const now = Date.now()
+    const foundAt = this.currentRefusal ? now : this.foundAt
+    return now + delay < foundAt + BINDING_TIME_MS
   }
 
   /**
@@ -339,6 +365,7 @@ export class RabbitMqServiceQueue {
       return
     }
     this.currentRefusal = undefined
+    this.foundAt = Date.now()
     if (this.refusalLog.reset()) {
       this.logger.info('RabbitMQ topology restored', {
         queueName: this.definition.queueName
