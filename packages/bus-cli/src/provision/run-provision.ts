@@ -34,7 +34,8 @@ or TypeScript that Node can run by stripping its types.
 
 On a transport with a topic or exchange for each message, it then reads the module's TypeScript source, if it's there,
 and warns about messages that the code sends but the bus wasn't told about with withSentMessages(). That happens in a
-process of its own, which can take a few hundred MB of memory, and is skipped when less than 450 MB is free.
+process of its own, which can take a few hundred MB of memory, and is skipped when less than 450 MB is free, except with
+--strict.
 
 Options:
       --export <name>  The export to use (default: default)

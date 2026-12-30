@@ -288,9 +288,10 @@ export class BusConfiguration {
       throw new BusAlreadyInitialized()
     }
 
-    this.verifyResources = verify !== false
+    // JavaScript can pass any value, such as a setting that isn't set, and any falsy one turns the check off
+    this.verifyResources = !!verify
     this.verifySentMessages =
-      typeof verify === 'object' && !!verify.sentMessages
+      typeof verify === 'object' && !!verify?.sentMessages
     return this
   }
 

@@ -70,7 +70,7 @@ It imports the module, builds the bus, provisions it and disposes it. It never i
 | `--entry <path>`          | The module's TypeScript source, one file, when it can't be found from its `tsconfig.json` or source map.                                 |
 | `--no-sent-message-check` | Doesn't [look for messages the bus wasn't told about](#finding-unlisted-messages).                                                       |
 
-The exit code is `0` on success, `1` if the module can't be loaded or provisioning fails, `2` for invalid options, such as an `--entry` that doesn't exist or doesn't export the bus, and `3` if `--strict` finds a message the bus wasn't told about.
+The exit code is `0` on success, `1` if the module can't be loaded, provisioning fails or `--strict` couldn't check, `2` for invalid options, such as an `--entry` that doesn't exist or doesn't export the bus, and `3` if `--strict` finds a message the bus wasn't told about.
 
 A dry run with `--permissions` is a quick way to review a change, or to write the infrastructure yourself:
 
@@ -122,7 +122,7 @@ npx bus provision dist/bus-configuration.js --export busConfiguration --dry-run 
 
 It finds the source of a compiled module from the nearest `tsconfig.json`, or from its source map. For a bundle of several files, pass the source file that exports the bus with `--entry`. Without the source, as in an image that only has the compiled code, nothing is checked, and `--strict` exits with `1`.
 
-Reading the source takes about a second and 350 MB of memory for a small service, and a few seconds and up to 1 GB for one with over a thousand handlers. It's done in a process of its own once everything is provisioned, so if it fails or runs out of memory, there's a warning and the exit code is still `0`. With less than 450 MB of free memory, it isn't tried. To turn it off, pass `--no-sent-message-check`. With `--strict` or `--entry`, it's done before anything is provisioned.
+Reading the source takes about a second and 350 MB of memory for a small service, and a few seconds and up to 1 GB for one with over a thousand handlers. It's done in a process of its own once everything is provisioned, so if it fails or runs out of memory, there's a warning and the exit code is still `0`. With less than 450 MB of free memory, it isn't tried, except with `--strict`. To turn it off, pass `--no-sent-message-check`. With `--strict` or `--entry`, it's done before anything is provisioned.
 
 It only warns when it's certain which message is sent, so **no warning doesn't mean that nothing is missing**. It can't see:
 
@@ -131,13 +131,13 @@ It only warns when it's certain which message is sent, so **no warning doesn't m
 - the code of installed packages, or of other packages in a monorepo that are imported from their build
 - handlers that are only found when the service runs, such as by reading a folder
 - which bus sends a message, when the code configures several, or calls a function that configures one more than once. Nothing is checked then, and `--strict` exits with `1`.
-- what's sent with a bus that an installed package exports, since that bus lists its own messages
+- what's sent by using a bus that an installed package exports directly, as in `auditBus.publish(…)`, since that bus lists its own messages. When that bus is passed on instead, such as to a handler's constructor, what's sent with it can still be warned about.
 
 Importing the module runs its statements, and those of the modules it imports, so handlers that are registered there, such as by `bus.withHandler(handler)`, are found. Code that's only used in some environments counts, since it can still send the message.
 
 ### The JSON report
 
-`--json` prints a report for CI checks and infrastructure tooling. Fields are only ever added to it, unless `formatVersion` changes:
+`--json` prints a report for CI checks and infrastructure tooling. There's no report when the command exits with anything but `0`: with `--strict --json`, stdout is empty on exit codes `1` and `3`, and the reason is on stderr. Fields are only ever added to the report, unless `formatVersion` changes:
 
 ```json
 {

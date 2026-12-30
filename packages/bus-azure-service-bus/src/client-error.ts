@@ -23,18 +23,22 @@ export const isAccessDenied = (error: unknown): error is ServiceBusError =>
 
 /**
  * Adds an explanation to the text of an error of the client. The error stays the same one, with its class, name and
- * fields, so code that checks for it still works.
+ * fields, so code that checks for it still works. One that can't be changed, such as a frozen one, is returned as it is.
  */
 export const explainError = <T extends Error>(
   error: T,
   explanation: string
 ): T => {
-  // The client could reject with the same error twice
-  if (!error.message.includes(explanation)) {
-    const frames = /\n\s+at [^]*$/.exec(error.stack ?? '')?.[0] ?? ''
-    error.message = `${error.message.replace(/\.?\s*$/, '')}. ${explanation}`
-    // The stack has a copy of the text, which is what's logged
-    error.stack = `${error.name}: ${error.message}${frames}`
+  try {
+    // The client could reject with the same error twice
+    if (!error.message.includes(explanation)) {
+      const frames = /\n\s+at [^]*$/.exec(error.stack ?? '')?.[0] ?? ''
+      error.message = `${error.message.replace(/\.?\s*$/, '')}. ${explanation}`
+      // The stack has a copy of the text, which is what's logged
+      error.stack = `${error.name}: ${error.message}${frames}`
+    }
+  } catch {
+    // Explaining it must not replace it with another error
   }
   return error
 }

@@ -310,6 +310,33 @@ describe('BusInstance provisioning', () => {
         .withSentMessages(SentEvent)
         .withResourceVerification({ sentMessages: true })
 
+    // JavaScript can pass any value
+    it.each([
+      [undefined, false, false],
+      [null, false, false],
+      [0, false, false],
+      [false, false, false],
+      [true, true, false],
+      [{ sentMessages: true }, true, true]
+    ])(
+      'should, for withResourceVerification(%j), check resources: %s, and topics of sent messages: %s',
+      async (value, checksResources, checksMessageTopics) => {
+        const queue = new VerifyingQueue()
+        const sut = configureSender(queue)
+          .withResourceVerification(value as boolean)
+          .build()
+        await sut.initialize()
+        await sut.dispose()
+
+        expect(queue.initializationOptions?.verifyResources).toEqual(
+          checksResources
+        )
+        expect(queue.checkedMessageNames !== undefined).toEqual(
+          checksMessageTopics
+        )
+      }
+    )
+
     it('should not initialize without the topic of a message it sends, naming it', async () => {
       const queue = new VerifyingQueue()
       const sut = configureSender(queue).asSendOnly().build()
