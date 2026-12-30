@@ -302,6 +302,26 @@ If it still can't be sent to the dead letter queue, for example because the queu
 
 In a [Lambda function](/transports/sqs-lambda#records-that-can-t-be-read), these messages are reported to Lambda as failed instead.
 
+## Requests and cost
+
+AWS bills SQS and SNS by the request, and each 64 kB of a request counts as one. This is what the transport makes:
+
+- **Receiving:** one request for each message, and one every `waitTimeSeconds` for each message the bus could handle at once while there are none. See [Concurrency and instances](/guide/scaling-and-monitoring#concurrency-and-instances).
+- **Publishing:** messages of one type that are sent at the same moment go together, up to 10 in a request if they fit in `maxMessageSize`. That covers a `Promise.all()` of sends, and what a handler sends, with or without an [outbox](/guide/outbox). A handler that publishes 100 events of one type makes 10 requests. Messages of different types have different topics, so they never share a request.
+- **Deleting:** one request for each message.
+
+Nothing waits to be sent with others, so a message that's sent by itself leaves at once. If SNS doesn't confirm one message of a request, only that one is sent again by itself, and only its `send()` or `publish()` rejects if that fails too. A request that's throttled, or that SNS doesn't answer, fails for every message in it: they all reject, because sending them again could deliver them twice.
+
+It needs no settings or extra permissions, since `sns:Publish` covers these requests. On FIFO topics, every message has a request of its own.
+
+### Client middleware and AWS SDK tracing
+
+Messages that are sent together go in a `PublishBatchCommand`. Middleware on an `SNSClient` of your own, and instrumentation of the AWS SDK, that only handle `PublishCommand` don't see them, so any trace context they add to each message is missing.
+
+OpenTelemetry's `@opentelemetry/instrumentation-aws-sdk` is one of these. The bus doesn't use the context it adds, which arrives in the envelope that SNS puts around a message. Without it, that instrumentation's receive spans no longer link to the publisher if you've turned on `sqsExtractContextPropagationFromPayload`, and neither can other subscribers of the topic.
+
+[`@node-ts/bus-opentelemetry`](/guide/opentelemetry) links each message to where it was sent, however it's published.
+
 ## Shutting down
 
 A bus that's stopping waits for the receive request in progress, which SQS answers within `waitTimeSeconds`, 10 seconds by default. Ending the request early could hide a message that SQS had just handed over until its visibility timeout, and count as a failed attempt. Docker kills a container after 10 seconds, so [give it 30](/getting-started/shutting-down#in-a-container), or lower `waitTimeSeconds`. Keep `waitTimeSeconds` below the [deadline](/getting-started/shutting-down#giving-it-a-deadline) you give the bus too.

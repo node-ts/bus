@@ -5,6 +5,7 @@ import {
   ListSubscriptionsByTopicCommandInput,
   ListSubscriptionsByTopicResponse,
   ListSubscriptionsCommand,
+  PublishCommand,
   SNSClient,
   SubscribeCommand,
   UnsubscribeCommand
@@ -4128,6 +4129,67 @@ describe('sqs-transport', () => {
           )
         })
       })
+    })
+  })
+
+  describe('when the clients are mocks that only know PublishCommand', () => {
+    const Sent = defineEvent('sent-event')()
+    let sns: IMock<SNSClient>
+    let bus: BusInstance
+
+    beforeEach(async () => {
+      sns = Mock.ofType<SNSClient>()
+      sns
+        .setup(s =>
+          s.send(
+            It.is((command: any) => command instanceof PublishCommand),
+            It.isAny()
+          )
+        )
+        .returns(async () => ({ MessageId: 'sent', $metadata: {} }))
+      bus = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withTransport(
+          new SqsTransport(
+            {
+              awsRegion: 'us-east-1',
+              awsAccountId: '123456789012',
+              queueName: 'orders'
+            },
+            Mock.ofType<SQSClient>().object,
+            sns.object
+          )
+        )
+        .withResourceVerification(false)
+        .asSendOnly()
+        .build()
+      await bus.initialize()
+    })
+
+    afterEach(async () => {
+      jest.useRealTimers()
+      await bus.dispose()
+    })
+
+    const verifyPublishes = (count: number) =>
+      sns.verify(
+        s =>
+          s.send(
+            It.is((command: any) => command instanceof PublishCommand),
+            It.isAny()
+          ),
+        Times.exactly(count)
+      )
+
+    it('should publish each of several messages that are sent at once', async () => {
+      await Promise.all([1, 2, 3].map(async () => bus.publish(Sent())))
+      verifyPublishes(3)
+    })
+
+    it('should publish while a test uses fake timers', async () => {
+      jest.useFakeTimers()
+      await bus.publish(Sent())
+      verifyPublishes(1)
     })
   })
 
