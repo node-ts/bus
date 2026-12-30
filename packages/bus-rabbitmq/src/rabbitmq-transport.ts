@@ -150,6 +150,7 @@ export class RabbitMqTransport implements Transport<RabbitMqMessage> {
       this.connection,
       this.serviceQueue,
       this.publisher,
+      this.limits.deliveryCheckMs,
       this.logger
     )
     this.copier = new RabbitMqMessageCopier(

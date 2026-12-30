@@ -79,6 +79,13 @@ export class RabbitMqDeliveries {
   }
 
   /**
+   * Whether a message received on a channel hasn't been settled, such as while it's being handled
+   */
+  hasUnsettled(channel: Channel): boolean {
+    return !!this.unsettledCounts.get(channel)
+  }
+
+  /**
    * Whether the channel a message was received on is still open
    */
   canSettle(message: RabbitMqMessage): boolean {
@@ -152,10 +159,7 @@ export class RabbitMqDeliveries {
   }
 
   private closeIfSettled(channel: Channel): void {
-    if (
-      this.retiredChannels.has(channel) &&
-      !this.unsettledCounts.get(channel)
-    ) {
+    if (this.retiredChannels.has(channel) && !this.hasUnsettled(channel)) {
       this.retiredChannels.delete(channel)
       abandonChannel(channel)
     }
