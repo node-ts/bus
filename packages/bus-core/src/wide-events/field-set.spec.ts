@@ -7,6 +7,12 @@ const recorded = (...added: unknown[]): Record<string, unknown> => {
   return sut.toObject()
 }
 
+const revokedProxy = (): unknown => {
+  const { proxy, revoke } = Proxy.revocable({ a: 1 }, {})
+  revoke()
+  return proxy
+}
+
 describe('FieldSet', () => {
   describe('when values of every type are added', () => {
     it.each([
@@ -19,6 +25,11 @@ describe('FieldSet', () => {
       ['Infinity', -Infinity, '-Infinity'],
       ['a Date', new Date(0), '1970-01-01T00:00:00.000Z'],
       ['an invalid Date', new Date(NaN), 'Invalid Date'],
+      [
+        'a Date whose toISOString() returns an object',
+        Object.assign(new Date(0), { toISOString: () => ({ a: 1n }) }),
+        '1970-01-01T00:00:00.000Z'
+      ],
       ['an object', { a: 1 }, '[Unsupported: object]'],
       ['an array', ['a'], '[Unsupported: object]'],
       ['a function', () => undefined, '[Unsupported: function]'],
@@ -68,18 +79,24 @@ describe('FieldSet', () => {
     })
   })
 
+  describe('when reading one of the fields throws', () => {
+    it('should say so, and keep the others', () => {
+      const fields = {
+        a: 1,
+        get b() {
+          throw new Error('Unreadable')
+        },
+        c: 3
+      }
+      expect(recorded(fields)).toEqual({ a: 1, b: '[Unreadable]', c: 3 })
+    })
+  })
+
   describe('when it is given something that is not fields', () => {
     it.each([
       ['nothing', undefined],
       ['null', null],
-      [
-        'an object that throws',
-        {
-          get field() {
-            throw new Error('Unreadable')
-          }
-        }
-      ]
+      ['a revoked proxy', revokedProxy()]
     ])('should not throw for %s', (_name, fields) => {
       expect(recorded(fields)).toEqual({})
     })

@@ -9,6 +9,7 @@ import {
 const MAX_FIELDS = 50
 const MAX_NAME_LENGTH = 200
 const MAX_VALUE_LENGTH = 1_000
+const UNREADABLE = '[Unreadable]'
 
 const toRecordedValue = (
   value: Exclude<TelemetryFieldValue, undefined>
@@ -28,7 +29,8 @@ const toRecordedValue = (
   }
   // JavaScript can pass anything, which is named rather than read, since that could throw or take long
   return isInstanceOf(value, Date)
-    ? readOr(() => value.toISOString(), 'Invalid Date')
+    ? // Not its own toISOString(), which could return anything
+      readOr(() => Date.prototype.toISOString.call(value), 'Invalid Date')
     : `[Unsupported: ${typeof value}]`
 }
 
@@ -51,8 +53,10 @@ export class FieldSet {
    * Adds fields. It never throws, whatever it's given.
    */
   add(fields: TelemetryFields): void {
-    // A getter could throw, and JavaScript could pass nothing at all
-    for (const [key, value] of readOr(() => Object.entries(fields), [])) {
+    // JavaScript could pass nothing at all
+    for (const key of readOr(() => Object.keys(fields), [])) {
+      // A getter could throw, which mustn't lose the other fields
+      const value = readOr(() => fields[key], UNREADABLE)
       if (value === undefined) {
         continue
       }
