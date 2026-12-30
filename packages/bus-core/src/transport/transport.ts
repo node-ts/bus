@@ -433,7 +433,8 @@ export interface Transport<TransportMessageType = {}> {
    * `withResourceVerification({ sentMessages: true })`, and then doesn't start if any is missing. A transport with
    * `hasMessageTopics` that doesn't implement it can't be used with that option.
    * @param messageNames the `$name` of every message that `provision()` creates a topic or exchange for
-   * @returns a description of each topic or exchange that doesn't exist, or that the service isn't allowed to check
+   * @returns a description of each topic or exchange that doesn't exist. Reject with an error of the transport's own when
+   * the service isn't allowed to check one, since it isn't known then whether it's missing.
    * @example
    * const missing = await transport.findMissingMessageTopics(['orders/order-placed'])
    * // ['SNS topic arn:aws:sns:us-east-1:123456789012:orders-order-placed']

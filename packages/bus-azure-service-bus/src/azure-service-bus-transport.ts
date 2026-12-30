@@ -47,6 +47,7 @@ import {
 } from './azure-service-bus-topology'
 import { AzureServiceBusTransportConfiguration } from './azure-service-bus-transport-configuration'
 import {
+  explainError,
   isAccessDenied,
   isEntityMissing,
   isMessageTooLarge
@@ -272,6 +273,8 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * nothing.
    * @param messageNames the `$name` of each message to check
    * @returns a description of each topic that doesn't exist
+   * @throws AzureServiceBusTopicCheckRefused if the service isn't allowed to send to a topic, so it isn't known whether it
+   * exists
    */
   async findMissingMessageTopics(messageNames: string[]): Promise<string[]> {
     return this.provisioner.findMissingTopics(messageNames)
@@ -319,7 +322,9 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * name
    * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
    * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
-   * @throws ResourcesNotProvisioned if the topic doesn't exist, or the service isn't allowed to send to it
+   * @throws ResourcesNotProvisioned if the topic doesn't exist
+   * @throws ServiceBusError with the code `UnauthorizedAccess` if the service isn't allowed to send to the topic, with how
+   * to fix it added to its message
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
   async publish<TEvent extends Event>(
@@ -337,7 +342,9 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
    * @param sendOptions native headers from outgoing middleware, written as for `publish`
    * @throws TransportHeaderReserved if a header has a name the transport writes itself (see `assertSendable`)
    * @throws MessageNotSendable if its attributes or headers can't be sent (see `assertSendable`)
-   * @throws ResourcesNotProvisioned if the topic doesn't exist, or the service isn't allowed to send to it
+   * @throws ResourcesNotProvisioned if the topic doesn't exist
+   * @throws ServiceBusError with the code `UnauthorizedAccess` if the service isn't allowed to send to the topic, with how
+   * to fix it added to its message
    * @throws AzureServiceBusMessageTooLarge if Service Bus rejects the message as too large
    */
   async send<TCommand extends Command>(
@@ -587,17 +594,18 @@ export class AzureServiceBusTransport implements Transport<ServiceBusReceivedMes
         }
       )
     } catch (error) {
-      // The roles bus.provision() plans are only for the topics it knows, so for others Service Bus can refuse the service
-      // instead
-      const isDenied = isAccessDenied(error)
-      if (isDenied || isEntityMissing(error)) {
+      if (isEntityMissing(error)) {
         throw new ResourcesNotProvisioned(
           TRANSPORT_NAME,
-          [
-            `Service Bus topic ${topicName}${isDenied ? " (or the service isn't allowed to send to it)" : ''}`
-          ],
+          [`Service Bus topic ${topicName}`],
           message.$name,
           { cause: error }
+        )
+      }
+      if (isAccessDenied(error)) {
+        throw explainError(
+          error,
+          `${TRANSPORT_NAME} can't send ${message.$name}, because Service Bus doesn't allow the service to send to the topic ${topicName}. Check its credentials, and that it has the role on the topic that \`bus provision --permissions\` prints. If the topic isn't provisioned, add the message to withSentMessages() where the bus is configured, and run \`bus provision\` from @node-ts/bus-cli with deploy credentials.`
         )
       }
       throw error

@@ -30,9 +30,36 @@ export const isAccessDenied = (error: unknown): boolean =>
   ].includes((error as { name?: string } | undefined)?.name ?? '')
 
 /**
+ * Whether SNS itself refused a request because the caller isn't allowed to make it. Other services have names of their
+ * own for that, such as STS' `AccessDenied` when the service's role can't be assumed, and SNS wasn't asked then.
+ */
+export const isRefusedBySnsPolicy = (error: unknown): error is Error =>
+  ['AuthorizationErrorException', 'AuthorizationError'].includes(
+    (error as { name?: string } | undefined)?.name ?? ''
+  )
+
+/**
  * Whether SNS rejected a request because its topic or subscription doesn't exist
  */
-export const isTopicMissing = (error: unknown): boolean =>
+export const isTopicMissing = (error: unknown): error is Error =>
   ['NotFoundException', 'NotFound'].includes(
     (error as { name?: string } | undefined)?.name ?? ''
   )
+
+/**
+ * Adds an explanation to the text of an AWS error. The error stays the same one, with its class, name and fields, so code
+ * that checks for it still works.
+ */
+export const explainError = <T extends Error>(
+  error: T,
+  explanation: string
+): T => {
+  // A client could reject with the same error twice
+  if (!error.message.includes(explanation)) {
+    const frames = /\n\s+at [^]*$/.exec(error.stack ?? '')?.[0] ?? ''
+    error.message = `${error.message.replace(/\.?\s*$/, '')}. ${explanation}`
+    // The stack has a copy of the text, which is what's logged
+    error.stack = `${error.name}: ${error.message}${frames}`
+  }
+  return error
+}

@@ -19,8 +19,13 @@ import {
   serializeError,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
-import { isAccessDenied, isQueueMissing, isTopicMissing } from './aws-error'
+import {
+  isQueueMissing,
+  isRefusedBySnsPolicy,
+  isTopicMissing
+} from './aws-error'
 import { checkSubscription, SubscriptionCheck } from './check-subscription'
+import { SqsTopicCheckRefused } from './error'
 import { SqsResourceNames } from './sqs-resource-names'
 import { SqsResources } from './sqs-topology'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
@@ -101,13 +106,17 @@ export class SqsProvisioner {
 
   /**
    * Finds which messages have no topic, with `GetTopicAttributes`
-   * @returns a description of each topic that doesn't exist, or that the service isn't allowed to check
+   * @returns a description of each topic that doesn't exist
+   * @throws SqsTopicCheckRefused naming each topic that SNS doesn't allow the service to check
    */
   async findMissingTopics(messageNames: string[]): Promise<string[]> {
     const topicArns = new Set(
       messageNames.map(name => this.names.topicArn(this.names.topicName(name)))
     )
-    const checks = await mapWithConcurrency(
+    const missing: string[] = []
+    const refused: string[] = []
+    let refusal: Error | undefined
+    await mapWithConcurrency(
       [...topicArns],
       VERIFY_CONCURRENCY,
       async topicArn => {
@@ -115,22 +124,24 @@ export class SqsProvisioner {
           await this.sns.send(
             new GetTopicAttributesCommand({ TopicArn: topicArn })
           )
-          return []
         } catch (error) {
           if (isTopicMissing(error)) {
-            return [`SNS topic ${topicArn}`]
+            missing.push(topicArn)
+          } else if (isRefusedBySnsPolicy(error)) {
+            refused.push(topicArn)
+            refusal = error
+          } else {
+            throw error
           }
-          // The runtime policy only covers the topics that were provisioned, so for others SNS says this instead
-          if (isAccessDenied(error)) {
-            return [
-              `SNS topic ${topicArn} (or the service isn't allowed to check it with sns:GetTopicAttributes)`
-            ]
-          }
-          throw error
         }
       }
     )
-    return checks.flat()
+    if (refused.length) {
+      throw new SqsTopicCheckRefused(refused.sort(), missing.sort(), {
+        cause: refusal
+      })
+    }
+    return missing.sort().map(topicArn => `SNS topic ${topicArn}`)
   }
 
   /**

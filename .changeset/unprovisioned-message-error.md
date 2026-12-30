@@ -5,6 +5,6 @@
 '@node-ts/bus-azure-service-bus': minor
 ---
 
-Say how to fix a message whose topic or exchange wasn't provisioned (#483). Sending one rejects with a `ResourcesNotProvisioned` that says that the transport "can't send" the message, by name, and whose `help` says to add it to `withSentMessages()`. The name is also in its new `messageName`.
+Say how to fix a send of a message whose topic or exchange wasn't provisioned (#483). The error names the message and says to add it to `withSentMessages()` and run `bus provision`.
 
-On SQS, sending one used to reject with SNS' own `NotFoundException`, or with its `AuthorizationErrorException` when the service has the policy that `bus provision` prints. On Azure Service Bus, a send that isn't allowed used to reject with the client's `UnauthorizedAccess` error. All of them are now a `ResourcesNotProvisioned`, with the original error as the `cause`. If your code checks for one of those, check the `cause`.
+The errors are the same ones as before, so code that checks for them keeps working. RabbitMQ and Azure Service Bus reject with `ResourcesNotProvisioned`, which now has the message's name in `messageName`. SQS rejects with SNS' `NotFoundException`, or with its `AuthorizationErrorException` when the service isn't allowed to publish to the topic, and Azure Service Bus with the client's `UnauthorizedAccess` error when it isn't allowed to send. Those have the explanation added to their message. A refusal doesn't say that the topic is missing, only that it can be.

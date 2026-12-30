@@ -29,12 +29,17 @@ const SECRET = 'a-value-that-must-not-be-logged'
 const POLL_INTERVAL_MS = 50
 
 /**
+ * How long to wait for the bus to log that it couldn't send the stored message, twice
+ */
+const LOG_TIMEOUT_MS = 30_000
+
+/**
  * A suite of tests of what a transport with a topic or exchange for each message (`hasMessageTopics`) does with a message
  * whose topic wasn't provisioned.
  *
  * It checks that:
- *   - sending one rejects with `ResourcesNotProvisioned`, which names the message and `withSentMessages()`, and holds
- *     nothing of what's in the message
+ *   - sending one rejects with an error that names the message and `withSentMessages()`, in its text or its `help`, and holds
+ *     nothing of what's in the message. A new transport throws `ResourcesNotProvisioned`.
  *   - one that was stored in the outbox stays there, isn't parked, and the same error is logged
  *   - with `withResourceVerification({ sentMessages: true })`, a bus that lists one doesn't start, whether it only sends or
  *     not, and starts once it's provisioned
@@ -63,28 +68,27 @@ export const messageTopicTests = (createTransport: () => Transport): void => {
     }
 
     describe('and it is sent', () => {
-      let error: ResourcesNotProvisioned
+      let error: Error & { help?: string }
 
       beforeAll(async () => {
         bus = configure().asSendOnly().build()
         await bus.initialize()
         error = (await bus
           .publish(event, options)
-          .catch((e: unknown) => e)) as ResourcesNotProvisioned
+          .catch((e: unknown) => e)) as Error
       })
 
       afterAll(async () => bus.dispose())
 
-      it('should reject with ResourcesNotProvisioned, naming the message', () => {
-        expect(error).toBeInstanceOf(ResourcesNotProvisioned)
-        expect(error.messageName).toEqual(event.$name)
+      it('should reject with an error that names the message', () => {
+        expect(error).toBeInstanceOf(Error)
         expect(error.message).toContain(`can't send ${event.$name}`)
-        expect(error.missingResources).toHaveLength(1)
       })
 
       it('should say how to provision it', () => {
-        expect(error.help).toContain('withSentMessages()')
-        expect(error.help).toContain('bus provision')
+        const text = `${error.message} ${error.help ?? ''}`
+        expect(text).toContain('withSentMessages()')
+        expect(text).toContain('bus provision')
       })
 
       it('should not hold what is in the message', () => {
@@ -161,10 +165,11 @@ export const messageTopicTests = (createTransport: () => Transport): void => {
         await bus.start()
         await bus.transaction(async ctx => ctx.publish(event, options))
         // The first is of the send after the commit, and the second of the dispatcher's
+        const deadline = Date.now() + LOG_TIMEOUT_MS
         do {
           await elapse(POLL_INTERVAL_MS)
           logs = logger.holding(`can't send ${event.$name}`)
-        } while (logs.length < 2)
+        } while (logs.length < 2 && Date.now() < deadline)
         // Once the bus has stopped, whatever counts as a refusal was recorded
         await bus.stop()
         parked = await bus.listParkedMessages()
@@ -173,6 +178,7 @@ export const messageTopicTests = (createTransport: () => Transport): void => {
       afterAll(async () => bus.dispose())
 
       it('should log how to provision it each time it fails', () => {
+        expect(logs.length).toBeGreaterThanOrEqual(2)
         for (const log of logs) {
           expect(log).toContain('withSentMessages()')
           expect(log).not.toContain(SECRET)

@@ -5,8 +5,7 @@ import {
   DefaultMessageSerializer,
   JsonSerializer,
   Logger,
-  MessageNotSendable,
-  ResourcesNotProvisioned
+  MessageNotSendable
 } from '@node-ts/bus-core'
 import { Command, MessageAttributes } from '@node-ts/bus-messages'
 import { It, Mock } from 'typemoq'
@@ -328,6 +327,7 @@ describe('SqsTransport sendable messages', () => {
         'InvalidParameterException',
         'Invalid parameter: The topic should either have ContentBasedDeduplication enabled or MessageDeduplicationId provided explicitly'
       ],
+      ['permissions', 'AuthorizationErrorException', 'Not authorized'],
       ['throttling', 'ThrottledException', 'Rate exceeded']
     ])(
       'should rethrow an error about %s, which can be fixed without changing the message',
@@ -338,20 +338,6 @@ describe('SqsTransport sendable messages', () => {
         )
       }
     )
-
-    it('should reject one about permissions as a topic that can be provisioned, rather than an unsendable message', async () => {
-      snsError = Object.assign(new Error('Not authorized'), {
-        name: 'AuthorizationErrorException'
-      })
-      const rejection = await sut
-        .send(new TestText(), sticky('ok'))
-        .catch((error: unknown) => error)
-      expect(rejection).toBeInstanceOf(ResourcesNotProvisioned)
-      expect(rejection).toMatchObject({
-        messageName: TestText.NAME,
-        cause: snsError
-      })
-    })
   })
 
   describe('when a message is a reply', () => {
