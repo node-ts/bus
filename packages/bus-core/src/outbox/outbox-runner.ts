@@ -502,9 +502,14 @@ export class OutboxRunner {
 
   /**
    * Rolls back an outbox's transaction, if it has one that hasn't ended. It never throws, so the error that caused
-   * it isn't lost; the rollback ends the transaction even when it fails.
+   * it isn't lost; the rollback ends the transaction even when it fails. A second call waits for the first, which still holds
+   * the connection.
    */
   private async rollback(outbox: Outbox): Promise<void> {
+    await (outbox.rollback ??= this.rollbackOnce(outbox))
+  }
+
+  private async rollbackOnce(outbox: Outbox): Promise<void> {
     if (!outbox.transaction || outbox.transactionEnded) {
       return
     }
