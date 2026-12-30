@@ -1,9 +1,10 @@
 // @ts-check
-// Keeps the READMEs in step with the docs site. The READMEs are published to
-// npm with each package, and their examples come from the same type checked
-// files in docs/snippets as the site's.
+// Keeps the READMEs in step with the docs site, and the AGENTS.md files that
+// tell coding agents how to use the bus. They're published to npm with each
+// package, and their examples come from the same type checked files in
+// docs/snippets as the site's.
 //
-// A README embeds a snippet with a marker comment, followed by a code block
+// A file embeds a snippet with a marker comment, followed by a code block
 // that this script writes. The path and region follow VitePress' `<<<` syntax:
 //
 //   <!-- <<< @/snippets/amazon-sqs.ts#configure -->
@@ -13,7 +14,7 @@
 //   ```
 //
 // `node scripts/sync-readmes.mjs` rewrites each marked code block from its
-// snippet. With `--check` it writes nothing, and fails if a README:
+// snippet. With `--check` it writes nothing, and fails if a file:
 //
 // - has a code block that's out of date with its snippet, or a TypeScript code
 //   block with no marker
@@ -32,6 +33,10 @@ const ROOT = join(DOCS, '..')
 const SNIPPETS = join(DOCS, 'snippets')
 const SITE_URL = 'https://node-ts.github.io/bus'
 const REPOSITORY_URL = 'https://github.com/node-ts/bus'
+/**
+ * What the docs build writes, so that isn't in docs/
+ */
+const GENERATED = ['llms.txt', 'llms-full.txt']
 const OLD_DOCS = ['https://bus.node-ts.com', 'https://node-ts.gitbook.io']
 
 const check = process.argv.includes('--check')
@@ -41,14 +46,22 @@ const FENCE = /^(`{3,})(\w*)/
 const REGION = /^\/\/ ?#?((?:end)?region) ([\w*-]+)$/
 
 /**
- * The READMEs to sync: the root README and one per package
- * @returns {{ file: string, pkg?: string }[]}
+ * The files to sync: the root README, one per package, and the AGENTS.md files. `published` ones are on npm, and those
+ * with a `pkg` follow the template of a package README.
+ * @returns {{ file: string, published: boolean, pkg?: string }[]}
  */
 const readmes = () => [
-  { file: join(ROOT, 'README.md') },
+  { file: join(ROOT, 'README.md'), published: false },
   ...readdirSync(join(ROOT, 'packages'))
     .filter(pkg => existsSync(join(ROOT, 'packages', pkg, 'README.md')))
-    .map(pkg => ({ file: join(ROOT, 'packages', pkg, 'README.md'), pkg }))
+    .map(pkg => ({
+      file: join(ROOT, 'packages', pkg, 'README.md'),
+      published: true,
+      pkg
+    })),
+  ...['bus-core/AGENTS.md', 'create-bus-app/template/shared/AGENTS.md'].map(
+    path => ({ file: join(ROOT, 'packages', path), published: true })
+  )
 ]
 
 /**
@@ -144,7 +157,9 @@ const anchorsOf = file => {
  */
 const checkSiteLink = url => {
   const [path, anchor] = url.slice(SITE_URL.length).split('#')
-  const page = path.replace(/^\/|\/$/g, '') || 'index'
+  if (GENERATED.includes(path.slice(1))) return
+  // Each page is also served as markdown, with .md added
+  const page = path.replace(/^\/|\/$|\.md$/g, '') || 'index'
   if (page.startsWith('api') && !existsSync(join(DOCS, 'api'))) {
     return 'the API reference has not been generated: run `pnpm docs:api` first'
   }
@@ -239,10 +254,10 @@ const checkTemplate = (content, pkg) => {
 
 /**
  * Syncs one README's snippets, and checks it
- * @param {{ file: string, pkg?: string }} readme
+ * @param {{ file: string, published: boolean, pkg?: string }} readme
  * @returns {{ content: string, problems: string[] }}
  */
-const syncReadme = ({ file, pkg }) => {
+const syncReadme = ({ file, published, pkg }) => {
   const lines = readFileSync(file, 'utf8').split('\n')
   const problems = []
   const out = []
@@ -316,7 +331,7 @@ const syncReadme = ({ file, pkg }) => {
 
   const content = out.join('\n')
   for (const [, url] of content.matchAll(/\]\(([^)\s]+)\)/g)) {
-    const problem = checkLink(url, file, !!pkg)
+    const problem = checkLink(url, file, published)
     if (problem) problems.push(`${url}: ${problem}`)
   }
   if (pkg) problems.push(...checkTemplate(content, pkg))
@@ -346,5 +361,7 @@ if (failed) {
   process.exit(1)
 }
 console.log(
-  check ? 'The READMEs are in sync with the docs' : 'The READMEs are synced'
+  check
+    ? 'The READMEs and AGENTS.md files are in sync with the docs'
+    : 'The READMEs and AGENTS.md files are synced'
 )

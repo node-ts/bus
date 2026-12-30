@@ -77,6 +77,7 @@ describe('runCli', () => {
           '.dockerignore',
           '.env',
           '.gitignore',
+          'AGENTS.md',
           'Dockerfile',
           'README.md',
           'compose.yaml',

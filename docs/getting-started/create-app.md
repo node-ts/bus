@@ -39,7 +39,7 @@ description: Create a TypeScript service on a broker and a database with npm cre
 
 3. **Make it yours**
 
-   Replace the messages, the handler and the workflow with your own. The service's `README.md` says what each file does, and [Handling messages](/getting-started/handling-messages) explains the code.
+   Replace the messages, the handler and the workflow with your own. The service's `README.md` says what each file does, its `AGENTS.md` tells [coding agents](/getting-started/installation#with-a-coding-agent) how to work on it, and [Handling messages](/getting-started/handling-messages) explains the code.
 
 </Steps>
 
