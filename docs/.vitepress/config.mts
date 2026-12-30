@@ -30,8 +30,10 @@ const gettingStarted: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Installation', link: '/getting-started/installation' },
       { text: 'Handling messages', link: '/getting-started/handling-messages' },
-      { text: 'Creating a service', link: '/getting-started/create-app' },
-      { text: 'Shutting down cleanly', link: '/getting-started/shutting-down' }
+      {
+        text: 'Creating a service with create-bus-app',
+        link: '/getting-started/create-app'
+      }
     ]
   }
 ]
@@ -57,6 +59,11 @@ const tutorial: DefaultTheme.SidebarItem[] = [
   }
 ]
 
+/**
+ * The sidebar of the guide, which stays the same on every page in it, whichever folder the page is in. Labels are the
+ * pages' titles, in the words that a reader would search for. The last groups are collapsed until one of their pages is
+ * open, so that the list stays short.
+ */
 const guide: DefaultTheme.SidebarItem[] = [
   {
     text: 'Introduction',
@@ -74,113 +81,113 @@ const guide: DefaultTheme.SidebarItem[] = [
     ]
   },
   {
-    text: 'Messages',
+    text: 'Messages and handlers',
     link: '/guide/messages',
     items: [
-      { text: 'Events', link: '/guide/messages/events' },
       { text: 'Commands', link: '/guide/messages/commands' },
-      { text: 'System messages', link: '/guide/messages/system-messages' },
-      { text: 'Message schemas', link: '/guide/messages/schemas' }
-    ]
-  },
-  {
-    text: 'Message attributes',
-    link: '/guide/message-attributes',
-    items: [
+      { text: 'Events', link: '/guide/messages/events' },
+      { text: 'Message attributes', link: '/guide/message-attributes' },
       {
-        text: 'Message id and sent time',
+        text: 'Message ids and idempotent handlers',
         link: '/guide/message-attributes/message-id'
       },
+      { text: 'Message schemas', link: '/guide/messages/schemas' },
       {
-        text: 'Correlation id',
-        link: '/guide/message-attributes/correlation-id'
+        text: 'Changing a message',
+        link: '/guide/messages/changing-a-message'
       },
-      { text: 'Attributes', link: '/guide/message-attributes/attributes' },
-      {
-        text: 'Sticky attributes',
-        link: '/guide/message-attributes/sticky-attributes'
-      }
-    ]
-  },
-  {
-    text: 'Workflows',
-    link: '/guide/workflows',
-    items: [
-      {
-        text: 'Creating a workflow',
-        link: '/guide/workflows/creating-a-workflow'
-      },
-      { text: 'Starting', link: '/guide/workflows/starting' },
-      { text: 'Handling', link: '/guide/workflows/handling' },
-      { text: 'State', link: '/guide/workflows/state' },
-      { text: 'Completing', link: '/guide/workflows/completing' },
-      { text: 'Example', link: '/guide/workflows/example' },
-      { text: 'Request and reply', link: '/guide/workflows/request-reply' },
-      { text: 'Timeouts', link: '/guide/workflows/timeouts' }
-    ]
-  },
-  { text: 'Testing', link: '/guide/testing' },
-  {
-    text: 'Running in production',
-    items: [
-      { text: 'Provisioning', link: '/guide/provisioning' },
-      { text: 'Recoverability', link: '/guide/recoverability' },
-      {
-        text: 'Scaling and monitoring',
-        link: '/guide/scaling-and-monitoring'
-      },
-      { text: 'Middleware', link: '/guide/middleware' },
-      { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
-      { text: 'Transactional outbox', link: '/guide/outbox' },
-      { text: 'OpenTelemetry', link: '/guide/opentelemetry' },
-      { text: 'Dependency injection', link: '/guide/dependency-injection' },
-      { text: 'NestJS', link: '/guide/nestjs' },
-      {
-        text: 'Long running processes',
-        link: '/guide/long-running-processes'
-      },
-      { text: 'Several buses', link: '/guide/multiple-buses' },
-      { text: 'Bundling', link: '/guide/bundling' }
-    ]
-  },
-  {
-    text: 'Serializers',
-    link: '/guide/serializers',
-    items: [
+      { text: 'Dates and classes in messages', link: '/guide/serializers' },
       {
         text: 'Generating message types',
         link: '/guide/serializers/message-types'
       },
-      { text: 'Class serializer', link: '/guide/serializers/class-serializer' }
+      {
+        text: 'Messages from other systems',
+        link: '/guide/messages/system-messages'
+      }
     ]
   },
   {
-    text: 'Loggers',
-    link: '/guide/loggers',
-    items: [{ text: 'Custom loggers', link: '/guide/loggers/custom-loggers' }]
-  }
-]
-
-const infrastructure: DefaultTheme.SidebarItem[] = [
+    text: 'Workflows (sagas)',
+    link: '/guide/workflows',
+    items: [
+      {
+        text: 'Writing a workflow',
+        link: '/guide/workflows/creating-a-workflow'
+      },
+      {
+        text: "Finding a message's workflow",
+        link: '/guide/workflows/handling'
+      },
+      { text: 'Workflow state', link: '/guide/workflows/state' },
+      { text: 'Timeouts', link: '/guide/workflows/timeouts' },
+      { text: 'Request and reply', link: '/guide/workflows/request-reply' },
+      { text: 'A complete workflow', link: '/guide/workflows/example' }
+    ]
+  },
   {
-    text: 'Transports',
+    text: 'Reliability',
+    items: [
+      { text: 'Retries and dead letters', link: '/guide/recoverability' },
+      { text: 'Transactional outbox', link: '/guide/outbox' },
+      { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
+      { text: 'Long tasks', link: '/guide/long-running-processes' }
+    ]
+  },
+  {
+    text: 'In your application',
+    items: [
+      { text: 'Testing', link: '/guide/testing' },
+      { text: 'Dependency injection', link: '/guide/dependency-injection' },
+      { text: 'NestJS', link: '/guide/nestjs' },
+      { text: 'Middleware', link: '/guide/middleware' },
+      { text: 'Logging', link: '/guide/loggers' },
+      { text: 'Several buses in one process', link: '/guide/multiple-buses' }
+    ]
+  },
+  {
+    text: 'Running in production',
+    items: [
+      { text: 'Deploying', link: '/guide/deploying' },
+      { text: 'Provisioning', link: '/guide/provisioning' },
+      { text: 'Pruning old queues and subscriptions', link: '/guide/pruning' },
+      { text: 'Shutting down cleanly', link: '/getting-started/shutting-down' },
+      {
+        text: 'Monitoring and scaling',
+        link: '/guide/scaling-and-monitoring'
+      },
+      { text: 'Handling dead letters', link: '/guide/dead-letters' },
+      { text: 'OpenTelemetry', link: '/guide/opentelemetry' },
+      { text: 'Bundling', link: '/guide/bundling' }
+    ]
+  },
+  {
+    text: 'Transports (brokers)',
     link: '/transports',
+    collapsed: true,
     items: [
       { text: 'RabbitMQ', link: '/transports/rabbitmq' },
       { text: 'Amazon SQS', link: '/transports/amazon-sqs' },
+      { text: 'AWS Lambda (SQS)', link: '/transports/sqs-lambda' },
       { text: 'Azure Service Bus', link: '/transports/azure-service-bus' },
-      { text: 'SQS and Lambda', link: '/transports/sqs-lambda' },
-      { text: 'Postgres', link: '/transports/postgres' },
       { text: 'Redis', link: '/transports/redis' },
-      { text: 'Custom transports', link: '/transports/custom' }
+      { text: 'Postgres as a queue', link: '/transports/postgres' }
     ]
   },
   {
-    text: 'Persistence',
+    text: 'Persistence (databases)',
     link: '/persistence',
+    collapsed: true,
     items: [
       { text: 'Postgres', link: '/persistence/postgres' },
-      { text: 'MongoDB', link: '/persistence/mongodb' },
+      { text: 'MongoDB', link: '/persistence/mongodb' }
+    ]
+  },
+  {
+    text: 'Extending the bus',
+    collapsed: true,
+    items: [
+      { text: 'Custom transports', link: '/transports/custom' },
       { text: 'Custom persistence', link: '/persistence/custom' }
     ]
   }
@@ -221,13 +228,7 @@ const apiSidebars = (): DefaultTheme.SidebarMulti => {
  * out of llms.txt, but its pages are in llms-full.txt and have their own .md.
  */
 const llmsSidebar = (): DefaultTheme.SidebarItem[] =>
-  [
-    ...gettingStarted,
-    ...tutorial,
-    ...guide,
-    ...infrastructure,
-    referenceGroup
-  ].map(group => ({
+  [...gettingStarted, ...tutorial, ...guide, referenceGroup].map(group => ({
     text: group.text,
     items: [
       ...(group.link ? [{ text: group.text, link: group.link }] : []),
@@ -289,13 +290,17 @@ export default defineConfig({
     logo: { src: '/logo.svg', alt: '' },
     siteTitle: TITLE,
     nav: [
-      { text: 'Getting started', link: '/getting-started/installation' },
-      { text: 'Tutorial', link: '/tutorial', activeMatch: '^/tutorial' },
-      { text: 'Guide', link: '/guide/messages', activeMatch: '^/guide/' },
       {
-        text: 'Transports',
-        link: '/transports',
-        activeMatch: '^/(transports|persistence)'
+        text: 'Getting started',
+        link: '/getting-started/installation',
+        activeMatch: '^/getting-started/(?!shutting-down)'
+      },
+      { text: 'Tutorial', link: '/tutorial', activeMatch: '^/tutorial' },
+      {
+        text: 'Guide',
+        link: '/guide/concepts',
+        activeMatch:
+          '^/(guide/|transports|persistence|getting-started/shutting-down)'
       },
       {
         text: 'Reference',
@@ -306,16 +311,19 @@ export default defineConfig({
           {
             text: 'Changelog',
             link: `${REPOSITORY_URL}/blob/master/packages/bus-core/CHANGELOG.md`
-          }
+          },
+          { text: 'Examples', link: `${REPOSITORY_URL}/tree/master/examples` }
         ]
       }
     ],
     sidebar: {
+      // Before /getting-started/, since the first path that matches wins
+      '/getting-started/shutting-down': guide,
       '/getting-started/': [...gettingStarted, ...tutorial],
       '/tutorial': [...gettingStarted, ...tutorial],
       '/guide/': guide,
-      '/transports': infrastructure,
-      '/persistence': infrastructure,
+      '/transports': guide,
+      '/persistence': guide,
       ...apiSidebars()
     },
     socialLinks: [{ icon: 'github', link: REPOSITORY_URL }],
@@ -323,7 +331,17 @@ export default defineConfig({
       pattern: `${REPOSITORY_URL}/edit/master/docs/:path`,
       text: 'Edit this page on GitHub'
     },
-    search: { provider: 'local' },
+    search: {
+      provider: 'local',
+      options: {
+        miniSearch: {
+          searchOptions: {
+            // The API reference has a page per class, so it would fill the first results for a word such as "retry"
+            boostDocument: (id: string) => (id.includes('/api/') ? 0.2 : 1)
+          }
+        }
+      }
+    },
     outline: { level: [2, 3] },
     // GitHub Pages serves this for any path without a page, including the old
     // site's pages that docs/redirects.json doesn't map

@@ -48,5 +48,5 @@ Register the handler with the bus configuration, then start the bus to begin han
 ## See also
 
 - [Events](/guide/messages/events)
-- [Recoverability](/guide/recoverability), for what happens when a handler throws
+- [Retries and dead letters](/guide/recoverability), for what happens when a handler throws
 - [Dependency injection](/guide/dependency-injection), for class handlers with dependencies

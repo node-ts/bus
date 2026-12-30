@@ -17,7 +17,8 @@
 // - Every page of the legacy GitHub Pages site (scripts/legacy-site-paths.txt)
 //   must be a page, a stub that leads to one, or fall through to a 404 page
 //   that links home.
-// - Every stub must lead to a page, not to another stub or nothing.
+// - Every stub must lead to a page, not to another stub or nothing. If it names a
+//   section, the page must have it.
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -56,7 +57,7 @@ const stubTarget = file => {
   )?.[1]
   if (refresh) {
     const canonical = /<link rel="canonical" href="([^"]+)"/.exec(content)?.[1]
-    if (canonical !== refresh) {
+    if (canonical !== refresh.split('#')[0]) {
       throw new Error(
         `${file} redirects to ${refresh} but its canonical link is ${canonical}`
       )
@@ -88,7 +89,8 @@ const follow = path => {
   if (target === undefined) {
     return { page: path }
   }
-  const targetPath = sitePath(target)
+  const [targetUrl, section] = target.split('#')
+  const targetPath = sitePath(targetUrl)
   if (targetPath === undefined) {
     return { stub: target, problem: `leads off the site, to ${target}` }
   }
@@ -100,6 +102,16 @@ const follow = path => {
     return {
       stub: target,
       problem: `leads to ${target}, which is another redirect stub`
+    }
+  }
+  if (
+    section &&
+    targetFile.endsWith('.html') &&
+    !readFileSync(targetFile, 'utf8').includes(`id="${section}"`)
+  ) {
+    return {
+      stub: target,
+      problem: `leads to ${target}, which has no such section`
     }
   }
   return { page: targetPath, stub: target }

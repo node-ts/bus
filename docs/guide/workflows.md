@@ -1,10 +1,9 @@
 ---
-title: Workflows
-titleTemplate: ':title and sagas | @node-ts/bus'
+title: Workflows (sagas)
 description: "Write sagas, or process managers, in TypeScript: workflows that coordinate long processes across services, with state that's saved between steps."
 ---
 
-# Workflows
+# Workflows (sagas)
 
 Workflows coordinate processes in a distributed system. This page explains what they're for and how they work, and the pages after it show how to write one.
 
@@ -17,9 +16,9 @@ That's hard in a distributed system. You can't choose which instance of a servic
 A workflow has:
 
 - a [state](/guide/workflows/state), a class that extends `WorkflowState`, with a unique `$name`
-- one or more messages that [start](/guide/workflows/starting) a new instance of it
+- one or more messages that [start](/guide/workflows/creating-a-workflow#starting-it) a new instance of it
 - messages that it [handles](/guide/workflows/handling) once it's running, and how to find the instance each one is for
-- a step that [completes](/guide/workflows/completing) it, after which it handles no more messages
+- a step that [completes](/guide/workflows/creating-a-workflow#completing-it) it, after which it handles no more messages
 
 A workflow can be declared with functions, using `defineWorkflow`, or as a class that extends `Workflow`. Both are handled, persisted and retried the same way, and can be mixed in one bus.
 
@@ -37,8 +36,8 @@ Messages are delivered at least once. Without [`withOutbox()`](/guide/outbox), a
 
 ## See also
 
-- [Creating a workflow](/guide/workflows/creating-a-workflow)
-- [Example](/guide/workflows/example), a complete workflow
+- [Writing a workflow](/guide/workflows/creating-a-workflow)
+- [A complete workflow](/guide/workflows/example), the whole code of one
 - [Request and reply](/guide/workflows/request-reply), a workflow that asks another service and handles its reply
 - [Timeouts](/guide/workflows/timeouts), a step that times out if a message doesn't arrive in time
 - [Persistence](/persistence)

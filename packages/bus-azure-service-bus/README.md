@@ -76,4 +76,4 @@ The namespace must be on the Standard or Premium tier. Retries are scheduled cop
 
 - [Azure Service Bus](https://node-ts.github.io/bus/transports/azure-service-bus): the topology `bus provision` creates, the roles it needs at runtime, and running the emulator locally
 - [Provisioning](https://node-ts.github.io/bus/guide/provisioning)
-- [Recoverability](https://node-ts.github.io/bus/guide/recoverability)
+- [Retries and dead letters](https://node-ts.github.io/bus/guide/recoverability)

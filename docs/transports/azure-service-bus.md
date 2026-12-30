@@ -74,7 +74,7 @@ When the recoverability policy retries a message, the transport schedules a copy
 
 A `timeToLive` set by another sender isn't copied. It limits how long a message waits to be received, and Service Bus could otherwise drop a message between retries. A default time to live on the service queue still applies to each copy.
 
-When the policy dead-letters a message, the transport uses Service Bus' dead-lettering, with the error's name as the dead letter reason, its message as the description, and the [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` application property. The service queue forwards it to the dead letter queue, with its attributes and headers. Its `failedAttempts` is reset to 0, so a message moved back to the service queue gets all its attempts again. A message that Service Bus dead-letters itself after `maxDeliveryCount` deliveries reaches the same queue without failure metadata.
+When the policy dead-letters a message, the transport uses Service Bus' dead-lettering, with the error's name as the dead letter reason, its message as the description, and the [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` application property. The service queue forwards it to the dead letter queue, with its attributes and headers. Its `failedAttempts` is reset to 0, so a message moved back to the service queue gets all its attempts again: [Handling dead letters](/guide/dead-letters#azure-service-bus) has a script that does it. A message that Service Bus dead-letters itself after `maxDeliveryCount` deliveries reaches the same queue without failure metadata.
 
 `bus-failure` is shortened or left out when a message's own properties [leave too little room for it](#size).
 
@@ -97,7 +97,7 @@ The transport creates nothing when the service starts. Create its entities at de
 
 A send-only bus only creates the topics of its messages. The topics of custom handlers are managed outside the bus, so they're subscribed to but not created. Provisioning is idempotent: an entity that exists is left as it is, except that the settings in the table are updated when they differ. Provisioning needs the Manage right, or the Azure Service Bus Data Owner role, on the namespace: Service Bus only lets an identity that can manage both a subscription and the queue it forwards to set up the forwarding.
 
-Provisioning never removes anything, and [`bus prune`](/guide/provisioning#pruning) doesn't support Azure Service Bus yet: it says there's nothing to prune without checking. A subscription for a message the service no longer handles stays until you delete it from the message's topic. Until then its messages are [retried and then dead-lettered](/guide/recoverability#leftover-subscriptions), as the service has no handler for them.
+Provisioning never removes anything, and [`bus prune`](/guide/pruning) doesn't support Azure Service Bus yet: it says there's nothing to prune without checking. A subscription for a message the service no longer handles stays until you delete it from the message's topic. Until then its messages are [retried and then dead-lettered](/guide/recoverability#leftover-subscriptions), as the service has no handler for them.
 
 ### Runtime permissions
 
@@ -145,21 +145,21 @@ The native message id and correlation id are always read as strings, and a binar
 
 A message, with its application properties, can be at most 256 KB on the Standard tier, or 1 MB by default on Premium. Service Bus rejects a larger one, and the transport throws `AzureServiceBusMessageTooLarge`, naming the message. Keep large payloads elsewhere, such as in blob storage, and send a reference to them.
 
-Its attributes and headers have limits of their own. The transport [refuses](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) a message with any of these, with `MessageNotSendable`, before anything is sent or stored:
+Its attributes and headers have limits of their own. The transport [refuses](/guide/message-attributes#attributes-the-broker-refuses) a message with any of these, with `MessageNotSendable`, before anything is sent or stored:
 
 - Attributes and headers over **56 KB** in all. Service Bus allows 64 KB, and the rest is room for the failure if the message is dead-lettered. A failure over 7,000 bytes, such as one with a long error in Chinese, is shortened to fit.
 - An attribute or header that's text over **32,767 bytes**, or whose name is, with its prefix.
 - One that isn't a string, number or boolean, or is a whole number that doesn't fit in 64 bits.
 - A `messageId` over **128 characters**.
 
-They include the [sticky attributes](/guide/message-attributes/sticky-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. `AzureServiceBusMessageTooLarge` is a `MessageNotSendable` too.
+They include the [sticky attributes](/guide/message-attributes#attributes-the-broker-refuses) and correlation id of the message being handled, which its sender chose. `AzureServiceBusMessageTooLarge` is a `MessageNotSendable` too.
 
 Other senders can fill all 64 KB, which leaves little or no room for what the transport adds to a message that fails. The transport estimates what its properties take, rounding up, and:
 
 - **When it's dead-lettered**, shortens the failure to the room that's left: first the error's stack, then its message. With a long error message, there's no stack from about 61 KB of properties. From about 63 KB there's no `bus-failure` or description, only the dead letter reason. The transport then logs a warning with the message's id and the whole failure.
 - **When it's retried**, dead-letters the message instead if its copy would be too large, with the error its handler threw. The bus logs a warning that says why it wasn't retried. A copy can be larger than the original, since it has `failedAttempts` too, and some [types from other platforms](#types-from-other-platforms) take more room as strings. For example, a uuid takes 17 bytes, but 38 as a string.
 
-If Service Bus refuses such a dead letter as too large when you move it back to the service queue, remove its `bus-failure`, `DeadLetterReason` and `DeadLetterErrorDescription` properties first. Its attributes and headers are unchanged.
+If Service Bus refuses such a dead letter as too large when you move it back to the service queue, remove its `bus-failure`, `DeadLetterReason` and `DeadLetterErrorDescription` properties first, as [this script](/guide/dead-letters#azure-service-bus) does. Its attributes and headers are unchanged.
 
 ## Replies
 
@@ -180,5 +180,5 @@ The emulator holds at most 50 queues and topics, takes at most 10 connections, w
 ## See also
 
 - [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [`AzureServiceBusTransportConfiguration`](/api/bus-azure-service-bus/interfaces/AzureServiceBusTransportConfiguration) in the API reference

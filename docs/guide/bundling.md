@@ -77,6 +77,6 @@ esbuild doesn't write the decorator metadata that NestJS injects constructor par
 
 ## See also
 
-- [SQS and Lambda](/transports/sqs-lambda)
+- [AWS Lambda (SQS)](/transports/sqs-lambda)
 - [NestJS](/guide/nestjs)
 - [Provisioning](/guide/provisioning), which a bundled service still needs at deploy time

@@ -34,6 +34,6 @@ Without a terminal to ask in, all three are required. It never overwrites a file
 
 ## Learn more
 
-- [Creating a service](https://node-ts.github.io/bus/getting-started/create-app)
+- [Creating a service with create-bus-app](https://node-ts.github.io/bus/getting-started/create-app)
 - [Handling messages](https://node-ts.github.io/bus/getting-started/handling-messages)
 - [Transports](https://node-ts.github.io/bus/transports) and [persistence](https://node-ts.github.io/bus/persistence)

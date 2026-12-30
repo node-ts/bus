@@ -1,9 +1,9 @@
 ---
-title: Persistence
+title: Persistence (databases)
 description: Store sagas, delayed messages and the transactional outbox in Postgres or MongoDB, or in a database of your own.
 ---
 
-# Persistence
+# Persistence (databases)
 
 A persistence stores the state of running [workflows](/guide/workflows) between messages, and messages sent with [delayed delivery](/guide/delayed-delivery) until they're due. This page lists the persistence adapters maintained with the bus. A service that uses neither doesn't need one.
 

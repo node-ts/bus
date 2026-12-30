@@ -5,7 +5,11 @@ description: Install @node-ts/bus in a TypeScript project, and start a bus that 
 
 # Installation
 
-This page installs the bus, and starts one that runs entirely in memory. Start here to learn the bus, or to add it to an application. For a new service that already runs on a broker and a database, use [`npm create @node-ts/bus-app`](/getting-started/create-app).
+This page installs the bus, and starts one that runs entirely in memory. There are three ways to start:
+
+- **To add the bus to an application, or try it quickly**, stay on this page, then go on to [Handling messages](/getting-started/handling-messages).
+- **To create a new service** that already runs on a broker and a database, use [`npm create @node-ts/bus-app`](/getting-started/create-app).
+- **To learn how services work together**, follow the [tutorial](/tutorial), which builds three of them step by step.
 
 **@node-ts/bus** needs Node.js 24 or later.
 
@@ -114,5 +118,5 @@ Without TypeScript nothing is checked, so a `Date` arrives as an ISO string. Use
 
 - [Tutorial](/tutorial), to build a system of several services step by step
 - [Handling messages](/getting-started/handling-messages), to receive your first message
-- [Serializers](/guide/serializers), for messages with Dates, Maps and classes
+- [Dates and classes in messages](/guide/serializers), for messages with Dates, Maps and classes
 - [Transports](/transports), to run on RabbitMQ, Amazon SQS or Azure Service Bus

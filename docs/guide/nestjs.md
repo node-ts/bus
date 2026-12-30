@@ -99,7 +99,7 @@ Give each bus a name. A named bus is injected with `@InjectBus(name)`, and handl
 
 <<< @/snippets/nestjs.ts#named-buses
 
-Each bus needs a transport of its own. See [Several buses](/guide/multiple-buses).
+Each bus needs a transport of its own. See [Several buses in one process](/guide/multiple-buses).
 
 ## Starting and stopping
 
@@ -136,7 +136,7 @@ The bus resolves class handlers and workflows for each message. Request-scoped p
 
 <<< @/snippets/nestjs.ts#request-scope
 
-Class workflows are only resolved to handle a message, so a request-scoped workflow, and the request-scoped providers it depends on, can read `REQUEST` in their constructors. The bus reads a class workflow's `configureWorkflow()` without creating it (see [Creating a workflow](/guide/workflows/creating-a-workflow#declaring-the-workflow)).
+Class workflows are only resolved to handle a message, so a request-scoped workflow, and the request-scoped providers it depends on, can read `REQUEST` in their constructors. The bus reads a class workflow's `configureWorkflow()` without creating it (see [Writing a workflow](/guide/workflows/creating-a-workflow#declaring-the-workflow)).
 
 [Durable providers](https://docs.nestjs.com/fundamentals/injection-scopes#durable-providers) are also created for each delivery, since the bus doesn't apply Nest's `ContextIdStrategy`.
 

@@ -41,6 +41,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^24.19.0",
     "@types/pg": "^8.23.1",
+    "amqplib": "^2.2.0",
     "mongodb": "^7.9.1 || ^8.0.0",
     "pg": "^8.23.0",
     "reflect-metadata": "^0.2.2",
