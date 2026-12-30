@@ -1,7 +1,7 @@
 {
   // Type information for ESLint. Each example is compiled with its own tsconfig.json, by tools/check-examples.mjs, which
   // installs their packages. Here, the bus comes from this branch, and other packages aren't found.
-  "extends": "../packages/create-bus-app/template/app/tsconfig.json",
+  "extends": "../packages/create-bus-app/template/frameworks/none/app/tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
     "rootDir": "..",

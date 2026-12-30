@@ -1,0 +1,16 @@
+# `docker compose up --build` runs the whole service in containers
+services:
+  # services
+
+  # Creates the queues and tables that the service needs, then exits
+  provision:
+    build:
+      context: .
+      target: build
+    command: npx bus provision {{provision}}
+    environment: &environment
+      # environment
+    depends_on:
+      # depends_on
+
+  # app
