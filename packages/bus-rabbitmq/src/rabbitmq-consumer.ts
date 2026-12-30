@@ -228,6 +228,9 @@ export class RabbitMqConsumer implements CheckedConsumer {
     // Each read that's still waiting returns undefined
     this.unreadEvents.emit(UnreadEvent.Stopped)
     const stopped = this.cancel(consumers, copier)
+    // Not once the cancel is confirmed, since a slow broker may not do that before the transport disconnects. The cancel is
+    // still sent first, so that this consumer doesn't get the copies.
+    this.copyUnreadOfDeletedQueue(copier)
     let timeout: NodeJS.Timeout | undefined
     const timedOut = new Promise<void>(resolve => {
       timeout = setTimeout(() => {
@@ -420,6 +423,20 @@ export class RabbitMqConsumer implements CheckedConsumer {
     )
     // The broker can deliver messages until it confirms the cancel, so they're only returned now
     this.returnUnreadMessages(copier)
+  }
+
+  /**
+   * Copies the messages that weren't read and whose queue may be gone. The broker cancelled their consumer, so no more of
+   * them arrive.
+   */
+  private copyUnreadOfDeletedQueue(copier: RabbitMqMessageCopier): void {
+    const isQueueGone = (message: ConsumeMessage) =>
+      !this.serviceQueue.takesBack(message)
+    const messages = this.unread.filter(isQueueGone)
+    this.unread = this.unread.filter(message => !isQueueGone(message))
+    this.unreadCopies.push(
+      ...messages.map(async message => copier.keepUnread(message, true))
+    )
   }
 
   /**
