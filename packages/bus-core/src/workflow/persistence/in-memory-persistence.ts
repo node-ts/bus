@@ -6,7 +6,10 @@ import {
 import {
   ClaimOutgoingMessagesOptions,
   OutgoingMessage,
-  OutgoingMessageClaim
+  OutgoingMessageClaim,
+  OutgoingMessageRefusal,
+  ParkedOutgoingMessage,
+  ParkedOutgoingMessagesQuery
 } from '../../outgoing-message'
 import { ClassConstructor } from '../../util'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
@@ -15,6 +18,13 @@ import {
   WorkflowStateNotInitialized,
   WorkflowStateVersionConflict
 } from './error'
+import {
+  listParkedMessages,
+  recordRefusals,
+  removeParkedMessages,
+  replayParkedMessages,
+  StoredOutgoingMessage
+} from './in-memory-parked-messages'
 import {
   Persistence,
   PersistenceInitializationOptions,
@@ -25,18 +35,6 @@ import { PersistenceTransaction } from './persistence-transaction'
 
 interface WorkflowStorage {
   [workflowStateName: string]: WorkflowState[]
-}
-
-/**
- * A stored outgoing message and when its lease ends, if it's been claimed
- */
-interface StoredOutgoingMessage {
-  outgoingMessage: OutgoingMessage
-  /**
-   * When the message can next be claimed: its due time, or the end of its lease once it's been claimed
-   */
-  availableAt: number
-  attempts: number
 }
 
 /**
@@ -214,6 +212,27 @@ export class InMemoryPersistence implements Persistence {
         stored.attempts = Math.max(stored.attempts - 1, 0)
       }
     }
+  }
+
+  async recordRefusedOutgoingMessages(
+    refusals: OutgoingMessageRefusal[],
+    parkAfterRefusals: number
+  ): Promise<string[]> {
+    return recordRefusals(this.outgoingMessages, refusals, parkAfterRefusals)
+  }
+
+  async listParkedOutgoingMessages(
+    query: ParkedOutgoingMessagesQuery
+  ): Promise<ParkedOutgoingMessage[]> {
+    return listParkedMessages(this.outgoingMessages, query)
+  }
+
+  async replayParkedOutgoingMessages(ids: string[]): Promise<string[]> {
+    return replayParkedMessages(this.outgoingMessages, ids)
+  }
+
+  async removeParkedOutgoingMessages(ids: string[]): Promise<string[]> {
+    return removeParkedMessages(this.outgoingMessages, ids)
   }
 
   async removeIncomingMessagesBefore(

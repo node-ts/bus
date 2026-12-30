@@ -1,10 +1,7 @@
 import type { BusInstance } from '@node-ts/bus-core'
 import { parseArgs } from 'node:util'
+import { printFailure, runAndDispose } from '../bus-command'
 import { CommandOutput } from '../generate-message-types/run-generate-message-types'
-import {
-  BusConfigurationModuleNotLoaded,
-  BusConfigurationNotExported
-} from './error'
 import { formatProvisionReport } from './format-provision-report'
 import {
   ImportModule,
@@ -44,34 +41,6 @@ const parseOptions = (args: string[]) =>
     allowPositionals: true,
     strict: true
   })
-
-/**
- * Describes an error for the command's output
- */
-const describeError = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error)
-
-/**
- * Provisions the bus, then disposes it whether provisioning succeeded or not. A failure to dispose it is only
- * reported as a warning, so it neither fails a provisioning that succeeded nor hides why one failed.
- */
-const provision = async (
-  bus: BusInstance,
-  dryRun: boolean,
-  output: CommandOutput
-): Promise<Awaited<ReturnType<BusInstance['provision']>>> => {
-  try {
-    return await bus.provision({ dryRun })
-  } finally {
-    try {
-      await bus.dispose()
-    } catch (disposeError) {
-      output.error(
-        `Warning: the bus could not be disposed: ${describeError(disposeError)}`
-      )
-    }
-  }
-}
 
 /**
  * Runs `bus provision`
@@ -123,19 +92,11 @@ export const runProvision = async (
       )
       return 1
     }
-    plans = await provision(bus, dryRun, output)
-  } catch (error) {
-    if (
-      error instanceof BusConfigurationModuleNotLoaded ||
-      error instanceof BusConfigurationNotExported
-    ) {
-      output.error(`${error.message}\n\n${error.help}`)
-      return 1
-    }
-    const help = (error as { help?: unknown } | undefined)?.help
-    output.error(
-      `Provisioning failed: ${describeError(error)}${typeof help === 'string' ? `\n\n${help}` : ''}`
+    plans = await runAndDispose(bus, output, async () =>
+      bus.provision({ dryRun })
     )
+  } catch (error) {
+    printFailure('Provisioning failed', error, output)
     return 1
   }
 

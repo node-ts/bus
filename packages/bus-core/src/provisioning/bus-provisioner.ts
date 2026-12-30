@@ -28,6 +28,10 @@ export interface BusProvisionerOptions {
    * Whether the bus is configured with `withOutbox()`
    */
   outbox: boolean
+  /**
+   * Whether the bus is configured with `withDelayedDelivery({ parkAfterRefusals })`
+   */
+  parking: boolean
   concurrency: number
   /**
    * Whether the bus is configured with `withAutoProvision()`
@@ -110,7 +114,8 @@ export class BusProvisioner {
       await this.persistence.initialize({
         workflows: this.workflowRegistry.getPersistedWorkflows(),
         verifyResources,
-        outbox: this.options.outbox
+        outbox: this.options.outbox,
+        parking: this.options.parking
       })
     }
 
@@ -151,7 +156,8 @@ export class BusProvisioner {
       plans.push(
         await this.persistence.provision({
           workflows: this.workflowRegistry.getPersistedWorkflows(),
-          dryRun
+          dryRun,
+          parking: this.options.parking
         })
       )
     }

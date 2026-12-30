@@ -12,6 +12,7 @@ import {
   OutgoingMessageDispatcherOptions
 } from './outgoing-message-dispatcher-options'
 import { OutgoingMessageStore } from './outgoing-message-store'
+import { RefusalRecorder } from './refusal-recorder'
 import {
   OutgoingMessageSender,
   SEND_CONCURRENCY,
@@ -69,12 +70,14 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
    * @param sendMessage sends one stored message on the transport
    * @param logger the logger of the bus that runs the dispatcher
    * @param options how the dispatcher paces itself
+   * @param refusals counts the messages the transport refuses, if the bus parks them
    */
   constructor(
     private readonly store: OutgoingMessageStore,
     sendMessage: OutgoingMessageSender,
     private readonly logger: Logger,
-    private readonly options: OutgoingMessageDispatcherOptions = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS
+    private readonly options: OutgoingMessageDispatcherOptions = DEFAULT_OUTGOING_MESSAGE_DISPATCHER_OPTIONS,
+    refusals?: RefusalRecorder
   ) {
     this.loop = new DispatchLoop(
       async () => this.dispatchDueMessages(),
@@ -87,7 +90,8 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
       sendMessage,
       logger,
       SENDS_KIND,
-      options
+      options,
+      refusals
     )
     this.notSendable = new FailureLog(options.errorLogIntervalMs, context =>
       logger.error(
@@ -106,7 +110,7 @@ export class ScheduledMessageDispatcher implements OutgoingMessageDispatcher {
       return
     }
     await this.loop.stop()
-    await this.sender.waitForLateSends()
+    await this.sender.finish()
   }
 
   scheduled(dueAt: Date): void {
