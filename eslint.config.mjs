@@ -40,13 +40,14 @@ export default tseslint.config(
     files: ['**/*.ts', '**/*.mts'],
     languageOptions: {
       parserOptions: {
-        // The docs have their own tsconfigs: the snippets and the VitePress config, and what's compiled as an ES module app.
+        // The docs have their own tsconfigs: the snippets and the VitePress config, what's compiled as an ES module app, and the tests.
         // So does the template of the apps that create-bus-app creates. The examples share one.
         project: [
           './tsconfig.eslint.json',
           './docs/tsconfig.json',
           './docs/esm/tsconfig.json',
           './docs/cjs/tsconfig.json',
+          './docs/test/tsconfig.json',
           './packages/create-bus-app/template/frameworks/none/tsconfig.json',
           './packages/create-bus-app/template/frameworks/nestjs/tsconfig.json',
           './examples/tsconfig.eslint.json'

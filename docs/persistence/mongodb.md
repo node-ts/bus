@@ -31,7 +31,7 @@ yarn add @node-ts/bus-mongodb @node-ts/bus-core mongodb
 `mongodb` is only needed to pass your own `MongoClient`, or to use [transactions](#transactions). The persistence and your application need to share one copy of the driver: otherwise TypeScript refuses your `MongoClient` and `ClientSession`. The commands above install version 8. To share a client with a library that needs version 7, install the version it uses instead:
 
 - TypeORM: `npm i mongodb@7`.
-- Mongoose: `npm i mongodb@~7.9.1`, since Mongoose 9.13 only accepts 7.9. `mongodb@7` installs a later version, next to Mongoose's own copy. Earlier versions of Mongoose need an older driver than the persistence does, so upgrade it first.
+- Mongoose: the minor version that yours accepts, which is only one: `npm i mongodb@~7.10` for Mongoose 9.14.1, or `mongodb@~7.9.1` for 9.13 and 9.14.0. `mongodb@7` can install a later version, next to Mongoose's own copy. Earlier versions of Mongoose need an older driver than the persistence does, so upgrade it first.
 
 `npm ls mongodb` lists the copies you have. You also get two:
 
@@ -52,7 +52,7 @@ Create a `MongodbPersistence` and pass it to the bus configuration:
 | `connection`   | The connection string: a single server, a replica set, or a `mongodb+srv` connection. |
 | `databaseName` | The database of the workflow collections.                                             |
 
-To share a client with the rest of your application, pass your `MongoClient` as the second constructor argument.
+To share a client with the rest of your application, pass your `MongoClient` as the second constructor argument. `bus.dispose()` closes the client, so dispose the bus after everything else that uses it. The bus disposes itself on `SIGINT` and `SIGTERM`, unless [your application listens for them](/getting-started/shutting-down#shutting-down-yourself).
 
 ## Collections
 
@@ -91,6 +91,17 @@ A session only runs operations on the client that started it, so pass your `Mong
 - an operation that fails, such as an insert with a duplicate key, aborts the whole transaction, even if the handler catches the error, so let the error fail the handler, or avoid it, such as with an upsert.
 
 The handlers of a message run at the same time, so their operations on the session can overlap. The bus starts the transaction before they run, and MongoDB then runs the operations of a transaction one at a time, so that works on a replica set or a sharded cluster. The persistence's own operations, such as saving workflow state, run one at a time too. Within a handler, awaiting each operation keeps their order clear.
+
+### Mongoose
+
+Mongoose joins the transaction if it shares its client with the persistence. Connect it first, and pass `mongoose.connection.getClient()` to the `MongodbPersistence` constructor. In a handler, pass the session to each operation, as in `order.save({ session: mongoSession(ctx) })` or `Order.create([order], { session: mongoSession(ctx) })`.
+
+- With two clients, the operation fails with `ClientSession must be from the same MongoClient`.
+- An operation without the session isn't part of the transaction, so it's kept when the handler fails, and nothing reports it.
+- Don't use `mongoose.connection.transaction()` in a handler: it runs a transaction of its own, in another session.
+- `bus.dispose()` closes the client, so Mongoose's queries then fail with `Client must be connected before running operations`, although `mongoose.connection.readyState` is still 1.
+
+This was tried by hand with Mongoose 9.14.1. Unlike the [ORMs for Postgres](/guide/outbox-orms), this library's own tests don't run it, so test a rollback of your own when you upgrade.
 
 ### When MongoDB aborts a transaction
 
