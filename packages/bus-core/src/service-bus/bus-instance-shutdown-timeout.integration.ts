@@ -610,8 +610,16 @@ describe('BusInstance', () => {
       await sut.start()
       await timeOf(async () => sut.stop())
       await jest.advanceTimersByTimeAsync(BROKER_MS)
-      queue.next.dispose = never
-      expect(await timeOf(async () => sut.dispose())).toBeGreaterThan(BROKER_MS)
+      let abortedAfter: number | undefined
+      queue.dispose = async options => {
+        const calledAt = performance.now()
+        options!.signal.addEventListener('abort', () => {
+          abortedAfter = performance.now() - calledAt
+        })
+        return never()
+      }
+      await timeOf(async () => sut.dispose())
+      expect(abortedAfter).toBeCloseTo(BROKER_MS, -3)
     })
 
     it('should give each of them 25 seconds without the setting, as before there was one', async () => {
