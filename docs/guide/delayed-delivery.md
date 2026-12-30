@@ -239,6 +239,10 @@ The scheduler is a bus configured with `asScheduler()`, the same persistence and
 
 <<< @/snippets/delayed-delivery.ts#scheduler
 
+::: warning Parking is set on the scheduler
+A message is only parked if the bus that dispatches it has `parkAfterRefusals`. If your services set it, the scheduler needs it too: with `dispatch: false`, it parks nothing. See [parking messages that keep being refused](#parking-messages-that-keep-being-refused).
+:::
+
 It doesn't need the message types of the messages it sends, since it sends each one as it was stored. For the same reason, its [runtime permissions](/guide/provisioning#schedulers-and-shared-stores) allow publishing to any topic or exchange.
 
 This suits AWS Lambda: a function is frozen between invocations, so it can't check for due messages. Turn dispatching off in the functions, and run the scheduler somewhere that's always on.
