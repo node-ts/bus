@@ -1,5 +1,5 @@
 import { InvalidOccurrencesOptions } from './error'
-import { occurrencesFor } from './occurrences-for'
+import { occurrencesFor } from './occurrences'
 import { Schedule } from './schedule'
 
 /**

@@ -31,9 +31,9 @@ import { Receiver } from '../receiver'
 import { RecoverabilityPolicy, defaultRecoverability } from '../recoverability'
 import { DEFAULT_MAX_LEASE_RENEWAL_MS } from '../recoverability/message-lease'
 import {
+  InvalidSchedule,
   Schedule,
   ScheduleAlreadyRegistered,
-  ScheduleNotRecognized,
   SchedulesNotSupported
 } from '../schedule'
 import {
@@ -418,7 +418,7 @@ export class BusConfiguration {
    * @param schedules what `defineSchedule()` returned
    * @throws BusAlreadyInitialized if called after the bus has been built
    * @throws ScheduleAlreadyRegistered if the bus has a schedule with the same id
-   * @throws ScheduleNotRecognized if a schedule isn't from `defineSchedule()`
+   * @throws InvalidSchedule if a schedule isn't from `defineSchedule()`
    * @example
    * Bus.configure()
    *   .withPersistence(postgresPersistence)
@@ -432,7 +432,14 @@ export class BusConfiguration {
 
     for (const schedule of schedules) {
       if (typeof schedule?.createMessage !== 'function') {
-        throw new ScheduleNotRecognized(schedule)
+        // Only what kind of thing it is, since a message passed by mistake holds data
+        const { $name } = (schedule ?? {}) as Partial<Message>
+        const given =
+          typeof $name === 'string' ? `the message ${$name}` : typeof schedule
+        throw new InvalidSchedule(
+          undefined,
+          `withSchedule() takes what defineSchedule() returns, and was given ${given}. If that's undefined, look for a circular import between the module that declares the schedule and the one that configures the bus`
+        )
       }
       if (this.schedules.some(({ id }) => id === schedule.id)) {
         throw new ScheduleAlreadyRegistered(schedule.id)

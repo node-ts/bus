@@ -60,6 +60,18 @@ describe('defineSchedule', () => {
       { cron: '0 2 * * *', timeZone, every: 60_000, send },
       'either cron or every'
     ],
+    [
+      'an id that fits in an index',
+      'a'.repeat(201),
+      { every: 60_000, send },
+      'its id has 201 characters'
+    ],
+    [
+      'times that are dates',
+      'a',
+      { every: Number.MAX_SAFE_INTEGER, send },
+      "Schedule 'a' isn't valid: every is 9007199254740991"
+    ],
     ['a minute or more', 'a', { every: 59_999, send }, 'every is 59999'],
     ['a whole number', 'a', { every: NaN, send }, 'every is NaN'],
     ['a function', 'a', { every: 60_000 }, 'either send or publish'],
@@ -74,6 +86,12 @@ describe('defineSchedule', () => {
       defineSchedule(id, options as { every: number; send: typeof send })
     expect(define).toThrow(InvalidSchedule)
     expect(define).toThrow(reason)
+  })
+
+  it('should not repeat a long id', () => {
+    const define = () =>
+      defineSchedule('a'.repeat(200_000), { every: 60_000, send })
+    expect(define).toThrow(/^.{1,400}$/)
   })
 
   it('should create the message for a time without sending it', () => {

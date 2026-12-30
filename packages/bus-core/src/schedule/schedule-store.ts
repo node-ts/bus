@@ -6,11 +6,15 @@ import {
 } from '../workflow/persistence'
 import { WorkflowStatus } from '../workflow/workflow-state'
 import { hashedUuid } from './hashed-uuid'
-import { MAX_AHEAD_MS } from './max-ahead'
 import { Schedule } from './schedule'
 import { ScheduleState } from './schedule-state'
 
 type StateStore = Pick<Persistence, 'getWorkflowState' | 'saveWorkflowState'>
+
+/**
+ * How far ahead of the clock a time may be that another instance wrote. A later one was written by a clock that was wrong.
+ */
+export const MAX_AHEAD_MS: Milliseconds = 60_000
 
 /**
  * How often to save a state that others are saving too, as when many instances start at once

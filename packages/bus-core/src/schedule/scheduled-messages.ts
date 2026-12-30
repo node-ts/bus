@@ -5,7 +5,7 @@ import { Milliseconds } from '../util'
 import { summarizeError } from '../util/error-text'
 import { randomUUID } from '../util/node-builtins'
 import { ScheduledMessageInvalid } from './error'
-import { occurrencesFor } from './occurrences-for'
+import { occurrencesFor } from './occurrences'
 import { Schedule } from './schedule'
 
 /**

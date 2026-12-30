@@ -54,7 +54,9 @@ const compiles = () => {
     defineSchedule('h', { every: 60_000, send }),
     defineSchedule('i', { every: 60_000, send: () => new Cleanup() })
   ]
-  return all
+  const everyMinute = (id: string, create: () => Command) =>
+    defineSchedule(id, { every: 60_000, send: create })
+  return [...all, everyMinute('j', () => new Cleanup())]
 }
 
 const refused = () => {
@@ -95,6 +97,10 @@ const refused = () => {
     // @ts-expect-error two types of message
     send: o => (isWeekly(o) ? Digest({ day: '' }) : Report({ day: '' }))
   })
+  const generic = <T extends Command>(create: () => T) =>
+    // @ts-expect-error the compiler can't tell that a type parameter is one type of message
+    defineSchedule('r', { every: 60_000, send: create })
+  generic(() => new Cleanup())
 }
 
 describe('defineSchedule', () => {

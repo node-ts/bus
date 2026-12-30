@@ -1,8 +1,10 @@
 import { Milliseconds } from '../util'
 import { ParsedCron, parseCron } from './parse-cron'
+import { Schedule } from './schedule'
 
 const MINUTE_MS: Milliseconds = 60_000
 const DAY_MS: Milliseconds = 24 * 60 * MINUTE_MS
+const SECOND_MS: Milliseconds = 1_000
 
 /**
  * How many dates to look through. The same date in February falls on the same day of the week again after 40 years at most.
@@ -22,6 +24,19 @@ export interface Occurrences {
    */
   latest(until: number): number
 }
+
+/**
+ * Gets the times of a schedule
+ * @throws Error if its cron expression isn't valid, and RangeError if there's no such time zone
+ */
+export const occurrencesFor = ({
+  cron,
+  timeZone,
+  every
+}: Pick<Schedule, 'cron' | 'timeZone' | 'every'>): Occurrences =>
+  every === undefined
+    ? cronOccurrences(cron!, timeZone!)
+    : intervalOccurrences(every)
 
 /**
  * Counts from 1970 rather than from when the process started, so that every instance has the same times
@@ -118,16 +133,21 @@ const occurrencesOn = (
   }
   // How far the wall clock is ahead of UTC on either side of the date, wherever that is
   const offsetAt = (instant: number) => wallClock(instant) - instant
-  const before = offsetAt(date - DAY_MS)
-  const after = offsetAt(date + 2 * DAY_MS)
+  const from = date - DAY_MS
+  const to = date + 2 * DAY_MS
+  const before = offsetAt(from)
+  const after = offsetAt(to)
+  // Asking for each time instead would block the process, with many schedules
+  const changesAt =
+    before === after
+      ? Infinity
+      : firstSecond(from, to, instant => offsetAt(instant) !== before)
 
   const instantsOf = (wall: number): number[] => {
-    if (before === after) {
-      return [wall - before]
-    }
-    const instants = [wall - before, wall - after]
-      .filter(instant => wallClock(instant) === wall)
-      .sort((a, b) => a - b)
+    const instants = [
+      ...(wall - before < changesAt ? [wall - before] : []),
+      ...(wall - after >= changesAt ? [wall - after] : [])
+    ]
     return parsed.isEveryHour ? instants : [instants[0] ?? wall - before]
   }
   const all = parsed.hours.flatMap(hour =>
@@ -136,4 +156,25 @@ const occurrencesOn = (
     )
   )
   return [...new Set(all)].sort((a, b) => a - b)
+}
+
+/**
+ * Finds the first second for which something is true, that's false until then and true at the end
+ */
+const firstSecond = (
+  from: number,
+  to: number,
+  isTrue: (instant: number) => boolean
+): number => {
+  let [before, first] = [from, to]
+  while (first - before > SECOND_MS) {
+    const middle =
+      before + Math.floor((first - before) / 2 / SECOND_MS) * SECOND_MS
+    if (isTrue(middle)) {
+      first = middle
+    } else {
+      before = middle
+    }
+  }
+  return first
 }

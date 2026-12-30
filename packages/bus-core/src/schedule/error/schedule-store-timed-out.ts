@@ -7,7 +7,7 @@ import { inspect } from '../../util/node-builtins'
  */
 export class ScheduleStoreTimedOut extends Error {
   readonly help =
-    'Check that the database answers, that its connection pool has connections to spare, and that no outgoing middleware waits for good.'
+    "Check that the database answers, that its connection pool has connections to spare, and that no outgoing middleware waits for good. If the connection went silent, this one stays in use until it's closed, and while two do, this process sends no schedule's message."
 
   /**
    * @param scheduleId the id of the schedule
