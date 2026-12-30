@@ -2,7 +2,7 @@
   "name": "@node-ts/bus-sqs",
   "description": "Reliable events and sagas between TypeScript services on Amazon SQS and SNS: the SQS transport for @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/transports/amazon-sqs",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"

@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-redis",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Reliable events and sagas between TypeScript services on Redis or Valkey: the Redis Streams transport for @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/transports/redis",
   "license": "MIT",

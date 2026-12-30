@@ -2,7 +2,7 @@
   "name": "@node-ts/bus-messages",
   "description": "Typed commands and events for @node-ts/bus: the message contracts that your TypeScript services share.",
   "homepage": "https://node-ts.github.io/bus/guide/messages",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"

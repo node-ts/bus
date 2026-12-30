@@ -1,5 +1,11 @@
 # @node-ts/bus-messages
 
+## 2.3.0
+
+### Patch Changes
+
+- f54e741: Add JSDoc to the exports that had none, and links to the docs from `Bus`, `handlerFor` and `defineWorkflow` (#513).
+
 ## 2.1.0
 
 ### Minor Changes

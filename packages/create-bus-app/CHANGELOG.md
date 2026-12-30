@@ -1,5 +1,11 @@
 # @node-ts/create-bus-app
 
+## 2.3.0
+
+### Patch Changes
+
+- f54e741: Add an `AGENTS.md` for coding agents: `@node-ts/bus-core` has one on how to write messages, handlers, workflows and their tests, and a new service from `create-bus-app` has one that leads to it. Mention `node_modules/@node-ts/bus-core/AGENTS.md` in the `AGENTS.md` of an application you have (#513).
+
 ## 2.2.0
 
 ### Minor Changes
