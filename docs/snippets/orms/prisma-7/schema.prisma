@@ -1,0 +1,18 @@
+// The client in generated/ is made from this. See Snippets in docs/README.md.
+generator client {
+  provider            = "prisma-client"
+  output              = "generated"
+  moduleFormat        = "cjs"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Shipment {
+  itemId     String @id @map("item_id")
+  customerId String @map("customer_id")
+
+  @@map("shipments")
+}

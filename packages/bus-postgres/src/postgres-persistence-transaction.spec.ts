@@ -1,6 +1,5 @@
 import {
   Logger,
-  PersistenceTransaction,
   TransactionNotActive,
   TransactionNotActiveReason,
   TransactionRollbackReason,
@@ -10,17 +9,10 @@ import { PoolClient, QueryResult } from 'pg'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
   PostgresPersistenceTransaction,
-  PostgresTransactionClient
+  PostgresTransactionClient,
+  TransactionOperations
 } from './postgres-persistence-transaction'
 import { postgresTransaction } from './postgres-transaction'
-
-type TransactionOperations = Pick<
-  PersistenceTransaction,
-  | 'getWorkflowState'
-  | 'saveWorkflowState'
-  | 'storeOutgoingMessages'
-  | 'recordIncomingMessage'
->
 
 const resultOf = (command: string) =>
   ({ command, rows: [], rowCount: 0 }) as unknown as QueryResult
@@ -69,7 +61,7 @@ describe('PostgresPersistenceTransaction', () => {
     beforeEach(async () => {
       operations
         .setup(async o => o.recordIncomingMessage('endpoint', 'message-id'))
-        .returns(async () => false)
+        .returns(async () => undefined)
       recorded = await sut.recordIncomingMessage('endpoint', 'message-id')
     })
 

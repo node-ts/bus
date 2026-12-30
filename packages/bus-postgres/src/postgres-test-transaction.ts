@@ -26,6 +26,11 @@ export const postgresTestTransaction = (client: {
       getWorkflowState: async () => [],
       saveWorkflowState: async () => undefined,
       storeOutgoingMessages: async () => [],
-      recordIncomingMessage: async () => true
+      recordIncomingMessage: async (endpoint, messageId) => ({
+        endpoint,
+        messageId,
+        processedAt: ''
+      }),
+      removeIncomingMessage: async () => false
     }
   )

@@ -49,14 +49,11 @@ await bus.initialize()
 await bus.start()
 
 const shutDown = () => {
-  bus
-    .dispose()
-    // The bus doesn't close a client that it was given
-    .finally(async () => client.close())
-    .catch(error => {
-      console.error('Failed to shut down', error)
-      process.exitCode = 1
-    })
+  // Closes the client that the persistence was given too
+  bus.dispose().catch(error => {
+    console.error('Failed to shut down', error)
+    process.exitCode = 1
+  })
 }
 
 process.once('SIGINT', shutDown)
