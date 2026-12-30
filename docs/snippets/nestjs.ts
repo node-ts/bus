@@ -5,6 +5,7 @@ import {
   Module,
   OnApplicationBootstrap,
   OnApplicationShutdown,
+  Provider,
   Scope
 } from '@nestjs/common'
 import { NestFactory, REQUEST } from '@nestjs/core'
@@ -65,6 +66,16 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
   }
 }
 // #endregion class-handler
+
+// #region factory-provider
+export const chargeCreditCardHandlerProvider: Provider = {
+  // The class is the token, so the bus can find it before the factory creates one
+  provide: ChargeCreditCardHandler,
+  scope: Scope.REQUEST,
+  inject: [PaymentGateway],
+  useFactory: (gateway: PaymentGateway) => new ChargeCreditCardHandler(gateway)
+}
+// #endregion factory-provider
 
 // #region function-handler
 export const creditCardChargedHandler = (receipts: Receipts) =>

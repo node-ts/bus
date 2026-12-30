@@ -1,5 +1,6 @@
 export * from './charge-attempt'
 export * from './charge-credit-card'
+export * from './checking-queue'
 export * from './fulfilment-state'
 export * from './handlers'
 export * from './message-types.generated'
