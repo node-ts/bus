@@ -104,7 +104,14 @@ The transport uses a dead letter queue that exists as it is, whatever its type, 
 
 RabbitMQ 3.13 reserves three file handles for each quorum queue. A service has 15 queues, so with a limit of 1,024, which is common in containers, about 20 services use them up. **The broker then hangs, and doesn't start again.** Raise the limit, as [RabbitMQ advises](https://www.rabbitmq.com/docs/production-checklist#resource-limits-file-handle-limit), such as with `docker run --ulimit nofile=65536`. RabbitMQ 4.x doesn't have this problem.
 
-**If a quorum queue is deleted and declared again within about 50 ms, the service stops receiving for up to 40 seconds.** That's too fast to do by hand, but a script can. RabbitMQ then doesn't tell the service that its consumer is gone, so the transport consumes again whenever nothing has arrived for about 30 seconds, or sooner if messages are waiting. Those sent meanwhile stay in the new queue, as long as it's bound. A service with `connectionRecovery` disabled receives nothing until you restart it.
+**If a quorum queue is deleted and declared again within about 50 ms, the service stops receiving for up to 30 seconds.** That's too fast to do by hand, but a script can. RabbitMQ then doesn't tell the service that its consumer is gone, so the transport consumes again whenever nothing has arrived for a while:
+
+- It takes up to 30 seconds, or 20 if messages are waiting, from when the service finishes the last message it was handling. A slow handler makes it take longer.
+- Messages sent meanwhile stay in the new queue, if it's bound to their exchanges. The transport doesn't bind it, even with `withAutoProvision()`, so have the script do that, or run [`bus provision`](/guide/provisioning).
+- An idle service opens a new channel and consumer about every 30 seconds, which shows in RabbitMQ's management UI and is normal.
+- With `connectionRecovery` disabled, the service receives nothing until you restart it.
+
+RabbitMQ 4.x nearly always tells the service, which then consumes again straight away. If it doesn't, the transport only notices once more messages are in the queue than the service handles at a time.
 
 ### Moving to a new queue
 
@@ -218,7 +225,9 @@ Or set it with an environment variable, such as in a container:
 RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="-rabbit dead_letter_worker_publisher_confirm_timeout 5000"
 ```
 
-It takes effect when the broker starts. If you can't change your broker's settings, as with some hosted brokers, the transport can't avoid the delay.
+It can't be set in `rabbitmq.conf`: the broker doesn't know it there, and doesn't start. It takes effect when the broker starts, for every quorum queue on it that dead-letters at least once, including those of other applications. If one of those dead-letters to a classic queue that takes over 5 seconds to confirm a message, that message can arrive twice. The transport's own queues aren't affected.
+
+If you can't change your broker's settings, as with some hosted brokers, the transport can't avoid the delay.
 
 ### Stopping while messages are being sent
 
