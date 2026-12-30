@@ -53,6 +53,26 @@ Class handlers and workflows can also be registered by listing them in `BusModul
 
 <<< @/snippets/nestjs.ts#for-feature
 
+### Factory providers
+
+A decorated class can also be provided by a `useFactory` provider of any scope, with the class as its token:
+
+<<< @/snippets/nestjs.ts#factory-provider
+
+A request-scoped or transient factory creates nothing until a message is handled, so the token is all that names the class. Under another token, such as a string, the bus can't find it or warn about it, so its messages aren't handled. A `useExisting` alias adds nothing: the provider it points to is the one that counts.
+
+Versions of `@node-ts/bus-nestjs` before 2.1 skipped request-scoped and transient factories, including those that inject a request-scoped provider, and on Nest 11.0 factories of any scope. When you upgrade an application that has one:
+
+- Run `bus provision` before you deploy, unless the bus auto-provisions.
+- If the bus has [message types](/guide/serializers/message-types), generate them again, so they cover the handler's messages.
+- If you worked around it with a `handlerFor()` function that resolves the class, remove it, or each message is handled twice.
+
+As with a class provider, the application fails to start if the bus rejects the class, such as one whose `handle` is an arrow function property, or if the bus it's decorated for isn't registered. When the bus fails to start, it logs which classes it newly registered, above the error.
+
+The bus warns at startup about a decorated class it can't register, such as one whose factory returns an object that isn't an instance of it. To register it anyway, list it in `BusModule.forFeature()`.
+
+To replace a handler in a test, use `overrideProvider().useValue()`, which the bus doesn't register. A factory that stands in for a request-scoped or transient factory can't be told apart from it, so the bus calls what it returns.
+
 ### Messages that need generated types
 
 A message or workflow state with a field that JSON can't restore, such as a `Date`, needs [generated message types](/guide/serializers/message-types). The compiler can't see from a feature module whether the bus has them, so it rejects these registrations, naming the fields, until you set `generatedTypes: true`. The decorators, `forFeature()` and `forFeatureAsync()` all take it:
