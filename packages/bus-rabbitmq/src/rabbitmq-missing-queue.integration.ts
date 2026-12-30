@@ -14,6 +14,7 @@ import { EventEmitter, once } from 'events'
 import { It, Mock } from 'typemoq'
 import { RabbitMqTopologyRefused } from './error'
 import { withLimits } from './rabbitmq-limits'
+import { RabbitMqTopologyDefinition } from './rabbitmq-topology'
 import { RabbitMqTransport } from './rabbitmq-transport'
 import { RabbitMqTransportConfiguration } from './rabbitmq-transport-configuration'
 import {
@@ -91,6 +92,7 @@ describe('RabbitMqTransport', () => {
     // Every handler that's held listens for its release
     events.setMaxListeners(2 * HANDLING_COUNT)
     let handlingCount = 0
+    const handled: string[] = []
     const logger = Mock.ofType<Logger>()
     const failures: { queueName: string; error: { message: string } }[] = []
     // Only the first failure is an error, and then one a minute
@@ -129,6 +131,7 @@ describe('RabbitMqTransport', () => {
           handlerFor(
             TestMissingQueueCommand,
             async ({ value, holdHandler }, _attributes, ctx) => {
+              handled.push(value)
               received.emit(value)
               if (holdHandler) {
                 handlingCount++
@@ -168,7 +171,7 @@ describe('RabbitMqTransport', () => {
     }
 
     const transport = new RabbitMqTransport(
-      withLimits(configuration, { stopTimeoutMs: 500 })
+      withLimits(configuration, { stopTimeoutMs: 500, deliveryCheckMs: 200 })
     )
     const configured = configure(transport, logger.object)
     const bus: BusInstance = (
@@ -179,6 +182,10 @@ describe('RabbitMqTransport', () => {
       bus,
       transport,
       failures,
+      /**
+       * The value of each command that was handled, once for each time
+       */
+      handled,
       provision,
       queueName,
       deadLetterQueueName,
@@ -274,9 +281,9 @@ describe('RabbitMqTransport', () => {
         throw new Error('Nothing was dead-lettered')
       },
       sendAndReceive: async (value: string) => {
-        const handled = once(received, value)
+        const isReceived = once(received, value)
         await bus.send(new TestMissingQueueCommand(value))
-        await handled
+        await isReceived
       },
       /**
        * Whether RabbitMQ has routed a message with this value since it was last called
@@ -354,6 +361,69 @@ describe('RabbitMqTransport', () => {
           new TestMissingQueueCommand('to-missing-queue')
         )
       ).rejects.toBeInstanceOf(EndpointNotFound)
+    })
+  })
+
+  // On 3.13, RabbitMQ then neither cancels the consumer nor delivers to it
+  describe.each([
+    ['', false],
+    [' of a bus that provisions at startup', true]
+  ])(
+    'when the service queue%s is deleted and declared again at once',
+    (_name, autoProvision) => {
+      const sut = createSut(`replaced-${autoProvision}`, autoProvision)
+      const { arguments: queueArguments } = new RabbitMqTopologyDefinition(
+        sut.queueName,
+        sut.deadLetterQueueName,
+        'quorum'
+      ).serviceQueueDefinition()
+
+      beforeAll(async () => {
+        await sut.start()
+        await sut.sendAndReceive('before')
+        await Promise.all([
+          channel.deleteQueue(sut.queueName),
+          channel.assertQueue(sut.queueName, { arguments: queueArguments }),
+          channel.bindQueue(sut.queueName, TestMissingQueueCommand.NAME, '')
+        ])
+      })
+
+      afterAll(sut.dispose)
+
+      it('should receive from the new queue, once', async () => {
+        await sut.sendAndReceive('replaced')
+        await sut.sendAndReceive('after')
+        expect(sut.handled).toEqual(['before', 'replaced', 'after'])
+        expect(await sut.countConsumers()).toEqual(1)
+      })
+    }
+  )
+
+  describe('when messages wait in the queue for longer than a check for that takes, because the handler is slow', () => {
+    const sut = createSut('slow-handler', false)
+    let waitingCount: number
+
+    beforeAll(async () => {
+      await sut.start()
+      const handling = sut.handling()
+      await sut.bus.send(new TestMissingQueueCommand('slow', true))
+      await handling
+      await sut.bus.send(new TestMissingQueueCommand('waiting'))
+      // For several checks, which nothing shows from outside
+      await sleep(1_500)
+      waitingCount = (await channel.checkQueue(sut.queueName)).messageCount
+      sut.release('fail')
+      await sut.sendAndReceive('last')
+    })
+
+    afterAll(sut.dispose)
+
+    it('should leave them for a bus that has capacity', () => {
+      expect(waitingCount).toEqual(1)
+    })
+
+    it('should handle each message once', () => {
+      expect(sut.handled).toEqual(['slow', 'waiting', 'last'])
     })
   })
 

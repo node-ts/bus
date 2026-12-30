@@ -19,12 +19,17 @@ export interface RabbitMqLimits {
    * How long to wait before putting a message back on the service queue, when no other queue took it
    */
   copyRefusedPauseMs: Milliseconds
+  /**
+   * How often to check whether messages wait in the queue while none arrive
+   */
+  deliveryCheckMs: Milliseconds
 }
 
 const DEFAULT_LIMITS: Readonly<RabbitMqLimits> = Object.freeze({
   stopTimeoutMs: 5_000,
   deadLetterRetryDelayMs: 30_000,
-  copyRefusedPauseMs: 5_000
+  copyRefusedPauseMs: 5_000,
+  deliveryCheckMs: 10_000
 })
 
 const LIMITS = Symbol('RabbitMqLimits')

@@ -200,6 +200,20 @@ export class RabbitMqServiceQueue {
   }
 
   /**
+   * Asks the broker how many messages are in the queue that it hasn't delivered. It needs no more permission than consuming
+   * does.
+   * @throws the broker's error if the queue can't be used
+   */
+  async countMessages(): Promise<number> {
+    const channel = await this.connection.openCheckChannel()
+    try {
+      return (await channel.checkQueue(this.definition.queueName)).messageCount
+    } finally {
+      abandonChannel(channel)
+    }
+  }
+
+  /**
    * Checks the queue exists, or declares it with the rest of the topology when the bus provisioned at startup, on a
    * channel of its own
    * @throws ResourcesNotProvisioned if the bus didn't provision at startup and the queue doesn't exist
