@@ -432,7 +432,13 @@ describe('RabbitMqTransport dead letters', () => {
       })
       await holder.close()
       await until(DEAD_LETTERS, 3)
-      expect(await sut.listDeadLetters()).toMatchObject({ incomplete: false })
+      // The broker may still count the consumer for a moment
+      let list = await sut.listDeadLetters()
+      while (list.incomplete) {
+        list = await sut.listDeadLetters()
+      }
+      expect(list.others).toEqual([])
+      expect(list.deadLetters).toHaveLength(3)
     })
   })
 

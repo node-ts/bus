@@ -410,7 +410,6 @@ export const deadLetterTests = (
         it('should repeat at most one for each process that is killed, and lose none', async () => {
           const values = await failMany('killed')
           const directory = await mkdtemp(join(tmpdir(), 'bus-test-replay-'))
-          const report = join(directory, 'replayed')
           const exits: unknown[] = []
           const messageIdOf = new Map(
             (await listAll(sut)).map(({ id, messageId }) => [id, messageId])
@@ -418,6 +417,7 @@ export const deadLetterTests = (
           const inDoubt: unknown[] = []
           try {
             for (const delay of KILL_AFTER_MS) {
+              const report = join(directory, `replayed-${delay}`)
               exits.push(
                 await runUntilKilled(interruptedReplay.script, {
                   ...interruptedReplay.env,
@@ -433,7 +433,7 @@ export const deadLetterTests = (
               }
               const left = list.deadLetters.map(({ id }) => id)
               const told = (await readFile(report, 'utf8')).trim().split('\n')
-              // Only the last one that it told of can still be there
+              // Only the last one that the process told of can still be there
               const last = told.pop()!
               expect(left.filter(id => told.includes(id))).toEqual([])
               inDoubt.push(messageIdOf.get(last))
