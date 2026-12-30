@@ -24,13 +24,12 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
-  TransportDeadLetter,
+  TransportDeadLetters,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
   TransportProvisionOptions,
   TransportPruneOptions,
-  TransportReadDeadLettersOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
 import {
@@ -185,12 +184,19 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   readonly hasMessageTopics = true
 
+  /**
+   * Reads, replays and removes the dead letters of this service. Services can share the queue, and SQS can't show a message
+   * without hiding it, so each is hidden from others for up to 5 minutes, or until a look ends. It needs
+   * `sqs:ReceiveMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` and `sqs:DeleteMessage` on the dead letter
+   * queue, and `sqs:SendMessage` on the service queue, which a running service doesn't all have.
+   */
+  readonly deadLetters: TransportDeadLetters
+
   private coreDependencies: CoreDependencies
   private logger: Logger
   private readonly names: SqsResourceNames
   private provisioner: SqsProvisioner
   private pruner: SqsSubscriptionPruner
-  private deadLetterReader: SqsDeadLetterReader
   private readonly pendingRequests = new AbortableRequests()
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
@@ -266,6 +272,11 @@ export class SqsTransport implements Transport<SQSMessage> {
     this.sqs = this.pendingRequests.through(sqs)
     this.sns = this.pendingRequests.through(sns)
     this.names = new SqsResourceNames(sqsConfiguration)
+    this.deadLetters = new SqsDeadLetterReader(
+      this.sqs,
+      this.names,
+      () => this.logger
+    )
   }
 
   /**
@@ -355,11 +366,6 @@ export class SqsTransport implements Transport<SQSMessage> {
       this.sns,
       this.names,
       this.sqsConfiguration,
-      this.logger
-    )
-    this.deadLetterReader = new SqsDeadLetterReader(
-      this.sqs,
-      this.names,
       this.logger
     )
   }
@@ -1049,39 +1055,6 @@ export class SqsTransport implements Transport<SQSMessage> {
       planResources(this.names, this.sqsConfiguration, options),
       options
     )
-  }
-
-  /**
-   * Reads the dead letter queue, which services can share. SQS can't show a message without hiding it, so each is hidden
-   * from others for up to 5 minutes, or until the loop ends. It needs `sqs:ReceiveMessage`, `sqs:ChangeMessageVisibility`
-   * and `sqs:GetQueueAttributes` on the dead letter queue, which a running service doesn't.
-   * @param options is told if someone else may be looking, so that not all of them can be seen
-   * @throws SqsDeadLetterQueueUnsafe if the dead letter queue has a redrive policy of its own, or is a FIFO queue
-   * @throws ResourcesNotProvisioned if the dead letter queue doesn't exist
-   */
-  readDeadLetters(
-    options: TransportReadDeadLettersOptions
-  ): AsyncIterable<TransportDeadLetter> {
-    this.names.resolve(false)
-    return this.deadLetterReader.read(options)
-  }
-
-  /**
-   * Copies a dead letter to the service queue without its failure, then deletes it. It needs `sqs:SendMessage` on the
-   * service queue, and `sqs:DeleteMessage` on the dead letter queue.
-   * @throws EndpointNotFound if the service queue doesn't exist
-   * @throws SqsDeadLetterHeldTooLong if it was received over 4 minutes ago
-   */
-  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetterReader.replay(deadLetter)
-  }
-
-  /**
-   * Deletes a dead letter
-   * @throws SqsDeadLetterHeldTooLong if it was received over 4 minutes ago
-   */
-  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
-    return this.deadLetterReader.remove(deadLetter)
   }
 
   private async publishMessage(

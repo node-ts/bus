@@ -15,10 +15,15 @@ import {
   ResourcesNotProvisioned,
   serializeError,
   TransportDeadLetter,
+  TransportDeadLetters,
   TransportReadDeadLettersOptions
 } from '@node-ts/bus-core'
 import { isQueueMissing } from './aws-error'
-import { SqsDeadLetterHeldTooLong, SqsDeadLetterQueueUnsafe } from './error'
+import {
+  SqsDeadLetterHeldTooLong,
+  SqsDeadLetterQueueUnsafe,
+  SqsNotAnswering
+} from './error'
 import {
   fromMessageAttributeMap,
   parseSnsEnvelope
@@ -37,12 +42,17 @@ const HIDE_SECONDS = 300
  */
 const CHANGE_WITHIN_MS = 240_000
 
+/**
+ * How long SQS has to answer. The SDK would wait for ever.
+ */
+const REQUEST_TIMEOUT_MS = 30_000
+
 const REQUESTS_AT_ONCE = 10
 const MESSAGES_PER_REQUEST = 10
 
 /**
  * SQS spreads a queue over servers, and a poll can miss some. So the end is only reached once this many rounds of polls
- * found nothing new.
+ * found nothing new that was sent before the look began.
  */
 const EMPTY_ROUNDS = 2
 
@@ -50,6 +60,30 @@ const EMPTY_ROUNDS = 2
  * The most messages of a queue that SQS lets be hidden at a time. Long polls then find nothing, without an error.
  */
 const MAX_IN_FLIGHT = 120_000
+
+/**
+ * The attributes that say how many messages a queue has: those that can be received, those that are hidden and those
+ * that have a delay
+ */
+const COUNTS = [
+  'ApproximateNumberOfMessages',
+  'ApproximateNumberOfMessagesNotVisible',
+  'ApproximateNumberOfMessagesDelayed'
+] as const
+
+/**
+ * What a queue was like when a look began. SQS counts approximately, and can be a minute behind.
+ */
+interface QueueState {
+  /**
+   * On the clock of SQS
+   */
+  time: number
+  /**
+   * How many messages it had, hidden ones too
+   */
+  count: number
+}
 
 /**
  * A dead letter that's hidden from others until it's changed or put back
@@ -67,25 +101,29 @@ interface HeldDeadLetter {
  * Reads, replays and removes dead letters. SQS can't show a message without hiding it from others, so it receives them
  * all, and makes those it didn't change visible again.
  */
-export class SqsDeadLetterReader {
+export class SqsDeadLetterReader implements TransportDeadLetters {
   constructor(
     private readonly sqs: SQSClient,
     private readonly names: SqsResourceNames,
-    private readonly logger: Logger
+    private readonly getLogger: () => Logger
   ) {}
 
   async *read({
     onIncomplete
   }: TransportReadDeadLettersOptions): AsyncGenerator<TransportDeadLetter> {
-    await this.assertSafe(onIncomplete)
+    this.names.resolve(false)
+    const start = await this.readState()
     /**
      * The last receipt of each message, by its id
      */
     const held = new Map<string, string>()
     const seen = new Set<string>()
+    let seenFromStart = 0
+    let firstReceivedAt: number | undefined
     try {
       let emptyRounds = 0
-      while (emptyRounds < EMPTY_ROUNDS) {
+      let isLate = false
+      while (emptyRounds < EMPTY_ROUNDS && !isLate) {
         const receivedAt = performance.now()
         const { messages, error } = await this.receive()
         messages.forEach(({ MessageId, ReceiptHandle }) =>
@@ -99,7 +137,12 @@ export class SqsDeadLetterReader {
           seen.add(MessageId!)
           return isNew
         })
-        emptyRounds = found.length ? 0 : emptyRounds + 1
+        // Others can keep arriving
+        const fromStart = found.filter(
+          ({ Attributes }) => Number(Attributes?.SentTimestamp) <= start.time
+        )
+        seenFromStart += fromStart.length
+        emptyRounds = fromStart.length ? 0 : emptyRounds + 1
         for (const message of found) {
           yield this.toDeadLetter({
             message,
@@ -107,10 +150,15 @@ export class SqsDeadLetterReader {
             letGo: () => held.delete(message.MessageId!)
           })
         }
+        // SQS soon shows the first ones to others again
+        firstReceivedAt ??= receivedAt
+        isLate = performance.now() - firstReceivedAt > CHANGE_WITHIN_MS
       }
       if (
-        held.size >=
-        MAX_IN_FLIGHT - REQUESTS_AT_ONCE * MESSAGES_PER_REQUEST
+        isLate ||
+        // Someone else may be looking, and hold the others
+        seenFromStart < start.count ||
+        held.size >= MAX_IN_FLIGHT - REQUESTS_AT_ONCE * MESSAGES_PER_REQUEST
       ) {
         onIncomplete?.()
       }
@@ -133,7 +181,7 @@ export class SqsDeadLetterReader {
     })
     sendOnce(copy)
     try {
-      await this.sqs.send(copy)
+      await inTime(async options => this.sqs.send(copy, options))
     } catch (error) {
       if (isQueueMissing(error)) {
         throw new EndpointNotFound('SqsTransport', error)
@@ -157,34 +205,31 @@ export class SqsDeadLetterReader {
 
   private async delete({ raw }: TransportDeadLetter): Promise<void> {
     const { message, letGo } = raw as HeldDeadLetter
-    await this.sqs.send(
-      new DeleteMessageCommand({
-        QueueUrl: this.names.deadLetterQueueUrl,
-        ReceiptHandle: message.ReceiptHandle
-      })
-    )
+    const command = new DeleteMessageCommand({
+      QueueUrl: this.names.deadLetterQueueUrl,
+      ReceiptHandle: message.ReceiptHandle
+    })
+    await inTime(async options => this.sqs.send(command, options))
     letGo()
   }
 
   /**
    * Checks that looking can't move a dead letter or hide it for good, before any is received
    */
-  private async assertSafe(onIncomplete?: () => void): Promise<void> {
+  private async readState(): Promise<QueueState> {
     const { deadLetterQueueUrl, deadLetterQueueName } = this.names
     if (deadLetterQueueName.endsWith('.fifo')) {
       throw new SqsDeadLetterQueueUnsafe(deadLetterQueueName, 'fifo')
     }
+    const command = new GetQueueAttributesCommand({
+      QueueUrl: deadLetterQueueUrl,
+      AttributeNames: ['RedrivePolicy', ...COUNTS]
+    })
+    const readTime = withServerTime(command)
     let attributes: Partial<Record<string, string>>
     try {
-      ;({ Attributes: attributes = {} } = await this.sqs.send(
-        new GetQueueAttributesCommand({
-          QueueUrl: deadLetterQueueUrl,
-          AttributeNames: [
-            'RedrivePolicy',
-            'ApproximateNumberOfMessagesNotVisible',
-            'ApproximateNumberOfMessagesDelayed'
-          ]
-        })
+      ;({ Attributes: attributes = {} } = await inTime(async options =>
+        this.sqs.send(command, options)
       ))
     } catch (error) {
       throw isQueueMissing(error)
@@ -196,11 +241,9 @@ export class SqsDeadLetterReader {
     if (attributes.RedrivePolicy) {
       throw new SqsDeadLetterQueueUnsafe(deadLetterQueueName, 'redrive-policy')
     }
-    if (
-      Number(attributes.ApproximateNumberOfMessagesNotVisible) ||
-      Number(attributes.ApproximateNumberOfMessagesDelayed)
-    ) {
-      onIncomplete?.()
+    return {
+      time: readTime(),
+      count: COUNTS.reduce((sum, name) => sum + Number(attributes[name]), 0)
     }
   }
 
@@ -210,15 +253,21 @@ export class SqsDeadLetterReader {
   private async receive(): Promise<{ messages: SQSMessage[]; error?: Error }> {
     const polls = await Promise.allSettled(
       Array.from({ length: REQUESTS_AT_ONCE }, async () =>
-        this.sqs.send(
-          new ReceiveMessageCommand({
-            QueueUrl: this.names.deadLetterQueueUrl,
-            MaxNumberOfMessages: MESSAGES_PER_REQUEST,
-            VisibilityTimeout: HIDE_SECONDS,
-            WaitTimeSeconds: 1,
-            MessageAttributeNames: ['.*'],
-            MessageSystemAttributeNames: ['DeadLetterQueueSourceArn']
-          })
+        inTime(async options =>
+          this.sqs.send(
+            new ReceiveMessageCommand({
+              QueueUrl: this.names.deadLetterQueueUrl,
+              MaxNumberOfMessages: MESSAGES_PER_REQUEST,
+              VisibilityTimeout: HIDE_SECONDS,
+              WaitTimeSeconds: 1,
+              MessageAttributeNames: ['.*'],
+              MessageSystemAttributeNames: [
+                'DeadLetterQueueSourceArn',
+                'SentTimestamp'
+              ]
+            }),
+            options
+          )
         )
       )
     )
@@ -245,22 +294,25 @@ export class SqsDeadLetterReader {
       batches,
       REQUESTS_AT_ONCE,
       async batch =>
-        this.sqs.send(
-          new ChangeMessageVisibilityBatchCommand({
-            QueueUrl: this.names.deadLetterQueueUrl,
-            Entries: batch.map((ReceiptHandle, i) => ({
-              Id: String(i),
-              ReceiptHandle,
-              VisibilityTimeout: 0
-            }))
-          })
+        inTime(async options =>
+          this.sqs.send(
+            new ChangeMessageVisibilityBatchCommand({
+              QueueUrl: this.names.deadLetterQueueUrl,
+              Entries: batch.map((ReceiptHandle, i) => ({
+                Id: String(i),
+                ReceiptHandle,
+                VisibilityTimeout: 0
+              }))
+            }),
+            options
+          )
         )
     )
     const failure = results.find(
       result => result.status === 'rejected' || result.value.Failed?.length
     )
     if (failure) {
-      this.logger.warn(
+      this.getLogger().warn(
         'Could not make every dead letter that was looked at visible again. SQS does it within 5 minutes.',
         failure.status === 'rejected'
           ? { error: serializeError(failure.reason) }
@@ -282,10 +334,7 @@ export class SqsDeadLetterReader {
     const source = Attributes?.DeadLetterQueueSourceArn
     return {
       id: MessageId!,
-      movedFrom:
-        source === undefined
-          ? undefined
-          : { endpoint: this.endpointOf(source), isCertain: true },
+      movedFrom: source === undefined ? undefined : this.endpointOf(source),
       failureHeader: MessageAttributes?.[FAILURE_HEADER]?.StringValue,
       ...readEnvelope(Body),
       raw
@@ -317,6 +366,40 @@ const readEnvelope = (
   } catch {
     return { messageId: undefined, body: undefined }
   }
+}
+
+/**
+ * Makes a request that fails if SQS takes too long to answer it
+ */
+const inTime = async <T>(
+  request: (options: { abortSignal: AbortSignal }) => Promise<T>
+): Promise<T> => {
+  const abortSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  try {
+    return await request({ abortSignal })
+  } catch (error) {
+    throw abortSignal.aborted ? new SqsNotAnswering(REQUEST_TIMEOUT_MS) : error
+  }
+}
+
+/**
+ * Has a request note the time on the clock of SQS, since that of this computer can be off
+ * @returns gets the time once it was answered
+ */
+const withServerTime = (command: GetQueueAttributesCommand): (() => number) => {
+  let time = NaN
+  command.middlewareStack.add(
+    next => async args => {
+      const result = await next(args)
+      const { headers } = result.response as { headers?: { date?: string } }
+      // It has whole seconds, so this is the end of that one
+      time = Date.parse(headers?.date ?? '') + 1_000
+      return result
+    },
+    { step: 'deserialize', priority: 'low', name: 'serverTime' }
+  )
+  // Without it, nothing counts as new
+  return () => (Number.isNaN(time) ? Infinity : time)
 }
 
 /**

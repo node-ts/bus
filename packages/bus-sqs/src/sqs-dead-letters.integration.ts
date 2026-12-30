@@ -5,6 +5,7 @@ import {
   GetQueueAttributesCommand,
   ReceiveMessageCommand,
   ReceiveMessageCommandInput,
+  ReceiveMessageCommandOutput,
   SendMessageCommand,
   SQSClient
 } from '@aws-sdk/client-sqs'
@@ -15,6 +16,7 @@ import {
   DeadLettersIncomplete,
   FAILURE_HEADER,
   handlerFor,
+  sleep,
   toFailureHeader
 } from '@node-ts/bus-core'
 import {
@@ -263,9 +265,7 @@ describe('SqsTransport dead letters', () => {
         deadLetterQueueName
       ).listDeadLetters()
       expect(shipping.deadLetters).toEqual([])
-      expect(shipping.others).toEqual([
-        { kind: 'endpoint', endpoint: service, count: 1 }
-      ])
+      expect(shipping.others).toEqual([{ endpoint: service, count: 1 }])
       const { deadLetters } = await operatorOf(
         service,
         deadLetterQueueName
@@ -294,8 +294,9 @@ describe('SqsTransport dead letters', () => {
       const {
         deadLetters: [{ id }]
       } = await bus.listDeadLetters()
-      const replay = sut.replayDeadLetter.bind(sut)
-      sut.replayDeadLetter = async deadLetter => {
+      const { deadLetters } = sut
+      const replay = deadLetters.replay.bind(deadLetters)
+      deadLetters.replay = async deadLetter => {
         performance.now = () => now.call(performance) + FOUR_MINUTES_MS
         try {
           return await replay(deadLetter)
@@ -309,6 +310,193 @@ describe('SqsTransport dead letters', () => {
       expect(await countOf(service)).toEqual(0)
       expect((await bus.listDeadLetters()).deadLetters).toHaveLength(1)
     })
+  })
+
+  describe('when SQS does something else meanwhile', () => {
+    const service = `bus-sqs-meanwhile-${run}`
+    const clients: SQSClient[] = []
+
+    /**
+     * Makes a bus whose requests are given to a function, which can change what SQS does and answers
+     */
+    const interceptedOperatorOf = (
+      deadLetterQueueName: string,
+      intercept: (
+        commandName: string,
+        send: () => Promise<{ output: ReceiveMessageCommandOutput }>
+      ) => Promise<unknown>
+    ) => {
+      const client = createClient()
+      clients.push(client)
+      client.middlewareStack.add(
+        (next, { commandName }) =>
+          async args =>
+            intercept(commandName!, async () => next(args) as never) as never,
+        { step: 'initialize', priority: 'low' }
+      )
+      return operatorOf(service, deadLetterQueueName, client)
+    }
+
+    /**
+     * Makes a dead letter queue with the messages `m-0`, `m-1` and so on
+     */
+    const addDeadLetters = async (name: string, count: number) => {
+      const deadLetterQueueName = `bus-sqs-${name}-${run}`
+      await createQueue(deadLetterQueueName)
+      for (let i = 0; i < count; i++) {
+        await addMessage(deadLetterQueueName, `m-${i}`, service)
+      }
+      return deadLetterQueueName
+    }
+
+    beforeAll(async () => createQueue(service))
+    afterAll(() => clients.forEach(client => client.destroy()))
+
+    it('should end while more keep arriving', async () => {
+      const deadLetterQueueName = await addDeadLetters('arrivals', 5)
+      // So that those that arrive are sent in a later second than the look began
+      let isLater = false
+      const sut = interceptedOperatorOf(
+        deadLetterQueueName,
+        async (commandName, send) => {
+          if (commandName === 'ReceiveMessageCommand') {
+            if (!isLater) {
+              isLater = true
+              await sleep(1_100)
+            }
+            await addMessage(deadLetterQueueName, 'new', service)
+          }
+          return send()
+        }
+      )
+      const { deadLetters, incomplete } = await sut.listDeadLetters()
+      expect(incomplete).toEqual(false)
+      expect(
+        deadLetters.filter(({ messageId }) => messageId !== 'new')
+      ).toHaveLength(5)
+    })
+
+    it('should stop before SQS shows the first ones again, and say that there may be more', async () => {
+      const deadLetterQueueName = await addDeadLetters('late', 1)
+      const { now } = performance
+      const sut = interceptedOperatorOf(
+        deadLetterQueueName,
+        async (commandName, send) => {
+          const result = await send()
+          if (commandName === 'ReceiveMessageCommand') {
+            performance.now = () => now.call(performance) + 2 * FOUR_MINUTES_MS
+          }
+          return result
+        }
+      )
+      try {
+        expect(await sut.listDeadLetters()).toMatchObject({
+          deadLetters: [{ messageId: 'm-0' }],
+          incomplete: true
+        })
+      } finally {
+        performance.now = now
+      }
+    })
+
+    it('should not call one that someone else holds gone', async () => {
+      const deadLetterQueueName = await addDeadLetters('held', 3)
+      const sut = operatorOf(service, deadLetterQueueName)
+      const ids = (await sut.listDeadLetters()).deadLetters.map(({ id }) => id)
+      const { Messages: [held] = [] } = await sqs.send(
+        new ReceiveMessageCommand({ QueueUrl: urlOf(deadLetterQueueName) })
+      )
+      expect((await sut.listDeadLetters()).incomplete).toEqual(true)
+      const { changed, notFound, incomplete } = await sut.removeDeadLetters({
+        ids
+      })
+      expect(changed).toHaveLength(2)
+      expect(notFound).toEqual([held.MessageId])
+      expect(incomplete).toEqual(true)
+    })
+
+    it('should put back what the other polls received when one fails', async () => {
+      const deadLetterQueueName = await addDeadLetters('failing', 30)
+      let polls = 0
+      const refused = new Error('Refused')
+      const sut = interceptedOperatorOf(
+        deadLetterQueueName,
+        async (commandName, send) => {
+          if (commandName === 'ReceiveMessageCommand' && ++polls === 2) {
+            throw refused
+          }
+          return send()
+        }
+      )
+      await expect(sut.listDeadLetters()).rejects.toBe(refused)
+      expect(await countOf(deadLetterQueueName)).toEqual(30)
+    })
+
+    it('should not take the queue of another region with the same name for its own', async () => {
+      const deadLetterQueueName = await addDeadLetters('region', 1)
+      const source = `arn:aws:sqs:eu-central-1:${AWS_ACCOUNT_ID}:${service}`
+      const sut = interceptedOperatorOf(
+        deadLetterQueueName,
+        async (_commandName, send) => {
+          const result = await send()
+          result.output.Messages?.forEach(message => {
+            message.Attributes = {
+              ...message.Attributes,
+              DeadLetterQueueSourceArn: source
+            }
+          })
+          return result
+        }
+      )
+      expect(await sut.listDeadLetters()).toMatchObject({
+        deadLetters: [],
+        others: [{ endpoint: source, count: 1 }]
+      })
+    })
+
+    it.each([
+      ['SendMessageCommand', 'replay', 403, false],
+      ['DeleteMessageCommand', 'remove', 403, false],
+      ['DeleteMessageCommand', 'remove', 500, true],
+      ['DeleteMessageCommand', 'replay', 403, true]
+    ] as const)(
+      'should tell whether one is in doubt when a %s to %s it fails with %i',
+      async (failing, action, httpStatusCode, isInDoubt) => {
+        const deadLetterQueueName = await addDeadLetters(
+          `${failing.slice(0, 6)}-${action}-${httpStatusCode}`,
+          1
+        )
+        const refused = Object.assign(new Error('Refused'), {
+          $metadata: { httpStatusCode }
+        })
+        const sut = interceptedOperatorOf(
+          deadLetterQueueName,
+          async (commandName, send) => {
+            if (commandName === failing) {
+              throw refused
+            }
+            return send()
+          }
+        )
+        const {
+          deadLetters: [{ id }]
+        } = await sut.listDeadLetters()
+        const error = await (
+          action === 'replay'
+            ? sut.replayDeadLetters({ ids: [id] })
+            : sut.removeDeadLetters({ ids: [id] })
+        ).catch((thrown: unknown) => thrown)
+        if (isInDoubt) {
+          expect(error).toMatchObject({
+            constructor: DeadLettersIncomplete,
+            inDoubt: id
+          })
+        } else {
+          expect(error).toBe(refused)
+        }
+        expect(await countOf(deadLetterQueueName)).toEqual(1)
+      }
+    )
   })
 
   describe('when the answer to a copy is lost', () => {
