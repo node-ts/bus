@@ -4,6 +4,10 @@ const MINUTE = 60_000
 
 // The client can't be made to change its internals, or a frozen broker noticed within minutes
 describe('LinkState', () => {
+  // How long the first link has to stay open to count, and one that opens again
+  const FIRST_STAYS_OPEN = 5_000
+  const STAYS_OPEN = 1_000
+
   let sut: LinkState
   let isOpen: boolean | undefined
 
@@ -71,8 +75,19 @@ describe('LinkState', () => {
       expect(sut.health.status).toEqual('down')
       sut.opening()
       sut.opened()
-      jest.advanceTimersByTime(1_000)
+      jest.advanceTimersByTime(FIRST_STAYS_OPEN)
       expect(sut.health.status).toEqual('up')
+    })
+
+    it('should never count as an answer, even if it takes seconds to close', () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        sut.opening()
+        sut.opened()
+        jest.advanceTimersByTime(FIRST_STAYS_OPEN - 1)
+        expect(sut.health.answeredAt).toBeUndefined()
+        sut.failed(refused('MessagingEntityNotFound'))
+      }
+      expect(sut.health.answeredAt).toBeUndefined()
     })
   })
 
@@ -83,7 +98,7 @@ describe('LinkState', () => {
       answeredAt = new Date()
       sut.opening()
       sut.opened()
-      jest.advanceTimersByTime(1_000)
+      jest.advanceTimersByTime(FIRST_STAYS_OPEN)
     })
 
     it('should be up', () => {
@@ -126,7 +141,16 @@ describe('LinkState', () => {
       sut.opening()
       sut.opened()
       expect(sut.health.status).toEqual('down')
-      jest.advanceTimersByTime(1_000)
+      jest.advanceTimersByTime(STAYS_OPEN)
+      expect(sut.health.status).toEqual('up')
+    })
+
+    it('should be up again within 5 seconds of a dropped link, which the bus would take for an outage', () => {
+      sut.failed(refused('GeneralError'))
+      jest.advanceTimersByTime(500)
+      sut.opening()
+      sut.opened()
+      jest.advanceTimersByTime(4_000)
       expect(sut.health.status).toEqual('up')
     })
   })

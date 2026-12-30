@@ -12,8 +12,14 @@ const OPENING_MS: Milliseconds = 60_000
 const FAILS_AGAIN_WITHIN_MS: Milliseconds = 6 * 60_000
 
 /**
- * How long a link has to stay open to count. Service Bus also opens one to a queue that doesn't exist, or that the service
- * may not receive from, and only then closes it with an error.
+ * How long the first link has to stay open to count, as the bus is ready from then on. Service Bus also opens one to a
+ * queue that doesn't exist, or that the service may not receive from, and only then closes it with an error.
+ */
+const FIRST_STAYS_OPEN_MS: Milliseconds = 5_000
+
+/**
+ * How long a link that worked before has to stay open once it opens again. The bus is unhealthy once it's been down for
+ * 5 seconds, which a link that was only dropped shouldn't be.
  */
 const STAYS_OPEN_MS: Milliseconds = 1_000
 
@@ -137,7 +143,8 @@ export class LinkState {
 
   private checkStaysOpen(): void {
     const { openedAt } = this
-    if (openedAt && Date.now() - +openedAt >= STAYS_OPEN_MS) {
+    const staysOpenMs = this.lastOpenAt ? STAYS_OPEN_MS : FIRST_STAYS_OPEN_MS
+    if (openedAt && Date.now() - +openedAt >= staysOpenMs) {
       this.openedAt = undefined
       this.works(openedAt)
     }
