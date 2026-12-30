@@ -487,6 +487,7 @@ export class RabbitMqMessageCopier {
    *
    * It has no time limit, since the original is safe and giving up would only run its handler again. Once the transport
    * stops, only this wait ends after a few seconds: the copy can still be confirmed, and the original acked, until the
+   * transport disconnects. If the original's queue was deleted, nothing else has the message, so the wait goes on until the
    * transport disconnects.
    * @param message the message to copy
    * @param action what happens to the message, for logs
@@ -509,6 +510,7 @@ export class RabbitMqMessageCopier {
     const settled = this.copyToFirst(message, action, copies, onRefused)
     let timeout: NodeJS.Timeout | undefined
     let onStop: (() => void) | undefined
+    let isWarned = false
     const stopped = new Promise<never>((_resolve, reject) => {
       onStop = () => {
         const remaining =
@@ -517,6 +519,18 @@ export class RabbitMqMessageCopier {
         if (remaining > 0) {
           // The deadline can be later by then
           timeout = setTimeout(onStop!, remaining)
+          return
+        }
+        if (!this.serviceQueue.takesBack(message)) {
+          if (!isWarned) {
+            isWarned = true
+            this.logger.warn(
+              "The bus is stopping, but RabbitMQ has not confirmed the copy of a message whose queue was deleted, so it waits for that. Nothing else has the message, so it's lost if the process is killed first",
+              { messageId: message.properties.messageId, action }
+            )
+          }
+          // The queue can turn out to have only been unavailable, and then still has the message
+          timeout = setTimeout(onStop!, this.limits.stopTimeoutMs)
           return
         }
         reject(
@@ -618,6 +632,17 @@ export class RabbitMqMessageCopier {
           const isStopped =
             error instanceof RabbitMqMessageNotConfirmed &&
             error.reason === RabbitMqNotConfirmedReason.Stopped
+          if (isStopped && !this.serviceQueue.takesBack(message)) {
+            this.logger.error(
+              'The bus disconnected before RabbitMQ confirmed the copy of a message whose queue was deleted, so the message may be lost',
+              {
+                messageId: message.properties.messageId,
+                action,
+                queue,
+                error: serializeError(error)
+              }
+            )
+          }
           if (
             isStopped ||
             (copy.isRetry && error instanceof RabbitMqTopologyRefused)

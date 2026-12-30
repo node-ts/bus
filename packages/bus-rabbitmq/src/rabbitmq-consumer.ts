@@ -247,10 +247,22 @@ export class RabbitMqConsumer implements CheckedConsumer {
 
   /**
    * Waits until the messages that weren't read are copied elsewhere, if stopping had to do that
+   * @param signal aborted when to stop waiting
    */
-  async unreadKept(): Promise<void> {
-    await Promise.all(this.unreadCopies)
+  async unreadKept(signal: AbortSignal): Promise<void> {
+    const kept = Promise.all(this.unreadCopies)
     this.unreadCopies = []
+    if (signal.aborted) {
+      return
+    }
+    const { promise: aborted, resolve } = Promise.withResolvers<void>()
+    const onAbort = () => resolve()
+    signal.addEventListener('abort', onAbort)
+    try {
+      await Promise.race([kept, aborted])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
   }
 
   /**
