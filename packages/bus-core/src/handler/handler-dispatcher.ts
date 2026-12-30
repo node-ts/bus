@@ -19,7 +19,7 @@ import { BusDependencies } from '../service-bus/bus-dependencies'
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { ClassConstructor } from '../util'
-import { SettledMessage, TelemetryFields } from '../wide-events'
+import { TelemetryFields } from '../wide-events'
 import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { PersistenceTransaction } from '../workflow/persistence'
 import { HandlerDispatchRejected, HandlerNotRegistered } from './error'
@@ -39,6 +39,14 @@ enum InboxResult {
   AlreadyHandled = 'already-handled',
   NoMessageId = 'no-message-id'
 }
+
+/**
+ * A context that the bus creates, which always has the members that are only optional for contexts of the user's own
+ */
+type CreatedByBus<TContext extends HandlerContext> = TContext &
+  Required<
+    Pick<TContext, keyof TContext & ('onSettled' | 'addTelemetryFields')>
+  >
 
 /**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
@@ -91,15 +99,14 @@ export class HandlerDispatcher {
    */
   createIncomingContext(
     transportMessage: TransportMessage<unknown>
-  ): IncomingContext {
+  ): CreatedByBus<IncomingContext> {
     return Object.freeze({
       ...this.createHandlerContext(transportMessage),
       message: transportMessage.domainMessage,
       attributes: transportMessage.attributes,
       transportMessage,
       requestedSettlement: this.messageSettler.bindRequestedSettlement(),
-      onSettled: (listener: (message: SettledMessage) => unknown) =>
-        this.settledMessages.onSettled(transportMessage, listener)
+      onSettled: this.bindOnSettled(transportMessage)
     })
   }
 
@@ -236,7 +243,7 @@ export class HandlerDispatcher {
    */
   private createHandlerContext(
     transportMessage: TransportMessage<unknown>
-  ): HandlerContext {
+  ): CreatedByBus<HandlerContext> {
     return Object.freeze({
       correlationId: transportMessage.attributes.correlationId,
       signal: this.leases.get(transportMessage)?.signal,
@@ -262,6 +269,13 @@ export class HandlerDispatcher {
     })
   }
 
+  private bindOnSettled(
+    transportMessage: TransportMessage<unknown>
+  ): NonNullable<IncomingContext['onSettled']> {
+    return listener =>
+      this.settledMessages.onSettled(transportMessage, listener)
+  }
+
   /**
    * Calls one handler for a message, wrapped in the handler middleware, inside the outbox the message's handlers
    * share
@@ -275,14 +289,16 @@ export class HandlerDispatcher {
     const { attributes } = transportMessage
     this.settledMessages.handlerCalled(transportMessage, handlerNameOf(handler))
     const context = this.createHandlerContext(transportMessage)
-    const invocationContext: HandlerInvocationContext = Object.freeze({
-      ...context,
-      message,
-      attributes,
-      transportMessage,
-      requestedSettlement: this.messageSettler.bindRequestedSettlement(),
-      handlerName: handlerNameOf(handler)
-    })
+    const invocationContext: CreatedByBus<HandlerInvocationContext> =
+      Object.freeze({
+        ...context,
+        message,
+        attributes,
+        transportMessage,
+        requestedSettlement: this.messageSettler.bindRequestedSettlement(),
+        onSettled: this.bindOnSettled(transportMessage),
+        handlerName: handlerNameOf(handler)
+      })
 
     // The workflow registry opens a scope of its own for each workflow instance the handler handles
     await this.unitOfWorkContext.runInScope(

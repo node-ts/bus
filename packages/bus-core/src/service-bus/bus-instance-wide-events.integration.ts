@@ -837,6 +837,27 @@ describe('BusInstance', () => {
       expect(message).not.toHaveProperty('sampleRate')
     })
 
+    it('should tell handler middleware too', async () => {
+      const settled = new Reports<SettledMessage>()
+      await start(
+        handleWith(
+          () => undefined,
+          configuration =>
+            configuration.withMiddleware({
+              handler: async (context, next) => {
+                context.onSettled?.(settled.add)
+                await next()
+              }
+            })
+        )
+      )
+      await bus.send(new TestCommand())
+      await eventsOnceDisposed()
+      expect(settled.all).toMatchObject([
+        { outcome: MessageOutcome.Handled, handlers: ['placeOrder'] }
+      ])
+    })
+
     it('should not call a function that is given once the message is settled', async () => {
       const listener = jest.fn()
       let askLate: () => void = () => undefined
