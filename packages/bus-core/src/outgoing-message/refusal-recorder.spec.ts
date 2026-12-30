@@ -94,6 +94,51 @@ describe('RefusalRecorder', () => {
     })
   })
 
+  describe.each([
+    ['to record refusals', false],
+    ['to record refusals and to list the parked messages', true]
+  ])(
+    'when the store throws before it returns a promise, %s',
+    (_name, listThrows) => {
+      const logger = new RecordingLogger()
+      let tries = 0
+
+      beforeAll(async () => {
+        const store = createStore()
+        store.recordRefusedOutgoingMessages = () => {
+          throw new Error('Column missing')
+        }
+        if (listThrows) {
+          store.listParkedOutgoingMessages = () => {
+            throw new Error('Column missing')
+          }
+        }
+        const sut = createDispatcher({
+          store,
+          logger: logger.factory('test'),
+          parkAfterRefusals: 1,
+          send: async () => {
+            tries++
+            throw new MessageNotSendable('test', 'TestTransport', 'too large')
+          }
+        })
+        await store.storeOutgoingMessages([
+          createStoredMessage('refused', new TestCommand())
+        ])
+        for (let i = 0; i < 3; i++) {
+          await sut.dispatchDueMessages()
+          await sleep(5)
+        }
+        await sut.stop()
+      })
+
+      it('should keep trying the message, and log that it was not counted', () => {
+        expect(tries).toEqual(3)
+        expect(logger.holding('Failed to count')).toHaveLength(1)
+      })
+    }
+  )
+
   describe('when the store parks messages, but its answer is lost', () => {
     const logger = new RecordingLogger()
 

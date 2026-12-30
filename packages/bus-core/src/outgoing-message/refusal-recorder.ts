@@ -140,19 +140,17 @@ export class RefusalRecorder {
       })
     )
     let failure: { error: unknown } | undefined
-    const parkedIds = await this.store
-      .recordRefusedOutgoingMessages(claims, this.parkAfterRefusals)
-      .catch(async (error: unknown) => {
-        failure = { error }
-        // They may be parked, such as when only the store's answer was lost. Nothing else would log those.
-        const parked = await this.store
-          .listParkedOutgoingMessages({
-            ids: claims.map(({ id }) => id),
-            limit: claims.length
-          })
-          .catch(() => [])
-        return parked.map(({ id }) => id)
-      })
+    let parkedIds: string[]
+    // Awaited in a try, since a custom persistence may throw before it returns a promise
+    try {
+      parkedIds = await this.store.recordRefusedOutgoingMessages(
+        claims,
+        this.parkAfterRefusals
+      )
+    } catch (error) {
+      failure = { error }
+      parkedIds = await this.parkedAmong(claims.map(({ id }) => id))
+    }
     const isParked = ({ outgoingMessage }: Refused) =>
       parkedIds.includes(outgoingMessage.id)
     const parked = refused.filter(isParked)
@@ -166,6 +164,22 @@ export class RefusalRecorder {
     if (failure && latest) {
       const { outgoingMessage } = latest
       this.failedToRecord.failed(failure.error, outgoingMessage, rest.length)
+    }
+  }
+
+  /**
+   * Which of the messages are parked, after recording their refusals failed. They may be, such as when only the store's
+   * answer was lost, and nothing else would log those. It never throws.
+   */
+  private async parkedAmong(ids: string[]): Promise<string[]> {
+    try {
+      const parked = await this.store.listParkedOutgoingMessages({
+        ids,
+        limit: ids.length
+      })
+      return parked.map(({ id }) => id)
+    } catch {
+      return []
     }
   }
 }
