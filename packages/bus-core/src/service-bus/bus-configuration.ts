@@ -88,6 +88,10 @@ const resolveClassHandlerMessageType = (
  */
 const TRANSPORTS_IN_USE = new WeakSet<Transport>()
 
+/**
+ * Configures a bus before it's built: its handlers and workflows, the transport and persistence it runs on, and how it
+ * retries. Create one with `Bus.configure()`, and end with `build()`.
+ */
 export class BusConfiguration {
   private configuredTransport: Transport | undefined
   private concurrency = 1

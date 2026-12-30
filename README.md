@@ -4,7 +4,7 @@
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-core)](https://www.npmjs.com/package/@node-ts/bus-core) [![CI](https://circleci.com/gh/node-ts/bus/tree/master.svg?style=shield)](https://circleci.com/gh/node-ts/bus/tree/master) [![npm downloads](https://img.shields.io/npm/dm/@node-ts/bus-core)](https://www.npmjs.com/package/@node-ts/bus-core)
 
-It's for Node.js applications where one thing happening, such as an order being placed, sets off work in other services. A service publishes an event, and the others handle it with a function. The library delivers it through your message broker, such as RabbitMQ or Amazon SQS, retries it if a handler fails, and keeps track of processes that take several steps, called _sagas_ or _workflows_, in your database.
+It's a service bus, or message bus, for Node.js applications where one thing happening, such as an order being placed, sets off work in other services. A service publishes an event, and the others handle it with a function. The library delivers it through your message broker, such as RabbitMQ or Amazon SQS, retries it if a handler fails, and keeps track of processes that take several steps, called _sagas_ or _workflows_, in your database.
 
 This saga ships an order once it's paid for, or cancels it if it isn't paid for in time:
 
@@ -78,7 +78,7 @@ This creates a service on RabbitMQ, Amazon SQS, Redis or Postgres, with Postgres
 - **[Type checked](https://node-ts.github.io/bus/guide/serializers)**: messages, saga state and the mapping between them are checked by the compiler, including fields that JSON would lose, such as a `Date`.
 - **[Provisioning](https://node-ts.github.io/bus/guide/provisioning)**: one command creates the queues, topics and tables when you deploy, so services don't need permission to.
 
-A library like this is often called a _service bus_ or _message bus_. It runs inside your services, so beyond your broker and database there's no server to operate.
+The bus runs inside your services, so beyond your broker and database there's no server to operate.
 
 ## Brokers and databases
 

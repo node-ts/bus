@@ -1,5 +1,6 @@
 ---
 title: Concepts
+titleTemplate: ':title of messaging between services | @node-ts/bus'
 description: Messaging in five minutes, with one example. Commands and events, queues and topics, at-least-once delivery, idempotent handlers, workflows and the outbox.
 ---
 

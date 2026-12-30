@@ -1,8 +1,8 @@
 ---
 layout: home
 title: '@node-ts/bus'
-titleTemplate: Reliable events and sagas for TypeScript services
-description: 'Reliable events and sagas between TypeScript services, on the broker and database you already run: RabbitMQ, SQS, Azure, Redis, Postgres or MongoDB.'
+titleTemplate: A service bus for Node.js and TypeScript
+description: 'A TypeScript service bus for Node.js: reliable events, sagas and a transactional outbox on RabbitMQ, SQS, Azure Service Bus, Redis, Postgres or MongoDB.'
 
 hero:
   name: '@node-ts/bus'
@@ -108,7 +108,7 @@ Write messages and handlers once, and pick a transport for the queues and a pers
 
 ## Why messaging?
 
-Message-based systems are known for reliability, resilience and throughput. They scale out easily, survive outages without losing data, and recover once the outage is over. **@node-ts/bus** sets up the transport, routes messages to handlers, propagates attributes and retries failures, so more of your code is about your application.
+Message-based systems are known for reliability, resilience and throughput. They scale out easily, survive outages without losing data, and recover once the outage is over. **@node-ts/bus** is a service bus, or message bus, that runs inside your Node.js services. It sets up the transport, routes messages to handlers, propagates attributes and retries failures, so more of your code is about your application.
 
 <FeatureGrid>
   <Card title="Resilience">When part of a system is down, its messages wait in the queue or are retried, rather than requests failing. Messages that still fail go to a dead letter queue, where they can be replayed once the problem is fixed.</Card>

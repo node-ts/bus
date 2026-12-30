@@ -59,6 +59,9 @@ export interface PersistedWorkflow {
   lookupFields: string[]
 }
 
+/**
+ * What a bus tells its persistence when it initializes it, such as the workflows whose state it stores
+ */
 export interface PersistenceInitializationOptions {
   /**
    * The workflow state the bus stores in the persistence. A persistence shared by several buses is initialized by
@@ -91,6 +94,9 @@ export interface PersistenceInitializationOptions {
   parking?: boolean
 }
 
+/**
+ * What a bus tells its persistence about a transaction of the outbox that it begins
+ */
 export interface BeginTransactionOptions {
   /**
    * The name of the message the transaction is begun for, so that the persistence can name it in its logs, or
@@ -107,6 +113,9 @@ export interface BeginTransactionOptions {
   timeoutMs?: number | undefined
 }
 
+/**
+ * What a persistence needs to know to create the tables or collections of a bus
+ */
 export interface PersistenceProvisionOptions {
   /**
    * The workflow state the bus stores in the persistence

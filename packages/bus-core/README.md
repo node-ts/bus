@@ -1,6 +1,6 @@
 # @node-ts/bus-core
 
-The core of [@node-ts/bus](https://node-ts.github.io/bus): reliable events and sagas between TypeScript services, on the broker and database you already run. It has the bus, message handlers, sagas (called workflows here), retries and delayed messages, with an in-memory transport and persistence for development and tests.
+The core of [@node-ts/bus](https://node-ts.github.io/bus), a service bus for Node.js: reliable events and sagas between TypeScript services, on the broker and database you already run. It has the message bus, message handlers, sagas (called workflows here), a transactional outbox, retries and delayed messages, with an in-memory transport and persistence for development and tests.
 
 [![npm](https://img.shields.io/npm/v/@node-ts/bus-core)](https://www.npmjs.com/package/@node-ts/bus-core)
 

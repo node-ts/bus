@@ -1,6 +1,6 @@
 ---
 title: Delayed delivery
-description: Send or publish a message to be delivered later with deliverAfter or deliverAt, on any transport.
+description: Schedule a message to be delivered later, in minutes or months, with deliverAfter or deliverAt, on any message broker.
 ---
 
 # Delayed delivery

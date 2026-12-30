@@ -1,5 +1,6 @@
 ---
 title: Workflows (sagas)
+titleTemplate: ':title in TypeScript | @node-ts/bus'
 description: "Write sagas, or process managers, in TypeScript: workflows that coordinate long processes across services, with state that's saved between steps."
 ---
 

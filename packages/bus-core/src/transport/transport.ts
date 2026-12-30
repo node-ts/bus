@@ -16,6 +16,9 @@ import { TransportMessage } from './transport-message'
 import { TransportOutgoingMessage } from './transport-outgoing-message'
 import { TransportSendOptions } from './transport-send-options'
 
+/**
+ * What a bus tells its transport when it initializes it, such as the messages that it handles
+ */
 export interface TransportInitializationOptions {
   /**
    * The `$name` of every message the bus has handlers or workflows for
@@ -61,6 +64,9 @@ export interface TransportInitializationOptions {
   requiresLeaseRenewal?: boolean | undefined
 }
 
+/**
+ * What a transport needs to know to create the queues, topics and subscriptions of a bus
+ */
 export interface TransportProvisionOptions {
   /**
    * The `$name` of every message the bus has handlers or workflows for
@@ -153,6 +159,9 @@ export interface TransportPruneOptions {
   allowMissing: boolean
 }
 
+/**
+ * What a bus tells its transport when it connects it
+ */
 export interface TransportConnectionOptions {
   concurrency: number
 }

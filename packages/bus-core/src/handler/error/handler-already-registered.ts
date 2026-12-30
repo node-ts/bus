@@ -1,3 +1,6 @@
+/**
+ * Thrown when the same handler is registered twice for a message
+ */
 export class HandlerAlreadyRegistered extends Error {
   readonly help: string
 

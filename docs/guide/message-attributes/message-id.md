@@ -1,6 +1,6 @@
 ---
 title: Message ids and idempotent handlers
-description: Every message the bus sends gets a unique messageId and a sentAt timestamp, which stay the same across retries and in the dead letter queue.
+description: Recognise a message that's delivered twice by its messageId, which stays the same across retries and in the dead letter queue, or set an id of your own.
 ---
 
 # Message ids and idempotent handlers

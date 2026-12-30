@@ -1,6 +1,10 @@
 import { DebugLogger } from './debug-logger'
 import { Logger } from './logger'
 
+/**
+ * Creates the logger of a part of the bus, given its name, such as `@node-ts/bus-core:service-bus`. Pass one to
+ * `withLogger()` to send the bus' logs to your own logger.
+ */
 export type LoggerFactory = (target: string) => Logger
 
 /**
