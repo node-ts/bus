@@ -24,6 +24,8 @@ import { createTransport } from './transport.js'
           .withOutbox()
           // What this service sends, so that provisioning prepares the transport for it
           .withSentMessages(ReserveRoom, RoomReserved, HoldExpired)
+          // Kubernetes, and stop_grace_period in compose.yaml, end the process after 30 seconds
+          .withShutdownTimeout(25_000)
     }),
     ReservationsModule
   ]
