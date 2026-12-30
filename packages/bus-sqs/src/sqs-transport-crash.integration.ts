@@ -35,6 +35,8 @@ describe('SqsTransport', () => {
         awsAccountId: AWS_ACCOUNT_ID,
         queueName,
         deadLetterQueueName,
+        // As in the script
+        resolveTopicName: () => queueName,
         visibilityTimeout: 2,
         waitTimeSeconds: 1,
         maxReceiveCount: MAX_RECEIVE_COUNT
@@ -64,7 +66,6 @@ describe('SqsTransport', () => {
         exits.push(
           await runUntilKilled(join(__dirname, 'test/crashing-service.mts'), {
             QUEUE_NAME: queueName,
-            DEAD_LETTER_QUEUE_NAME: deadLetterQueueName,
             ENDPOINT: endpoint
           })
         )

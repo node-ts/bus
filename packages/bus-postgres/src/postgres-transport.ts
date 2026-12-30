@@ -159,6 +159,11 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    */
   readonly endpointName: string
 
+  /**
+   * How long a message is hidden from other receivers once it's read or renewed, from `visibilityTimeoutMs`
+   */
+  readonly leaseMs: Milliseconds
+
   private coreDependencies: CoreDependencies
   private poolEnded: Promise<void> | undefined
   private logger: Logger
@@ -168,7 +173,6 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    */
   private readonly ownsPool: boolean
   private readonly sockets = new PostgresSockets()
-  private readonly visibilityTimeoutMs: Milliseconds
   private readonly pollIntervalMs: Milliseconds
   private readonly channel: string
   private isStarted = false
@@ -217,11 +221,11 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
       logIdleConnectionErrors(this.postgres, () => this.logger)
     }
-    this.visibilityTimeoutMs =
+    this.leaseMs =
       configuration.visibilityTimeoutMs ?? DEFAULT_VISIBILITY_TIMEOUT_MS
     this.pollIntervalMs =
       configuration.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
-    assertPositiveDuration('visibilityTimeoutMs', this.visibilityTimeoutMs)
+    assertPositiveDuration('visibilityTimeoutMs', this.leaseMs)
     assertPositiveDuration('pollIntervalMs', this.pollIntervalMs)
     this.channel = notifyChannel(
       configuration.schemaName,
@@ -585,6 +589,24 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   }
 
   /**
+   * Hides a message that's being handled for another `visibilityTimeoutMs`
+   * @param message the message to renew
+   * @returns whether the transport still holds it. Its receipt is checked, so a renewal that arrives after the message
+   * was settled, or taken over, changes nothing.
+   */
+  async renewLease({
+    raw
+  }: TransportMessage<PostgresTransportMessage>): Promise<boolean> {
+    const result = await this.postgres.query(
+      `update ${this.messagesTable()}
+      set visible_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000)
+      where id = $1 and lease_token = $2;`,
+      [raw.id, raw.leaseToken, this.leaseMs]
+    )
+    return result.rowCount === 1
+  }
+
+  /**
    * Moves a message to the dead letter table, with its failure metadata in a `bus-failure` header, in one statement
    * @param transportMessage the message to dead-letter
    * @param failure why and where it failed
@@ -711,7 +733,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       where message.id = next.id
       returning message.id, message.queue, message.body, message.attributes, message.headers, message.deliveries,
         message.failed_attempts, message.abandoned_deliveries, message.lease_token;`,
-      [this.configuration.queueName, this.visibilityTimeoutMs, randomUUID()]
+      [this.configuration.queueName, this.leaseMs, randomUUID()]
     )
     return (result.rows as MessageRow[])[0]
   }
@@ -794,7 +816,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   ): void {
     if (rowCount === 0) {
       this.logger.warn(
-        `Message could not be ${action}, because its visibility timeout ended and another receiver has taken it over, or it was removed. It may be handled again. Raise visibilityTimeoutMs above how long your handlers take.`,
+        `Message could not be ${action}, because its visibility timeout ended and another receiver has taken it over, or it was removed. It may be handled again. If its handler takes long, have it stop on ctx.signal, or raise the limit of withMaxLeaseRenewal().`,
         { id: raw.id, messageId: raw.attributes.messageId }
       )
     }

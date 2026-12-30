@@ -1,0 +1,364 @@
+import { SNSClient } from '@aws-sdk/client-sns'
+import {
+  ChangeMessageVisibilityCommandInput,
+  DeleteQueueCommand,
+  SQSClient
+} from '@aws-sdk/client-sqs'
+import {
+  Bus,
+  BusConfiguration,
+  BusInstance,
+  handlerFor,
+  retry,
+  sleep
+} from '@node-ts/bus-core'
+import {
+  CrashTestCommand,
+  silentLogger,
+  transportLeaseTests
+} from '@node-ts/bus-test'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
+import { join } from 'node:path'
+import { SqsVisibilityTimeoutUnknown } from './error'
+import { SqsTransport } from './sqs-transport'
+import { SqsTransportConfiguration } from './sqs-transport-configuration'
+
+const endpoint = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566'
+const { AWS_REGION, AWS_ACCOUNT_ID } = process.env
+
+const LEASE_SECONDS = 2
+const LEASE_MS = LEASE_SECONDS * 1_000
+
+jest.setTimeout(60_000)
+
+/**
+ * Called with the name of each command, and its input, before it's sent. It can wait, or throw.
+ */
+type OnRequest = (command: string, input: object) => Promise<void> | void
+
+describe('SqsTransport', () => {
+  const runId = randomUUID()
+  const transports: SqsTransport[] = []
+  const sns = new SNSClient({ endpoint, region: AWS_REGION })
+
+  const createSqs = (onRequest?: OnRequest) => {
+    const sqs = new SQSClient({ endpoint, region: AWS_REGION })
+    sqs.middlewareStack.add(
+      (next, context) => async args => {
+        await onRequest?.(
+          (context as { commandName: string }).commandName,
+          args.input
+        )
+        return next(args)
+      },
+      { step: 'initialize' }
+    )
+    return sqs
+  }
+
+  const createTransport = (
+    queueName: string,
+    onRequest?: OnRequest,
+    configuration: Partial<SqsTransportConfiguration> = {}
+  ) => {
+    const transport = new SqsTransport(
+      {
+        awsRegion: AWS_REGION,
+        awsAccountId: AWS_ACCOUNT_ID,
+        queueName: `${queueName}-${runId}`,
+        deadLetterQueueName: `${queueName}-${runId}-dead-letter`,
+        // As in the script
+        resolveTopicName: () => `${queueName}-${runId}`,
+        visibilityTimeout: LEASE_SECONDS,
+        waitTimeSeconds: 1,
+        ...configuration
+      },
+      createSqs(onRequest),
+      sns
+    )
+    transports.push(transport)
+    return transport
+  }
+
+  const createBus = async (
+    transport: SqsTransport,
+    configure: (configuration: BusConfiguration) => BusConfiguration
+  ): Promise<BusInstance> => {
+    const bus = configure(
+      Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(transport)
+    ).build()
+    await bus.initialize()
+    await bus.start()
+    return bus
+  }
+
+  afterAll(async () => {
+    const sqs = createSqs()
+    const urls = transports.flatMap(({ queueUrl, deadLetterQueueUrl }) => [
+      queueUrl,
+      deadLetterQueueUrl
+    ])
+    for (const QueueUrl of new Set(urls)) {
+      await sqs.send(new DeleteQueueCommand({ QueueUrl }))
+    }
+  })
+
+  transportLeaseTests(
+    queueName => createTransport(queueName),
+    LEASE_MS,
+    join(__dirname, 'test/crashing-service.mts'),
+    {
+      // The script reads the queue by the name it's given
+      QUEUE_SUFFIX: `-${runId}`,
+      ENDPOINT: endpoint
+    }
+  )
+
+  describe('when a handler fails after its lease has ended', () => {
+    const events = new EventEmitter()
+    const requests: string[] = []
+    let deliveries = 0
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = await createBus(
+        createTransport('lease-ended', command => {
+          requests.push(command)
+        }),
+        configuration =>
+          configuration
+            .withAutoProvision()
+            .withMaxLeaseRenewal(0)
+            .withRecoverability(() => retry(0))
+            .withHandler(
+              handlerFor(CrashTestCommand, async () => {
+                if (++deliveries > 1) {
+                  events.emit('delivered again')
+                  return
+                }
+                await sleep(1.2 * LEASE_MS)
+                throw new Error('too late')
+              })
+            )
+      )
+      const again = once(events, 'delivered again')
+      await bus.send(CrashTestCommand({ value: 'late' }))
+      await again
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should not return the message, which another receiver may have', () => {
+      expect(requests).not.toContain('ChangeMessageVisibilityCommand')
+    })
+  })
+
+  describe('when a message is returned while it is being renewed', () => {
+    const events = new EventEmitter()
+    const timeouts: (number | undefined)[] = []
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = await createBus(
+        createTransport('lease-in-flight', async (command, input) => {
+          if (command !== 'ChangeMessageVisibilityCommand') {
+            return
+          }
+          const { VisibilityTimeout: timeout } =
+            input as ChangeMessageVisibilityCommandInput
+          if (timeout === LEASE_SECONDS) {
+            events.emit('renewing')
+            // Still on its way when the handler fails
+            await sleep(200)
+          }
+          timeouts.push(timeout)
+          if (timeout !== LEASE_SECONDS) {
+            events.emit('returned')
+          }
+        }),
+        configuration =>
+          configuration
+            .withAutoProvision()
+            .withRecoverability(() => retry(60_000))
+            .withHandler(
+              handlerFor(CrashTestCommand, async () => {
+                await once(events, 'renewing')
+                throw new Error('to return it')
+              })
+            )
+      )
+      const returned = once(events, 'returned')
+      await bus.send(CrashTestCommand({ value: 'returned' }))
+      await returned
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should wait for the renewal, so that it does not undo the delay', () => {
+      expect(timeouts).toEqual([LEASE_SECONDS, 60])
+    })
+  })
+
+  describe('when renewals get no answer, and the handler ends within its lease', () => {
+    let deliveries = 0
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      bus = await createBus(
+        createTransport('lease-hanging', async command => {
+          if (command === 'ChangeMessageVisibilityCommand') {
+            await new Promise(() => undefined)
+          }
+          if (command === 'DeleteMessageCommand') {
+            events.emit('deleting')
+          }
+        }),
+        configuration =>
+          configuration.withAutoProvision().withHandler(
+            handlerFor(CrashTestCommand, async () => {
+              deliveries++
+              await sleep(0.7 * LEASE_MS)
+            })
+          )
+      )
+      const deleting = once(events, 'deleting')
+      await bus.send(CrashTestCommand({ value: 'hanging' }))
+      await deleting
+      // Until it would be delivered again, if it wasn't deleted in time
+      await sleep(LEASE_MS)
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should delete the message without waiting for them', () => {
+      expect(deliveries).toEqual(1)
+    })
+  })
+
+  describe('when the queue has a longer visibility timeout than the configuration', () => {
+    const queueSeconds = 3
+    const timeouts: (number | undefined)[] = []
+    let sut: SqsTransport
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const queueName = 'lease-of-queue'
+      const provisioning = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(
+          createTransport(queueName, undefined, {
+            visibilityTimeout: queueSeconds
+          })
+        )
+        .withHandler(handlerFor(CrashTestCommand, () => undefined))
+        .build()
+      await provisioning.provision()
+      await provisioning.dispose()
+
+      const events = new EventEmitter()
+      sut = createTransport(
+        queueName,
+        (command, input) => {
+          if (command === 'ChangeMessageVisibilityCommand') {
+            timeouts.push(
+              (input as ChangeMessageVisibilityCommandInput).VisibilityTimeout
+            )
+            events.emit('renewing')
+          }
+        },
+        { visibilityTimeout: 1 }
+      )
+      bus = await createBus(sut, configuration =>
+        configuration.withHandler(
+          handlerFor(CrashTestCommand, async () => {
+            await once(events, 'renewing')
+          })
+        )
+      )
+      const renewing = once(events, 'renewing')
+      await bus.send(CrashTestCommand({ value: 'long queue' }))
+      await renewing
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it("should renew by the queue's, so that it does not shorten it", () => {
+      expect(sut.leaseMs).toEqual(queueSeconds * 1_000)
+      expect(timeouts).toEqual([queueSeconds])
+    })
+  })
+
+  describe("when it isn't allowed to read the queue's visibility timeout", () => {
+    const queueName = 'lease-denied'
+    const warnings: string[] = []
+    const requests: string[] = []
+    let sut: SqsTransport
+
+    const deny: OnRequest = command => {
+      requests.push(command)
+      if (command === 'GetQueueAttributesCommand') {
+        throw Object.assign(new Error('denied'), { name: 'AccessDenied' })
+      }
+    }
+
+    const createDenied = (): BusConfiguration => {
+      sut = createTransport(queueName, deny)
+      return Bus.configure()
+        .withLogger(() => ({
+          ...silentLogger,
+          warn: message => warnings.push(message)
+        }))
+        .withTransport(sut)
+    }
+
+    beforeAll(async () => {
+      const provisioning = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(createTransport(queueName))
+        .withHandler(handlerFor(CrashTestCommand, () => undefined))
+        .build()
+      await provisioning.provision()
+      await provisioning.dispose()
+    })
+
+    it('should start, warn once, and renew nothing', async () => {
+      const events = new EventEmitter()
+      let signal: AbortSignal | undefined
+      const bus = createDenied()
+        .withHandler(
+          handlerFor(CrashTestCommand, async (_message, _attributes, ctx) => {
+            signal = ctx.signal
+            await sleep(1.2 * LEASE_MS)
+            events.emit('handled')
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const handled = once(events, 'handled')
+      await bus.send(CrashTestCommand({ value: 'denied' }))
+      await handled
+      await bus.dispose()
+      expect(
+        warnings.filter(warning => warning.includes('sqs:GetQueueAttributes'))
+      ).toHaveLength(1)
+      expect(requests).not.toContain('ChangeMessageVisibilityCommand')
+      expect(signal!.aborted).toEqual(false)
+    })
+
+    it('should not start when withMaxLeaseRenewal() was called', async () => {
+      const bus = createDenied()
+        .withMaxLeaseRenewal(60_000)
+        .withHandler(handlerFor(CrashTestCommand, () => undefined))
+        .build()
+      await expect(bus.initialize()).rejects.toBeInstanceOf(
+        SqsVisibilityTimeoutUnknown
+      )
+      await bus.dispose()
+    })
+  })
+})
