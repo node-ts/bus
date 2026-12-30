@@ -292,7 +292,7 @@ const createInstruments = (options: OpenTelemetryOptions): Instruments => {
  *   `traceparent` and `tracestate` by default), and a process span is a child of the context its message carries.
  *   Attributes are carried by every transport, so the trace continues in the service that handles the message.
  * - **Outcome**: a process span says whether its message was handled, retried or dead-lettered, and has the fields that
- *   handlers add with `ctx.addWideEventFields()`.
+ *   handlers add with `ctx.addTelemetryFields()`.
  * - **Metrics**: `messaging.process.duration`, `messaging.client.sent.messages`,
  *   `messaging.client.consumed.messages`, `node_ts_bus.failed.messages` and `node_ts_bus.critical_time`.
  *

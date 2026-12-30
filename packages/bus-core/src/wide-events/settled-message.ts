@@ -1,7 +1,7 @@
 import { MessageFailureError } from '../recoverability'
 import { Milliseconds } from '../util'
 import { MessageOutcome } from './message-outcome'
-import { RecordedFieldValue } from './wide-event-fields'
+import { RecordedFieldValue } from './telemetry-fields'
 
 /**
  * A message that was sent while another was handled
@@ -130,7 +130,7 @@ export interface SettledMessage {
   readonly sentCount: number
 
   /**
-   * What handlers and middleware added with `ctx.addWideEventFields()`, even if the attempt failed
+   * What handlers and middleware added with `ctx.addTelemetryFields()`, even if the attempt failed
    */
   readonly fields: Record<string, RecordedFieldValue>
 

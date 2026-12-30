@@ -79,7 +79,7 @@ export const ATTR_LEASE_ENDED = 'node_ts_bus.message.lease_ended'
 export const ATTR_SETTLEMENT_ERROR_TYPE = 'node_ts_bus.settlement.error.type'
 
 /**
- * Starts the name of each field added with `ctx.addWideEventFields()`, on process spans
+ * Starts the name of each field added with `ctx.addTelemetryFields()`, on process spans
  */
 export const ATTR_FIELDS_PREFIX = 'node_ts_bus.fields.'
 

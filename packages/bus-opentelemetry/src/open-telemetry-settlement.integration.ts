@@ -99,7 +99,7 @@ describe('openTelemetry', () => {
           )
           .withHandler(
             handlerFor(TracedCommand, async (_command, _attributes, ctx) => {
-              ctx.addWideEventFields?.({ customerId: 'c-1', coupon: null })
+              ctx.addTelemetryFields?.({ customerId: 'c-1', coupon: null })
               throw new Error('No rooms left')
             })
           )

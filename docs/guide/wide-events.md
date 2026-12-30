@@ -50,15 +50,15 @@ A service that doesn't call `withWideEvents()` reports none.
 
 ## Adding your own fields
 
-What makes an event useful is mostly what your code knows: the customer, the size of the order, whether a cache was hit. Add it from a handler, a workflow handler or [middleware](/guide/middleware) with `ctx.addWideEventFields()`:
+What makes an event useful is mostly what your code knows: the customer, the size of the order, whether a cache was hit. Add it from a handler, a workflow handler or [middleware](/guide/middleware) with `ctx.addTelemetryFields()`:
 
 <<< @/snippets/wide-events.ts#fields
 
-They're reported together in `fields`, even if the attempt fails, so they can't clash with the bus' own. Adding a name again replaces its value, whichever handler added it first. `addWideEventFields` is optional in the type of a context, hence the `?.`, so that a fake context you wrote yourself still compiles. The bus always has it. Without `withWideEvents()` or [OpenTelemetry](#with-opentelemetry), the fields go nowhere, so handlers don't need to know which of them is on.
+They're reported together in `fields`, even if the attempt fails, so they can't clash with the bus' own. Adding a name again replaces its value, whichever handler added it first. `addTelemetryFields` is optional in the type of a context, hence the `?.`, so that a fake context you wrote yourself still compiles. The bus always has it. Without `withWideEvents()` or [OpenTelemetry](#with-opentelemetry), the fields go nowhere, so handlers don't need to know which of them is on.
 
 A value is a string, number, boolean, `Date`, `bigint` or `null`. A `Date` is reported as an ISO 8601 timestamp, and a `bigint`, `NaN` or `Infinity` as text. An event has at most 50 fields. `droppedFields` counts those over it. Text is cut off after 1,000 characters, and names after 200.
 
-In a test, [`handlerContext()`](/guide/testing) and `workflowContext()` keep the fields in `wideEventFields`, as does the result of `testWorkflow()`:
+In a test, [`handlerContext()`](/guide/testing) and `workflowContext()` keep the fields in `telemetryFields`, as does the result of `testWorkflow()`:
 
 <<< @/snippets/wide-events.ts#testing
 

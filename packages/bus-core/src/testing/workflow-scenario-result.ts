@@ -54,8 +54,8 @@ export interface WorkflowScenarioResult<
   readonly messageReturned: boolean
 
   /**
-   * The fields the handler added with `addWideEventFields`, as they'd be reported. It keeps them if it fails or returns the
+   * The fields the handler added with `addTelemetryFields`, as they'd be reported. It keeps them if it fails or returns the
    * message.
    */
-  readonly wideEventFields: Readonly<Record<string, RecordedFieldValue>>
+  readonly telemetryFields: Readonly<Record<string, RecordedFieldValue>>
 }

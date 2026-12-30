@@ -1,6 +1,6 @@
 export * from './error'
 export * from './message-outcome'
 export * from './settled-message'
+export * from './telemetry-fields'
 export * from './wide-event'
-export * from './wide-event-fields'
 export * from './wide-events-options'

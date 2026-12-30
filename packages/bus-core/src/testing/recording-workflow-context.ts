@@ -1,5 +1,5 @@
 import { MessageAttributes } from '@node-ts/bus-messages'
-import { WideEventFields } from '../wide-events'
+import { TelemetryFields } from '../wide-events'
 import { WorkflowContext, WorkflowState } from '../workflow'
 import { UNNAMED_REQUEST } from './create-recording-handler-context'
 import { createRecordingWorkflowContext } from './create-recording-workflow-context'
@@ -24,9 +24,9 @@ export interface RecordingWorkflowContext<
   readonly signal: AbortSignal
 
   /**
-   * Records fields in `wideEventFields`, within the limits that a bus has
+   * Records fields in `telemetryFields`, within the limits that a bus has
    */
-  addWideEventFields(fields: WideEventFields): void
+  addTelemetryFields(fields: TelemetryFields): void
 
   /**
    * Whether `complete` was called

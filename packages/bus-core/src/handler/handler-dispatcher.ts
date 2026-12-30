@@ -19,7 +19,7 @@ import { BusDependencies } from '../service-bus/bus-dependencies'
 import { Transport, TransportMessage } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { ClassConstructor } from '../util'
-import { SettledMessage, WideEventFields } from '../wide-events'
+import { SettledMessage, TelemetryFields } from '../wide-events'
 import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
 import { PersistenceTransaction } from '../workflow/persistence'
 import { HandlerDispatchRejected, HandlerNotRegistered } from './error'
@@ -257,7 +257,7 @@ export class HandlerDispatcher {
         this.messageSender.reply(transportMessage, message, messageAttributes),
       failMessage: async () => this.messageSettler.failMessage(),
       returnMessage: async () => this.messageSettler.returnMessage(),
-      addWideEventFields: (fields: WideEventFields) =>
+      addTelemetryFields: (fields: TelemetryFields) =>
         this.settledMessages.addFields(transportMessage, fields)
     })
   }

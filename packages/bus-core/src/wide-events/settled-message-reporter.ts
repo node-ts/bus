@@ -11,7 +11,7 @@ import { truncateText } from '../util/truncate-text'
 import { MessageOutcome } from './message-outcome'
 import { MessageRecord } from './message-record'
 import { ErrorSummary, SettledMessage } from './settled-message'
-import { WideEventFields } from './wide-event-fields'
+import { TelemetryFields } from './telemetry-fields'
 import { WideEventReporter, WideEventsOptions } from './wide-events-options'
 
 /**
@@ -165,7 +165,7 @@ export class SettledMessageReporter {
     record.listeners.push(listener)
   }
 
-  addFields(message: TransportMessage<unknown>, fields: WideEventFields): void {
+  addFields(message: TransportMessage<unknown>, fields: TelemetryFields): void {
     this.records.get(message)?.fields.add(fields)
   }
 

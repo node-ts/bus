@@ -15,7 +15,7 @@ Handlers and workflows are plain functions, so a unit test calls them directly, 
 - `sent`, `published` and `replied` hold each message with the options it was given, such as `deliverAfter` or attributes. The options are `{}` when none were given. A reply also has its `destination`, the return address of the message being handled.
 - `sentOf(Type)`, `publishedOf(Type)` and `repliedOf(Type)` narrow them to one message type, typed as that type, so a test can read their fields.
 - `messageFailed` and `messageReturned` say whether the handler called `failMessage()` or `returnMessage()`.
-- `wideEventFields` has the fields it added with [`addWideEventFields()`](/guide/wide-events#adding-your-own-fields).
+- `telemetryFields` has the fields it added with [`addTelemetryFields()`](/guide/wide-events#adding-your-own-fields).
 
 `signal` is an `AbortSignal` that nothing aborts. To test how a handler stops early, pass one that is: `handlerContext({ signal: AbortSignal.abort(new BusShuttingDown()) })`.
 

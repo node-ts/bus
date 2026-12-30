@@ -21,10 +21,10 @@ export const reserveRoomHandler = handlerFor(
   ReserveRoom,
   // Named, since events and spans list the names of the handlers
   async function reserveRoom({ roomId, bookingId }, _attributes, ctx) {
-    ctx.addWideEventFields?.({ roomId, bookingId })
+    ctx.addTelemetryFields?.({ roomId, bookingId })
     const started = performance.now()
     await reservationService.reserveRoom(roomId, bookingId)
-    ctx.addWideEventFields?.({ reserveMs: performance.now() - started })
+    ctx.addTelemetryFields?.({ reserveMs: performance.now() - started })
   }
 )
 // #endregion fields
@@ -66,7 +66,7 @@ await reserveRoomHandler.messageHandler(
   messageAttributes(),
   ctx
 )
-deepStrictEqual(ctx.wideEventFields.roomId, 'room-1')
+deepStrictEqual(ctx.telemetryFields.roomId, 'room-1')
 // #endregion testing
 
 await bus.initialize()

@@ -882,7 +882,7 @@ export class BusConfiguration {
   /**
    * Reports each message the bus handles as one wide event: a single record with its name and ids, the handlers, the
    * attempt, how long it waited and took, how it ended, the messages it sent, and the fields that handlers add with
-   * `ctx.addWideEventFields()`. Pass it on to the logger or observability tool you already use.
+   * `ctx.addTelemetryFields()`. Pass it on to the logger or observability tool you already use.
    *
    * There's one for each attempt, once the message has been deleted, returned or dead-lettered. If `dispose()` stops waiting for
    * a message, it's reported then. Only a process that's killed reports nothing, and the next attempt then says so in

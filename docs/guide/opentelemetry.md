@@ -100,7 +100,7 @@ Spans have these attributes:
 
 ### Your own fields
 
-Handlers, workflow handlers and middleware can add fields to the process span with `ctx.addWideEventFields()`:
+Handlers, workflow handlers and middleware can add fields to the process span with `ctx.addTelemetryFields()`:
 
 <<< @/snippets/wide-events.ts#fields
 

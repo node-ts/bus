@@ -2,16 +2,16 @@ import { isInstanceOf, readOr } from '../util/error-text'
 import { truncateText } from '../util/truncate-text'
 import {
   RecordedFieldValue,
-  WideEventFields,
-  WideEventFieldValue
-} from './wide-event-fields'
+  TelemetryFields,
+  TelemetryFieldValue
+} from './telemetry-fields'
 
 const MAX_FIELDS = 50
 const MAX_NAME_LENGTH = 200
 const MAX_VALUE_LENGTH = 1_000
 
 const toRecordedValue = (
-  value: Exclude<WideEventFieldValue, undefined>
+  value: Exclude<TelemetryFieldValue, undefined>
 ): RecordedFieldValue => {
   switch (typeof value) {
     case 'string':
@@ -50,7 +50,7 @@ export class FieldSet {
   /**
    * Adds fields. It never throws, whatever it's given.
    */
-  add(fields: WideEventFields): void {
+  add(fields: TelemetryFields): void {
     // A getter could throw, and JavaScript could pass nothing at all
     for (const [key, value] of readOr(() => Object.entries(fields), [])) {
       if (value === undefined) {

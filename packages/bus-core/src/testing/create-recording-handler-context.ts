@@ -76,7 +76,7 @@ export const createRecordingHandlerContext = (
     replied: [],
     messageFailed: false,
     messageReturned: false,
-    wideEventFields: {},
+    telemetryFields: {},
     // Checked as the bus checks them, so a test fails on options and messages the bus would reject
     send: async (command, options = {}) => {
       assertDeliveryOptions(command, options)
@@ -115,9 +115,9 @@ export const createRecordingHandlerContext = (
     returnMessage: async () => {
       recorder.messageReturned = true
     },
-    addWideEventFields: fields => {
+    addTelemetryFields: fields => {
       fieldSet.add(fields)
-      recorder.wideEventFields = fieldSet.toObject()
+      recorder.telemetryFields = fieldSet.toObject()
     }
   }
   return Object.assign(withTypedAccess(recorder), contextOverrides)

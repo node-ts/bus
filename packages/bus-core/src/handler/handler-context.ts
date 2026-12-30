@@ -1,5 +1,5 @@
 import { Message, MessageAttributesInput } from '@node-ts/bus-messages'
-import type { WideEventFields } from '../wide-events'
+import type { TelemetryFields } from '../wide-events'
 import { BusSender } from './bus-sender'
 
 /**
@@ -115,10 +115,10 @@ export interface HandlerContext extends BusSender {
    * mustn't.
    * @example
    * const placeOrderHandler = handlerFor(PlaceOrder, async ({ customerId, items }, _attributes, ctx) => {
-   *   ctx.addWideEventFields?.({ customerId, numItems: items.length })
+   *   ctx.addTelemetryFields?.({ customerId, numItems: items.length })
    * })
    */
-  addWideEventFields?(fields: WideEventFields): void
+  addTelemetryFields?(fields: TelemetryFields): void
 
   /**
    * Moves the message being handled to the dead letter queue once handling finishes, without retrying it, even if a

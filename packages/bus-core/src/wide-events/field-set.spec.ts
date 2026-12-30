@@ -1,9 +1,9 @@
 import { FieldSet } from './field-set'
-import { WideEventFields } from './wide-event-fields'
+import { TelemetryFields } from './telemetry-fields'
 
 const recorded = (...added: unknown[]): Record<string, unknown> => {
   const sut = new FieldSet()
-  added.forEach(fields => sut.add(fields as WideEventFields))
+  added.forEach(fields => sut.add(fields as TelemetryFields))
   return sut.toObject()
 }
 
