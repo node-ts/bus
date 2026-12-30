@@ -20,7 +20,7 @@ export interface RabbitMqLimits {
    */
   copyRefusedPauseMs: Milliseconds
   /**
-   * How often to check whether messages wait in the queue while none arrive
+   * How often to see whether the consumer is idle. After three times in a row, it's checked that the broker still delivers
    */
   deliveryCheckMs: Milliseconds
 }

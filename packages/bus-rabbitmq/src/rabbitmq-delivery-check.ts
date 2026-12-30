@@ -1,21 +1,9 @@
-import { Logger, Milliseconds, serializeError } from '@node-ts/bus-core'
-import { isNotFound } from './broker-error'
+import { Milliseconds } from '@node-ts/bus-core'
 
 /**
- * How many checks in a row must find messages that aren't delivered, before consuming again. One could be on its way.
+ * How many times in a row the consumer must be idle before it's checked. A busy service is therefore never checked.
  */
-const MIN_CHECKS = 2
-
-/**
- * The most checks in a row it takes. It doubles each time that consuming again didn't help, since something else must then
- * hold the messages back, such as a queue that delivers to one consumer at a time.
- */
-const MAX_CHECKS = 64
-
-/**
- * How many checks in a row without a message, before consuming again on a broker that can lose a consumer
- */
-const IDLE_CHECKS = 3
+const IDLE_COUNT = 3
 
 /**
  * What it checks: the consumer
@@ -26,57 +14,29 @@ export interface CheckedConsumer {
    */
   readonly isIdle: boolean
   /**
-   * Whether the broker can stop delivering to it without saying so
+   * Replaces the consumer if the broker may have stopped delivering to it. It never throws.
    */
-  readonly canBeLost: boolean
-  /**
-   * Asks the broker how many messages wait in the queue, other than those it has delivered
-   * @throws the broker's error if the queue can't be used
-   */
-  countWaiting(): Promise<number>
-  /**
-   * Replaces the consumer, or leaves it as it is if the broker refuses that
-   * @param waiting how many messages wait in the queue, if it's known that they aren't delivered
-   * @throws the broker's error if it refuses
-   */
-  consumeAgain(waiting?: number): Promise<void>
-  /**
-   * Restores the queue and the consumer, since the queue is missing
-   */
-  queueMissing(): void
+  checkDelivery(): Promise<void>
 }
 
 /**
- * Consumes again when the broker may have stopped delivering. On RabbitMQ 3.13, that's what happens when a quorum queue is
- * deleted and declared again within about 50 ms: the consumer isn't cancelled, and is still listed, but gets no message of
- * the new queue.
- *
- * The broker counts as many of the new queue's messages as the consumer can handle at a time as delivered to it. So on a
- * busy service, messages that wait show that it was lost, but on a quiet one nothing does. On a broker where it's common,
- * an idle consumer is therefore replaced now and then, whether it was lost or not.
+ * Has the consumer checked once nothing has arrived for a while, since the broker can stop delivering without saying so
  */
 export class RabbitMqDeliveryCheck {
   private timer: NodeJS.Timeout | undefined
   private isChecking = false
   /**
-   * How many checks in a row found the consumer idle, and none that was delivered meanwhile
+   * How many times in a row the consumer was idle, with no message delivered in between
    */
-  private idleChecks = 0
-  /**
-   * How many of those also found messages waiting
-   */
-  private waitingChecks = 0
-  private checksNeeded = MIN_CHECKS
+  private idleCount = 0
 
   /**
    * @param consumer the consumer to check
-   * @param intervalMs how often to check
-   * @param logger the transport's logger
+   * @param intervalMs how often to see whether it's idle
    */
   constructor(
     private readonly consumer: CheckedConsumer,
-    private readonly intervalMs: Milliseconds,
-    private readonly logger: Logger
+    private readonly intervalMs: Milliseconds
   ) {}
 
   /**
@@ -84,71 +44,34 @@ export class RabbitMqDeliveryCheck {
    */
   start(): void {
     this.stop()
-    this.timer = setInterval(() => void this.check(), this.intervalMs)
+    this.timer = setInterval(() => void this.tick(), this.intervalMs)
     this.timer.unref()
   }
 
   stop(): void {
     clearInterval(this.timer)
-    this.reset()
+    this.idleCount = 0
   }
 
   /**
    * Called for each message that's delivered
    */
   delivered(): void {
-    this.reset()
-    this.checksNeeded = MIN_CHECKS
+    this.idleCount = 0
   }
 
-  private reset(): void {
-    this.idleChecks = 0
-    this.waitingChecks = 0
-  }
-
-  /**
-   * Checks, unless messages are being handled, so it costs a busy service nothing. It never throws.
-   */
-  private async check(): Promise<void> {
+  private async tick(): Promise<void> {
     // A broker with an alarm may not answer until that's cleared
     if (this.isChecking) {
       return
     }
-    if (!this.consumer.isIdle) {
-      this.reset()
+    this.idleCount = this.consumer.isIdle ? this.idleCount + 1 : 0
+    if (this.idleCount < IDLE_COUNT) {
       return
     }
+    this.idleCount = 0
     this.isChecking = true
-    this.idleChecks++
-    this.waitingChecks++
-    try {
-      const waiting = await this.consumer.countWaiting()
-      if (!waiting) {
-        this.waitingChecks = 0
-      }
-      // Both are 0 if a message was delivered meanwhile
-      if (!this.consumer.isIdle || !this.idleChecks) {
-        return
-      }
-      if (this.waitingChecks >= this.checksNeeded) {
-        this.checksNeeded = Math.min(this.checksNeeded * 2, MAX_CHECKS)
-        this.reset()
-        await this.consumer.consumeAgain(waiting)
-      } else if (this.idleChecks >= IDLE_CHECKS && this.consumer.canBeLost) {
-        this.reset()
-        await this.consumer.consumeAgain()
-      }
-    } catch (error) {
-      this.reset()
-      if (isNotFound(error)) {
-        this.consumer.queueMissing()
-        return
-      }
-      this.logger.debug('Could not check that messages are delivered', {
-        error: serializeError(error)
-      })
-    } finally {
-      this.isChecking = false
-    }
+    await this.consumer.checkDelivery()
+    this.isChecking = false
   }
 }

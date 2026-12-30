@@ -116,7 +116,12 @@ describe('RabbitMqTransport', () => {
       .setup(l => l.info('RabbitMQ consumer restored', It.isAny()))
       .callback(() => events.emit('restored'))
     logger
-      .setup(l => l.debug('RabbitMQ consumer restored', It.isAny()))
+      .setup(l =>
+        l.debug(
+          It.is<string>(m => m.includes('consumer replaced')),
+          It.isAny()
+        )
+      )
       .callback(() => events.emit('replaced'))
     logger
       .setup(l =>
