@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-test",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Conformance test suites for the transport and persistence adapters of @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/transports/custom",
   "license": "MIT",

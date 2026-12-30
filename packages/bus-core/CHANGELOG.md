@@ -1,5 +1,75 @@
 # @node-ts/bus-core
 
+## 2.2.0
+
+### Minor Changes
+
+- e8b71fa: `bus.health()` says how a bus is doing, for the health probes of Kubernetes, Amazon ECS and others, and for alerts (#382). It works from what the bus and its adapters already know, so it asks the broker and database nothing and takes microseconds.
+
+  - `live` is for a liveness probe. It's only false once the transport has given up on its connection for good.
+  - `ready` is for a readiness probe. It becomes true once the bus has been seen receiving, and stays true until the bus stops, so a new version that can't receive holds up its rollout.
+  - `status` is for alerts. It's `unhealthy` once the broker or database has been down for 5 seconds.
+
+  An outage only changes `status`, so it restarts nothing and doesn't take an API in the same process out of its load balancer. The result also says how many messages are being handled, and for how long. It holds no hosts, users, or names of queues or messages. [The docs](https://node-ts.github.io/bus/guide/health-checks) have examples, and how soon each transport and persistence notices an outage.
+
+  Update the transport, the persistence and `@node-ts/bus-core` together. With an older transport, the bus only goes by reads that fail. The types of the new adapters need `ConnectionHealth` from the new `@node-ts/bus-core`, so with an older one they don't compile unless `skipLibCheck` is on.
+
+  A custom transport or persistence can implement `connectionHealth()`, which is optional. `transportConnectionTests` of `@node-ts/bus-test` tests it on a transport that has it, and with `noticesFrozenBroker: true`, also when the broker stops answering. The new `persistenceConnectionTests` tests what `bus.health()` reports with a persistence.
+
+  On SQS, the first request for messages after each `start()` is now a short poll, so that the bus knows at once whether it can receive. It's one more request each time.
+
+- d22112f: `bus provision` warns about messages that the code of a bus sends but that the bus wasn't told about, so it provisions no topic or exchange for them (#483). It names each one with the lines that send it. It reads the TypeScript source of the module it's given, when that's there, and only on a transport with a topic or exchange for each message. It passes over a send that could be of several messages rather than warn wrongly.
+
+  It does that once everything is provisioned, in a process of its own, and, except with `--strict`, not when less than 450 MB of memory is free. Without `--strict` it can't stop a deploy that worked before. `--no-sent-message-check` turns it off.
+
+  `bus provision --strict` provisions nothing and exits with 3 when it finds one, or with 1 when it can't check, such as without the source. `--entry` names the module's source when it isn't found. The `--json` report has them in `unknownSentMessages`.
+
+  In bus-core, `BusInstance.getProvisionedMessageNames()` returns the messages that `provision()` creates a topic or exchange for.
+
+- d2d32f3: `bus.listDeadLetters()`, `bus.replayDeadLetters()` and `bus.removeDeadLetters()` act on the dead letters of a service, without a script for each broker. Several services can share a dead letter queue: those of others are only counted. A replay or removal says which ids it didn't find, and whether that's because it couldn't see all dead letters. A transport of your own supports them with `deadLetters`, and `deadLetterTests` checks it.
+- 74d4634: Send messages again and again, on a cron schedule or at an interval (#385). Declare one with `defineSchedule()` and add it with `withSchedule()`:
+
+  ```ts
+  const nightlyReport = defineSchedule('nightly-report', {
+    cron: '0 2 * * *',
+    timeZone: 'Australia/Sydney',
+    send: ({ scheduledFor }) =>
+      GenerateReport({ asOf: scheduledFor.toISOString() })
+  })
+
+  Bus.configure().withPersistence(persistence).withSchedule(nightlyReport)
+  ```
+
+  Each time is sent for once, however many instances run, and after downtime only the latest that was missed is. It needs a persistence with transactions, such as `PostgresPersistence` or `MongodbPersistence` on a replica set, but not `withOutbox()`. Run `bus provision` before you deploy the first schedule. `occurrencesOf()` lists a schedule's times. If you use `@node-ts/bus-postgres`, upgrade it too: an older version works, but one frozen process can then stop every schedule on every instance. [Recurring messages](https://node-ts.github.io/bus/guide/recurring-messages) has the rest.
+
+  Nothing changes for a bus without schedules. `beginTransaction()` of a custom persistence is given `timeoutMs` for a schedule, which it may ignore.
+
+- c0a2a99: A message is no longer delivered again while a slow handler is still working on it (#383). On SQS, PostgreSQL and Redis, the bus renews its visibility timeout every third of it while it's being handled, for up to 5 minutes. Change that with `withMaxLeaseRenewal()`, where `0` turns it off. `ctx.signal` is aborted when the message can't be held any longer. Update the transport and `@node-ts/bus-core` together: an older one of either renews nothing.
+
+  What changes when you upgrade:
+
+  - **A handler that never finishes is tried again later.** With the default timeout of 30 seconds, its first retry comes after about 5.5 minutes instead of 30 seconds, and it's dead-lettered after about 55 minutes instead of 5 (on SQS, about 80 instead of 8). Give the calls it makes a timeout, or lower `withMaxLeaseRenewal()`.
+  - **On SQS, the service needs `sqs:GetQueueAttributes` on its queue.** Without it, the bus logs a warning and renews nothing, as before. `bus provision --dry-run --permissions` prints the policy. The bus reads the queue's own visibility timeout with it, also when you raise that while the service runs. Restart the service after you lower it.
+  - **On PostgreSQL, a pool that you share with the transport** needs more connections than the bus' concurrency, or there's none left to renew with.
+
+  A custom transport can implement `leaseMs` and `renewLease()`, and check them with `transportLeaseTests()` from `@node-ts/bus-test`. Without them it works as it did.
+
+- c0a2a99: `withShutdownTimeout(25_000)` gives the bus a deadline to stop (#383). `stop()` and `dispose()` share it. Shortly before it's up, `ctx.signal` is aborted with `BusShuttingDown` so that handlers can stop, and their messages go back to the queue. Then the bus closes its connections, even if a handler hangs, and a handler that's still running can't save or send anything. Sends outside a handler after `stop()` reject with `SendTimedOutAtShutdown` instead of waiting for a broker or database that doesn't answer. A `transaction()` rejects with `ShutdownTimeoutPassed` if nothing of it was kept, or with `TransactionOutcomeUnknown` if it may have been. In NestJS that includes `beforeApplicationShutdown` and `onApplicationShutdown`, but not `onModuleDestroy`.
+
+  There's no limit unless you set one. Set it 5 seconds below what your platform gives the process, which is 30 seconds by default on Kubernetes and Amazon ECS.
+
+- d22112f: Say how to fix a send of a message whose topic or exchange wasn't provisioned (#483). The error names the message and says to add it to `withSentMessages()` and run `bus provision`.
+
+  The errors are the same ones as before, so code that checks for them keeps working. RabbitMQ and Azure Service Bus reject with `ResourcesNotProvisioned`, which now has the message's name in `messageName`. SQS rejects with SNS' `NotFoundException`, or with its `AuthorizationErrorException` when the service isn't allowed to publish to the topic, and Azure Service Bus with the client's `UnauthorizedAccess` error when it isn't allowed to send. Those have the explanation added to their message. A refusal doesn't say that the topic is missing, only that it can be.
+
+- d22112f: Refuse to start when the topic or exchange of a message the bus sends doesn't exist, with `withResourceVerification({ sentMessages: true })` (#483). `initialize()` then throws a `ResourcesNotProvisioned` that names each one that's missing, rather than each send failing later. It covers the messages in `withSentMessages()` and the bus' message types, and works on a send-only bus.
+
+  It's off by default, since a service may run today with a missing topic that it never sends to. On SQS it needs the `sns:GetTopicAttributes` permission, which the policy that `bus provision --permissions` prints includes once it's on. When the service isn't allowed to check a topic, `initialize()` throws `SqsTopicCheckRefused`, `RabbitMqResourceCheckRefused` or `AzureServiceBusTopicCheckRefused` instead. A custom transport with `hasMessageTopics` supports it by implementing `findMissingMessageTopics()`.
+
+### Patch Changes
+
+- 14049eb: Delayed messages leave on time again once the persistence is back after an outage (#499). Sending them stayed paused until one had been sent, so the first one due after the outage could leave up to a minute late. It now resumes with the first claim that works, even if nothing is due.
+
 ## 2.1.0
 
 ### Minor Changes
