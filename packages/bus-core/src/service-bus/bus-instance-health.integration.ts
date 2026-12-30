@@ -430,8 +430,8 @@ describe('BusInstance health', () => {
           .build()
       )
       queue.send = async () => Promise.reject(connectionError())
-      await sut.send(new TestCommand(), { deliverAfter: 1 })
-      await sut.send(new TestCommand(), { deliverAfter: 1 })
+      await sut.send(new TestCommand(), { deliverAfter: 100 })
+      await sut.send(new TestCommand(), { deliverAfter: 100 })
       const { transport, persistence, dispatcher } = await until(
         ({ status }) => status === 'unhealthy'
       )
@@ -441,7 +441,7 @@ describe('BusInstance health', () => {
         reason: 'Stored messages could not be sent, so sending them is paused'
       })
       queue.send = async () => undefined
-      await sut.send(new TestCommand(), { deliverAfter: 1 })
+      await sut.send(new TestCommand(), { deliverAfter: 100 })
       await until(({ status }) => status === 'healthy')
     })
   })
