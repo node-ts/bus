@@ -53,6 +53,8 @@ Each workflow state has a table in the schema, named after its `$name` with inva
 
 An `outgoing_messages` table in the schema holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent, with one partial index on when each reply is next available, and another for the rest, since [replies are claimed separately](/guide/delayed-delivery#replies-that-can-t-be-delivered). Buses claim them with `for update skip locked`, which needs Postgres 9.5 or later.
 
+Its `failure` column has what the transport last refused a message with, for a bus that [parks messages](/guide/delayed-delivery#parked-messages). A parked message's `available_at` is `infinity`.
+
 Postgres can't store a NUL character or half of a surrogate pair. A message with one, in its body or an attribute, can't be stored to send, and fails with `MessageNotSendable`. A workflow's state with one can't be saved, so the message being handled fails.
 
 An `inbox` table in the schema records the messages each endpoint has handled with `withOutbox()`, keyed by endpoint and message id, so the [inbox](/guide/outbox#the-inbox) skips a copy of one, with an index on when each was recorded, which old records are removed by after 7 days. It's provisioned whether or not the bus uses `withOutbox()`, so turning the outbox on later needs no new resources.
@@ -73,9 +75,16 @@ It returns the client's `query`, which throws once the transaction has ended. Do
 
 ## Provisioning
 
-The persistence creates nothing when the service starts. Create the schema, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. The resource types are `postgres-schema`, `postgres-table` and `postgres-index`.
+The persistence creates nothing when the service starts. Create the schema, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. The resource types are `postgres-schema`, `postgres-table`, `postgres-index`, and `postgres-column` for the one that [parked messages](#parked-messages) need.
 
 Deploy credentials need to create the schema, or the `CREATE` privilege on it if it exists, and to create tables and indexes in it. Creating an index on a large existing table blocks writes to it while it builds, so on a busy table create it yourself first with `CREATE INDEX CONCURRENTLY`, using the name and definition that `bus provision --dry-run --json` lists.
+
+### Parked messages
+
+An outgoing messages table provisioned before 2.1 has no `failure` column. `bus provision` adds it once the bus is configured with [`parkAfterRefusals`](/guide/delayed-delivery#parked-messages), so set it, provision with it, and then start the service with it. Otherwise `initialize()` throws `ResourcesNotProvisioned`. The plan lists it as a `postgres-column`. Buses on 2.0 can go on using the table.
+
+- Only the table's owner can add a column, so run it with the role that provisioned the table. Any other fails with Postgres' `42501`.
+- Adding it takes an instant, but has to wait for open transactions that use the table, such as those of handlers with the [outbox](/guide/outbox), and other messages wait behind it. So it gives up after 2 seconds and tries 5 times, then fails with `OutgoingMessagesTableLocked`. Run it again when no long handler is running.
 
 ### Runtime permissions
 
@@ -103,4 +112,4 @@ docker run -d -e POSTGRES_PASSWORD=password -p 5432:5432 postgres
 - [Provisioning](/guide/provisioning)
 - [Workflows](/guide/workflows)
 - [Transactional outbox](/guide/outbox)
-- [`PostgresConfiguration`](/api/bus-postgres/interfaces/PostgresConfiguration), [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction) and [`postgresTestTransaction`](/api/bus-postgres/functions/postgresTestTransaction) in the API reference
+- [`PostgresConfiguration`](/api/bus-postgres/interfaces/PostgresConfiguration), [`OutgoingMessagesTableLocked`](/api/bus-postgres/classes/OutgoingMessagesTableLocked), [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction) and [`postgresTestTransaction`](/api/bus-postgres/functions/postgresTestTransaction) in the API reference

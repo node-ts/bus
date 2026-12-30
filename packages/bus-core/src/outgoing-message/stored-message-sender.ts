@@ -4,6 +4,7 @@ import { settleWithin } from '../util/settle-within'
 import { OutgoingMessage } from './outgoing-message'
 import type { OutgoingMessageDispatcherOptions } from './outgoing-message-dispatcher-options'
 import type { OutgoingMessageStore } from './outgoing-message-store'
+import type { RefusalRecorder } from './refusal-recorder'
 
 /**
  * How many claimed messages a dispatcher sends at once
@@ -24,16 +25,18 @@ export type SendResult = { sent: true } | { sent: false; error: unknown }
 
 /**
  * Sends messages claimed from a store, each with a time limit. It deletes a message once it's sent, even if that's
- * after the time limit, and never otherwise. A message that fails keeps its lease, so it's claimed again when that ends.
+ * after the time limit, and never otherwise. A message that fails keeps its lease, so it's claimed again when that ends,
+ * unless the transport has refused it so often that it's parked.
  */
 export class StoredMessageSender {
   /**
-   * Sends that timed out but haven't finished, which `waitForLateSends()` waits for
+   * Sends that timed out but haven't finished, which `finish()` waits for
    */
   private readonly lateSends = new Set<Promise<unknown>>()
 
   /**
    * @param sendsKind what it sends, as its logs name them
+   * @param refusals counts the messages the transport refuses, if the bus parks them
    */
   constructor(
     private readonly store: OutgoingMessageStore,
@@ -43,7 +46,8 @@ export class StoredMessageSender {
     private readonly options: Pick<
       OutgoingMessageDispatcherOptions,
       'leaseMs' | 'sendTimeoutMs'
-    >
+    >,
+    private readonly refusals: RefusalRecorder | undefined
   ) {}
 
   /**
@@ -76,6 +80,7 @@ export class StoredMessageSender {
         }
       }
     } catch (error) {
+      this.refusals?.failed(error, outgoingMessage)
       return { sent: false, error }
     }
     await this.deleteSent(outgoingMessage)
@@ -102,17 +107,17 @@ export class StoredMessageSender {
   }
 
   /**
-   * Waits up to `sendTimeoutMs` for sends that timed out to finish, and those sent to be deleted, so the transport and
-   * store aren't closed under them
+   * Waits for what sends leave behind, so the transport and store aren't closed under it: up to `sendTimeoutMs` for
+   * sends that timed out to finish, and those sent to be deleted, and for refusals that are being recorded
    */
-  async waitForLateSends(): Promise<void> {
-    if (this.lateSends.size === 0) {
-      return
+  async finish(): Promise<void> {
+    if (this.lateSends.size > 0) {
+      await settleWithin(
+        async () => Promise.all(this.lateSends),
+        this.options.sendTimeoutMs
+      )
     }
-    await settleWithin(
-      async () => Promise.all(this.lateSends),
-      this.options.sendTimeoutMs
-    )
+    await this.refusals?.finish()
   }
 
   /**

@@ -53,6 +53,12 @@ services:
     # A single-node replica set, since the outbox's transactions need one. The
     # healthcheck initiates it, and reports healthy once it's primary.
     command: ['--replSet', 'rs0', '--bind_ip_all']
+    # The test suites need more open files than Docker's default, which crashes
+    # the server
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - '27017:27017'
     healthcheck:

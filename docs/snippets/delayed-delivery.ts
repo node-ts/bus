@@ -1,6 +1,7 @@
 import { Bus, handlerFor } from '@node-ts/bus-core'
 import { PostgresPersistence } from '@node-ts/bus-postgres'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
+import { metrics } from '@opentelemetry/api'
 import { messageTypes } from './message-types.generated.js'
 import { ChargeCreditCard, ItemPurchased, ShipItem } from './messages/index.js'
 
@@ -102,3 +103,42 @@ const scheduler = Bus.configure()
 await scheduler.initialize()
 await scheduler.start()
 // #endregion scheduler
+
+// #region parking
+// Stops trying to send a message once the transport has refused it 300 times, which takes about a day
+const parkingBus = Bus.configure()
+  .withMessageTypes(messageTypes)
+  .withPersistence(persistence)
+  .withDelayedDelivery({ parkAfterRefusals: 300 })
+  .withHandler(itemPurchasedHandler)
+  .build()
+// #endregion parking
+
+await parkingBus.initialize()
+
+// #region parked-messages
+const parked = await parkingBus.listParkedMessages({
+  messageName: ShipItem.NAME,
+  limit: 50
+})
+for (const { id, refusals, error } of parked) {
+  console.log(id, refusals, error.name, error.message)
+}
+
+// Once what the errors say is fixed. It returns the ids of those it made due again.
+await parkingBus.replayParkedMessages({ ids: parked.map(({ id }) => id) })
+// #endregion parked-messages
+
+// #region parked-gauge
+const MOST_COUNTED = 1_000
+
+metrics
+  .getMeter('my-app')
+  .createObservableGauge('my_app.parked_messages')
+  .addCallback(async result => {
+    const { length } = await parkingBus.listParkedMessages({
+      limit: MOST_COUNTED
+    })
+    result.observe(length)
+  })
+// #endregion parked-gauge
