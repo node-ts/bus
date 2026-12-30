@@ -232,6 +232,12 @@ jobs:
           command: node .circleci/init-mongo-replica-set.mjs
       - integration-test:
           packages: << parameters.packages >>
+      - unless:
+          condition: << parameters.mongodb >>
+          steps:
+            - run:
+                name: Run what the docs show for each ORM on Postgres
+                command: pnpm run docs:test
       - when:
           condition: << parameters.mongodb >>
           steps:

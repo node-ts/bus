@@ -1,0 +1,12 @@
+{
+  // Compiles the snippets to CommonJS, which jest runs
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "types": ["node", "jest"]
+  },
+  "include": [".", "../jest.config.ts"],
+  "exclude": []
+}

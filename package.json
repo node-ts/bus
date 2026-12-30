@@ -18,6 +18,7 @@
     "docs:build": "pnpm --filter bus-docs run docs:build",
     "docs:preview": "pnpm --filter bus-docs run docs:preview",
     "docs:typecheck": "pnpm --filter bus-docs run docs:typecheck",
+    "docs:test": "pnpm --filter bus-docs run docs:test",
     "docs:check-redirects": "pnpm --filter bus-docs run docs:check-redirects",
     "docs:sync-readmes": "pnpm --filter bus-docs run docs:sync-readmes",
     "docs:check-readmes": "pnpm --filter bus-docs run docs:check-readmes",
