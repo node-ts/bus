@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-nestjs",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Reliable events and sagas in NestJS: a module with your @node-ts/bus handlers and workflows as providers.",
   "homepage": "https://node-ts.github.io/bus/guide/nestjs",
   "license": "MIT",

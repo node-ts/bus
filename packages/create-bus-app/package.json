@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/create-bus-app",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Creates a TypeScript service with reliable events and sagas, on your broker and database: npm create @node-ts/bus-app",
   "homepage": "https://node-ts.github.io/bus/getting-started/create-app",
   "license": "MIT",
