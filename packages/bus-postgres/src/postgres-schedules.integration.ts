@@ -2,18 +2,21 @@ import {
   Bus,
   BusInstance,
   defineSchedule,
+  handlerFor,
   InMemoryQueue,
   Logger,
   Persistence,
   ProvisioningPlan,
   ResourcesNotProvisioned,
-  Schedule
+  Schedule,
+  sleep
 } from '@node-ts/bus-core'
 import { defineCommand } from '@node-ts/bus-messages'
 import {
   createFrequentSchedule,
   createScheduledBus,
   recurringMessageTests,
+  ScheduledTestCommand,
   SentOccurrence
 } from '@node-ts/bus-test'
 import { EventEmitter, once } from 'node:events'
@@ -153,6 +156,84 @@ describe('PostgresPersistence', () => {
       it('should start with those of the plan', () => {
         expect(refusal).toEqual([expect.anything(), undefined])
         expect(states).toEqual(['stopped', 'started'])
+      })
+    })
+
+    describe('and middleware never returns for one of two, on a pool of 3 clients', () => {
+      const Hanging = defineCommand('@node-ts/bus-postgres/hanging')()
+      const Work = defineCommand('@node-ts/bus-postgres/work')()
+      // Longer than it takes to give up on two tries and to begin the third
+      const RUN_FOR_MS = 40_000
+      const events = new EventEmitter()
+      const pool = new Pool({ connectionString, max: 3 })
+      const hang = Promise.withResolvers<void>()
+      let sut: BusInstance
+      let numHanging = 0
+      let numHeld: number
+
+      beforeAll(async () => {
+        // Postgres closes the connections of those that hang
+        pool.on('error', () => undefined)
+        sut = Bus.configure()
+          .withLogger(() => Mock.ofType<Logger>().object)
+          .withInterruptSignals([])
+          .withTransport(new InMemoryQueue())
+          .withPersistence(
+            new PostgresPersistence(
+              { connection: {}, schemaName: `${STORE_PREFIX}small_pool` },
+              pool
+            )
+          )
+          .withOutbox()
+          .withMiddleware({
+            outgoing: async ({ message }, next) => {
+              if (message.$name === Hanging.NAME) {
+                numHanging++
+                await hang.promise
+              }
+              await next()
+            }
+          })
+          .withHandler(
+            handlerFor(Hanging, () => undefined),
+            handlerFor(ScheduledTestCommand, () => void events.emit('sent')),
+            handlerFor(Work, () => void events.emit('handled'))
+          )
+          .withSchedule(createFrequentSchedule(1_000), {
+            ...defineSchedule('hanging', {
+              every: 60_000,
+              send: () => Hanging()
+            }),
+            every: 1_000
+          })
+          .build()
+        await sut.provision()
+        await sut.initialize()
+        await sut.start()
+        await sleep(RUN_FOR_MS)
+        numHeld = pool.totalCount - pool.idleCount
+      })
+
+      afterAll(async () => {
+        hang.resolve()
+        // It ends the pool too
+        await sut.dispose()
+      })
+
+      it('should give back the clients of those it gave up on', () => {
+        expect(numHanging).toBeGreaterThanOrEqual(3)
+        // Another may be sending or reading at that moment
+        expect(numHeld).toBeLessThanOrEqual(2)
+      })
+
+      it('should still handle messages', async () => {
+        const isHandled = once(events, 'handled')
+        await sut.send(Work())
+        await isHandled
+      })
+
+      it('should still send the other schedule', async () => {
+        await once(events, 'sent')
       })
     })
 

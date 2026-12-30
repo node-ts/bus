@@ -15,6 +15,11 @@ const SECOND = 1_000
 const CRASH_EVERY_MS = 2 * SECOND
 
 /**
+ * How far apart they are when an instance is held back, so that both have started before the first and are done before the next
+ */
+const HELD_BACK_EVERY_MS = 6 * SECOND
+
+/**
  * How long a message is left to the process that committed it, and how long another may take to notice that it's over
  */
 const LEASE_MS = 30 * SECOND
@@ -61,10 +66,13 @@ export const recurringMessageTests = (
   const createBus = (
     store: string,
     schedule: Schedule,
-    sent: SentOccurrence[]
+    sent: SentOccurrence[],
+    persistence = createPersistence(store),
+    onSent: () => void = () => undefined
   ): BusInstance => {
-    const bus = createScheduledBus(createPersistence(store), schedule, s => {
+    const bus = createScheduledBus(persistence, schedule, s => {
       sent.push(s)
+      onSent()
     })
     buses.push(bus)
     return bus
@@ -115,6 +123,58 @@ export const recurringMessageTests = (
         expect(new Set(sent.map(({ messageId }) => messageId)).size).toEqual(
           sent.length
         )
+      })
+    })
+
+    describe('by an instance that only begins once another has sent, in a store that has the row twice', () => {
+      const store = 'held-back'
+      const sent: SentOccurrence[] = []
+
+      beforeAll(async () => {
+        const bothHaveRead = Promise.withResolvers<void>()
+        const isSent = Promise.withResolvers<void>()
+        let numBegun = 0
+        const holdBack = (persistence: Persistence) => {
+          const begin = persistence.beginTransaction!.bind(persistence)
+          persistence.beginTransaction = async options => {
+            if (++numBegun === 1) {
+              await bothHaveRead.promise
+              return begin(options)
+            }
+            bothHaveRead.resolve()
+            await isSent.promise
+            // Until the stored message is deleted, or its id would stop the second
+            await sleep(SECOND / 2)
+            const transaction = await begin(options)
+            // It saves a row of its own, as on MongoDB, which can have two of a schedule. So only the inbox can tell it.
+            transaction.saveWorkflowState = async () => undefined
+            return transaction
+          }
+        }
+        const persistences = [
+          createPersistence(store),
+          createPersistence(store)
+        ]
+        new Set(persistences).forEach(holdBack)
+        await untilAfterNext(HELD_BACK_EVERY_MS)
+        await start(
+          ...persistences.map(persistence =>
+            createBus(
+              store,
+              createFrequentSchedule(HELD_BACK_EVERY_MS),
+              sent,
+              persistence,
+              isSent.resolve
+            )
+          )
+        )
+        await isSent.promise
+        await sleep(SECOND)
+        await disposeAll()
+      })
+
+      it('should send the time once', () => {
+        expect(sent).toHaveLength(1)
       })
     })
 

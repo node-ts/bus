@@ -1,12 +1,17 @@
 import {
   Bus,
+  BusInstance,
   defineSchedule,
   InMemoryQueue,
   Logger,
   ResourcesNotProvisioned
 } from '@node-ts/bus-core'
 import { defineCommand } from '@node-ts/bus-messages'
-import { recurringMessageTests } from '@node-ts/bus-test'
+import {
+  createFrequentSchedule,
+  recurringMessageTests,
+  ScheduledTestQueue
+} from '@node-ts/bus-test'
 import { MongoClient } from 'mongodb'
 import { join } from 'node:path'
 import { Mock } from 'typemoq'
@@ -70,6 +75,50 @@ describe('MongodbPersistence', () => {
     { CONNECTION_STRING: connection, STORE_PREFIX },
     TRANSACTION_LIFETIME_S * 1_000 + EXPIRY_MARGIN_MS
   )
+
+  describe('when middleware never returns for a time of a schedule', () => {
+    const hang = Promise.withResolvers<void>()
+    let sut: BusInstance
+    let sentAfterMs: number
+
+    beforeAll(async () => {
+      // Long enough that MongoDB doesn't end the transaction itself
+      await setTransactionLifetime(60)
+      let hangingSince: number | undefined
+      const { promise: isSent, resolve } = Promise.withResolvers<void>()
+      sut = Bus.configure()
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withInterruptSignals([])
+        .withTransport(new ScheduledTestQueue(() => resolve()))
+        .withPersistence(createPersistence('hang'))
+        .withMiddleware({
+          outgoing: async (_context, next) => {
+            if (hangingSince === undefined) {
+              hangingSince = Date.now()
+              await hang.promise
+            }
+            await next()
+          }
+        })
+        .withSchedule(createFrequentSchedule(1_000))
+        .build()
+      await sut.provision()
+      await sut.initialize()
+      await sut.start()
+      await isSent
+      sentAfterMs = Date.now() - hangingSince!
+    })
+
+    afterAll(async () => {
+      hang.resolve()
+      await sut.dispose()
+      await setTransactionLifetime(TRANSACTION_LIFETIME_S)
+    })
+
+    it('should end its transaction, and send the next', () => {
+      expect(sentAfterMs).toBeLessThan(25_000)
+    })
+  })
 
   describe('when a bus has a schedule, and its collection was not provisioned', () => {
     const Nightly = defineCommand('@node-ts/bus-mongodb/nightly')()
