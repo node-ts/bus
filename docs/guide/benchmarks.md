@@ -26,13 +26,13 @@ Every round runs in a process of its own, on new queues. After rounds to warm up
 
 Messages handled a second, as the median and the range of 5 rounds, on 30 December 2026:
 
-| Transport       | Concurrency 1          | Concurrency 10         | Concurrency 50         | Concurrency 50, 20 ms | Sends                   | Latency        |
-| --------------- | ---------------------- | ---------------------- | ---------------------- | --------------------- | ----------------------- | -------------- |
-| RabbitMQ 4.3    | 1,254 (1,142–1,421)    | 8,658 (8,438–8,710)    | 31,230 (29,430–32,158) | 2,271 (2,205–2,275)   | 26,029 (19,814–26,687)  | 2.37 / 10.4 ms |
-| Postgres 16     | 928 (512–958)          | 5,286 (707–5,988)      | 10,259 (9,707–10,513)  | 2,187 (271–2,208)     | 3,054 (2,994–3,077)     | 3.32 / 14.5 ms |
-| Redis 8         | 7,701 (6,487–8,705)    | 21,633 (20,003–28,988) | 36,283 (34,067–40,982) | 2,313 (2,279–2,317)   | 63,559 (61,997–68,719)  | 1.16 / 2.83 ms |
-| Valkey 8        | 6,434 (5,857–6,844)    | 22,682 (20,755–27,170) | 41,672 (39,342–42,836) | 2,330 (2,308–2,353)   | 66,951 (64,111–71,317)  | 1.21 / 2.35 ms |
-| In-memory queue | 19,388 (16,819–22,705) | 19,233 (15,237–19,833) | 18,389 (17,009–23,145) | 2,415 (2,412–2,427)   | 81,206 (73,608–102,447) | 0.31 / 0.64 ms |
+| Transport       | Concurrency 1          | Concurrency 10         | Concurrency 50         | Concurrency 50, 20 ms | Sends                    | Latency        |
+| --------------- | ---------------------- | ---------------------- | ---------------------- | --------------------- | ------------------------ | -------------- |
+| RabbitMQ 4.3    | 1,411 (1,377–1,453)    | 7,960 (1,074–8,571)    | 29,229 (26,399–30,491) | 2,233 (2,220–2,264)   | 21,748 (20,182–24,518)   | 2.49 / 9.88 ms |
+| Postgres 16     | 1,000 (956–1,030)      | 6,194 (6,123–6,305)    | 9,929 (9,016–11,649)   | 2,210 (2,189–2,232)   | 3,142 (2,418–3,172)      | 3.80 / 6.73 ms |
+| Redis 8         | 8,845 (7,019–9,421)    | 27,937 (24,965–28,289) | 42,195 (37,703–43,381) | 2,309 (2,258–2,319)   | 75,777 (58,791–79,410)   | 1.67 / 2.55 ms |
+| Valkey 8        | 7,268 (7,087–8,163)    | 22,935 (20,145–23,555) | 32,185 (31,514–33,404) | 2,322 (2,291–2,331)   | 56,799 (55,843–58,541)   | 1.14 / 1.81 ms |
+| In-memory queue | 29,498 (26,400–30,622) | 29,659 (27,327–31,588) | 28,250 (24,455–30,285) | 2,414 (2,409–2,424)   | 126,282 (85,384–140,276) | 0.30 / 0.62 ms |
 
 - **Concurrency 1, 10 and 50:** a backlog of messages whose handler does nothing.
 - **Concurrency 50, 20 ms:** the same, with a handler that waits for 20 ms. The most that's possible is 2,500 a second.
@@ -43,12 +43,12 @@ And with a database, on the in-memory queue with a concurrency of 10 and [`withO
 
 | Persistence | Handler sends a message | Workflow of two messages |
 | ----------- | ----------------------- | ------------------------ |
-| Postgres 16 | 2,663 (2,627–2,797)     | 2,107 (2,071–2,228)      |
-| MongoDB 7   | 817 (620–826)           | 690 (558–729)            |
+| Postgres 16 | 2,747 (2,569–2,934)     | 2,215 (1,975–2,287)      |
+| MongoDB 7   | 943 (111–966)           | 727 (699–802)            |
 
-A handler that sends a message without an outbox or a database handled 6,339 messages a second.
+A handler that sends a message without an outbox or a database handled 10,056 messages a second.
 
-It ran on an AMD Ryzen AI 7 PRO 350 laptop with 16 threads and 54 GB of memory, with Linux and Node.js 24.11.1. The brokers and databases ran in containers on the same machine, with the settings in the repository's `docker-compose.yml`. Other work was running on it, with a load average of 2 to 7.
+It ran on an AMD Ryzen AI 7 PRO 350 laptop with 16 threads and 54 GB of memory, with Linux and Node.js 24.11.1. The brokers and databases ran in containers on the same machine, with the settings in the repository's `docker-compose.yml`. Other work was running on it, with a load average of 1 to 6.
 
 ### What they say
 
