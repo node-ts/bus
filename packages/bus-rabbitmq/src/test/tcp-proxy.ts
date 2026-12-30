@@ -49,13 +49,14 @@ const methodOf = (frame: Buffer): Buffer =>
   frame.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + CONFIRM.length)
 
 /**
- * The replies of the broker that `closeWithReply` can wait for, as the bytes of their AMQP class and method
+ * The replies of the broker that `closeWithReply` and `holdFrom` can wait for, as the bytes of their AMQP class and method
  */
 export const REPLIES = {
   connectionOpened: Buffer.from([0, 10, 0, 41]),
   channelOpened: Buffer.from([0, 20, 0, 11]),
   prefetchSet: Buffer.from([0, 60, 0, 11]),
   queueBound: Buffer.from([0, 50, 0, 21]),
+  consumerAccepted: Buffer.from([0, 60, 0, 21]),
   consumerCancelled: Buffer.from([0, 60, 0, 30])
 }
 
@@ -133,6 +134,11 @@ export class TcpProxy {
    */
   closeWithReply: { reply: Buffer; after: number } | undefined
 
+  /**
+   * Starts to hold back requests, or replies from this one on, once the broker sends this reply. It's reset once it has.
+   */
+  holdFrom: { reply: Buffer; hold: 'requests' | 'replies' } | undefined
+
   private readonly events = new EventEmitter()
   private readonly connections = new Set<ProxiedConnection>()
   private readonly target: URL
@@ -167,6 +173,13 @@ export class TcpProxy {
    */
   async nextRequest(): Promise<void> {
     await once(this.events, 'request')
+  }
+
+  /**
+   * Resolves once it holds something back because of `holdFrom`
+   */
+  async holding(): Promise<void> {
+    await once(this.events, 'holding')
   }
 
   /**
@@ -329,6 +342,12 @@ export class TcpProxy {
         return
       }
       const frame = received.subarray(end, next)
+      if (this.holdFrom?.reply.equals(methodOf(frame))) {
+        this.holdRequests = this.holdFrom.hold === 'requests'
+        this.holdReplies = this.holdFrom.hold === 'replies'
+        this.holdFrom = undefined
+        this.events.emit('holding')
+      }
       if (!this.loseConfirms || !methodOf(frame).equals(CONFIRM)) {
         forwarded.push(frame)
       }
