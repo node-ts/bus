@@ -1,7 +1,15 @@
 ---
-'@node-ts/bus-nestjs': patch
+'@node-ts/bus-nestjs': minor
 ---
 
-Register `@BusHandler()` and `@BusWorkflow()` classes that a request-scoped or transient factory provides under the class as its token. The same goes for a factory of any scope on Nest 11.0. They were skipped without a word, so their messages were discarded if nothing else handled them. Since the bus now handles their messages, run `bus provision` when you upgrade if you have one, unless the bus auto-provisions.
+`@BusHandler()` and `@BusWorkflow()` classes that a request-scoped or transient factory provides, or a factory that injects a request-scoped provider, are now registered, as long as the class is the provider's token. The same goes for a factory of any scope on Nest 11.0. Before, they were skipped without a word, so their messages were discarded if nothing else handled them.
+
+If you have one, these handlers now run when you upgrade:
+
+- Run `bus provision` before you deploy, unless the bus auto-provisions.
+- If the bus has message types, add those of their messages.
+- Remove any `handlerFor()` function you added to call the class, or each message is handled twice.
+
+The application can fail to start until this is done, or if such a class clashes with the rest of the bus, such as on a bus configured with `asScheduler()`, or a workflow whose state has the same `$name` as another's. The bus logs which classes it newly registered above the error.
 
 A decorated class that still can't be registered, such as one whose factory returns an object that isn't an instance of it, now logs a warning at startup.

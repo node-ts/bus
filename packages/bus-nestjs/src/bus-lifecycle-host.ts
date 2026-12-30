@@ -16,7 +16,8 @@ import {
   Handler,
   HandlerAlreadyRegistered,
   isClassHandler,
-  serializeError
+  serializeError,
+  WorkflowNameAlreadyRegistered
 } from '@node-ts/bus-core'
 import {
   BUS_HANDLER_METADATA,
@@ -107,6 +108,18 @@ const classOf = (
 }
 
 /**
+ * The class of a provider's instance, if it has one
+ */
+const instanceClassOf = (wrapper: ProviderWrapper): unknown => {
+  try {
+    return (wrapper.instance as object | null | undefined)?.constructor
+  } catch {
+    // Such as a proxy for something that isn't ready. Looking for handlers mustn't stop the application starting.
+    return undefined
+  }
+}
+
+/**
  * Builds one bus `BusModule` registers, and runs its lifecycle from Nest's lifecycle hooks:
  * - `onModuleInit`: finds the handlers and workflows registered with it, and builds it
  * - `onApplicationBootstrap`: initializes it, and starts it if it reads from its transport
@@ -135,6 +148,10 @@ export class BusLifecycleHost
   readonly bus: BusInstance
   private builtBus: BusInstance | undefined
   private disposed = false
+  /**
+   * The classes registered by their providers' tokens, to name if the bus fails to start
+   */
+  private readonly registeredFromTokens: string[] = []
   private readonly logger = new Logger('@node-ts/bus-nestjs:bus-lifecycle-host')
 
   /**
@@ -199,9 +216,13 @@ export class BusLifecycleHost
     this.assertProvided(classes)
     this.registerFromTokens(configuration, own)
 
-    const bus = configuration
-      .withContainer(nestContainer(this.moduleRef))
-      .build()
+    let bus: BusInstance
+    try {
+      bus = configuration.withContainer(nestContainer(this.moduleRef)).build()
+    } catch (error) {
+      this.explainFailedStart()
+      throw error
+    }
     if (typeof (bus as Partial<BusInstance>).canStart !== 'boolean') {
       throw new BusCoreVersionNotSupported('BusInstance.canStart')
     }
@@ -223,6 +244,7 @@ export class BusLifecycleHost
         await bus.start()
       }
     } catch (error) {
+      this.explainFailedStart()
       try {
         await this.dispose(bus)
       } catch (disposeError) {
@@ -270,6 +292,19 @@ export class BusLifecycleHost
     }
     this.disposed = true
     await bus.dispose()
+  }
+
+  /**
+   * Names the classes registered by their providers' tokens, since the error that stopped the bus may only name
+   * their messages
+   */
+  private explainFailedStart(): void {
+    if (this.registeredFromTokens.length) {
+      this.logger.error(
+        `The bus failed to start with ${this.registeredFromTokens.join(', ')}, registered from factory providers, which earlier versions skipped. Fix what the error says for them too: run \`bus provision\`, add their message types or, if they clash with something, register them with another bus`,
+        { bus: this.name, providers: this.registeredFromTokens }
+      )
+    }
   }
 
   private getBuiltBus(): BusInstance {
@@ -373,12 +408,21 @@ export class BusLifecycleHost
    * by. They're registered when it's certain the provider gives an instance of them: it has one, as with a factory in
    * Nest 11.0, or it's a request-scoped or transient factory, which has none until a message is handled.
    * Any other gets a warning, as registering it could deliver messages to an object that was meant to replace it, such
-   * as a test's override.
+   * as a test's override. One that a bus already has is left alone.
    */
   private findFromTokens(
     registrations: Map<string, BusRegistrations>,
     busNames: Set<string>
   ): void {
+    // Nest lists a decorated class provider before a test's override replaces it with a factory, and keeps it listed,
+    // though the factory has no instance to read the class from
+    const replaced = new Set(
+      DECORATORS.flatMap(({ decorator }) =>
+        this.discovery.getProviders({ metadataKey: decorator.KEY })
+      )
+        .filter(wrapper => !classOf(wrapper))
+        .map(wrapper => wrapper.id)
+    )
     // Whether each class can be registered
     const found = new Map<ClassConstructor<never>, boolean>()
     const add = (type: unknown, canRegister: boolean): void => {
@@ -387,13 +431,19 @@ export class BusLifecycleHost
         found.set(key, canRegister || (found.get(key) ?? false))
       }
     }
-    for (const wrapper of this.discovery.getProviders()) {
+    const providers = this.discovery.getProviders()
+    for (const wrapper of providers) {
+      // `useExisting` of another provider, which is looked at itself
+      if (wrapper.isAlias || replaced.has(wrapper.id)) {
+        continue
+      }
       const token: unknown = wrapper.token
-      const instance = wrapper.instance as object | null | undefined
-      const instanceType: unknown = instance?.constructor
+      const instanceType = instanceClassOf(wrapper)
       // A class provided under another token is only warned about
       add(instanceType, false)
-      if (typeof token === 'function') {
+      // A value in place of the class is meant to replace it, as with a test's `overrideProvider().useValue()`
+      const isValue = !wrapper.metatype && instanceType !== token
+      if (typeof token === 'function' && !isValue) {
         add(
           token,
           instanceType === token ||
@@ -407,45 +457,54 @@ export class BusLifecycleHost
       }
     }
 
+    const listed = new Set<unknown>()
+    const calledBy = new Set<unknown>()
+    for (const { handlers, workflows } of registrations.values()) {
+      for (const handler of handlers) {
+        if (typeof handler === 'function') {
+          listed.add(handler)
+        } else {
+          calledBy.add(handler.messageHandler)
+        }
+      }
+      workflows.forEach(workflow => listed.add(workflow))
+    }
+
     for (const [type, canRegister] of found) {
       for (const { decorator, kind, decoratorName } of DECORATORS) {
         // Only the decorated class itself, as discovery by metadata doesn't find subclasses either
         const options: BusRegistrationOptions & { generatedTypes?: boolean } =
           Reflect.getOwnMetadata(decorator.KEY, type)
-        if (!options) {
+        if (!options || listed.has(type)) {
           continue
         }
         const busName = options.bus ?? DEFAULT_BUS_NAME
-        const own = registrations.get(busName)
-        const registered: unknown[] = [...(own?.[kind] ?? [])]
-        if (registered.includes(type)) {
-          continue
-        }
         const isKnownBus = busNames.has(busName)
         if (isKnownBus && canRegister) {
-          const target = own ?? this.emptyRegistrations()
-          registrations.set(busName, target)
-          target.fromTokens.set(type, kind)
-          target.needsMessageTypes ||= options.generatedTypes ?? false
+          const own = registrations.get(busName) ?? this.emptyRegistrations()
+          registrations.set(busName, own)
+          own.fromTokens.set(type, kind)
+          own.needsMessageTypes ||= options.generatedTypes ?? false
           continue
         }
-        const isHandledBy = registered.some(
-          handler =>
-            (handler as { messageHandler?: unknown }).messageHandler === type
-        )
         // Every host sees every provider, so only one of them warns
-        const warns = isKnownBus
-          ? busName === this.name
-          : this.name === [...busNames][0]
-        if (!warns || isHandledBy) {
+        if (this.name !== [...busNames][0] || calledBy.has(type)) {
           continue
         }
-        const busOption = options.bus ? `bus: '${options.bus}', ` : ''
-        const fix = isKnownBus
-          ? `Provide an instance of it, or list it in BusModule.forFeature({ ${busOption}${kind}: [${type.name}] })`
-          : `Register that bus with BusModule.forRoot({ name: '${busName}' })`
+        const listing = [
+          ...(options.bus ? [`bus: '${options.bus}'`] : []),
+          `${kind}: [${type.name}]`,
+          ...(options.generatedTypes ? ['generatedTypes: true'] : [])
+        ].join(', ')
+        const provide = providers.some(({ token }) => token === type)
+          ? ''
+          : 'provide it with the class as its token, '
+        const name = options.bus ? `{ name: '${options.bus}' }` : ''
+        const register = isKnownBus
+          ? ''
+          : `register that bus with BusModule.forRoot(${name}), `
         this.logger.warn(
-          `${type.name} has ${decoratorName}, but isn't registered with the bus, so it handles no messages. ${fix}`,
+          `${type.name} has ${decoratorName}, but BusModule didn't register it. Unless it's added to the bus in configure, or another handler calls it, its messages aren't handled by it. To register it, ${register}${provide}list it in BusModule.forFeature({ ${listing} }), run \`bus provision\` unless the bus auto-provisions, and if the bus has message types, generate them for its messages`,
           { bus: busName, provider: type.name }
         )
       }
@@ -453,8 +512,7 @@ export class BusLifecycleHost
   }
 
   /**
-   * Registers the classes found by their providers' tokens. One the bus rejects gets a warning rather than failing the
-   * start, since applications with one started before they were looked for.
+   * Registers the classes found by their providers' tokens. One the bus rejects gets a warning, with what to fix.
    */
   private registerFromTokens(
     configuration: BusConfigurationWithMessageTypes,
@@ -467,11 +525,16 @@ export class BusLifecycleHost
         } else {
           configuration.withWorkflow(type)
         }
+        this.registeredFromTokens.push(type.name)
       } catch (error) {
-        // handlerFor() already registered it for the same message
-        if (!(error instanceof HandlerAlreadyRegistered)) {
+        // `configure` or handlerFor() already added it
+        const isRegistered =
+          error instanceof HandlerAlreadyRegistered ||
+          (error instanceof WorkflowNameAlreadyRegistered &&
+            !error.workflows.length)
+        if (!isRegistered) {
           this.logger.warn(
-            `${type.name} can't be registered with the bus, so it handles no messages`,
+            `${type.name} can't be registered with the bus, so its messages aren't handled by it: ${(error as Error).message}`,
             {
               bus: this.name,
               provider: type.name,
