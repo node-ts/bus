@@ -2,11 +2,13 @@ import {
   BusMiddleware,
   FailMessageRequested,
   HandlerDispatchRejected,
+  IncomingContext,
   OutgoingMessageDropped,
   OutgoingMessageDropReason,
   RequestedSettlement,
   ReturnMessageRequested,
-  serializeError
+  serializeError,
+  SettledMessage
 } from '@node-ts/bus-core'
 import {
   Attributes,
@@ -17,6 +19,7 @@ import {
   Histogram,
   metrics,
   propagation,
+  ROOT_CONTEXT,
   Span,
   SpanKind,
   SpanStatusCode,
@@ -26,11 +29,14 @@ import {
 } from '@opentelemetry/api'
 import { OpenTelemetryOptions } from './open-telemetry-options'
 import {
+  ATTR_ABANDONED_DELIVERIES,
   ATTR_DROPPED_REASON,
   ATTR_DUE_AT,
   ATTR_ERROR_TYPE,
   ATTR_FAILED_ATTEMPTS,
+  ATTR_FIELDS_PREFIX,
   ATTR_HANDLER_NAME,
+  ATTR_LEASE_ENDED,
   ATTR_MESSAGE_NAME,
   ATTR_MESSAGING_DESTINATION_NAME,
   ATTR_MESSAGING_MESSAGE_CONVERSATION_ID,
@@ -38,6 +44,10 @@ import {
   ATTR_MESSAGING_OPERATION_NAME,
   ATTR_MESSAGING_OPERATION_TYPE,
   ATTR_MESSAGING_SYSTEM,
+  ATTR_OUTCOME,
+  ATTR_QUEUE_TIME,
+  ATTR_RETRY_DELAY,
+  ATTR_SETTLEMENT_ERROR_TYPE,
   DEFAULT_MESSAGING_SYSTEM,
   ERROR_TYPE_VALUE_OTHER,
   INSTRUMENTATION_SCOPE,
@@ -103,7 +113,7 @@ const attributesGetter: TextMapGetter<Record<string, unknown>> = {
  * Leaves out attributes whose value is `undefined`, such as the correlation id of a message from outside the bus
  */
 const definedAttributes = (
-  attributes: Record<string, string | undefined>
+  attributes: Record<string, string | number | boolean | undefined>
 ): Attributes =>
   Object.fromEntries(
     Object.entries(attributes).filter(([, value]) => value !== undefined)
@@ -170,6 +180,60 @@ const recordError = (span: Span, error: unknown): void => {
   span.setAttribute(ATTR_ERROR_TYPE, errorType(error))
 }
 
+/**
+ * Adds how a message was settled to its process span, and the fields its handlers added
+ */
+const recordSettlement = (span: Span, message: SettledMessage): void => {
+  span.setAttributes(
+    definedAttributes({
+      [ATTR_OUTCOME]: message.outcome,
+      [ATTR_RETRY_DELAY]: message.retryDelayMs,
+      [ATTR_QUEUE_TIME]: message.queueTimeMs,
+      [ATTR_ABANDONED_DELIVERIES]: message.abandonedDeliveries,
+      [ATTR_LEASE_ENDED]: message.leaseEnded,
+      [ATTR_SETTLEMENT_ERROR_TYPE]: message.settlementError?.name
+    })
+  )
+  Object.entries(message.fields).forEach(([name, value]) => {
+    // Attributes can't be null
+    if (value !== null) {
+      span.setAttribute(`${ATTR_FIELDS_PREFIX}${name}`, value)
+    }
+  })
+}
+
+/**
+ * Ends a process span once its message has been settled too, so that it says how. It still ends at the time its handling
+ * did.
+ * @returns what to call when the handling ends
+ */
+const endOnceSettled = (
+  span: Span,
+  incomingContext: IncomingContext
+): (() => void) => {
+  // An older bus-core doesn't say how a message was settled
+  if (!incomingContext.onSettled || !span.isRecording()) {
+    return () => span.end()
+  }
+  let endedAt: number | undefined
+  let isSettled = false
+  const endIfDone = () => {
+    if (isSettled && endedAt !== undefined) {
+      span.end(endedAt)
+    }
+  }
+  // Called while it's still being handled if the bus is disposed without waiting for it
+  incomingContext.onSettled(message => {
+    recordSettlement(span, message)
+    isSettled = true
+    endIfDone()
+  })
+  return () => {
+    endedAt = performance.now()
+    endIfDone()
+  }
+}
+
 const createInstruments = (options: OpenTelemetryOptions): Instruments => {
   const tracerProvider = options.tracerProvider ?? trace.getTracerProvider()
   const meterProvider = options.meterProvider ?? metrics.getMeterProvider()
@@ -227,6 +291,8 @@ const createInstruments = (options: OpenTelemetryOptions): Instruments => {
  * - **Trace context** is written into the `attributes` of each message sent, with the configured propagator (W3C
  *   `traceparent` and `tracestate` by default), and a process span is a child of the context its message carries.
  *   Attributes are carried by every transport, so the trace continues in the service that handles the message.
+ * - **Outcome**: a process span says whether its message was handled, retried or dead-lettered, and has the fields that
+ *   handlers add with `ctx.addWideEventFields()`.
  * - **Metrics**: `messaging.process.duration`, `messaging.client.sent.messages`,
  *   `messaging.client.consumed.messages`, `node_ts_bus.failed.messages` and `node_ts_bus.critical_time`.
  *
@@ -263,6 +329,9 @@ export const openTelemetry = (
   ): Promise<void> => context.with(trace.setSpan(parent, span), next)
 
   return {
+    // Otherwise a span that's active when start() is called would be the parent of everything the bus ever does
+    background: run => context.with(ROOT_CONTEXT, run),
+
     outgoing: async (outgoingContext, next) => {
       const { tracer, sentMessages, scheduledMessages } = getInstruments()
       const { kind, message, attributes } = outgoingContext
@@ -389,6 +458,7 @@ export const openTelemetry = (
         parent
       )
       consumedMessages.add(1, metricAttributes)
+      const endSpan = endOnceSettled(span, incomingContext)
 
       const started = performance.now()
       let outcomeAttributes: Attributes = {}
@@ -429,7 +499,7 @@ export const openTelemetry = (
           (performance.now() - started) / MILLISECONDS_IN_SECOND,
           { ...metricAttributes, ...outcomeAttributes }
         )
-        span.end()
+        endSpan()
       }
     },
 

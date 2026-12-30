@@ -52,7 +52,7 @@ export interface TracedBusOptions {
 /**
  * Builds a bus that handles `TracedCommand` with `reserveRoom`, which publishes a `TracedEvent`, and handles that
  * with `sendConfirmation`, instrumented with `openTelemetry()`. An incoming middleware registered before it reports
- * each handled message on `handled`, by which time all of its spans have ended.
+ * each settled message on `handled`, by which time all of its spans have ended.
  */
 export const buildTracedBus = ({
   telemetry,
@@ -87,9 +87,12 @@ export const buildTracedBus = ({
       } finally {
         const { runId } = context.message as
           TracedCommand | TracedEvent | TracedReply
-        handled.emit(
-          handledEvent(context.message.$name, runId),
-          context.attributes
+        // Called after openTelemetry()'s own, which ends the process span
+        context.onSettled!(() =>
+          handled.emit(
+            handledEvent(context.message.$name, runId),
+            context.attributes
+          )
         )
       }
     }
