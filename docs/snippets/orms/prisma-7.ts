@@ -30,6 +30,16 @@ export const transactionPrisma = (
         },
         rollback: async () => {
           await query('rollback to savepoint prisma')
+        },
+        // For a $transaction() inside another
+        createSavepoint: async (name: string) => {
+          await query(`savepoint ${name}`)
+        },
+        releaseSavepoint: async (name: string) => {
+          await query(`release savepoint ${name}`)
+        },
+        rollbackToSavepoint: async (name: string) => {
+          await query(`rollback to savepoint ${name}`)
         }
       }
     }

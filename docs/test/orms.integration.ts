@@ -10,14 +10,10 @@ import {
   Logger
 } from '@node-ts/bus-core'
 import { MessageAttributes, messageAttributes } from '@node-ts/bus-messages'
-import {
-  PostgresPersistence,
-  postgresTransaction,
-  TransactionOwnedByBus
-} from '@node-ts/bus-postgres'
+import { PostgresPersistence, postgresTransaction } from '@node-ts/bus-postgres'
 import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
-import { Mock } from 'typemoq'
+import { It, Mock, Times } from 'typemoq'
 import { messageTypes } from '../snippets/message-types.generated.js'
 import {
   ItemPurchased,
@@ -43,6 +39,12 @@ const schemaName = 'workflows'
 
 type Context = Pick<HandlerContext, 'transaction'>
 
+enum OwnTransaction {
+  Savepoint = 'savepoint',
+  EndsTheBusTransaction = 'ends-the-bus-transaction',
+  ThrowsTypeError = 'throws-type-error'
+}
+
 interface Library {
   name: string
   shipItemHandler: typeof drizzle.shipItemHandler
@@ -51,9 +53,9 @@ interface Library {
    */
   ownTransaction: (ctx: Context, itemId: string, fail: boolean) => Promise<void>
   /**
-   * The error that transaction fails with, or `undefined` if it becomes a savepoint
+   * What that transaction does
    */
-  refusal?: new (...args: never[]) => Error
+  ownTransactionIs: OwnTransaction
   start?: () => Promise<unknown>
   stop?: () => Promise<unknown>
 }
@@ -77,7 +79,7 @@ const libraries: Library[] = [
         await tx.insert(drizzle.shipments).values({ itemId, customerId })
         failIf(fail)
       }),
-    refusal: TransactionOwnedByBus
+    ownTransactionIs: OwnTransaction.EndsTheBusTransaction
   },
   {
     name: 'Kysely',
@@ -93,7 +95,7 @@ const libraries: Library[] = [
             .execute()
           failIf(fail)
         }),
-    refusal: TransactionOwnedByBus
+    ownTransactionIs: OwnTransaction.EndsTheBusTransaction
   },
   {
     name: 'Knex',
@@ -109,7 +111,7 @@ const libraries: Library[] = [
         },
         { connection: postgresTransaction(ctx) }
       ),
-    refusal: TypeError,
+    ownTransactionIs: OwnTransaction.ThrowsTypeError,
     stop: async () => knex.db.destroy()
   },
   {
@@ -120,6 +122,7 @@ const libraries: Library[] = [
         await manager.save(typeOrm.shipmentEntity, { itemId, customerId })
         failIf(fail)
       }),
+    ownTransactionIs: OwnTransaction.Savepoint,
     start: async () => typeOrm.dataSource.initialize(),
     stop: async () => typeOrm.dataSource.destroy()
   },
@@ -134,7 +137,7 @@ const libraries: Library[] = [
         failIf(fail)
       })
     },
-    refusal: TypeError,
+    ownTransactionIs: OwnTransaction.ThrowsTypeError,
     stop: async () => mikroOrm.orm.close()
   },
   {
@@ -144,7 +147,8 @@ const libraries: Library[] = [
       prisma7.transactionPrisma(ctx).$transaction(async tx => {
         await tx.shipment.create({ data: { itemId, customerId } })
         failIf(fail)
-      })
+      }),
+    ownTransactionIs: OwnTransaction.Savepoint
   },
   {
     name: 'Prisma 8',
@@ -153,7 +157,8 @@ const libraries: Library[] = [
       prisma8.transactionPrisma(ctx).transaction(async tx => {
         await tx.orm.public.Shipment.create({ itemId, customerId })
         failIf(fail)
-      })
+      }),
+    ownTransactionIs: OwnTransaction.Savepoint
   }
 ]
 
@@ -203,6 +208,7 @@ afterAll(async () => {
 describe.each(libraries)('$name', library => {
   const failing = new Set<string>()
   const shipped = new Set<string>()
+  const logger = Mock.ofType<Logger>()
   let queue: InMemoryQueue
   let bus: BusInstance
 
@@ -239,7 +245,7 @@ describe.each(libraries)('$name', library => {
     )
     bus = Bus.configure()
       .withMessageTypes(messageTypes)
-      .withLogger(() => Mock.ofType<Logger>().object)
+      .withLogger(() => logger.object)
       .withTransport(queue)
       // Too few connections for one that isn't given back, or is given back twice, to go unnoticed
       .withPersistence(
@@ -351,7 +357,7 @@ describe.each(libraries)('$name', library => {
     })
   })
 
-  if (!library.refusal) {
+  if (library.ownTransactionIs === OwnTransaction.Savepoint) {
     describe('when it runs a transaction of its own', () => {
       const keptId = randomUUID()
       const rolledBackId = randomUUID()
@@ -393,9 +399,37 @@ describe.each(libraries)('$name', library => {
         expect(await shipmentExists(afterInnerFailedId)).toEqual(true)
       })
     })
-  } else {
-    const { refusal } = library
+  } else if (
+    library.ownTransactionIs === OwnTransaction.EndsTheBusTransaction
+  ) {
+    describe('when it runs a transaction of its own', () => {
+      const itemId = randomUUID()
 
+      beforeAll(async () => {
+        await bus
+          .transaction(async ctx => {
+            await library.ownTransaction(ctx, itemId, false)
+            throw new Error('Failed after its transaction')
+          })
+          .catch(() => undefined)
+      })
+
+      it('should keep what it wrote, although the work failed', async () => {
+        expect(await shipmentExists(itemId)).toEqual(true)
+      })
+
+      it('should log an error', () => {
+        logger.verify(
+          l =>
+            l.error(
+              It.is<string>(message => message.includes('was ended before')),
+              It.isAny()
+            ),
+          Times.once()
+        )
+      })
+    })
+  } else {
     describe('when it runs a transaction of its own', () => {
       const itemId = randomUUID()
       let error: unknown
@@ -407,7 +441,7 @@ describe.each(libraries)('$name', library => {
       })
 
       it('should reject it', () => {
-        expect(causedBy(error, [refusal])).toEqual(true)
+        expect(causedBy(error, [TypeError])).toEqual(true)
       })
 
       it('should keep nothing', async () => {
@@ -415,6 +449,77 @@ describe.each(libraries)('$name', library => {
       })
     })
   }
+})
+
+describe('transactionPrisma', () => {
+  let bus: BusInstance
+
+  beforeAll(async () => {
+    bus = Bus.configure()
+      .withLogger(() => Mock.ofType<Logger>().object)
+      .withPersistence(new PostgresPersistence({ connection, schemaName }))
+      .withOutbox()
+      .withAutoProvision()
+      .build()
+    await bus.initialize()
+  })
+
+  afterAll(async () => bus.dispose())
+
+  describe('when a Prisma 7 $transaction() fails inside another', () => {
+    const outerId = randomUUID()
+    const innerId = randomUUID()
+
+    beforeAll(async () => {
+      await bus.transaction(async ctx =>
+        prisma7.transactionPrisma(ctx).$transaction(async outer => {
+          await outer.shipment.create({ data: { itemId: outerId, customerId } })
+          await outer
+            .$transaction(async inner => {
+              await inner.shipment.create({
+                data: { itemId: innerId, customerId }
+              })
+              failIf(true)
+            })
+            .catch((error: unknown) => {
+              if (!(error instanceof InnerTransactionFailed)) {
+                throw error
+              }
+            })
+        })
+      )
+    })
+
+    it('should only undo the inner one', async () => {
+      expect(await shipmentExists(outerId)).toEqual(true)
+      expect(await shipmentExists(innerId)).toEqual(false)
+    })
+  })
+
+  describe('when a Prisma 8 transaction() asks for an isolation level', () => {
+    const itemId = randomUUID()
+    let error: unknown
+
+    beforeAll(async () => {
+      error = await bus
+        .transaction(async ctx => {
+          await prisma8
+            .transactionPrisma(ctx)
+            .orm.public.Shipment.create({ itemId, customerId })
+          await prisma8
+            .transactionPrisma(ctx)
+            .transaction(async () => undefined, {
+              isolationLevel: 'Serializable'
+            })
+        })
+        .catch((e: unknown) => e)
+    })
+
+    it('should reject it, and keep nothing', async () => {
+      expect(error).toBeInstanceOf(Error)
+      expect(await shipmentExists(itemId)).toEqual(false)
+    })
+  })
 })
 
 describe('transactionEntityManager', () => {

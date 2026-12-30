@@ -17,10 +17,19 @@ export const transactionPrisma = (ctx: Pick<HandlerContext, 'transaction'>) => {
   // A client that never connects, since its queries run on the bus' connection
   const client = Object.assign(new Client(), {
     connect: async () => undefined,
-    query: async (statement: string | QueryConfig, values?: unknown[]) =>
-      typeof statement === 'string'
-        ? query(savepoints[statement] ?? statement, values)
-        : query(statement)
+    query: async (statement: string | QueryConfig, values?: unknown[]) => {
+      if (typeof statement !== 'string') {
+        return query(statement)
+      }
+      const savepoint = savepoints[statement]
+      if (
+        !savepoint &&
+        /^(begin|start|commit|end|rollback)\b/i.test(statement)
+      ) {
+        throw new Error(`Prisma would end the bus' transaction: ${statement}`)
+      }
+      return query(savepoint ?? statement, values)
+    }
   })
   return postgres({
     contract,

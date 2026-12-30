@@ -9,19 +9,19 @@ With the [transactional outbox](/guide/outbox) on Postgres, a handler's writes a
 
 ## Which libraries work
 
-All of these do. Each example on this page is run against Postgres by this library's own tests, with the version shown, in a handler, a workflow handler and `bus.transaction()`.
+All of these do. Each example on this page is run against Postgres by this library's own tests, on the version shown or a later one that's compatible with it, in a handler, a workflow handler and `bus.transaction()`. Mongoose isn't among them.
 
-| Library               | Tested with | How it joins                     | Its own `transaction()` in a handler      |
-| --------------------- | ----------- | -------------------------------- | ----------------------------------------- |
-| [Drizzle](#drizzle)   | 0.45        | Takes the bus' client            | Throws `TransactionOwnedByBus`            |
-| [Kysely](#kysely)     | 0.29        | Takes a pool made of that client | Throws `TransactionOwnedByBus`            |
-| [Knex](#knex)         | 3.3         | `.connection()` on each query    | Throws a `TypeError`                      |
-| [TypeORM](#typeorm)   | 1.1         | A query runner on that client    | Becomes a savepoint                       |
-| [MikroORM](#mikroorm) | 7.2         | A fork of the entity manager     | `em.transactional()` throws a `TypeError` |
-| [Prisma 7](#prisma-7) | 7.10        | A driver adapter on that client  | `$transaction()` becomes a savepoint      |
-| [Prisma 8](#prisma-8) | 8.0         | Takes a stand-in for a client    | `transaction()` becomes a savepoint       |
+| Library               | Version | How it joins                     | Its own `transaction()` in a handler                   |
+| --------------------- | ------- | -------------------------------- | ------------------------------------------------------ |
+| [Drizzle](#drizzle)   | 0.45    | Takes the bus' client            | [Ends the bus' transaction](#a-transaction-of-its-own) |
+| [Kysely](#kysely)     | 0.29    | Takes a pool made of that client | [Ends the bus' transaction](#a-transaction-of-its-own) |
+| [Knex](#knex)         | 3       | `.connection()` on each query    | Throws a `TypeError`                                   |
+| [TypeORM](#typeorm)   | 1       | A query runner on that client    | Becomes a savepoint                                    |
+| [MikroORM](#mikroorm) | 7       | A fork of the entity manager     | `em.transactional()` throws a `TypeError`              |
+| [Prisma 7](#prisma-7) | 7       | A driver adapter on that client  | `$transaction()` becomes a savepoint                   |
+| [Prisma 8](#prisma-8) | 8       | Takes a stand-in for a client    | `transaction()` becomes a savepoint                    |
 
-You don't need a transaction of your own in a handler: everything it writes is in the bus' already. The examples need [`withOutbox()`](/guide/outbox#turning-it-on), and work the same in workflow handlers and [`bus.transaction()`](#in-bus-transaction).
+The examples need [`withOutbox()`](/guide/outbox#turning-it-on), and work the same in workflow handlers and [`bus.transaction()`](#in-bus-transaction).
 
 ## Drizzle
 
@@ -57,7 +57,7 @@ Use this manager, or `manager.getRepository()`, for every query. Repositories yo
 
 <<< @/snippets/orms/mikro-orm.ts
 
-Without the `types`, dates are read in the process' time zone, so they can be a day out, intervals are read as zero, and `flush()` writes them back. `em.stream()` doesn't work on this entity manager.
+Without the `types`, dates are read in the process' time zone, so they can be a day out, and `flush()` writes them back. Intervals are read as zero. `em.stream()` doesn't work on this entity manager.
 
 ## Prisma 7
 
@@ -74,7 +74,7 @@ Prisma 8 takes a `pg` client, so give it one whose queries run on the bus' conne
 
 <<< @/snippets/orms/prisma-8.ts
 
-This depends on the exact statements that Prisma sends, which it doesn't document, so test a rollback when you upgrade it. If one changes, the handler fails with `TransactionOwnedByBus` rather than committing early.
+This depends on the exact statements that Prisma sends, which it doesn't document, so test a rollback when you upgrade it. The example refuses any other that would begin or end a transaction, such as one with an isolation level.
 
 ## In bus.transaction()
 
@@ -84,19 +84,47 @@ The same function takes the context of `bus.transaction()`, such as in an HTTP A
 
 ## What goes wrong
 
-| What you see                                                                        | Why, and what to do                                                                                                                                                                                                                     |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TransactionOwnedByBus`, often as the `cause` of the library's own error            | The library began or committed a transaction. That would commit the handler's work before its messages are stored. Take out its `transaction()`, and check the setup above: TypeORM's `save()` and Prisma's nested writes begin one too |
-| A row is kept although the handler failed, or is saved twice after a retry          | The query ran on the library's own pool. Look for one that doesn't use the function above                                                                                                                                               |
-| A handler doesn't find a row it has just written, or waits for a lock for ever      | The same: one query ran in the transaction and another outside it                                                                                                                                                                       |
-| `TransactionNotActive`                                                              | A query ran after the handler finished. Await every query, and don't keep the library's client for the next message                                                                                                                     |
-| `TransactionRolledBack`, although the handler caught the error                      | A failed statement ends the whole transaction in Postgres. Avoid the failure, such as with `on conflict do nothing`                                                                                                                     |
-| `Calling client.query() when the client is already executing a query` is deprecated | Queries ran at the same time, such as in `Promise.all`, or in two handlers of one message. They're safe with `pg` 8, which runs them one after the other, so it's no faster than awaiting each                                          |
-| Values are read as another type than in the rest of your application                | Your own pool has type parsers. Give the persistence that pool, as its [second argument](/persistence/postgres#configuration)                                                                                                           |
+| What you see                                                                                          | Why, and what to do                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The bus logs `The bus' transaction was ended before the bus did so`                                   | The library began or committed a transaction. See [A transaction of its own](#a-transaction-of-its-own)                                                                                        |
+| Writes are missing, although each was reported as saved                                               | Two of the library's own transactions ran at once. See [Transactions at the same time](#transactions-at-the-same-time)                                                                         |
+| A row is kept although the handler failed, or is saved twice after a retry                            | The query ran on the library's own pool. Look for one that doesn't use the function above. If the bus logged the error in the first row, it's that instead                                     |
+| A handler doesn't find a row it has just written, or waits for a lock for ever                        | The same: one query ran in the transaction and another outside it                                                                                                                              |
+| `TransactionNotActive`                                                                                | A query ran after the handler finished. Await every query, and don't keep the library's client for the next message                                                                            |
+| `TransactionRolledBack`, although the handler caught the error                                        | A failed statement ends the whole transaction in Postgres. Avoid the failure, such as with `on conflict do nothing`                                                                            |
+| `Calling client.query() when the client is already executing a query` is deprecated                   | Queries ran at the same time, such as in `Promise.all`, or in two handlers of one message. They're safe with `pg` 8, which runs them one after the other, so it's no faster than awaiting each |
+| Values are read as another type, a table isn't found, or times are in another zone                    | [Your library's connection settings](#connection-settings) don't apply                                                                                                                         |
+| Queries fail once the bus has stopped, such as with `Cannot use a pool after calling end on the pool` | `bus.dispose()` closes [a pool that's shared with it](#connection-settings)                                                                                                                    |
 
 To check a setup, throw an error at the end of a handler, and look for what it wrote. There should be nothing.
 
-Savepoints are for messages with one handler. The handlers of a message share the connection, so one that rolls back to a savepoint would undo what another wrote since. For the same reason, don't run two of a library's transactions at once.
+### A transaction of its own
+
+You don't need one in a handler: everything it writes is in the bus' transaction already. These end that transaction, by sending a `begin` and `commit` or `rollback` of their own on its connection:
+
+- `transaction()` in Drizzle and Kysely,
+- TypeORM's `transaction()`, `save()` and `remove()`, and Prisma's `$transaction()` and nested writes, unless they're set up as above, and
+- `begin`, `commit` and `rollback` that you run yourself.
+
+What was written until then is committed on its own, before the handler's messages are stored. If nothing fails after that, everything is kept and sent. Otherwise:
+
+- if a handler of the message fails, the message is retried as usual, but the writes of the failed attempt stay, so they're made twice. A workflow that the message starts can be started twice too,
+- if the process stops, the connection is lost or another copy of the message arrives before its handlers finish, the message can be lost, with those it sends, since the [inbox](/guide/outbox#the-inbox) already has it as handled, and
+- if the work of `bus.transaction()` fails, its writes stay and its messages aren't sent.
+
+The bus logs an error each time, which names the message. **From 3.0, it will fail the message instead**, so take the library's transaction out. With a `pg` before 8.21 or a `pg-native` before 3.8, the bus can't see that the transaction ended, so it only logs the error when a handler then fails.
+
+### Transactions at the same time
+
+Don't run two of a library's own transactions at once, such as in `Promise.all`. They share one connection, so their savepoints overlap, and one that fails also undoes what the others wrote. **Those can still report success, so the writes are lost without an error.** TypeORM's `transaction()`, Prisma's `$transaction()` and Prisma's nested writes all do this. Await each before you start the next. Plain writes can run at the same time.
+
+For the same reason, only use savepoints for messages with one handler: one that rolls back to a savepoint would undo what another wrote since.
+
+### Connection settings
+
+The queries run on the bus' connection, so what you set on the library's own doesn't apply: its search path (Knex's `searchPath`), role, time zone, statement timeout and type parsers. With another search path, a write can even go to a table of the same name in another schema. Set these on the persistence's `connection`, or give it the pool that your library uses, as its [second argument](/persistence/postgres#configuration).
+
+`bus.dispose()` closes a pool that you give the persistence, so dispose the bus after everything else that uses it. The bus disposes itself on `SIGINT` and `SIGTERM`, unless [your application listens for them](/getting-started/shutting-down#shutting-down-yourself).
 
 ## A library that can't join
 
@@ -110,4 +138,4 @@ Some libraries only run on connections of their own. Their writes are then commi
 
 - [Transactional outbox](/guide/outbox)
 - [Postgres](/persistence/postgres#transactions)
-- [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction) and [`TransactionOwnedByBus`](/api/bus-postgres/classes/TransactionOwnedByBus) in the API reference
+- [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction) in the API reference
