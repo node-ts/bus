@@ -85,7 +85,10 @@ const buildPackageJson = (app: App, template: string): string => {
       '@node-ts/bus-core',
       '@node-ts/bus-messages',
       ...framework.dependencies,
-      ...optionsOf(app).map(option => option.package)
+      ...optionsOf(app).flatMap(option => [
+        option.package,
+        ...(option.peerDependencies ?? [])
+      ])
     ]),
     devDependencies: withRanges([
       '@node-ts/bus-cli',

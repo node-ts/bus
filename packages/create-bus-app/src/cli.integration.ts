@@ -141,6 +141,20 @@ describe('runCli', () => {
       })
     })
 
+    describe.each(['none', 'nestjs'])(
+      'with Redis as the transport and %s as the framework',
+      framework => {
+        beforeEach(() => {
+          run('hotel', '-f', framework, '-t', 'redis', '-p', 'postgres')
+        })
+
+        it('should depend on the Redis client, which yarn needs listed', () => {
+          const { dependencies } = JSON.parse(read('hotel/package.json'))
+          expect(dependencies.redis).toBeDefined()
+        })
+      }
+    )
+
     describe('with NestJS as the framework', () => {
       let result: ReturnType<typeof run>
 

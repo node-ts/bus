@@ -70,6 +70,10 @@ export interface Option extends Choice {
    */
   package: string
   /**
+   * The peer dependencies of that package, which the app depends on too, since yarn doesn't install them by itself
+   */
+  peerDependencies?: string[]
+  /**
    * The Docker Compose service that it runs on, which is a file in the template's `services` folder
    */
   service: string
@@ -117,7 +121,15 @@ export const FRAMEWORKS: Choices<Framework> = {
       'reflect-metadata',
       'rxjs'
     ],
-    devDependencies: ['@nestjs/cli', '@nestjs/testing', 'vitest'],
+    devDependencies: [
+      '@nestjs/cli',
+      '@nestjs/testing',
+      '@types/supertest',
+      'supertest',
+      // Vitest needs it, and yarn doesn't install what it only asks for
+      'vite',
+      'vitest'
+    ],
     env: { PORT: '3000' },
     shared: {
       buildConfig: 'nest-cli.json tsconfig*.json',
@@ -166,6 +178,7 @@ export const TRANSPORTS: Choices<Option> = {
     label: 'Redis',
     description: 'a stream per queue, on Redis or Valkey',
     package: '@node-ts/bus-redis',
+    peerDependencies: ['redis'],
     service: 'redis',
     env: { REDIS_URL: 'redis://localhost:6379' }
   }
