@@ -187,14 +187,14 @@ Below is what differs on each broker. In the commands, the service's queue is `r
 RabbitMQ only shows a message by handing it out. So the command takes every message in the queue, in blocks, and puts back those it doesn't change.
 
 - **While it runs, nobody else sees the messages**, in the management UI for example. Another `bus failed` says that there may be more. With 100,000 of them, that's a few seconds.
-- **If RabbitMQ crashes** during a replay or just after it, or in a cluster the node that has the queue, messages that were just replayed or removed can be back in the dead letter queue. RabbitMQ doesn't say when it has stored that they're gone. So list them again, and check whether they were handled, before you replay any a second time.
+- **If RabbitMQ crashes** during a replay or just after it, messages that were replayed or removed can be back in the dead letter queue. On a classic queue that can be every message of that run, even after the command exited with `0`, since RabbitMQ doesn't say when it has stored that they're gone. On a quorum queue, also in a cluster that loses the node that leads it, it's normally only the one `In doubt`. So list them again, and check whether they were handled, before you replay any a second time.
 - **It changes the order of the queue.** Messages that are put back can end up behind others. The management UI's **Get messages** does that too, so don't go by a message's place in the queue. In the UI, only use an **Ack Mode** that says **requeue true**. The others delete what they show.
 
 ::: warning Looking can use up a delivery limit
 A quorum queue can have a [delivery limit](/transports/rabbitmq#shared-dead-letter-queues), and RabbitMQ deletes a dead letter that goes over it. The queue that the bus makes has one of 1,000,000. One made in another way has 20 on RabbitMQ 4, and a policy can lower either.
 
 - **Before 4.3**, each look counts. The command reads the limit first, for which it needs the transport's [`managementUrl`](/transports/rabbitmq#configuration), and refuses a queue with a limit under 1,000.
-- **From 4.3**, only a look that's cut off counts, such as by a lost connection. The command stops with `RabbitMqDeadLetterQueueUnsafe` before a dead letter gets near the limit. Without a `managementUrl` it can't read that, so it stops at a message that was cut off 3 times. That can also be one that RabbitMQ moved itself, and the error has its `messageId`. Set `managementUrl` to go on. A queue with a limit of 1 or 2 always needs it.
+- **From 4.3**, only a look that's cut off counts, such as by a lost connection. The command stops with `RabbitMqDeadLetterQueueUnsafe` before a dead letter gets near the limit. Without a `managementUrl` it can't read that, so it stops at a message that was cut off 3 times. That can also be one that RabbitMQ moved itself, and the error has its `messageId`. Set `managementUrl` to go on. A queue with a limit of 1 or 2 always needs it. A message that was put directly in the dead letter queue with a high `x-delivery-count` of its own also stops the command.
 
 To raise the limit:
 

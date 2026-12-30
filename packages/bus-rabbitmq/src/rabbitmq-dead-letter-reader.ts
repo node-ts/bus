@@ -23,7 +23,6 @@ import {
 import {
   RabbitMqDeadLetterQueueUnsafe,
   RabbitMqDeadLettersInterrupted,
-  RabbitMqDeadLettersNotReturned,
   RabbitMqManagementUrlMissing,
   RabbitMqMessageNotConfirmed,
   RabbitMqNotAnswering,
@@ -281,14 +280,18 @@ export class RabbitMqDeadLetterReader implements TransportDeadLetters {
   }
 
   /**
-   * Has the broker delete a dead letter. RabbitMQ doesn't confirm an ack, but answers the requests of a channel in order. In
-   * a cluster, or if it crashes just after, the ack may still not have reached the queue.
+   * Has the broker delete a dead letter. RabbitMQ doesn't confirm an ack, but the queue handles the requests of a channel in
+   * order, so it has the ack once it answers a passive declare. Most other requests, such as `prefetch`, are answered by the
+   * node of the connection. In a cluster, acks on their way to a queue whose leader died would then pass for done.
    */
   private async ack(message: ConsumeMessage, look: Look): Promise<void> {
     try {
       look.channel.ack(message)
-      // Only counts for the next consumer, which sets its own
-      await this.answer(look.channel.prefetch(0))
+      const { consumerCount } = await this.checkQueue(look.channel)
+      if (!consumerCount) {
+        // It has the look's. RabbitMQ answers with 0 if it can't reach the queue's leader.
+        throw new Error("the queue's leader didn't answer")
+      }
     } catch (error) {
       throw new RabbitMqDeadLettersInterrupted(
         this.definition.deadLetterQueueName,
@@ -482,7 +485,7 @@ export class RabbitMqDeadLetterReader implements TransportDeadLetters {
 
   /**
    * Puts back what's held, and waits until it's in the queue, or the next look would only see a part
-   * @throws RabbitMqDeadLettersNotReturned if the broker doesn't answer
+   * @throws RabbitMqDeadLettersInterrupted if the broker doesn't answer
    */
   private async putBack(
     look: Look,
@@ -519,8 +522,9 @@ export class RabbitMqDeadLetterReader implements TransportDeadLetters {
       }
     } catch (error) {
       abandonChannel(look.channel)
-      throw new RabbitMqDeadLettersNotReturned(
+      throw new RabbitMqDeadLettersInterrupted(
         this.definition.deadLetterQueueName,
+        false,
         error
       )
     }
@@ -589,25 +593,16 @@ export class RabbitMqDeadLetterReader implements TransportDeadLetters {
   }
 
   /**
-   * Checks that a dead letter can be put back. Before RabbitMQ 4.3, a queue replaces the header once it delivers a message
-   * again. From 4.3 it goes on from what the queue before it counted, if the broker moved it. Otherwise it only sets the
-   * header after a look that was cut off, so until then it can have what a sender put there. A real one is never higher than
-   * the header with all deliveries, which the broker always sets.
+   * Checks that a dead letter can be put back. A queue goes on from the count that a message came with, if RabbitMQ moved it
+   * there. So the count can't be told from one that a sender made up, and is always obeyed. Before RabbitMQ 4.3, it's only the
+   * queue's own once the message is delivered again.
    */
   private assertMayReturn(
     { fields, properties }: ConsumeMessage,
     deliveryLimit: number | undefined
   ): void {
-    const headers = properties.headers ?? {}
-    const count: unknown = headers[DELIVERY_COUNT_HEADER]
-    const acquired: unknown = headers['x-acquired-count']
-    if (
-      !fields.redelivered ||
-      typeof count !== 'number' ||
-      (typeof acquired === 'number' &&
-        count > acquired &&
-        typeof headers[LAST_DEATH_REASON_HEADER] !== 'string')
-    ) {
+    const count: unknown = properties.headers?.[DELIVERY_COUNT_HEADER]
+    if (!fields.redelivered || typeof count !== 'number') {
       return
     }
     const allowed =

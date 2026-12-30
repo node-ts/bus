@@ -1,10 +1,10 @@
 /**
- * Thrown when the channel that holds the dead letters closed while they were listed, replayed or removed, such as when the
- * connection was lost, or RabbitMQ stopped answering. It puts back all that the channel held, so none is lost.
+ * Thrown when RabbitMQ no longer answers for the dead letters that were listed, replayed or removed, such as when the
+ * connection was lost, or it's frozen. It puts back all that were held, so none is lost.
  */
 export class RabbitMqDeadLettersInterrupted extends Error {
   readonly help =
-    'Check that RabbitMQ is reachable and the dead letter queue still exists. Then list the dead letters again before replaying any: if RabbitMQ crashed, those that were just replayed or removed can be back.'
+    'Any of them can still be in the dead letter queue, also those that were just replayed or removed, as RabbitMQ may not have deleted them yet. Check that it is reachable, has no memory or disk alarm, and still has the queue. Then list the dead letters again before replaying any.'
 
   /**
    * @param queueName the dead letter queue
@@ -17,7 +17,7 @@ export class RabbitMqDeadLettersInterrupted extends Error {
     readonly cause?: unknown
   ) {
     super(
-      `RabbitMqTransport lost its channel to the dead letters in ${queueName}${cause instanceof Error ? `: ${cause.message}` : ''}`
+      `RabbitMqTransport was cut off from the dead letters in ${queueName}${cause instanceof Error ? `: ${cause.message}` : ''}`
     )
 
     Object.setPrototypeOf(this, new.target.prototype)

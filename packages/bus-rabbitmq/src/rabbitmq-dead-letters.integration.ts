@@ -17,13 +17,14 @@ import {
   ConfirmChannel,
   connect,
   ConsumeMessage,
+  GetMessage,
   Options
 } from 'amqplib'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
   RabbitMqDeadLetterQueueUnsafe,
-  RabbitMqDeadLettersNotReturned,
+  RabbitMqDeadLettersInterrupted,
   RabbitMqManagementUrlMissing
 } from './error'
 import { RabbitMqLimits, withLimits } from './rabbitmq-limits'
@@ -291,8 +292,11 @@ describe('RabbitMqTransport dead letters', () => {
         await until(queue, 1)
       })
 
-      it('should end while more keep arriving', async () => {
-        await addDeadLetters(queue, 20, undefined, queueType)
+      /**
+       * Reads all dead letters, and does something after each
+       * @returns how many it read, and how often it said that it couldn't see all
+       */
+      const readAll = async (onRead: (read: number) => Promise<void>) => {
         const transport = new RabbitMqTransport({
           queueName: SERVICE,
           deadLetterQueueName: queue,
@@ -306,16 +310,60 @@ describe('RabbitMqTransport dead letters', () => {
         buses.push(bus)
         // Connects it
         await bus.listDeadLetters()
-        const onIncomplete = jest.fn()
         let read = 0
-        for await (const _ of transport.deadLetters.read({ onIncomplete })) {
-          addDeadLetter(queue, `new-${read++}`)
-          await channel.waitForConfirms()
+        let incomplete = 0
+        for await (const _ of transport.deadLetters.read({
+          onIncomplete: () => incomplete++
+        })) {
+          await onRead(++read)
         }
+        return { read, incomplete }
+      }
+
+      it('should end while more keep arriving', async () => {
+        await addDeadLetters(queue, 20, undefined, queueType)
+        const result = await readAll(async read => {
+          addDeadLetter(queue, `new-${read}`)
+          await channel.waitForConfirms()
+        })
         // Those that came during the first 20 are read too, but not those that came during these
-        expect(read).toEqual(40)
-        expect(onIncomplete).not.toHaveBeenCalled()
+        expect(result).toEqual({ read: 40, incomplete: 0 })
         expect(await countOf(queue)).toEqual(60)
+      })
+
+      it('should say that it did not see all when someone takes one that came meanwhile', async () => {
+        await addDeadLetters(queue, 3, undefined, queueType)
+        const holder = await connection.createChannel()
+        await holder.prefetch(1)
+        const result = await readAll(async read => {
+          if (read === 1) {
+            const held = new Promise<void>((resolve, reject) => {
+              holder.consume(queue, () => resolve()).catch(reject)
+            })
+            addDeadLetter(queue, 'held')
+            await held
+            addDeadLetter(queue, 'seen')
+            await channel.waitForConfirms()
+          }
+        })
+        await holder.close()
+        await until(queue, 5)
+        expect(result).toEqual({ read: 4, incomplete: 1 })
+      })
+
+      it('should say that it did not see all when someone put back one that came meanwhile', async () => {
+        await addDeadLetters(queue, 3, undefined, queueType)
+        const holder = await connection.createChannel()
+        const result = await readAll(async read => {
+          if (read === 1) {
+            addDeadLetter(queue, 'returned')
+            await channel.waitForConfirms()
+            holder.nack((await holder.get(queue)) as GetMessage)
+            await until(queue, 1)
+          }
+        })
+        await holder.close()
+        expect(result).toEqual({ read: 4, incomplete: 1 })
       })
     }
   )
@@ -326,15 +374,12 @@ describe('RabbitMqTransport dead letters', () => {
       const odd = { toString: 'text', valueOf: 'text' }
       const headers = {
         [FAILURE_HEADER]: odd,
-        'x-delivery-count': 10_000,
+        'x-delivery-count': odd,
         'x-acquired-count': odd,
         'x-last-death-queue': odd,
         'x-last-death-reason': odd
       }
       addDeadLetter(DEAD_LETTERS, 'odd', { headers })
-      addDeadLetter(DEAD_LETTERS, 'forged', {
-        headers: { 'x-delivery-count': 10_000 }
-      })
       await channel.waitForConfirms()
       const sut = operatorOf(DEAD_LETTERS, {
         managementUrl: countsEveryLook ? managementUrl : undefined
@@ -343,13 +388,34 @@ describe('RabbitMqTransport dead letters', () => {
       let ids: string[] = []
       for (let i = 0; i < 4; i++) {
         const { deadLetters, others } = await sut.listDeadLetters()
-        expect(others).toEqual([{ count: 2 }])
+        expect(others).toEqual([{ count: 1 }])
         ids = deadLetters.map(({ id }) => id)
         expect(ids).toHaveLength(1)
       }
       expect(await sut.replayDeadLetters({ ids })).toMatchObject({
         changed: ids
       })
+    })
+
+    it('should stop at a delivery count that is too high, and name the message', async () => {
+      if (countsEveryLook) {
+        // The queue replaces it with its own
+        return
+      }
+      await addDeadLetters(DEAD_LETTERS, 1, 1_000_000)
+      addDeadLetter(DEAD_LETTERS, 'forged', {
+        headers: { 'x-delivery-count': 10_000 }
+      })
+      await channel.waitForConfirms()
+      const sut = operatorOf(DEAD_LETTERS, { managementUrl: undefined })
+      // It's only known to be the queue's once it's delivered again
+      await sut.listDeadLetters()
+      await expect(sut.listDeadLetters()).rejects.toMatchObject({
+        constructor: RabbitMqDeadLetterQueueUnsafe,
+        deliveryCount: 10_000,
+        messageId: 'forged'
+      })
+      expect(await countOf(DEAD_LETTERS)).toEqual(2)
     })
 
     it('should not send a replay to other queues, or keep what would stop it', async () => {
@@ -407,7 +473,7 @@ describe('RabbitMqTransport dead letters', () => {
     it('should fail when it cannot tell whether they are back', async () => {
       proxy.holdFrom = { reply: REPLIES.cancelAccepted, hold: 'replies' }
       await expect(sut.listDeadLetters()).rejects.toMatchObject({
-        constructor: RabbitMqDeadLettersNotReturned,
+        constructor: RabbitMqDeadLettersInterrupted,
         help: expect.stringContaining('list the dead letters again')
       })
     })
@@ -420,7 +486,7 @@ describe('RabbitMqTransport dead letters', () => {
         constructor: DeadLettersIncomplete,
         changed: ids.slice(0, 1),
         inDoubt: undefined,
-        cause: { constructor: RabbitMqDeadLettersNotReturned }
+        cause: { constructor: RabbitMqDeadLettersInterrupted }
       })
     })
 
@@ -429,7 +495,7 @@ describe('RabbitMqTransport dead letters', () => {
         sut.removeDeadLetters({
           ids,
           onChanging: () => {
-            proxy.holdFrom = { reply: REPLIES.prefetchSet, hold: 'replies' }
+            proxy.holdFrom = { reply: REPLIES.queueDeclared, hold: 'replies' }
           }
         })
       ).rejects.toMatchObject({

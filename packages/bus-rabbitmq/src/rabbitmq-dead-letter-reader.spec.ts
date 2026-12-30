@@ -19,6 +19,10 @@ class FakeChannel extends EventEmitter {
   readonly acked: ConsumeMessage[] = []
   readonly prefetched: number[] = []
   readonly connection = { serverProperties: { version: '4.3.1' } }
+  /**
+   * Whether the node that the connection is to can't reach the leader of the queue
+   */
+  isLeaderLost = false
   onMessage: OnMessage = () => undefined
   private sent = 0
   private consumers = 0
@@ -39,7 +43,7 @@ class FakeChannel extends EventEmitter {
   async checkQueue() {
     return {
       messageCount: this.sent ? this.stored - this.sent : this.counted,
-      consumerCount: this.consumers
+      consumerCount: this.isLeaderLost ? 0 : this.consumers
     }
   }
 
@@ -126,6 +130,29 @@ describe('RabbitMqDeadLetterReader', () => {
     it('should fail', () => {
       expect(error).toBeInstanceOf(RabbitMqDeadLettersInterrupted)
     })
+  })
+
+  describe('when the leader of the queue is lost before it has the ack', () => {
+    it.each(['replay', 'remove'] as const)(
+      'should not say that the %s is done',
+      async action => {
+        const channel = new FakeChannel()
+        const sut = createReader(
+          channel,
+          Mock.ofType<RabbitMqPublisher>().object
+        )
+        let error: unknown
+        for await (const deadLetter of sut.read({})) {
+          channel.isLeaderLost = true
+          error = await sut[action](deadLetter).catch(
+            (thrown: unknown) => thrown
+          )
+          break
+        }
+        expect(error).toBeInstanceOf(RabbitMqDeadLettersInterrupted)
+        expect(error).toMatchObject({ isDeadLetterUnchanged: false })
+      }
+    )
   })
 
   describe('when the messages are large', () => {

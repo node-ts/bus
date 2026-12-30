@@ -1,7 +1,6 @@
 export * from './rabbitmq-connection-recovery-failed'
 export * from './rabbitmq-dead-letter-queue-unsafe'
 export * from './rabbitmq-dead-letters-interrupted'
-export * from './rabbitmq-dead-letters-not-returned'
 export * from './rabbitmq-management-request-failed'
 export * from './rabbitmq-management-url-missing'
 export * from './rabbitmq-message-not-confirmed'
