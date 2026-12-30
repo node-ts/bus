@@ -2,7 +2,13 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createApp, servicesOf } from './create-app'
-import { Choices, DEFAULT_FRAMEWORK, PERSISTENCES, TRANSPORTS } from './options'
+import {
+  Choices,
+  DEFAULT_FRAMEWORK,
+  FRAMEWORKS,
+  PERSISTENCES,
+  TRANSPORTS
+} from './options'
 import { processTerminal, Terminal } from './terminal'
 
 const EXAMPLE =
@@ -22,9 +28,13 @@ Creates a TypeScript service on @node-ts/bus in a new directory, named after it.
 isn't given.
 
 Options:
+  -f, --framework <name>    What it's built on (default: ${DEFAULT_FRAMEWORK})
   -t, --transport <name>    What it sends and receives messages with
   -p, --persistence <name>  Where it keeps workflows and messages to send later
   -h, --help                Show this help
+
+Frameworks:
+${describeOptions(FRAMEWORKS)}
 
 Transports:
 ${describeOptions(TRANSPORTS)}
@@ -139,6 +149,7 @@ export const runCli = async (
       // npm takes the `--` before the options out, and pnpm passes it on
       args: args.filter(arg => arg !== '--'),
       options: {
+        framework: { type: 'string', short: 'f' },
         transport: { type: 'string', short: 't' },
         persistence: { type: 'string', short: 'p' },
         help: { type: 'boolean', short: 'h' }
@@ -165,6 +176,7 @@ export const runCli = async (
     )
   }
   const optionProblem =
+    findOptionProblem('framework', values.framework, FRAMEWORKS) ??
     findOptionProblem('transport', values.transport, TRANSPORTS) ??
     findOptionProblem('persistence', values.persistence, PERSISTENCES)
   if (optionProblem) {
@@ -193,6 +205,15 @@ export const runCli = async (
   if (directory === undefined) {
     return cancelled()
   }
+  // It has a default, so a command that gives everything else isn't asked for it
+  const framework =
+    values.framework ??
+    (missing.length
+      ? await askOption(terminal, 'Framework', FRAMEWORKS)
+      : DEFAULT_FRAMEWORK)
+  if (framework === undefined) {
+    return cancelled()
+  }
   const transport =
     values.transport ?? (await askOption(terminal, 'Transport', TRANSPORTS))
   if (transport === undefined) {
@@ -207,7 +228,7 @@ export const runCli = async (
 
   const app = {
     name: basename(directory),
-    framework: DEFAULT_FRAMEWORK,
+    framework,
     transport,
     persistence
   }
@@ -224,7 +245,7 @@ export const runCli = async (
   terminal.log(
     [
       '',
-      `Created ${app.name}, with ${TRANSPORTS[transport].label} as its transport and ${PERSISTENCES[persistence].label} as its persistence.`,
+      `Created ${app.name}, ${framework === DEFAULT_FRAMEWORK ? '' : `on ${FRAMEWORKS[framework].label}, `}with ${TRANSPORTS[transport].label} as its transport and ${PERSISTENCES[persistence].label} as its persistence.`,
       '',
       'Next, with Docker running:',
       '',
@@ -232,11 +253,11 @@ export const runCli = async (
       '  npm install',
       `  docker compose up -d --wait ${servicesOf(app).join(' ')}`,
       '  npm run provision',
-      '  npm run dev',
+      `  npm run ${FRAMEWORKS[framework].run}`,
       '',
       'Then, in another terminal, send it a command:',
       '',
-      '  npm run send',
+      `  ${FRAMEWORKS[framework].send}`,
       '',
       'README.md says what these do, and what to change first.'
     ].join('\n')
