@@ -18,6 +18,7 @@ import { FunctionHandler, HandlerDefinition } from './handler'
  * @typeParam TMessageType The message the handler handles, inferred from `messageType`
  * @typeParam TMessageAttributes The attributes the handler reads, such as
  * `MessageAttributes<{ tenantId: string }>`. Give it with the message type to type the handler's `attributes`.
+ * @see https://node-ts.github.io/bus/guide/messages
  * @example
  * const placeOrderHandler = handlerFor(PlaceOrder, async (message, attributes, ctx) => {
  *   await ctx.publish(new OrderPlaced(message.orderId))

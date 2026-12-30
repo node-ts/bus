@@ -29,7 +29,8 @@
   "plugin": [
     "typedoc-plugin-markdown",
     "typedoc-vitepress-theme",
-    "./typedoc/strict-links.mjs"
+    "./typedoc/strict-links.mjs",
+    "./typedoc/page-descriptions.mjs"
   ],
   "readme": "none",
   "excludeScopesInPaths": true,

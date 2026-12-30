@@ -304,6 +304,7 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
  * is constructed with no arguments. Its `$name` is the name of the workflow.
  * @returns A workflow with no handlers. Add them with `startedBy` and `when`.
  * @throws WorkflowStateNameNotField if the state's `$name` isn't a field, such as a getter
+ * @see https://node-ts.github.io/bus/guide/workflows
  * @example
  * export const orderWorkflow = defineWorkflow(OrderState)
  *   .startedBy(OrderPlaced, async (message, _state, ctx) => {

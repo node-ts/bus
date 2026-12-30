@@ -1,5 +1,6 @@
 ---
 title: Events
+titleTemplate: ':title: publish and subscribe in TypeScript | @node-ts/bus'
 description: Declare, publish and handle events, which tell every subscriber that something happened.
 ---
 

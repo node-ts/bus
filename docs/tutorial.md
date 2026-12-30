@@ -1,5 +1,6 @@
 ---
 title: Tutorial
+titleTemplate: ':title: event-driven microservices in TypeScript | @node-ts/bus'
 description: Build an order system of three TypeScript services with commands, events, retries, dead letters and a saga, on RabbitMQ and Postgres.
 next:
   text: 1. A first message

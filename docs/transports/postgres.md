@@ -1,6 +1,7 @@
 ---
 title: Postgres as a queue
-description: Run @node-ts/bus on the Postgres database you already have, with PostgresTransport from @node-ts/bus-postgres.
+titleTemplate: ':title in Node.js | @node-ts/bus'
+description: Use the Postgres database you already have as a message queue, with no broker to run, using PostgresTransport from @node-ts/bus-postgres.
 ---
 
 # Postgres as a queue

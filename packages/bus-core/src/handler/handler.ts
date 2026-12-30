@@ -62,6 +62,9 @@ export type FunctionHandler<
   context: HandlerContext
 ) => unknown
 
+/**
+ * What handles a message: a function, or a class that implements `Handler` or `CustomHandler`
+ */
 export type HandlerDefinition<
   TMessage = any,
   TMessageAttributes extends MessageAttributes = MessageAttributes

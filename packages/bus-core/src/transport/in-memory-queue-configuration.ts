@@ -1,3 +1,6 @@
+/**
+ * The settings of an `InMemoryQueue`
+ */
 export interface InMemoryQueueConfiguration {
   /**
    * The number of milliseconds to wait whilst attempting to read the next message

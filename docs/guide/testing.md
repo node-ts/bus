@@ -1,5 +1,6 @@
 ---
 title: Testing
+titleTemplate: ':title message handlers and sagas | @node-ts/bus'
 description: Unit test handlers and workflows as plain functions with recording fake contexts, run a workflow from message to message with testWorkflow(), and wait for an in-memory bus with idle().
 ---
 

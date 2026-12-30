@@ -40,6 +40,7 @@
     "/packages/bus-rabbitmq/": "/transports/rabbitmq",
     "/packages/bus-sqs/": "/transports/amazon-sqs",
     "/packages/bus-workflow/": "/guide/workflows",
-    "/packages/bus-workflow/src/workflow/persistence/": "/persistence"
+    "/packages/bus-workflow/src/workflow/persistence/": "/persistence",
+    "/pages/message-driven-microservices-in-node/": "/guide/concepts"
   }
 }

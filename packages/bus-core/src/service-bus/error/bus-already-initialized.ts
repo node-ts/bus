@@ -1,3 +1,6 @@
+/**
+ * Thrown when a `BusConfiguration` is changed or built again after `build()`
+ */
 export class BusAlreadyInitialized extends Error {
   readonly help: string
 

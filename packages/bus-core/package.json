@@ -1,7 +1,7 @@
 {
   "name": "@node-ts/bus-core",
   "version": "2.2.0",
-  "description": "Reliable events and sagas between TypeScript services, on the broker and database you already run.",
+  "description": "A service bus (message bus) for Node.js: reliable events, sagas and a transactional outbox between TypeScript services, on the broker and database you already run.",
   "homepage": "https://node-ts.github.io/bus/",
   "type": "commonjs",
   "main": "./dist/index.js",
@@ -21,6 +21,7 @@
   },
   "files": [
     "dist",
+    "AGENTS.md",
     "CHANGELOG.md"
   ],
   "repository": {
@@ -69,10 +70,14 @@
     "service-bus",
     "event-bus",
     "message-queue",
+    "retry",
+    "dead-letter-queue",
+    "scheduled-messages",
     "messaging",
     "cqrs",
     "microservices",
     "distributed-systems",
+    "nodejs",
     "typescript",
     "nservicebus",
     "masstransit"

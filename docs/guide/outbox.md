@@ -1,6 +1,7 @@
 ---
 title: Transactional outbox
-description: Save your data, a workflow's state and the messages a handler sends in one transaction, so a crash never loses them, and skip messages that were already handled.
+titleTemplate: ':title in Node.js | @node-ts/bus'
+description: Save your data and the messages a handler sends in one database transaction, so a crash never loses them, and skip messages that were already handled.
 ---
 
 # Transactional outbox
