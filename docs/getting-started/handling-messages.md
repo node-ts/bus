@@ -52,6 +52,23 @@ A handler's return value is ignored, and a promise it returns is awaited, so `ha
 
 <Diagram src="/diagrams/message-flow.svg" alt="A message is sent to the transport's queue, read by the bus and dispatched to its handlers. A handled message is deleted. A failed one is returned to the queue after a delay, and goes to the dead letter queue once it's out of attempts." caption="What happens to a message" />
 
+## Putting it on a broker
+
+So far the queue is in memory, so it's lost when the process stops, and no other service can send to it. A transport puts it on a broker, and the message and its handler stay as they are. With RabbitMQ, start one in Docker and install its transport:
+
+```sh
+docker run -d --name reservations-rabbitmq -p 5672:5672 rabbitmq:4.3
+npm i @node-ts/bus-rabbitmq
+```
+
+Then give the bus the transport, where it's configured in `src/index.ts`:
+
+<<< @/snippets/handling-messages-rabbitmq.ts#transport
+
+RabbitMQ takes a few seconds to start. After that, run the service as before, and it prints the same line, with a message that went through the broker.
+
+In production, leave `withAutoProvision()` out and create the queue when you [deploy](/guide/deploying). [Transports](/transports) lists the other brokers, and the [tutorial](/tutorial) goes on from here to a database and more services.
+
 ## Testing a handler
 
 A handler is a plain function, and `HandlerContext` is an interface, so a test can call the handler with a fake context. `handlerContext()` makes one that records what the handler sends and publishes, and `messageAttributes()` from `@node-ts/bus-messages` fills in empty attributes. In `src/reserve-room-handler.test.ts`:
@@ -64,7 +81,8 @@ To test a handler that reads attributes, pass them to `messageAttributes()`, suc
 
 ## See also
 
-- [Tutorial](/tutorial), to go from here to a broker, a database and several services
+- [Tutorial](/tutorial), to build a system of three services on a broker and a database
+- [Transports](/transports), to choose a broker
 - [Creating a service with create-bus-app](/getting-started/create-app), to start with a service that's on a broker and a database already
 - [Messages and handlers](/guide/messages), for commands, events and messages declared without a class
 - [Testing](/guide/testing), for class handlers, workflows and integration tests

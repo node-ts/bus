@@ -5,7 +5,11 @@ description: Install @node-ts/bus in a TypeScript project, and start a bus that 
 
 # Installation
 
-This page installs the bus, and starts one that runs entirely in memory. Start here to learn the bus, or to add it to an application. For a new service that already runs on a broker and a database, use [`npm create @node-ts/bus-app`](/getting-started/create-app).
+This page installs the bus, and starts one that runs entirely in memory. There are three ways to start:
+
+- **To add the bus to an application, or try it quickly**, stay on this page, then go on to [Handling messages](/getting-started/handling-messages).
+- **To create a new service** that already runs on a broker and a database, use [`npm create @node-ts/bus-app`](/getting-started/create-app).
+- **To learn how services work together**, follow the [tutorial](/tutorial), which builds three of them step by step.
 
 **@node-ts/bus** needs Node.js 24 or later.
 

@@ -26,13 +26,15 @@ A **handler** is a function that's called with each message of one type. More in
 
 ## Queues and topics
 
-Messages wait in a **queue** until they're handled. Each service has one of its own, so when shipping is down, its messages wait for it, and nobody else notices.
+Messages wait in a **queue** until they're handled. Each service has one of its own, and a queue with the instances that read it is called an **endpoint**. A service is usually one endpoint, so when shipping is down, its messages wait for it, and nobody else notices.
 
 A sender doesn't put a message in a queue itself. It sends it to the message's **topic**, which puts a copy in the queue of each service that handles that message.
 
 <Diagram src="/diagrams/queues-and-topics.svg" alt="The store publishes ItemPurchased to its topic, which copies it to the fulfilment and loyalty queues. Fulfilment sends ShipItem to its topic, which passes it to the shipping queue, read by two instances of shipping." caption="Two services get a copy of the event. Two instances of shipping share a queue, so one of them gets the command" />
 
 To handle more messages, run more instances of a service. They share its queue, and each message goes to one of them.
+
+A process that only sends messages, such as a web server, needs no queue. That's a **send-only** bus, built with `asSendOnly()` and never started.
 
 The queues and topics belong to a message broker, such as RabbitMQ or Amazon SQS with SNS, or are kept in Postgres or Redis. The bus calls this the **transport**, and your handlers are the same on all of them. More in [Transports](/transports).
 
@@ -65,6 +67,8 @@ The store does two things for a purchase: it saves it in its database, and publi
 An **outbox** solves this by saving the message in the same database transaction as the data. Both are kept, or neither is. The message is sent after the commit, and if that fails, it's sent later.
 
 <<< @/snippets/outbox.ts#transaction
+
+Any started instance of a service does that, and sends [delayed messages](/guide/delayed-delivery) when they're due. A **scheduler** is a bus that does nothing else, for when no instance is always running, such as on AWS Lambda.
 
 With `withOutbox()`, handlers get this too. It also keeps an **inbox**: the ids of the messages that each service has handled, saved in the same transaction. A second copy of a message is then skipped, so the data a handler writes in the transaction is written once. Calls to other systems, such as the courier's, aren't part of the transaction, so they still need a key.
 

@@ -19,6 +19,9 @@ hero:
       text: Why messaging?
       link: '#why-messaging'
     - theme: alt
+      text: Comparison
+      link: /guide/comparison
+    - theme: alt
       text: GitHub
       link: https://github.com/node-ts/bus
 
@@ -33,8 +36,8 @@ features:
     linkText: Workflows
   - title: Retries and dead letters
     details: A failed message goes back on the queue after a backoff, and to a dead letter queue with why it failed once it's out of attempts.
-    link: /guide/recoverability
-    linkText: Retries and dead letters
+    link: /guide/dead-letters
+    linkText: Handling dead letters
   - title: Transactional outbox
     details: With withOutbox(), your data, the saga's state and the messages a handler sends are saved in one transaction in Postgres or a MongoDB replica set, or not at all.
     link: /guide/outbox

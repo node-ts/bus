@@ -1,32 +1,56 @@
 ---
 title: Comparison
-description: How @node-ts/bus compares with BullMQ, pg-boss, NestJS, Temporal, Inngest, DBOS and Moleculer, when each of them is the better choice, and what this library doesn't do.
+description: How @node-ts/bus compares with a raw broker client, BullMQ, pg-boss, NestJS, Temporal, Inngest, DBOS and Moleculer, when each of them is the better choice, and what this library doesn't do.
 outline: [2, 2]
 ---
 
 # Comparison
 
-`@node-ts/bus` passes messages between services over a broker or database you already run, and coordinates them with workflows. Several other projects solve problems next to that one. This page says what each is, when it's the better choice, and when this library is, and ends with [what this library doesn't do](#what-this-library-doesn-t-do).
+`@node-ts/bus` passes messages between services over a broker or database you already run, and coordinates them with workflows. Several other projects solve problems next to that one. This page says what each is, when it's the better choice, and when this library is, and ends with [what this library doesn't do](#what-this-library-doesn-t-do) and [how it's maintained](#maintenance-and-support).
 
 ::: info Where the facts come from
 Everything here about another project comes from its own documentation, read on **29 December 2026** and linked in its section. These projects change, so check their docs before you decide. If something is wrong or out of date, please [open an issue](https://github.com/node-ts/bus/issues).
 :::
 
-| If you mainly need                                                                    | Look at                 |
-| ------------------------------------------------------------------------------------- | ----------------------- |
-| Services that react to each other's events and commands, and processes that span them | `@node-ts/bus`          |
-| Background jobs with priorities, rate limits and schedules                            | [BullMQ](#bullmq)       |
-| Background jobs that commit with your data in Postgres                                | [pg-boss](#pg-boss)     |
-| Messaging, an outbox or durable workflows inside a NestJS application                 | [NestJS](#nestjs)       |
-| Long processes written as code, with their full history, in several languages         | [Temporal](#temporal)   |
-| Durable functions with a dashboard, without running a queue                           | [Inngest](#inngest)     |
-| Long processes written as code, with only Postgres                                    | [DBOS](#dbos)           |
-| Services that call each other and wait for the answer                                 | [Moleculer](#moleculer) |
+| If you mainly need                                                                    | Look at                                    |
+| ------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Services that react to each other's events and commands, and processes that span them | `@node-ts/bus`                             |
+| One queue, or full control over how the broker is used                                | [Its client library](#a-raw-broker-client) |
+| Background jobs with priorities, rate limits and schedules                            | [BullMQ](#bullmq)                          |
+| Background jobs that commit with your data in Postgres                                | [pg-boss](#pg-boss)                        |
+| Messaging, an outbox or durable workflows inside a NestJS application                 | [NestJS](#nestjs)                          |
+| Long processes written as code, with their full history, in several languages         | [Temporal](#temporal)                      |
+| Durable functions with a dashboard, without running a queue                           | [Inngest](#inngest)                        |
+| Long processes written as code, with only Postgres                                    | [DBOS](#dbos)                              |
+| Services that call each other and wait for the answer                                 | [Moleculer](#moleculer)                    |
 
 Two differences come up often:
 
 - **Jobs or messages.** A job queue holds work for its workers. A message bus also publishes events, which the sender addresses to nobody and any service can subscribe to.
 - **Steps or messages.** In Temporal, Inngest, DBOS and `@nestjs/workflows`, a workflow is a function whose steps are recorded, and it's run again from its records to carry on. Here, a [workflow](/guide/workflows) is a set of message handlers with saved state. The first reads like ordinary code. The second suits processes that react to events from several services, and has no code that must run the same way twice.
+
+## A raw broker client
+
+**What it is.** Your broker's own client, such as `amqplib` for RabbitMQ or the AWS SDK for SQS and SNS. This library uses them too, so what differs is how much you write around them.
+
+Publishing a message and reading it back takes a few lines with either. What a service needs after that is yours to write:
+
+| You need                            | With a broker client                                                                                                                                                                                                                                                     | With `@node-ts/bus`                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| **Retries**                         | SQS, Service Bus and RabbitMQ's quorum queues can dead-letter a message after too many deliveries. Waiting longer after each failure differs by broker: a visibility timeout on SQS, and on RabbitMQ a delayed retry on 4.3's quorum queues, or queues you set up for it | A [backoff policy](/guide/recoverability), the same on every broker             |
+| **To know why a message failed**    | The dead letter has the message, and at most a reason such as "delivered too often". The error is in your logs                                                                                                                                                           | The dead letter has the [error](/guide/dead-letters#why-it-failed)              |
+| **Reconnecting**                    | `amqplib` reconnects if you turn it on, and calls your code to set up the channels and consumers again                                                                                                                                                                   | Done by the transport                                                           |
+| **Shutting down cleanly**           | Stop consuming, wait for the handlers, acknowledge, close, in that order                                                                                                                                                                                                 | [`dispose()`](/getting-started/shutting-down)                                   |
+| **Queues, topics and permissions**  | Your own scripts or infrastructure code                                                                                                                                                                                                                                  | [`bus provision`](/guide/provisioning), or your own infrastructure code         |
+| **Typed messages**                  | Parse the body, and check or cast it                                                                                                                                                                                                                                     | Handlers typed by message, and [Dates and classes](/guide/serializers) restored |
+| **Data and messages kept together** | An outbox table, something that sends from it, and a record of the messages handled                                                                                                                                                                                      | [`withOutbox()`](/guide/outbox)                                                 |
+| **Processes of several steps**      | A state table, a way to find the right row, and locking for messages that arrive together                                                                                                                                                                                | [Workflows](/guide/workflows)                                                   |
+
+**Choose the client when** you have one queue and a simple consumer, or need what a broker does that this library hides: priorities, streams, ordered or FIFO queues, or a routing layout of your own. There's less to learn, one dependency fewer, and nothing between you and the broker's documentation. It's also the better choice when most of the services on the broker don't use this library, since the bus expects its [own message format](/guide/messages/system-messages) and layout of queues.
+
+**Choose `@node-ts/bus` when** you'd end up writing several of the rows above, or several services should do them in the same way.
+
+Sources: [`amqplib` recovery](https://github.com/amqp-node/amqplib#readme), [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/quorum-queues), [RabbitMQ dead lettering](https://www.rabbitmq.com/docs/dlx), [SQS dead letter queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html), [SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html).
 
 ## BullMQ
 
@@ -118,6 +142,15 @@ Sources: [What is Moleculer](https://moleculer.services/docs/0.15/), [actions](h
 - **No automatic compensation.** A workflow that needs to undo a step sends the command that undoes it.
 - **No long tasks in handlers.** A handler has to finish within the time the transport allows. See [Long tasks](/guide/long-running-processes) for what to do instead.
 - **Only Node.js.** It's written for TypeScript on Node.js 24 or later, with no version for other languages. A service in another language can still publish messages that a [custom handler](/guide/messages/system-messages) takes.
+
+## Maintenance and support
+
+Weigh this up before you depend on the library:
+
+- **It's maintained in spare time.** Issues and pull requests may not get a response, and there's [no support](https://github.com/node-ts/bus/blob/master/CONTRIBUTING.md).
+- **Only the latest release gets fixes**, security fixes included. Vulnerabilities are reported privately and handled on a best-effort basis, with no guaranteed response or fix time, as the [security policy](https://github.com/node-ts/bus/blob/master/SECURITY.md) says.
+- **Breaking changes only ship in a major version**, from 2.0 on. Each comes with [upgrade steps](/upgrading/v2). [Versioning and support](https://github.com/node-ts/bus/blob/master/CONTRIBUTING.md#versioning-and-support) says what counts as one.
+- **It needs Node.js 24 or later.** Raising that is a breaking change too.
 
 ## Trademarks
 
