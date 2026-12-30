@@ -89,31 +89,7 @@ When the [recoverability policy](/guide/recoverability) retries a message, a cop
 
 A dead-lettered message is moved to the queue's dead letter stream, `bus:{<queueName>}:dead-letter`, in one script, with its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` field and without its attempt count, so a replayed message gets all its attempts again. Entries older than `deadLetterRetentionMs` are trimmed as new ones are added. Trimming is approximate, so a few older entries may stay a while. A message that can't be parsed is dead-lettered straight away, with the parse error as its failure.
 
-To move a queue's dead letters back to it, save this script as `redrive.lua`:
-
-```lua
-local entries = redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', 1000)
-for _, entry in ipairs(entries) do
-  local fields = {}
-  for i = 1, #entry[2], 2 do
-    if entry[2][i] ~= 'bus-failure' then
-      fields[#fields + 1] = entry[2][i]
-      fields[#fields + 1] = entry[2][i + 1]
-    end
-  end
-  redis.call('XADD', KEYS[2], '*', unpack(fields))
-  redis.call('XDEL', KEYS[1], entry[1])
-end
-return #entries
-```
-
-and run it, again until it returns 0:
-
-```sh
-redis-cli --eval redrive.lua 'bus:{reservations-service}:dead-letter' 'bus:{reservations-service}:queue'
-```
-
-To read dead letters, use `XRANGE 'bus:{reservations-service}:dead-letter' - +`, and to remove them all, `DEL 'bus:{reservations-service}:dead-letter'`.
+To read, replay or delete them, see [Handling dead letters](/guide/dead-letters#redis).
 
 ## Delayed delivery
 
@@ -227,5 +203,5 @@ Messages aren't moved from the old lists to the new streams, and services on the
 ## See also
 
 - [Provisioning](/guide/provisioning)
-- [Recoverability](/guide/recoverability)
+- [Retries and dead letters](/guide/recoverability)
 - [`RedisTransportConfiguration`](/api/bus-redis/interfaces/RedisTransportConfiguration) in the API reference

@@ -41,7 +41,7 @@ For OpenTelemetry, [`@node-ts/bus-opentelemetry`](/guide/opentelemetry) is middl
 
 ### Adding context to logs
 
-Middleware can give every log written while handling a message the context of that message, such as its correlation id. Run `next()` inside an `AsyncLocalStorage`, and have your [logger](/guide/loggers/custom-loggers) read the store:
+Middleware can give every log written while handling a message the context of that message, such as its correlation id. Run `next()` inside an `AsyncLocalStorage`, and have your [logger](/guide/loggers#using-your-own-logger) read the store:
 
 <<< @/snippets/middleware.ts#log-context
 
@@ -135,6 +135,6 @@ See [upgrading](/upgrading/v2) for the details.
 ## See also
 
 - [OpenTelemetry](/guide/opentelemetry)
-- [Correlation id](/guide/message-attributes/correlation-id)
-- [Recoverability](/guide/recoverability)
+- [Correlation id](/guide/message-attributes#correlation-id)
+- [Retries and dead letters](/guide/recoverability)
 - [`BusMiddleware`](/api/bus-core/interfaces/BusMiddleware), [`IncomingContext`](/api/bus-core/interfaces/IncomingContext), [`HandlerInvocationContext`](/api/bus-core/interfaces/HandlerInvocationContext) and [`OutgoingContext`](/api/bus-core/type-aliases/OutgoingContext) in the API reference

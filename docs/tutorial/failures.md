@@ -111,7 +111,7 @@ RabbitMQ updates these counts every few seconds, so look again if it still says 
 To read it, open RabbitMQ's own page at `http://localhost:15672`, and log in as `guest` with the password `guest`. Under **Queues and Streams**, choose `billing-dead-letter`, and then **Get messages**. Its payload is the command. The `bus-failure` header has the error, with the line of your code that threw it.
 
 ::: tip
-In production, alert on any message in a dead letter queue: each one is work that someone is waiting for. [Scaling and monitoring](/guide/scaling-and-monitoring#what-to-alert-on) has what else to watch.
+In production, alert on any message in a dead letter queue: each one is work that someone is waiting for. [Monitoring and scaling](/guide/scaling-and-monitoring#what-to-alert-on) has what else to watch.
 :::
 
 ## Replay it
@@ -175,6 +175,6 @@ A payment that fails is retried, and one that keeps failing waits for you. But t
 
 ## See also
 
-- [Recoverability](/guide/recoverability), for the default policy, your own, and errors that aren't worth retrying
-- [Replaying dead letters](/transports/rabbitmq#replaying-dead-letters) on RabbitMQ
-- [Message id](/guide/message-attributes/message-id), for more on idempotent handlers
+- [Retries and dead letters](/guide/recoverability), for the default policy, your own, and errors that aren't worth retrying
+- [Handling dead letters](/guide/dead-letters), for the same on every broker
+- [Message ids and idempotent handlers](/guide/message-attributes/message-id), for more on idempotent handlers

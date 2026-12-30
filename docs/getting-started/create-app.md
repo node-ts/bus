@@ -1,9 +1,9 @@
 ---
-title: Creating a service
+title: Creating a service with create-bus-app
 description: Create a TypeScript service on a broker and a database with npm create @node-ts/bus-app, and run it.
 ---
 
-# Creating a service
+# Creating a service with create-bus-app
 
 `npm create @node-ts/bus-app` creates a TypeScript service that runs on the transport and persistence you choose, with a handler, a workflow and tests of both. Start here for a new service. To add the bus to an application you have, start with [Installation](/getting-started/installation).
 

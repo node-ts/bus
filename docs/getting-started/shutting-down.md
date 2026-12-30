@@ -67,5 +67,5 @@ To shut down on other signals as well, pass all the signals the bus should liste
 ## See also
 
 - [Middleware](/guide/middleware), to run code around every message the bus handles
-- [Long running processes](/guide/long-running-processes), for work that takes longer than a shutdown can wait
+- [Long tasks](/guide/long-running-processes), for work that takes longer than a shutdown can wait
 - [`BusInstance`](/api/bus-core/classes/BusInstance) in the API reference

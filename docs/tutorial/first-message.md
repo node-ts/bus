@@ -126,5 +126,5 @@ Sales handles a command and publishes an event. But the queue is in its memory: 
 
 ## See also
 
-- [Messages](/guide/messages), and [declaring them without a class](/guide/messages#without-a-class)
+- [Messages and handlers](/guide/messages), and [declaring them without a class](/guide/messages#without-a-class)
 - [Testing](/guide/testing)

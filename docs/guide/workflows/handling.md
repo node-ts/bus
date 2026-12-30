@@ -1,15 +1,15 @@
 ---
-title: Handling
+title: "Finding a message's workflow"
 description: Handle the messages that drive a running workflow, and find the workflow instance each one is for.
 ---
 
-# Handling
+# Finding a message's workflow
 
-Once a workflow has [started](/guide/workflows/starting), it usually waits for another message before taking the next step of its process. This page covers handling those messages with `when`, and the ways to find which instance of the workflow a message is for.
+Once a workflow has [started](/guide/workflows/creating-a-workflow#starting-it), it usually waits for another message before taking the next step of its process. This page covers handling those messages with `when`, and the ways to find which instance of the workflow a message is for.
 
 ## Default mapping
 
-When a workflow starts, it's given a `$workflowId` that's saved in its state and never changes. Every message sent or published from a workflow handler carries it in its [sticky attributes](/guide/message-attributes/sticky-attributes), so it also passes on to the messages sent while handling those. A `when` handler with no mapping finds the workflow instance by that id.
+When a workflow starts, it's given a `$workflowId` that's saved in its state and never changes. Every message sent or published from a workflow handler carries it in its [sticky attributes](/guide/message-attributes#sticky-attributes), so it also passes on to the messages sent while handling those. A `when` handler with no mapping finds the workflow instance by that id.
 
 ::: code-group
 
@@ -59,9 +59,9 @@ A function workflow handler reads the message's attributes from `ctx.attributes`
 
 <<< @/snippets/workflows/handling.ts#typed-attributes
 
-A class workflow handler gets the attributes as its third parameter, and types them the same way as a [handler](/guide/message-attributes/attributes).
+A class workflow handler gets the attributes as its third parameter, and types them the same way as a [handler](/guide/message-attributes#attributes).
 
 ## See also
 
-- [State](/guide/workflows/state)
-- [Sticky attributes](/guide/message-attributes/sticky-attributes)
+- [Workflow state](/guide/workflows/state)
+- [Sticky attributes](/guide/message-attributes#sticky-attributes)

@@ -49,7 +49,7 @@ Options:
                        One given with --keep must still be there
       --check          Remove nothing, and exit with 3 if anything would be removed. Use it in CI. If the transport
                        can't prune, it warns on stderr and exits with 0, since nothing was checked
-      --json           Print a JSON report (see https://node-ts.github.io/bus/guide/provisioning#pruning)
+      --json           Print a JSON report (see https://node-ts.github.io/bus/guide/pruning#the-json-report)
   -h, --help           Show this help
 
 Exit codes: 0 on success, 1 if the module can't be loaded, pruning is refused or fails, or anything couldn't be

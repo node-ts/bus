@@ -1,9 +1,9 @@
 ---
-title: Example
+title: A complete workflow
 description: A complete workflow that fulfils an online purchase by shipping the item and emailing a receipt.
 ---
 
-# Example
+# A complete workflow
 
 This example models fulfilling a purchase from an online store. When a customer buys an item, the workflow ships it, then emails the customer a receipt, then completes.
 
@@ -40,4 +40,4 @@ Register the workflow, give the bus the message types of the messages and the st
 ## See also
 
 - [Persistence](/persistence), to store the state in Postgres or MongoDB
-- [State](/guide/workflows/state#testing-a-workflow-handler), for testing workflow handlers
+- [Workflow state](/guide/workflows/state#testing-a-workflow-handler), for testing workflow handlers

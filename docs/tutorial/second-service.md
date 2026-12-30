@@ -164,4 +164,4 @@ So far everything has worked. On the [next page](/tutorial/failures), it doesn't
 
 - [Commands](/guide/messages/commands) and [events](/guide/messages/events)
 - [Splitting a system into services](/guide/splitting-a-system)
-- [Scaling and monitoring](/guide/scaling-and-monitoring)
+- [Monitoring and scaling](/guide/scaling-and-monitoring)
