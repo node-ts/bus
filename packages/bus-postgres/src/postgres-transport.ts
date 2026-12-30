@@ -14,12 +14,14 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
+  TransportDeadLetter,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
   TransportMessage,
   TransportOutgoingMessage,
   TransportProvisionOptions,
+  TransportReadDeadLettersOptions,
   TransportSendOptions
 } from '@node-ts/bus-core'
 import {
@@ -32,6 +34,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
 import { assertStorable } from './assert-storable'
 import { InvalidTransportDuration } from './error'
+import { PostgresDeadLetters } from './postgres-dead-letters'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
@@ -171,6 +174,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   private readonly visibilityTimeoutMs: Milliseconds
   private readonly pollIntervalMs: Milliseconds
   private readonly channel: string
+  private readonly deadLetters: PostgresDeadLetters
   private isStarted = false
   /**
    * Reads waiting for a message. Each poll, notification or message received wakes one of them, so an idle process
@@ -226,6 +230,16 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     this.channel = notifyChannel(
       configuration.schemaName,
       configuration.queueName
+    )
+    this.deadLetters = new PostgresDeadLetters(
+      this.postgres,
+      configuration.queueName,
+      {
+        messages: this.messagesTable(),
+        queues: this.queuesTable(),
+        deadLetters: this.deadLettersTable()
+      },
+      cte => this.notifySql(cte)
     )
   }
 
@@ -597,6 +611,32 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       transportMessage.raw as PostgresTransportMessage,
       failure
     )
+  }
+
+  /**
+   * Reads the dead letters of this queue, oldest first, without holding or changing any. It needs `SELECT` on
+   * `transport_dead_letters`, which a running service doesn't.
+   */
+  readDeadLetters({
+    ids
+  }: TransportReadDeadLettersOptions): AsyncIterable<TransportDeadLetter> {
+    return this.deadLetters.read(ids)
+  }
+
+  /**
+   * Moves a dead letter back to its queue without its failure, in one statement. It needs `DELETE` on
+   * `transport_dead_letters`.
+   * @throws EndpointNotFound if the queue isn't provisioned
+   */
+  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetters.replay(deadLetter)
+  }
+
+  /**
+   * Deletes a dead letter. It needs `SELECT` and `DELETE` on `transport_dead_letters`.
+   */
+  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetters.remove(deadLetter)
   }
 
   /**

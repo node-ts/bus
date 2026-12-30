@@ -230,3 +230,35 @@ end
 return 0
 `
 )
+
+/**
+ * Moves a dead letter back to its queue, without the given field. A script that fails keeps what it has done, so it checks
+ * first that it may do the last step. Otherwise each try would add another copy.
+ *
+ * KEYS: dead letter stream, queue stream. ARGV: entry id, the field to leave out. Returns 1 if it was replayed, 0 if it's
+ * gone, or -1 if there's no queue.
+ */
+export const REPLAY_SCRIPT = script(
+  'replay',
+  `
+if not redis.acl_check_cmd('XDEL', KEYS[1], ARGV[1]) then
+  return redis.error_reply("NOPERM The user has no permission to run the 'xdel' command on the dead letters")
+end
+local entry = redis.call('XRANGE', KEYS[1], ARGV[1], ARGV[1])[1]
+if not entry then
+  return 0
+end
+local fields = {}
+for i = 1, #entry[2], 2 do
+  if entry[2][i] ~= ARGV[2] then
+    fields[#fields + 1] = entry[2][i]
+    fields[#fields + 1] = entry[2][i + 1]
+  end
+end
+if not redis.call('XADD', KEYS[2], 'NOMKSTREAM', '*', unpack(fields)) then
+  return -1
+end
+redis.call('XDEL', KEYS[1], ARGV[1])
+return 1
+`
+)

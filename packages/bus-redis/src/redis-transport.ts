@@ -14,6 +14,7 @@ import {
   serializeError,
   toFailureHeader,
   Transport,
+  TransportDeadLetter,
   TransportHeaderReserved,
   TransportHeaders,
   TransportInitializationOptions,
@@ -37,6 +38,7 @@ import {
   RedisCommandTimedOut,
   RedisTransportNotConnected
 } from './error'
+import { RedisDeadLetters } from './redis-dead-letters'
 import { DEFAULT_KEY_PREFIX, isValidKeyName, RedisKeys } from './redis-keys'
 import {
   DELETE_SCRIPT,
@@ -319,6 +321,7 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
   private readonly keys: RedisKeys
   private readonly visibilityTimeoutMs: Milliseconds
   private readonly deadLetterRetentionMs: Milliseconds
+  private readonly deadLetters: RedisDeadLetters
   /**
    * The name this process reads the queue's consumer group as. It's unique to each transport, so the messages pending
    * to it are only its own.
@@ -390,6 +393,21 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
     }
     // 0 keeps dead letters until they're removed, as Infinity does
     this.deadLetterRetentionMs = Number.isFinite(retention) ? retention : 0
+    this.deadLetters = new RedisDeadLetters(
+      {
+        send: async command =>
+          nameTimeout(
+            this.getClient().sendCommand(command),
+            command[0],
+            'sending'
+          ),
+        runScript: async (script, keys, args) =>
+          this.runScript(script, keys, args)
+      },
+      this.endpointName,
+      this.keys.deadLetter(this.endpointName),
+      this.keys.queue(this.endpointName)
+    )
   }
 
   /**
@@ -756,6 +774,30 @@ export class RedisTransport implements Transport<RedisTransportMessage> {
       transportMessage.raw as RedisTransportMessage,
       failure
     )
+  }
+
+  /**
+   * Reads the dead letters of this queue, oldest first, without holding or changing any. It needs `XRANGE`, which a
+   * running service doesn't.
+   */
+  readDeadLetters(): AsyncIterable<TransportDeadLetter> {
+    return this.deadLetters.read()
+  }
+
+  /**
+   * Moves a dead letter back to its queue without its failure, in one script
+   * @throws EndpointNotFound if the queue isn't provisioned
+   * @throws RedisDeadLettersForbidden if the user isn't allowed to
+   */
+  async replayDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetters.replay(deadLetter)
+  }
+
+  /**
+   * Deletes a dead letter
+   */
+  async removeDeadLetter(deadLetter: TransportDeadLetter): Promise<boolean> {
+    return this.deadLetters.remove(deadLetter)
   }
 
   /**
