@@ -283,6 +283,11 @@ describe('RabbitMqTransport', () => {
         return values.sort()
       },
       /**
+       * Resolves once a command with each of these values is handled
+       */
+      receivedAll: async (values: string[]) =>
+        Promise.all(values.map(async value => once(received, value))),
+      /**
        * Resolves once the queue has no message that wasn't delivered to the bus
        */
       allDelivered: async () => {
@@ -525,14 +530,18 @@ describe('RabbitMqTransport', () => {
     it('should handle messages that arrive meanwhile without returning any', async () => {
       await accepted('requests')
       // One for each consumer
-      for (const value of ['first', 'second']) {
+      const values = ['first', 'second']
+      const arrived = sut.receivedAll(values)
+      for (const value of values) {
         channel.publish(
           TestMissingQueueCommand.NAME,
           '',
           Buffer.from(JSON.stringify(new TestMissingQueueCommand(value)))
         )
       }
-      await sut.allDelivered()
+      // The queue counts a message as delivered while it's still on its way, and RabbitMQ returns it if the cancel gets
+      // there first
+      await arrived
       proxy.release()
       await sut.sendAndReceive('last')
       expect([...sut.handled].sort()).toEqual(['first', 'last', 'second'])
