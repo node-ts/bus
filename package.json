@@ -25,7 +25,7 @@
     "clean": "pnpm run --recursive clean && rm -r node_modules",
     "format": "prettier --ignore-path .gitignore --write --config .prettierrc.js . \"!**/*.(yml|yaml|mdx)\"",
     "format:check": "prettier --ignore-path .gitignore --check --config .prettierrc.js . \"!**/*.(yml|yaml|mdx)\"",
-    "lint": "eslint .",
+    "lint": "node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js .",
     "format:precommit": "lint-staged",
     "preinstall": "npx only-allow pnpm",
     "prepare": "husky",

@@ -7,6 +7,6 @@
     "esModuleInterop": true,
     "types": ["node", "jest"]
   },
-  "include": [".", "../jest.config.ts"],
+  "include": [".", "../jest.config.ts", "../snippets/orms"],
   "exclude": []
 }
