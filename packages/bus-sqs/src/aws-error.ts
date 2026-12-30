@@ -33,7 +33,7 @@ export const isRefused = (error: unknown): boolean => {
     status >= 400 &&
     status < 500 &&
     status !== 429 &&
-    !/throttl|LimitExceeded|TooManyRequests|OverLimit/i.test(name)
+    !/throttl|LimitExceeded|TooManyRequests/i.test(name)
   )
 }
 

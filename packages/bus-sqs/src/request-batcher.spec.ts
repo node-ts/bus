@@ -16,9 +16,9 @@ describe('RequestBatcher', () => {
    */
   let requests: (number | number[])[]
   /**
-   * Answers the batches that are waiting for one, the oldest first, with the indexes of the entries that failed or an error
+   * Answers the batches that are waiting for one, the oldest first, with the indexes of the confirmed entries or an error
    */
-  let answers: ((answer?: number[] | Error) => void)[]
+  let answers: ((answer: number[] | Error) => void)[]
 
   const createSut = (options: Partial<RequestBatcherOptions<number>> = {}) => {
     requests = []
@@ -30,11 +30,12 @@ describe('RequestBatcher', () => {
       sendBatch: async items => {
         requests.push(items)
         return new Promise((resolve, reject) => {
-          answers.push((answer = []) =>
+          answers.push(answer =>
             answer instanceof Error ? reject(answer) : resolve(answer)
           )
         })
       },
+      maxBytes: 100,
       ...options
     })
   }
@@ -49,7 +50,7 @@ describe('RequestBatcher', () => {
   const add = async (
     sut: RequestBatcher<number>,
     items: number[],
-    size?: number
+    size = 1
   ) => {
     const outcomes = Promise.all(
       items.map(async item =>
@@ -59,17 +60,9 @@ describe('RequestBatcher', () => {
         )
       )
     )
-    await jest.advanceTimersByTimeAsync(0)
+    await new Promise(resolve => setImmediate(resolve))
     return { outcomes }
   }
-
-  beforeEach(() => {
-    jest.useFakeTimers()
-  })
-
-  afterEach(() => {
-    jest.useRealTimers()
-  })
 
   describe('when one entry is added', () => {
     it('should send it by itself', async () => {
@@ -86,66 +79,20 @@ describe('RequestBatcher', () => {
     })
 
     it('should not send more than fit in a request', async () => {
-      await add(createSut({ maxBytes: 100 }), range(5), 40)
+      await add(createSut(), range(5), 40)
       expect(requests).toEqual([[0, 1], [2, 3], 4])
     })
 
     it('should send one that is too large by itself', async () => {
-      await add(createSut({ maxBytes: 100 }), range(2), 101)
+      await add(createSut(), range(2), 101)
       expect(requests).toEqual([0, 1])
     })
   })
 
-  describe('when the most requests are in flight', () => {
-    let sut: RequestBatcher<number>
-
-    beforeEach(async () => {
-      sut = createSut({ maxInFlight: 1 })
-      await add(sut, [0, 1])
-      await add(sut, [2])
-      await add(sut, [3])
-    })
-
-    it('should keep entries that are added', () => {
-      expect(requests).toEqual([[0, 1]])
-    })
-
-    it('should send them together once one is answered', async () => {
-      answers[0]()
-      await jest.advanceTimersByTimeAsync(0)
-      expect(requests).toEqual([
-        [0, 1],
-        [2, 3]
-      ])
-    })
-
-    it('should send them once there are 10', async () => {
-      await add(sut, range(9, 4))
-      expect(requests).toEqual([[0, 1], range(10, 2)])
-    })
-
-    it('should send them after 100 ms if none is answered', async () => {
-      await jest.advanceTimersByTimeAsync(99)
-      expect(requests).toHaveLength(1)
-      await jest.advanceTimersByTimeAsync(1)
-      expect(requests).toEqual([
-        [0, 1],
-        [2, 3]
-      ])
-    })
-
-    it('should count one that is answered late only once', async () => {
-      await jest.advanceTimersByTimeAsync(100)
-      answers[0]()
-      await add(sut, [4])
-      expect(requests).toHaveLength(2)
-    })
-  })
-
-  describe('when entries of a batch fail', () => {
+  describe('when entries of a batch are not confirmed', () => {
     it('should send only those again, each by itself', async () => {
       const { outcomes } = await add(createSut(), range(4))
-      answers[0]([1, 3])
+      answers[0]([0, 2])
       await expect(outcomes).resolves.toEqual(Array(4).fill('sent'))
       expect(requests).toEqual([range(4), 1, 3])
     })
@@ -159,7 +106,7 @@ describe('RequestBatcher', () => {
         }),
         range(4)
       )
-      answers[0]([1, 3])
+      answers[0]([0, 2])
       await expect(outcomes).resolves.toEqual([
         'sent',
         'Refused1',
@@ -188,7 +135,8 @@ describe('RequestBatcher', () => {
       ['InternalErrorException', 500],
       ['ServiceUnavailable', 503],
       ['TimeoutError', undefined],
-      ['AbortError', undefined]
+      ['AbortError', undefined],
+      ['ECONNRESET', undefined]
     ])('should reject each entry after %s', async (name, status) => {
       const { outcomes } = await add(createSut(), [0, 1])
       answers[0](awsError(name, status))

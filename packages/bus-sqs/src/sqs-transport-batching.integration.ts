@@ -4,28 +4,18 @@ import {
   PublishCommandInput,
   SNSClient
 } from '@aws-sdk/client-sns'
-import {
-  DeleteMessageBatchCommandInput,
-  DeleteMessageCommandInput,
-  DeleteQueueCommand,
-  GetQueueAttributesCommand,
-  SQSClient,
-  Message as SQSMessage
-} from '@aws-sdk/client-sqs'
+import { DeleteQueueCommand, SQSClient } from '@aws-sdk/client-sqs'
 import {
   Bus,
   BusConfiguration,
   BusInstance,
   handlerFor,
-  MessageNotSendable,
-  TransportMessage
+  MessageNotSendable
 } from '@node-ts/bus-core'
 import { defineCommand, defineEvent } from '@node-ts/bus-messages'
 import { silentLogger } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { createServer, Server } from 'node:http'
-import { AddressInfo } from 'node:net'
 import { SqsTransport } from './sqs-transport'
 import { SqsTransportConfiguration } from './sqs-transport-configuration'
 
@@ -67,7 +57,7 @@ describe('SqsTransport', () => {
   const queueUrls: (string | undefined)[] = []
   let numTransports = 0
   /**
-   * The publishes and deletes of the last transport
+   * The publishes of the last transport
    */
   let requests: { command: string; input: object }[]
 
@@ -75,34 +65,29 @@ describe('SqsTransport', () => {
 
   const createTransport = (
     intercept?: Intercept,
-    configuration: Partial<SqsTransportConfiguration> = {},
-    sqs = new SQSClient({ endpoint, region: AWS_REGION })
+    configuration: Partial<SqsTransportConfiguration> = {}
   ) => {
     const recorded: typeof requests = []
     requests = recorded
     const queueName = `batching-${numTransports++}-${runId}`
-    const intercepted = <TClient extends SQSClient | SNSClient>(
-      client: TClient
-    ): TClient => {
-      ;(client as SQSClient).middlewareStack.add(
-        (next, context) => async args => {
-          const { commandName } = context as { commandName: string }
-          const command = commandName.replace('Command', '')
-          if (/^(Publish|DeleteMessage)/.test(command)) {
-            recorded.push({ command, input: args.input })
-          }
-          const output = await intercept?.(command, args.input, async () => {
-            const result = await next(args)
-            return result.output
-          })
-          return output
-            ? { output: output as { $metadata: object }, response: {} }
-            : next(args)
-        },
-        { step: 'initialize' }
-      )
-      return client
-    }
+    const sns = new SNSClient({ endpoint, region: AWS_REGION })
+    sns.middlewareStack.add(
+      (next, context) => async args => {
+        const { commandName } = context as { commandName: string }
+        const command = commandName.replace('Command', '')
+        if (command.startsWith('Publish')) {
+          recorded.push({ command, input: args.input })
+        }
+        const output = await intercept?.(command, args.input, async () => {
+          const result = await next(args)
+          return result.output
+        })
+        return output
+          ? { output: output as { $metadata: object }, response: {} }
+          : next(args)
+      },
+      { step: 'initialize' }
+    )
     return new SqsTransport(
       {
         awsRegion: AWS_REGION,
@@ -113,8 +98,8 @@ describe('SqsTransport', () => {
         waitTimeSeconds: 1,
         ...configuration
       },
-      intercepted(sqs),
-      intercepted(new SNSClient({ endpoint, region: AWS_REGION }))
+      new SQSClient({ endpoint, region: AWS_REGION }),
+      sns
     )
   }
 
@@ -207,6 +192,7 @@ describe('SqsTransport', () => {
       afterAll(async () => bus.dispose())
 
       it('should publish them in 10 requests', () => {
+        // In a handler, the command to it is a request too
         const published = commands().filter(name => name === 'PublishBatch')
         expect(published).toHaveLength(10)
       })
@@ -263,10 +249,11 @@ describe('SqsTransport', () => {
     const FAILING = 3
 
     /**
-     * Answers that one entry of a batch failed, without sending that one
+     * Answers a batch without having sent one of its entries
+     * @param code what SNS says is wrong with it, or undefined to answer without a word about it
      */
     const failOne =
-      (code: string, publishAlone?: () => void): Intercept =>
+      (code: string | undefined, publishAlone?: () => void): Intercept =>
       async (command, input, send) => {
         if (command === 'Publish') {
           publishAlone?.()
@@ -280,19 +267,23 @@ describe('SqsTransport', () => {
         const output = (await send()) as PublishBatchCommandOutput
         return {
           ...output,
-          Failed: [{ Id: failed.Id, Code: code, SenderFault: false }]
+          Failed: code
+            ? [{ Id: failed.Id, Code: code, SenderFault: false }]
+            : []
         }
       }
 
-    describe('and then works', () => {
+    describe.each([
+      ['and then works', 'InternalError'],
+      ['without SNS saying so, and then works', undefined]
+    ])('%s', (_, code) => {
       const inbox = createInbox()
       let bus: BusInstance
       let outcomes: PromiseSettledResult<void>[]
 
       beforeAll(async () => {
-        bus = await createBus(
-          createTransport(failOne('InternalError')),
-          configuration => configuration.withHandler(inbox.handler)
+        bus = await createBus(createTransport(failOne(code)), configuration =>
+          configuration.withHandler(inbox.handler)
         )
         outcomes = await publishAtOnce(bus, 10)
         await bus.start()
@@ -411,218 +402,25 @@ describe('SqsTransport', () => {
     })
   })
 
-  describe('when messages are handled one at a time', () => {
-    const inbox = createInbox()
-
+  describe('when the topic is a FIFO one', () => {
     beforeAll(async () => {
-      const bus = await createBus(createTransport(), configuration =>
-        configuration.withConcurrency(1).withHandler(inbox.handler)
-      )
-      await publishAtOnce(bus, 5)
-      await bus.start()
-      await inbox.hasReceived(5)
-      await bus.dispose()
-    })
-
-    it('should delete each by itself', () => {
-      expect(commands()).toEqual([
-        'PublishBatch',
-        ...Array<string>(5).fill('DeleteMessage')
-      ])
-    })
-  })
-
-  describe('when 10 messages are handled at the same moment', () => {
-    /**
-     * Counts what's on the queue, whether it's hidden or not
-     */
-    const countMessages = async (transport: SqsTransport) => {
-      const { Attributes: attributes } = await plainSqs.send(
-        new GetQueueAttributesCommand({
-          QueueUrl: transport.queueUrl,
-          AttributeNames: [
-            'ApproximateNumberOfMessages',
-            'ApproximateNumberOfMessagesNotVisible'
-          ]
-        })
-      )
-      return Object.values(attributes!).reduce(
-        (sum, count) => sum + Number(count),
-        0
-      )
-    }
-
-    /**
-     * Has 10 handlers wait for each other, and then stops the bus, which waits for their deletes
-     * @returns how many messages are left on the queue
-     */
-    const handleTogether = async (transport: SqsTransport) => {
-      const events = new EventEmitter()
-      const allStarted = once(events, 'all started')
-      let numStarted = 0
-      const bus = await createBus(transport, configuration =>
-        configuration.withHandler(
-          handlerFor(TestBatchedEvent, async () => {
-            if (++numStarted === 10) {
-              events.emit('all started')
-            }
-            await allStarted
-          })
-        )
-      )
-      await publishAtOnce(bus, 10)
-      requests.length = 0
-      await bus.start()
-      await allStarted
-      await bus.stop()
-      const numLeft = await countMessages(transport)
-      await bus.dispose()
-      return numLeft
-    }
-
-    describe('and SQS deletes them', () => {
-      let numLeft: number
-
-      beforeAll(async () => {
-        numLeft = await handleTogether(createTransport())
-      })
-
-      it('should delete them with one request', () => {
-        expect(commands()).toEqual(['DeleteMessageBatch'])
-        expect(numLeft).toEqual(0)
-      })
-    })
-
-    describe('and SQS refuses to delete one', () => {
-      let refused: string | undefined
-      let numLeft: number
-
-      beforeAll(async () => {
-        numLeft = await handleTogether(
-          createTransport((command, input) => {
-            if (command === 'DeleteMessageBatch') {
-              const [, entry] = (input as DeleteMessageBatchCommandInput)
-                .Entries!
-              refused = entry.ReceiptHandle
-              entry.ReceiptHandle = 'not-a-receipt'
-            }
-            return undefined
-          })
-        )
-      })
-
-      it('should delete only that one again', () => {
-        expect(commands()).toEqual(['DeleteMessageBatch', 'DeleteMessage'])
-        expect(
-          (requests[1].input as DeleteMessageCommandInput).ReceiptHandle
-        ).toEqual(refused)
-        expect(numLeft).toEqual(0)
-      })
-    })
-
-    describe('and the endpoint has no batches', () => {
-      let numLeft: number
-
-      beforeAll(async () => {
-        numLeft = await handleTogether(
-          createTransport(command => {
-            if (command === 'DeleteMessageBatch') {
-              throw awsError('InvalidAction', 400)
-            }
-            return undefined
-          })
-        )
-      })
-
-      it('should delete each by itself', () => {
-        expect(commands()).toEqual([
-          'DeleteMessageBatch',
-          ...Array<string>(10).fill('DeleteMessage')
-        ])
-        expect(numLeft).toEqual(0)
-      })
-    })
-
-    describe('and SQS does not answer the request', () => {
-      let silentServer: Server
-      let numLeft: number
-      let healthWhileWaiting: string
-
-      beforeAll(async () => {
-        silentServer = createServer(() => {
-          healthWhileWaiting = transport.connectionHealth().status
-        }).listen(0, '127.0.0.1')
-        await once(silentServer, 'listening')
-        const { port } = silentServer.address() as AddressInfo
-        const sqs = new SQSClient({ endpoint, region: AWS_REGION })
-        sqs.middlewareStack.add(
-          (next, context) => async args => {
-            const { commandName } = context as { commandName: string }
-            if (commandName === 'DeleteMessageBatchCommand') {
-              Object.assign(args.request as object, {
-                hostname: '127.0.0.1',
-                port
-              })
-            }
-            return next(args)
-          },
-          { step: 'finalizeRequest', priority: 'low' }
-        )
-        const transport = createTransport(undefined, {}, sqs)
-        numLeft = await handleTogether(transport)
-      })
-
-      afterAll(() => {
-        silentServer.closeAllConnections()
-        silentServer.close()
-      })
-
-      it('should not take the connection for lost', () => {
-        expect(healthWhileWaiting).toEqual('up')
-      })
-
-      it('should delete each by itself after a while', () => {
-        expect(commands()).toEqual([
-          'DeleteMessageBatch',
-          ...Array<string>(10).fill('DeleteMessage')
-        ])
-        expect(numLeft).toEqual(0)
-      })
-    })
-  })
-
-  describe('when the queue and topics are FIFO ones', () => {
-    beforeAll(async () => {
-      const transport = createTransport(
-        command => (command.startsWith('GetQueue') ? undefined : {}),
-        {
-          queueName: 'batching.fifo',
-          resolveTopicName: () => 'batching.fifo'
-        }
-      )
       const bus = Bus.configure()
         .withLogger(() => silentLogger)
-        .withTransport(transport)
+        .withTransport(
+          createTransport(() => ({}), {
+            resolveTopicName: () => 'batching.fifo'
+          })
+        )
         .withResourceVerification(false)
-        .withHandler(createInbox().handler)
+        .asSendOnly()
         .build()
       await bus.initialize()
       await publishAtOnce(bus, 3)
-      await Promise.all(
-        range(3).map(async i =>
-          transport.deleteMessage({
-            raw: { ReceiptHandle: String(i) }
-          } as TransportMessage<SQSMessage>)
-        )
-      )
       await bus.dispose()
     })
 
-    it('should publish and delete each message by itself', () => {
-      expect(commands()).toEqual([
-        ...Array<string>(3).fill('Publish'),
-        ...Array<string>(3).fill('DeleteMessage')
-      ])
+    it('should publish each by itself', () => {
+      expect(commands()).toEqual(Array(3).fill('Publish'))
     })
   })
 })

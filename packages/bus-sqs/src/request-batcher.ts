@@ -1,14 +1,14 @@
 import { isRefused } from './aws-error'
 
 /**
- * The most entries SQS and SNS take in one request
+ * The most entries SNS takes in one request
  */
 const MAX_ENTRIES = 10
 
 /**
- * How long a request counts towards `maxInFlight`, so that one that's slow, or never answered, doesn't hold up the others
+ * The one there was when this was loaded. Tests that replace it with a fake one later would otherwise wait forever.
  */
-const MAX_HOLD_UP_MS = 100
+const afterThisTurn = setImmediate
 
 interface Entry<TItem> {
   item: TItem
@@ -18,7 +18,7 @@ interface Entry<TItem> {
 }
 
 /**
- * How a `RequestBatcher` sends its entries, and when
+ * How a `RequestBatcher` sends its entries
  */
 export interface RequestBatcherOptions<TItem> {
   /**
@@ -27,35 +27,22 @@ export interface RequestBatcherOptions<TItem> {
   sendOne: (item: TItem) => Promise<unknown>
   /**
    * Sends 2 to 10 entries in one request
-   * @returns the indexes of those that failed
+   * @returns the indexes of those that AWS confirmed
    */
   sendBatch: (items: TItem[]) => Promise<number[]>
   /**
-   * How many requests can be waiting for an answer before entries wait for one of them, to go with others. They don't wait
-   * for longer than 100 ms, or once there are 10.
-   * @default Infinity
-   */
-  maxInFlight?: number
-  /**
    * The most bytes that the entries of one request can have together
-   * @default Infinity
    */
-  maxBytes?: number
-  /**
-   * Whether an error of a batch means that its entries can be sent again
-   * @default if AWS refused the request
-   */
-  canSendAgain?: (error: unknown) => boolean
+  maxBytes: number
 }
 
 /**
  * Sends entries that are added in the same turn of the event loop in one request. Each has an outcome of its own: one that
- * fails in a batch is sent again by itself, so whoever added it gets the error that it would have got without batches.
+ * isn't confirmed in a batch is sent again by itself, so whoever added it gets the error that it would have got without
+ * batches.
  */
 export class RequestBatcher<TItem> {
   private readonly waiting: Entry<TItem>[] = []
-  private numInFlight = 0
-  private isScheduled = false
 
   constructor(private readonly options: RequestBatcherOptions<TItem>) {}
 
@@ -64,42 +51,21 @@ export class RequestBatcher<TItem> {
    * @param item what to send
    * @param size how many bytes it counts for
    * @returns once AWS has confirmed this entry
-   * @throws the error of AWS for this entry
+   * @throws the error of AWS for this entry, or for its whole request if that was throttled or not answered
    */
-  async add(item: TItem, size = 0): Promise<void> {
+  async add(item: TItem, size: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      this.waiting.push({ item, size, resolve, reject })
-      if (!this.isScheduled) {
-        this.isScheduled = true
-        setImmediate(() => {
-          this.isScheduled = false
-          this.sendWaiting()
-        })
+      if (this.waiting.length === 0) {
+        afterThisTurn(() => this.sendWaiting())
       }
+      this.waiting.push({ item, size, resolve, reject })
     })
   }
 
   private sendWaiting(): void {
-    const { maxInFlight = Infinity } = this.options
-    while (
-      this.waiting.length > 0 &&
-      (this.numInFlight < maxInFlight || this.waiting.length >= MAX_ENTRIES)
-    ) {
-      this.numInFlight++
-      let isCounted = true
-      const release = () => {
-        if (isCounted) {
-          isCounted = false
-          this.numInFlight--
-          this.sendWaiting()
-        }
-      }
-      const overdue = setTimeout(release, MAX_HOLD_UP_MS)
+    while (this.waiting.length > 0) {
       // It never rejects: the entries do
-      void this.sendTogether(this.takeEntries()).then(() => {
-        clearTimeout(overdue)
-        release()
-      })
+      void this.sendTogether(this.takeEntries())
     }
   }
 
@@ -107,12 +73,11 @@ export class RequestBatcher<TItem> {
    * Takes as many of the entries that wait as fit in a request, and at least one
    */
   private takeEntries(): Entry<TItem>[] {
-    const { maxBytes = Infinity } = this.options
     let count = 1
     let bytes = this.waiting[0].size
     while (
       count < Math.min(MAX_ENTRIES, this.waiting.length) &&
-      bytes + this.waiting[count].size <= maxBytes
+      bytes + this.waiting[count].size <= this.options.maxBytes
     ) {
       bytes += this.waiting[count].size
       count++
@@ -121,15 +86,16 @@ export class RequestBatcher<TItem> {
   }
 
   private async sendTogether(entries: Entry<TItem>[]): Promise<void> {
-    const { sendOne, sendBatch, canSendAgain = isRefused } = this.options
+    const { sendOne, sendBatch } = this.options
     let alone = entries
     if (entries.length > 1) {
       try {
-        const failed = new Set(await sendBatch(entries.map(e => e.item)))
-        alone = entries.filter((_, i) => failed.has(i))
-        entries.filter((_, i) => !failed.has(i)).forEach(e => e.resolve())
+        const confirmed = new Set(await sendBatch(entries.map(e => e.item)))
+        alone = entries.filter((_, i) => !confirmed.has(i))
+        entries.filter((_, i) => confirmed.has(i)).forEach(e => e.resolve())
       } catch (error) {
-        if (!canSendAgain(error)) {
+        // AWS may have carried out a request that it didn't refuse, so sending again could send twice
+        if (!isRefused(error)) {
           entries.forEach(e => e.reject(error))
           return
         }

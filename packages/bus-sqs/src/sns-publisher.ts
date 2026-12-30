@@ -1,5 +1,6 @@
 import {
   PublishBatchCommand,
+  PublishBatchCommandOutput,
   PublishCommand,
   PublishCommandInput,
   SNSClient
@@ -53,7 +54,8 @@ export class SnsPublisher {
     return new RequestBatcher({
       sendOne: async message => this.sns.send(new PublishCommand(message)),
       sendBatch: async messages => {
-        const result = await this.sns.send(
+        // Undefined from a mock that only knows PublishCommand
+        const result = (await this.sns.send(
           new PublishBatchCommand({
             TopicArn: topicArn,
             PublishBatchRequestEntries: messages.map(
@@ -65,8 +67,8 @@ export class SnsPublisher {
               })
             )
           })
-        )
-        return (result.Failed ?? []).map(({ Id }) => Number(Id))
+        )) as PublishBatchCommandOutput | undefined
+        return (result?.Successful ?? []).map(({ Id }) => Number(Id))
       },
       maxBytes: this.maxBytes
     })

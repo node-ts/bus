@@ -1,6 +1,7 @@
 import { SNSClient } from '@aws-sdk/client-sns'
 import {
   ChangeMessageVisibilityCommand,
+  DeleteMessageCommand,
   ReceiveMessageCommand,
   ReceiveMessageCommandOutput,
   SendMessageCommand,
@@ -60,7 +61,6 @@ import { PendingReads } from './pending-reads'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { isFifo, resolveQueueUrl } from './queue-resolvers'
 import { SnsPublisher } from './sns-publisher'
-import { SqsDeleter } from './sqs-deleter'
 import {
   fromMessageAttributeMap,
   parseSnsEnvelope,
@@ -192,7 +192,6 @@ export class SqsTransport implements Transport<SQSMessage> {
   private readonly sqs: SQSClient
   private readonly sns: SNSClient
   private readonly publisher: SnsPublisher
-  private readonly deleter: SqsDeleter
   /**
    * The clients the transport created for its own region, which it destroys when it's disposed
    */
@@ -273,7 +272,6 @@ export class SqsTransport implements Transport<SQSMessage> {
       this.pendingRequests,
       this.maxMessageSize
     )
-    this.deleter = new SqsDeleter(this.sqs, this.pendingRequests)
     this.names = new SqsResourceNames(sqsConfiguration)
   }
 
@@ -1274,13 +1272,14 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   private async deleteSqsMessage(sqsMessage: SQSMessage): Promise<void> {
+    const command = new DeleteMessageCommand({
+      QueueUrl: this.queueUrl,
+      ReceiptHandle: sqsMessage.ReceiptHandle!
+    })
     this.logger.debug('Deleting message from sqs queue', {
       sqsMessageId: sqsMessage.MessageId
     })
-    await this.deleter.delete({
-      QueueUrl: this.queueUrl,
-      ReceiptHandle: sqsMessage.ReceiptHandle
-    })
+    await this.sqs.send(command)
   }
 }
 

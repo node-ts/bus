@@ -13,9 +13,6 @@ import {
   silentLogger
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
-import { EventEmitter, once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SQSMessageBody, SqsTransport } from './sqs-transport'
 
@@ -105,86 +102,6 @@ describe('SqsTransport', () => {
       expect(deadLetter.MessageAttributes ?? {}).not.toHaveProperty(
         FAILURE_HEADER
       )
-    })
-  })
-
-  describe('when a process that handles many messages at once is killed', () => {
-    const NUM_MESSAGES = 100
-    const CONCURRENCY = 20
-    const busyQueueName = `bus-sqs-busy-${randomUUID()}`
-    const sut = new SqsTransport(
-      {
-        awsRegion: AWS_REGION,
-        awsAccountId: AWS_ACCOUNT_ID,
-        queueName: busyQueueName,
-        deadLetterQueueName: `${busyQueueName}-dead-letter`,
-        // As in the script
-        resolveTopicName: () => busyQueueName,
-        visibilityTimeout: 3,
-        waitTimeSeconds: 1
-      },
-      sqs,
-      sns
-    )
-    const values = Array.from({ length: NUM_MESSAGES }, (_, i) => String(i))
-    const handled: string[] = []
-    let handledByKilled: string[]
-    let bus: BusInstance
-
-    beforeAll(async () => {
-      const directory = mkdtempSync(join(tmpdir(), 'bus-sqs-'))
-      const file = join(directory, 'handled')
-      const events = new EventEmitter()
-      bus = Bus.configure()
-        .withLogger(() => silentLogger)
-        .withTransport(sut)
-        .withConcurrency(CONCURRENCY)
-        .withHandler(
-          handlerFor(CrashTestCommand, ({ value }) => {
-            handled.push(value)
-            events.emit('handled')
-          })
-        )
-        .withAutoProvision()
-        .build()
-      await bus.initialize()
-      await Promise.all(
-        values.map(async value => bus.send(CrashTestCommand({ value })))
-      )
-      const exit = await runUntilKilled(
-        join(__dirname, 'test/busy-service.mts'),
-        {
-          QUEUE_NAME: busyQueueName,
-          CONCURRENCY: String(CONCURRENCY),
-          NUM_HANDLED: String(NUM_MESSAGES / 2),
-          HANDLED_FILE: file,
-          ENDPOINT: endpoint
-        }
-      )
-      expect(exit).toEqual('SIGKILL')
-      handledByKilled = readFileSync(file, 'utf8').trim().split('\n')
-      rmSync(directory, { recursive: true })
-
-      await bus.start()
-      while (new Set([...handledByKilled, ...handled]).size < NUM_MESSAGES) {
-        await once(events, 'handled')
-      }
-    })
-
-    afterAll(async () => {
-      await bus.dispose()
-      for (const QueueUrl of [sut.queueUrl, sut.deadLetterQueueUrl]) {
-        await sqs.send(new DeleteQueueCommand({ QueueUrl }))
-      }
-    })
-
-    it('should handle every message', () => {
-      expect(new Set([...handledByKilled, ...handled])).toEqual(new Set(values))
-    })
-
-    it('should only repeat what the process had not deleted yet', () => {
-      const repeated = handled.filter(value => handledByKilled.includes(value))
-      expect(repeated.length).toBeLessThanOrEqual(CONCURRENCY)
     })
   })
 })
