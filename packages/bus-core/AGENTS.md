@@ -29,7 +29,7 @@ export const RoomReserved = defineEvent('reservations/room-reserved')<{
 export type RoomReserved = MessageOf<typeof RoomReserved>
 ```
 
-Create a message by calling its definition with its fields, such as `ReserveRoom({ roomId, bookingId })`, without `new`. `MessageOf` gives its type, for a class handler. A message that needs methods of its own can be [a class](https://node-ts.github.io/bus/guide/messages.md#as-a-class), with one object as its constructor's parameter.
+Create a message by calling its definition with its fields, such as `ReserveRoom({ roomId, bookingId })`, without `new`. For its type, such as in a class handler, add `export type ReserveRoom = MessageOf<typeof ReserveRoom>`. A message that needs methods of its own can be [a class](https://node-ts.github.io/bus/guide/messages.md#as-a-class), with one object as its constructor's parameter.
 
 ## Handlers
 

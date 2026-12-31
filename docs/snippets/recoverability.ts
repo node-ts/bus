@@ -83,13 +83,13 @@ deepStrictEqual(
 // #region fail-message
 export const reserveRoomOrFail = handlerFor(
   ReserveRoom,
-  async (command, _attributes, ctx) => {
-    if (!command.bookingId) {
+  async ({ roomId, bookingId }, _attributes, ctx) => {
+    if (!bookingId) {
       // Retrying can't fix it, so dead-letter it once the handler returns
       await ctx.failMessage()
       return
     }
-    await reservationService.reserveRoom(command.roomId, command.bookingId)
+    await reservationService.reserveRoom(roomId, bookingId)
   }
 )
 // #endregion fail-message

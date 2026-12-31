@@ -29,7 +29,7 @@ There's no Kafka transport yet, but one is planned. The bus retries, delays and 
 
 We're waiting until 4.4 is common on managed services, and the Node.js clients support share groups well enough. Follow or upvote [#348](https://github.com/node-ts/bus/issues/348) if you need it.
 
-Until then, you can read existing Kafka topics with a Kafka client, and call `bus.send()` for each message.
+Until then, you can read existing Kafka topics with a Kafka client, and call `bus.send()` for each message, and commit its offset once that resolves.
 
 ## See also
 

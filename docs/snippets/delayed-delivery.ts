@@ -18,8 +18,8 @@ const bus = Bus.configure()
   .withMessageTypes(messageTypes)
   .withPersistence(persistence)
   .withHandler(
-    handlerFor(ChargeCreditCard, async command => {
-      console.log('Charging card', command.creditCardToken)
+    handlerFor(ChargeCreditCard, async ({ creditCardToken }) => {
+      console.log('Charging card', creditCardToken)
     })
   )
   .build()
@@ -51,11 +51,10 @@ const COOLING_OFF_MS = 15 * 60 * 1_000
 // Ships the item once the customer's 15 minutes to cancel have passed
 export const itemPurchasedHandler = handlerFor(
   ItemPurchased,
-  async (event, _attributes, ctx) => {
-    await ctx.send(
-      ShipItem({ itemId: event.itemId, customerId: event.customerId }),
-      { deliverAfter: COOLING_OFF_MS }
-    )
+  async ({ itemId, customerId }, _attributes, ctx) => {
+    await ctx.send(ShipItem({ itemId, customerId }), {
+      deliverAfter: COOLING_OFF_MS
+    })
   }
 )
 // #endregion from-a-handler

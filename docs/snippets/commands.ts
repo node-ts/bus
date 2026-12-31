@@ -24,12 +24,12 @@ await bus.send(chargeCreditCard, {
 // #region function-handler
 export const chargeCreditCardHandler = handlerFor(
   ChargeCreditCard,
-  async (command, _attributes, ctx) => {
-    await paymentService.charge(command.creditCardToken, command.amount)
+  async ({ creditCardToken, amount }, _attributes, ctx) => {
+    await paymentService.charge(creditCardToken, amount)
     await ctx.publish(
       CreditCardCharged({
-        creditCardToken: command.creditCardToken,
-        amount: command.amount,
+        creditCardToken,
+        amount,
         chargedAt: new Date()
       })
     )
@@ -45,15 +45,15 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
   }
 
   async handle(
-    command: ChargeCreditCard,
+    { creditCardToken, amount }: ChargeCreditCard,
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await paymentService.charge(command.creditCardToken, command.amount)
+    await paymentService.charge(creditCardToken, amount)
     await ctx.publish(
       CreditCardCharged({
-        creditCardToken: command.creditCardToken,
-        amount: command.amount,
+        creditCardToken,
+        amount,
         chargedAt: new Date()
       })
     )

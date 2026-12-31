@@ -1,6 +1,6 @@
 ---
 title: Messages and handlers
-description: Declare commands and events in TypeScript with defineCommand and defineEvent, and handle them with plain functions.
+description: Declare commands and events in TypeScript with defineCommand and defineEvent, or as classes, and handle them with plain functions.
 ---
 
 # Messages and handlers
@@ -24,6 +24,8 @@ Declare a message with `defineCommand` or `defineEvent`, from `@node-ts/bus-mess
 - The bus routes messages by their **name**, so make it unique, in a namespace style such as `my-app/accounts/refund-payment`. It's the definition's `NAME`, and the `$name` of each message.
 - The **version** is a number for people and your own handlers. The bus sends it as `$version` and never reads it. [Changing a message](/guide/messages/changing-a-message) says when to increase it, and why a change that breaks others needs a new message instead.
 
+The name and the fields are in separate brackets so that TypeScript can work out the name's type by itself. The second pair stays empty, unless you give it a [schema](#with-a-schema). For a message without fields, leave out the type: `defineCommand('my-app/orders/payment-overdue')()`.
+
 The definition is a function that creates the message from its fields. Pass it to `handlerFor` to handle the message:
 
 <<< @/snippets/declaring-messages.ts#use
@@ -40,7 +42,9 @@ Declare your messages in a package of their own that the services which send and
 
 ### As a class
 
-Choose a class when a message needs methods or getters of its own, or `instanceof`. It extends `Command` or `Event`, and works anywhere a definition does. Both can be mixed, and look the same on the wire. If it has more than one field, take them as one object, so that each is named where the message is created:
+Choose a class when a message needs methods or getters of its own, or `instanceof`. It extends `Command` or `Event`, and works anywhere a definition does. Both can be mixed, and look the same on the wire.
+
+Classes are fully supported, and those you have need no changes: a constructor with a parameter for each field works too. In a new class with more than one field, take them as one object, so that each is named where the message is created:
 
 <<< @/snippets/declaring-messages.ts#class
 

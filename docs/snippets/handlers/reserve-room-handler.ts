@@ -4,11 +4,9 @@ import { reservationService } from '../services/reservation-service.js'
 
 export const reserveRoomHandler = handlerFor(
   ReserveRoom,
-  async (command, _attributes, ctx) => {
-    await reservationService.reserveRoom(command.roomId, command.bookingId)
+  async ({ roomId, bookingId }, _attributes, ctx) => {
+    await reservationService.reserveRoom(roomId, bookingId)
     // Published once the handler resolves, and dropped if it throws
-    await ctx.publish(
-      RoomReserved({ roomId: command.roomId, bookingId: command.bookingId })
-    )
+    await ctx.publish(RoomReserved({ roomId, bookingId }))
   }
 )

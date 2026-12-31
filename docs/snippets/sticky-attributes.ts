@@ -26,17 +26,20 @@ type TenantAttributes = MessageAttributes<
 export const chargeCreditCardHandler = handlerFor<
   ChargeCreditCard,
   TenantAttributes
->(ChargeCreditCard, async (command, { stickyAttributes }, ctx) => {
-  console.log('Charging card', { tenantId: stickyAttributes.tenantId })
-  // CreditCardCharged carries the same sticky attributes
-  await ctx.publish(
-    CreditCardCharged({
-      creditCardToken: command.creditCardToken,
-      amount: command.amount,
-      chargedAt: new Date()
-    })
-  )
-})
+>(
+  ChargeCreditCard,
+  async ({ creditCardToken, amount }, { stickyAttributes }, ctx) => {
+    console.log('Charging card', { tenantId: stickyAttributes.tenantId })
+    // CreditCardCharged carries the same sticky attributes
+    await ctx.publish(
+      CreditCardCharged({
+        creditCardToken,
+        amount,
+        chargedAt: new Date()
+      })
+    )
+  }
+)
 // #endregion handle
 
 const paymentsBus = Bus.configure()

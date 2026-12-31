@@ -22,10 +22,10 @@ export const fulfilmentWorkflow = defineWorkflow(FulfilmentWorkflowState)
     status: 'shipping-item' as const
   }))
   // The state is the second parameter of every handler
-  .when(ItemShipped, (event, state) => {
+  .when(ItemShipped, ({ shippedAt }, state) => {
     console.log('Shipped', { itemId: state.itemId, status: state.status })
     // Return the changes to save
-    return { status: 'emailing-receipt' as const, shippedAt: event.shippedAt }
+    return { status: 'emailing-receipt' as const, shippedAt }
   })
 // #endregion access
 
@@ -45,10 +45,10 @@ export class FulfilmentWorkflow extends Workflow<FulfilmentWorkflowState> {
   }
 
   // The state is the second parameter of every handler
-  shipped(event: ItemShipped, state: FulfilmentWorkflowState) {
+  shipped({ shippedAt }: ItemShipped, state: FulfilmentWorkflowState) {
     console.log('Shipped', { itemId: state.itemId, status: state.status })
     // Return the changes to save
-    return { status: 'emailing-receipt' as const, shippedAt: event.shippedAt }
+    return { status: 'emailing-receipt' as const, shippedAt }
   }
 }
 // #endregion class-access

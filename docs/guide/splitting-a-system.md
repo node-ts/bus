@@ -36,7 +36,7 @@ To choose between the two, ask who should know about whom. An event suits a serv
 
 ## Where the messages live
 
-The services that send a message and those that handle it need the same [definition](/guide/messages#declaring-messages), or one with the same name and fields. Put them in a package of their own, with a file for each owner:
+The services that send a message and those that handle it need the same [definition](/guide/messages#declaring-messages) or class, or one with the same name and fields. Put them in a package of their own, with a file for each owner:
 
 ```
 messages/src/

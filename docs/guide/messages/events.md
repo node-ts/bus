@@ -18,7 +18,7 @@ Declare an event with `defineEvent`. Its name comes first, and the type of its f
 
 <<< @/snippets/messages/credit-card-charged.ts
 
-This returns a function that creates the event from its fields. [Declaring messages](/guide/messages#declaring-messages) covers the name and the version, and events that are classes.
+This returns a function that creates the event from its fields. [Declaring messages](/guide/messages#declaring-messages) covers the name and the version, and [events that are classes](/guide/messages#as-a-class).
 
 ## Publishing an event
 

@@ -36,7 +36,7 @@ export const RoomReserved = defineEvent('reservations/room-reserved')<{
 export type RoomReserved = MessageOf<typeof RoomReserved>
 ```
 
-Each returns a function that creates the message, such as `ReserveRoom({ roomId, bookingId })`. `MessageOf` gives the type of a message.
+Each returns a function that creates the message, such as `ReserveRoom({ roomId, bookingId })`. For its type, such as in a class handler, add `export type ReserveRoom = MessageOf<typeof ReserveRoom>`.
 
 A message that needs methods of its own can be [a class](https://node-ts.github.io/bus/guide/messages#as-a-class) instead.
 

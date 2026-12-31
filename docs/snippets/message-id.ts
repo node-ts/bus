@@ -6,20 +6,23 @@ import { ChargeCreditCard, CreditCardCharged } from './messages/index.js'
 const bus = Bus.configure()
   .withMessageTypes(messageTypes)
   .withHandler(
-    handlerFor(ChargeCreditCard, async (command, attributes, ctx) => {
-      console.log('Charging card', {
-        messageId: attributes.messageId,
-        sentAt: attributes.sentAt
-      })
-      // CreditCardCharged gets a messageId and sentAt of its own
-      await ctx.publish(
-        CreditCardCharged({
-          creditCardToken: command.creditCardToken,
-          amount: command.amount,
-          chargedAt: new Date()
+    handlerFor(
+      ChargeCreditCard,
+      async ({ creditCardToken, amount }, attributes, ctx) => {
+        console.log('Charging card', {
+          messageId: attributes.messageId,
+          sentAt: attributes.sentAt
         })
-      )
-    })
+        // CreditCardCharged gets a messageId and sentAt of its own
+        await ctx.publish(
+          CreditCardCharged({
+            creditCardToken,
+            amount,
+            chargedAt: new Date()
+          })
+        )
+      }
+    )
   )
   .build()
 // #endregion read

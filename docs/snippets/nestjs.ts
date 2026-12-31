@@ -61,8 +61,8 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
     return ChargeCreditCard
   }
 
-  async handle(command: ChargeCreditCard) {
-    await this.gateway.charge(command.creditCardToken, command.amount)
+  async handle({ creditCardToken, amount }: ChargeCreditCard) {
+    await this.gateway.charge(creditCardToken, amount)
   }
 }
 // #endregion class-handler
@@ -79,8 +79,8 @@ export const chargeCreditCardHandlerProvider: Provider = {
 
 // #region function-handler
 export const creditCardChargedHandler = (receipts: Receipts) =>
-  handlerFor(CreditCardCharged, async event =>
-    receipts.record(event.creditCardToken, event.amount)
+  handlerFor(CreditCardCharged, async ({ creditCardToken, amount }) =>
+    receipts.record(creditCardToken, amount)
   )
 // #endregion function-handler
 
@@ -126,9 +126,9 @@ export class ChargeAuditHandler implements Handler<CreditCardCharged> {
     return CreditCardCharged
   }
 
-  async handle(event: CreditCardCharged) {
+  async handle({ chargedAt }: CreditCardCharged) {
     // A Date, which JSON alone would deliver as a string
-    event.chargedAt.toISOString()
+    chargedAt.toISOString()
   }
 }
 // #endregion generated-types

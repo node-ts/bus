@@ -16,9 +16,9 @@ export const fulfilmentWorkflow = defineWorkflow(FulfilmentWorkflowState)
   })
   // ItemShipped is published by the ShipItem handler, so it carries this
   // workflow's id and is routed back to this instance
-  .when(ItemShipped, async (event, { itemId, customerId }, ctx) => {
+  .when(ItemShipped, async ({ shippedAt }, { itemId, customerId }, ctx) => {
     await ctx.send(EmailReceipt({ itemId, customerId }))
-    return { status: 'emailing-receipt' as const, shippedAt: event.shippedAt }
+    return { status: 'emailing-receipt' as const, shippedAt }
   })
   .when(ReceiptEmailed, (_event, _state, ctx) =>
     ctx.complete({ status: 'complete' })

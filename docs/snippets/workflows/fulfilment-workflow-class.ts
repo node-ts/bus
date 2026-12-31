@@ -31,13 +31,13 @@ export class FulfilmentWorkflow extends Workflow<FulfilmentWorkflowState> {
   }
 
   async emailReceipt(
-    event: ItemShipped,
+    { shippedAt }: ItemShipped,
     { itemId, customerId }: FulfilmentWorkflowState,
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
     await ctx.send(EmailReceipt({ itemId, customerId }))
-    return { status: 'emailing-receipt' as const, shippedAt: event.shippedAt }
+    return { status: 'emailing-receipt' as const, shippedAt }
   }
 
   complete() {

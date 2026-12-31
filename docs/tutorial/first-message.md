@@ -31,7 +31,7 @@ Add these three files to the folder. The tab above each file is its path:
 
 ## Declare the messages
 
-There are two kinds of message. A **command**, such as `PlaceOrder`, asks a service to do something. An **event**, such as `OrderPlaced`, says that something happened. The bus delivers a message by its name, such as `sales/place-order`, so each message has a different one.
+There are two kinds of message. A **command**, such as `PlaceOrder`, asks a service to do something. An **event**, such as `OrderPlaced`, says that something happened. The bus delivers a message by its name, such as `sales/place-order`, so each message has a different one. `defineCommand` and `defineEvent` take that name, then the type of the message's fields, and end with `()`. You get a function that creates the message, such as `PlaceOrder({ orderId, item, amount })`.
 
 ::: code-group
 

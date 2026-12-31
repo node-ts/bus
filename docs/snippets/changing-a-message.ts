@@ -33,11 +33,13 @@ export const OrderPlacedV2 = defineEvent('my-app/sales/order-placed-v2')<{
 // #endregion messages
 
 // #region handle-both
-const orderPlacedHandler = handlerFor(OrderPlaced, async order =>
-  printLabel(order.orderId, parseAddress(order.address))
+const orderPlacedHandler = handlerFor(
+  OrderPlaced,
+  async ({ orderId, address }) => printLabel(orderId, parseAddress(address))
 )
-const orderPlacedV2Handler = handlerFor(OrderPlacedV2, async order =>
-  printLabel(order.orderId, order.address)
+const orderPlacedV2Handler = handlerFor(
+  OrderPlacedV2,
+  async ({ orderId, address }) => printLabel(orderId, address)
 )
 
 export const configureShipping = (): BusConfiguration =>

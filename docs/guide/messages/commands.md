@@ -17,7 +17,7 @@ Declare a command with `defineCommand`. Its name comes first, and the type of it
 
 <<< @/snippets/messages/charge-credit-card.ts
 
-This returns a function that creates the command from its fields. [Declaring messages](/guide/messages#declaring-messages) covers the name and the version, and commands that are classes.
+This returns a function that creates the command from its fields. [Declaring messages](/guide/messages#declaring-messages) covers the name and the version, and [commands that are classes](/guide/messages#as-a-class).
 
 ## Sending a command
 

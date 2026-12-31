@@ -12,7 +12,11 @@ import {
   workflowContext,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { MessageAttributes, messageAttributes } from '@node-ts/bus-messages'
+import {
+  MessageAttributes,
+  messageAttributes,
+  MessageOf
+} from '@node-ts/bus-messages'
 import { deepStrictEqual, strictEqual } from 'node:assert'
 import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 import { messageTypes } from './message-types.generated.js'
@@ -174,7 +178,7 @@ strictEqual(alreadyPaid.state?.status, 'paid')
 
 // #region idle
 const queue = new InMemoryQueue()
-const reserved: RoomReserved[] = []
+const reserved: MessageOf<typeof RoomReserved>[] = []
 const bus = Bus.configure()
   .withMessageTypes(messageTypes)
   .withTransport(queue)

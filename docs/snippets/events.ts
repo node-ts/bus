@@ -24,7 +24,8 @@ await bus.publish(creditCardCharged, {
 // #region function-handler
 export const creditCardChargedHandler = handlerFor(
   CreditCardCharged,
-  async event => receiptService.record(event.creditCardToken, event.amount)
+  async ({ creditCardToken, amount }) =>
+    receiptService.record(creditCardToken, amount)
 )
 // #endregion function-handler
 
@@ -35,8 +36,8 @@ export class CreditCardChargedHandler implements Handler<CreditCardCharged> {
     return CreditCardCharged
   }
 
-  async handle(event: CreditCardCharged) {
-    await receiptService.record(event.creditCardToken, event.amount)
+  async handle({ creditCardToken, amount }: CreditCardCharged) {
+    await receiptService.record(creditCardToken, amount)
   }
 }
 // #endregion class-handler

@@ -4,6 +4,7 @@ import {
   Middleware,
   OutgoingContext
 } from '@node-ts/bus-core'
+import { MessageOf } from '@node-ts/bus-messages'
 import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
 import { deepStrictEqual } from 'node:assert'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -99,7 +100,10 @@ Bus.configure().withMiddleware({
 Bus.configure().withMiddleware({
   incoming: async (context, next) => {
     const { message } = context
-    if (message.$name === ReserveRoom.NAME && !('bookingId' in message)) {
+    if (
+      message.$name === ReserveRoom.NAME &&
+      !(message as MessageOf<typeof ReserveRoom>).bookingId
+    ) {
       // Retrying can't fix it, so send it straight to the dead letter queue
       await context.failMessage()
       // Not calling next() skips the handlers

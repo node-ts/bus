@@ -13,7 +13,7 @@ The files go in the project from [Installation](/getting-started/installation). 
 
 1. **Declare the messages**
 
-   `defineCommand` and `defineEvent` take the name that the bus routes the message by, and the type of its fields. They return a function that creates the message. In `src/messages/reserve-room.ts`:
+   `defineCommand` and `defineEvent` take the name that the bus routes the message by, then the type of its fields between `<` and `>`. End with empty brackets: a [schema](/guide/messages/schemas) goes inside them, instead of the type. You get a function that creates the message. In `src/messages/reserve-room.ts`:
 
    <<< @/snippets/messages/reserve-room.ts
 
