@@ -156,7 +156,7 @@ export interface FunctionWorkflow<
    * running instance, whose `$version` is 1 or more, so other fields may or may not be set.
    * @returns A new workflow with the handler added
    * @throws WorkflowAlreadyStartedByMessage if the workflow is already started by `message`
-   * @throws WorkflowKeyMisconfigured if `mapping` is missing
+   * @throws WorkflowKeyMisconfigured if `mapping` or `handler` is missing
    * @example
    * defineWorkflow(OrderState).startedBy(
    *   OrderPlaced,
@@ -340,6 +340,12 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
         throw new WorkflowKeyMisconfigured(
           name,
           `startedBy(${getMessageName(message)}) was given a mapping that's ${String(mapping)}`
+        )
+      }
+      if (typeof handler !== 'function') {
+        throw new WorkflowKeyMisconfigured(
+          name,
+          `startedBy(${getMessageName(message)}) was given no handler function`
         )
       }
       return createFunctionWorkflow(

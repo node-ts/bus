@@ -13,6 +13,7 @@ import {
   ParkedOutgoingMessagesQuery
 } from '../../outgoing-message'
 import { ClassConstructor } from '../../util'
+import { pairSaveAndInsert } from '../assert-workflow-keys-supported'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
 import {
   OutgoingMessageStoredConcurrently,
@@ -313,7 +314,7 @@ export class InMemoryPersistence implements Persistence {
         )
       }
     }
-    return {
+    return pairSaveAndInsert<Required<PersistenceTransaction>>({
       getWorkflowState: async query => {
         assertActive('getWorkflowState')
         return this.findWorkflowState(
@@ -367,7 +368,7 @@ export class InMemoryPersistence implements Persistence {
         isActive = false
         endHeldIncomingMessages()
       }
-    }
+    })
   }
 
   /**

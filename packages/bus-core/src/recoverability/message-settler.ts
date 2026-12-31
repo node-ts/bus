@@ -14,6 +14,8 @@ import { Milliseconds, serializeError } from '../util'
 import { isInstanceOf } from '../util/error-text'
 import { MessageOutcome } from '../wide-events'
 import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
+import { WorkflowKeyHeld } from '../workflow/persistence/error'
+import { causedBy } from './caused-by'
 import { createMessageFailure } from './create-message-failure'
 import {
   FailMessageRequested,
@@ -55,6 +57,20 @@ export type Settlement =
  * dead-letters it is noticed. The default policy stops well before the first.
  */
 const UNHANDLED_WARNING_INTERVAL_ATTEMPTS = 100
+
+/**
+ * How long a message waits before it's handled again when the key of a workflow it starts is held by a transaction that
+ * hasn't ended. It varies, so that messages for one key don't come back together, and is longer than a persistence waits
+ * for the key, so that they leave most of the bus' workers and connections to other messages.
+ */
+const MIN_KEY_HELD_DELAY_MS: Milliseconds = 2_000
+const MAX_KEY_HELD_DELAY_MS: Milliseconds = 5_000
+
+const keyHeldDelay = (): Milliseconds =>
+  Math.round(
+    MIN_KEY_HELD_DELAY_MS +
+      Math.random() * (MAX_KEY_HELD_DELAY_MS - MIN_KEY_HELD_DELAY_MS)
+  )
 
 /**
  * Creates `requestedSettlement()` for one message, reading its own lifecycle context however late it's called
@@ -168,7 +184,9 @@ export class MessageSettler<TTransportMessage> {
   }
 
   /**
-   * Deletes, returns or dead-letters a message once its handling has finished
+   * Deletes, returns or dead-letters a message once its handling has finished. One that found the key of a workflow held by
+   * a transaction that hasn't ended goes back without counting an attempt where the transport can do that, and is never
+   * dead-lettered for it.
    * @param message the message that was handled
    * @param handlingFailure what the incoming middleware or handlers threw, if anything
    * @param isShuttingDown whether its handlers were told to stop because the bus is. If they fail then, the recoverability
@@ -190,8 +208,10 @@ export class MessageSettler<TTransportMessage> {
       handlingFailure?.error,
       HandlerNotRegistered
     )
+    // Whatever else failed. In Postgres, its other handlers' statements fail with it.
+    const isKeyHeld = causedBy(handlingFailure?.error, [WorkflowKeyHeld])
     if (handlingFailure && !isUnhandled) {
-      this.logger[isShuttingDown ? 'warn' : 'error'](
+      this.logger[isShuttingDown || isKeyHeld ? 'warn' : 'error'](
         'Message was unsuccessfully handled',
         {
           ...description,
@@ -227,9 +247,16 @@ export class MessageSettler<TTransportMessage> {
     if (isShuttingDown && this.transport.setAside && !this.hasReceiver) {
       return this.setAside(message, 0)
     }
-    const action = isShuttingDown
+    if (isKeyHeld && this.transport.setAside && !this.hasReceiver) {
+      return this.setAside(message, keyHeldDelay())
+    }
+    let action = isShuttingDown
       ? retry(0)
       : this.decideRecoverability(message, error)
+    if (isKeyHeld && action.action === 'deadLetter') {
+      // Nothing is wrong with the message, and the transaction that holds the key ends sooner or later
+      action = retry(keyHeldDelay())
+    }
     if (action.action === 'deadLetter') {
       await this.deadLetterMessage(message, error)
       return { outcome: MessageOutcome.DeadLettered }

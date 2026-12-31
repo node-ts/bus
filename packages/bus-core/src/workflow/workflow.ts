@@ -4,16 +4,19 @@ import {
   MessageDeclaration
 } from '@node-ts/bus-messages'
 import { HandlerContext } from '../handler'
+import { getMessageName } from '../handler/get-message-name'
 import { ClassConstructor } from '../util'
 import {
   WorkflowAlreadyHandlesMessage,
   WorkflowAlreadyStartedByMessage,
+  WorkflowKeyMisconfigured,
   WorkflowMappingInvalid
 } from './error'
 import {
   CheckedStartOptions,
   CheckedWhenOptions,
   CheckedWorkflowMapping,
+  ContinuesRunning,
   KeyedStartState,
   MessageWorkflowMapping,
   WorkflowStartMapping
@@ -161,17 +164,18 @@ type CheckedClassStartingState<
   THandlerName extends keyof WorkflowType,
   WorkflowStateType extends WorkflowState,
   TMapping
-> = TMapping extends { ifRunning: 'ignore' }
-  ? unknown
-  : WorkflowType[THandlerName] extends (
-        message: any,
-        workflowState: KeyedStartState<WorkflowStateType, TMapping>,
-        ...rest: any[]
-      ) => unknown
+> =
+  ContinuesRunning<TMapping> extends false
     ? unknown
-    : {
-        "With ifRunning: 'continue' the instance may be new, so type the state parameter as StartingWorkflowState<State, Key>": THandlerName
-      }
+    : WorkflowType[THandlerName] extends (
+          message: any,
+          workflowState: KeyedStartState<WorkflowStateType, TMapping>,
+          ...rest: any[]
+        ) => unknown
+      ? unknown
+      : {
+          "With ifRunning: 'continue' the instance may be new, so type the state parameter as StartingWorkflowState<State, Key>": THandlerName
+        }
 
 /**
  * A `when` handler of a class workflow, as the mapper stores it
@@ -188,8 +192,7 @@ export type OnWhenHandler = {
 const findMappingProblem = (
   message: unknown,
   workflowHandler: unknown,
-  customLookup: unknown,
-  needsLookup: boolean
+  customLookup: unknown
 ): string | undefined => {
   if (message === undefined || message === null) {
     return `no message (${String(message)})`
@@ -197,7 +200,7 @@ const findMappingProblem = (
   if (typeof workflowHandler !== 'string') {
     return `a handler name that isn't a string (${String(workflowHandler)})`
   }
-  if (customLookup === undefined && !needsLookup) {
+  if (customLookup === undefined) {
     return undefined
   }
   if (typeof customLookup !== 'object' || customLookup === null) {
@@ -262,8 +265,8 @@ export class WorkflowMapper<
    * @param mapping Which field of the state holds the key, how to find its value in `message`, and what to do when the
    * key's instance is running or has completed. Either all of a workflow's `startedBy` have one, or none.
    * @throws WorkflowAlreadyStartedByMessage if the workflow is already started by `message`
-   * @throws WorkflowMappingInvalid if `message` is missing, `workflowHandler` isn't a string, or `mapping` has no `lookup`
-   * function or `mapsTo` field
+   * @throws WorkflowMappingInvalid if `message` is missing or `workflowHandler` isn't a string
+   * @throws WorkflowKeyMisconfigured if `mapping` is missing
    * @example
    * mapper
    *   .withState(OrderState)
@@ -326,13 +329,14 @@ export class WorkflowMapper<
     ...mappings: unknown[]
   ): this {
     const [mapping] = mappings
-    this.assertMapping(
-      'startedBy',
-      message,
-      workflowHandler,
-      mapping,
-      mappings.length > 0
-    )
+    this.assertMapping('startedBy', message, workflowHandler)
+    if (mappings.length > 0 && !mapping) {
+      // Without this, it would start an instance for each message. What's in a mapping is checked with the others'.
+      throw new WorkflowKeyMisconfigured(
+        this.workflow.name,
+        `startedBy(${getMessageName(message)}) was given a mapping that's ${String(mapping)}`
+      )
+    }
     if (this.onStartedBy.has(message)) {
       throw new WorkflowAlreadyStartedByMessage(this.workflow.name, message)
     }
@@ -398,15 +402,9 @@ export class WorkflowMapper<
     mapperMethod: 'startedBy' | 'when',
     message: unknown,
     workflowHandler: unknown,
-    customLookup: unknown,
-    needsLookup = false
+    customLookup?: unknown
   ): void {
-    const problem = findMappingProblem(
-      message,
-      workflowHandler,
-      customLookup,
-      needsLookup
-    )
+    const problem = findMappingProblem(message, workflowHandler, customLookup)
     if (problem) {
       throw new WorkflowMappingInvalid(
         this.workflow.name,

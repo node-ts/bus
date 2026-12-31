@@ -37,18 +37,20 @@ export class WorkflowKeysNotSupported extends Error {
   /**
    * @param persistenceName The class name of the bus' persistence, such as `MyPersistence`
    * @param reason Why it can't
+   * @param workflowName The workflow that needs it: the name of its class, or the `$name` of its state
    */
   constructor(
     readonly persistenceName: string,
-    readonly reason: WorkflowKeysNotSupportedReason
+    readonly reason: WorkflowKeysNotSupportedReason,
+    readonly workflowName: string
   ) {
     super(
-      `A startedBy() with a mapping needs a persistence that keeps keys unique, but ${persistenceName} ${PROBLEMS[reason]}`
+      `Workflow ${workflowName} is started by a key, which needs a persistence that keeps keys unique, but ${persistenceName} ${PROBLEMS[reason]}`
     )
     this.help =
       reason === WorkflowKeysNotSupportedReason.OnlySaveOverridden
-        ? `Override insertWorkflowState() wherever saveWorkflowState() is, with the same changes to what's stored. Or leave the mapping out of startedBy().`
-        : `If ${persistenceName} comes from a package, update that. If it's your own, implement insertWorkflowState() both on it and on the transactions it begins. Or leave the mapping out of startedBy().`
+        ? `Override insertWorkflowState() wherever saveWorkflowState() is, on the persistence and on the transactions it begins, with the same changes to what's stored. Or leave the mapping out of the startedBy() of ${workflowName}.`
+        : `If ${persistenceName} comes from a package, update that. If it's your own, implement insertWorkflowState() both on it and on the transactions it begins. Or leave the mapping out of the startedBy() of ${workflowName}.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

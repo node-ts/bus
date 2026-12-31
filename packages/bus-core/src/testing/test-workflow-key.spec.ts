@@ -196,6 +196,14 @@ describe('testWorkflow', () => {
       expect((await sut.when(giveBack)).handled).toEqual(false)
     })
 
+    it("should drop a message with ifNotFound: 'retry' whose value is never a key", async () => {
+      const sut = createScenario({ ifRunning: 'ignore' })
+      const { handled } = await sut.when(
+        ReturnBike({ bikeId: 'x'.repeat(513) })
+      )
+      expect(handled).toEqual(false)
+    })
+
     it('should throw when the mappings cannot be used', () => {
       expect(() => createScenario({ ifRunning: undefined as never })).toThrow(
         WorkflowKeyMisconfigured

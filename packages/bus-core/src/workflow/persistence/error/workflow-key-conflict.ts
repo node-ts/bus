@@ -3,7 +3,7 @@
  * start a workflow for the same key at once. The message is retried, and then finds the other's instance.
  */
 export class WorkflowKeyConflict extends Error {
-  readonly help =
+  readonly help: string =
     'Another message started the workflow for the same key first. Retry the operation, which then finds that instance.' +
     " If it keeps failing, a completed instance may have had its key's field changed or removed by hand: delete its row," +
     ' or clear its key too.'

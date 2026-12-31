@@ -30,10 +30,6 @@ import { FunctionWorkflow } from '../define-workflow'
 import {
   WorkflowAlreadyInitialized,
   WorkflowHandlerFailed,
-  WorkflowInstanceNotFound,
-  WorkflowKeyInvalid,
-  WorkflowKeysNotSupported,
-  WorkflowKeysNotSupportedReason,
   WorkflowNameAlreadyRegistered,
   WorkflowNotRecognized,
   WorkflowRegisteredAfterInitialization
@@ -50,17 +46,18 @@ import {
 import {
   InsertWorkflowStateOptions,
   PersistedWorkflow,
-  Persistence,
-  WorkflowStateQuery
+  Persistence
 } from '../persistence'
 import { resolveKeyField } from '../resolve-key-field'
-import { toPersistedLookupValue } from '../to-persisted-lookup-value'
 import { Workflow } from '../workflow'
 import { WorkflowContext } from '../workflow-context'
-import { createWorkflowKey, resolveWorkflowKeyValue } from '../workflow-key'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
 import { WorkflowHandlerResult } from '../workflow-state-change'
 import { WorkflowHandlerFn } from './workflow-handler-fn'
+import {
+  FindableWorkflow,
+  WorkflowInstanceFinder
+} from './workflow-instance-finder'
 
 /**
  * A default lookup that will match a workflow by its id with the workflowId
@@ -72,31 +69,6 @@ const workflowLookup: MessageWorkflowMapping = {
     attributes: MessageAttributes<{}, { workflowId: string | undefined }>
   ) => attributes.stickyAttributes.workflowId,
   mapsTo: '$workflowId'
-}
-
-/**
- * The most ids of workflow instances logged for a message that matches them
- */
-const MAX_LOGGED_WORKFLOW_IDS = 5
-
-/**
- * A message that a workflow handles, which found no running instance of it
- */
-interface UnmatchedWorkflowMessage {
-  message: Message
-  attributes: MessageAttributes
-  workflowName: string
-  workflowStateType: ClassConstructor<WorkflowState>
-  mapsTo: MessageWorkflowMapping['mapsTo']
-  ifNotFound: MessageWorkflowMapping['ifNotFound']
-  /**
-   * What the lookup of the mapping returned for the message
-   */
-  lookupResult: unknown
-  /**
-   * What the persistence was asked for, or `undefined` if no instance can have what the lookup returned
-   */
-  lookupValue: WorkflowStateQuery['value'] | undefined
 }
 
 /**
@@ -152,27 +124,9 @@ interface WorkflowHandlers {
 /**
  * A workflow that's been checked, with the field of its state that holds its key, if it has one
  */
-interface InitializedWorkflow extends WorkflowHandlers {
+interface InitializedWorkflow extends WorkflowHandlers, FindableWorkflow {
   keyField: string | undefined
 }
-
-/**
- * Names the type of a lookup value for a log, without the value, such as `Array` or `Object`
- */
-const describeType = (value: unknown): string =>
-  typeof value === 'object'
-    ? (value?.constructor?.name ?? 'object')
-    : typeof value
-
-/**
- * Describes the workflow instances a message is ignored for, for a log
- */
-const describeInstances = (workflowState: WorkflowState[]) => ({
-  instances: workflowState.length,
-  workflowIds: workflowState
-    .slice(0, MAX_LOGGED_WORKFLOW_IDS)
-    .map(state => state.$workflowId)
-})
 
 /**
  * Names a workflow for a log or an error
@@ -226,6 +180,7 @@ export class WorkflowRegistry {
   private messageHandlingContext: MessageHandlingContext
   private messageLifecycleContext: MessageLifecycleContext
   private unitOfWorkContext: UnitOfWorkContext
+  private instanceFinder: WorkflowInstanceFinder
 
   /**
    * @param dependencies what the parts of the bus the registry belongs to share
@@ -255,6 +210,11 @@ export class WorkflowRegistry {
     this.messageHandlingContext = messageHandlingContext
     this.messageLifecycleContext = messageLifecycleContext
     this.unitOfWorkContext = unitOfWorkContext
+    this.instanceFinder = new WorkflowInstanceFinder(
+      this.logger,
+      dependencies.serializer,
+      () => this.workflowStateStore()
+    )
   }
 
   /**
@@ -358,12 +318,16 @@ export class WorkflowRegistry {
           workflowHandlers.startedBy,
           ([message, { customLookup }]) => [message, customLookup] as const
         ),
-        workflowHandlers.when.keys()
+        Array.from(
+          workflowHandlers.when,
+          ([message, { customLookup }]) => [message, customLookup] as const
+        )
       )
       if (keyField !== undefined) {
         assertWorkflowKeysSupported(
           this.persistence,
-          this.persistence.constructor.name
+          this.persistence.constructor.name,
+          workflowHandlers.workflowName
         )
       }
       const initializedWorkflow = { ...workflowHandlers, keyField }
@@ -582,12 +546,24 @@ export class WorkflowRegistry {
           workflowName,
           messageConstructor,
           async (message, messageAttributes, context) => {
-            if (customLookup) {
-              await this.startOrContinueWorkflow(
+            const keyed = customLookup
+              ? await this.instanceFinder.findToStart(
+                  message,
+                  messageAttributes,
+                  workflow,
+                  customLookup,
+                  async () => context.failMessage()
+                )
+              : undefined
+            if (keyed?.action === 'ignore') {
+              return
+            }
+            if (keyed?.action === 'continue') {
+              await this.dispatchMessageToWorkflowInstances(
                 message,
                 messageAttributes,
                 workflow,
-                customLookup,
+                keyed.instances,
                 invoke,
                 context
               )
@@ -602,107 +578,16 @@ export class WorkflowRegistry {
               message,
               messageAttributes,
               workflow,
-              this.createWorkflowState(workflowStateType),
+              Object.assign(
+                this.createWorkflowState(workflowStateType),
+                keyed?.initialState
+              ),
               invoke,
-              context
+              context,
+              keyed?.insert
             )
           }
         )
-      }
-    )
-  }
-
-  /**
-   * Handles a message that starts a workflow by a key: with the running instances that have it, as the mapping says, or
-   * else with a new one, which is inserted under the key. Instances are looked for by the field rather than by the key,
-   * so those saved before the workflow had a key are found too. If another message inserts the key meanwhile, saving
-   * throws `WorkflowKeyConflict`, and the retry finds that instance.
-   * @throws WorkflowKeyInvalid if the message has no key that can be stored, and it's failed
-   */
-  private async startOrContinueWorkflow(
-    message: Message,
-    attributes: MessageAttributes,
-    workflow: InitializedWorkflow,
-    { lookup, mapsTo, ifRunning, ifCompleted }: WorkflowStartMapping,
-    invoke: WorkflowHandlerInvoker,
-    context: HandlerContext
-  ): Promise<void> {
-    const { workflowName, workflowStateType, workflowStateName } = workflow
-    const logContext = {
-      messageName: message.$name,
-      messageId: attributes.messageId,
-      workflowName,
-      mapsTo
-    }
-    const lookupResult: unknown = lookup(message, attributes)
-    const { value, problem } = resolveWorkflowKeyValue(
-      lookupResult,
-      this.dependencies.serializer
-    )
-    if (problem !== undefined) {
-      // Ignoring it could lose an order, and a retry can't change what's in the message
-      await context.failMessage()
-      throw new WorkflowKeyInvalid(workflowName, message.$name, mapsTo, problem)
-    }
-
-    const startsNewIfCompleted = ifCompleted === 'startNew'
-    const found = await this.workflowStateStore().getWorkflowState({
-      workflowStateType,
-      field: mapsTo as WorkflowStateQuery['field'],
-      value,
-      includeCompleted: !startsNewIfCompleted
-    })
-    const running = found.filter(
-      state => state.$status !== WorkflowStatus.Complete
-    )
-
-    if (running.length && ifRunning === 'ignore') {
-      this.logger.debug(
-        'Workflow instance for message is already running. Ignoring.',
-        { ...logContext, ...describeInstances(running) }
-      )
-      return
-    }
-    if (running.length) {
-      await this.dispatchMessageToWorkflowInstances(
-        message,
-        attributes,
-        workflow,
-        running,
-        invoke,
-        context
-      )
-      return
-    }
-    if (found.length) {
-      this.logger.info(
-        'Workflow instance for message has already completed, so it is not started again. Ignoring.',
-        {
-          ...logContext,
-          ...describeInstances(found),
-          help:
-            "A completed instance keeps its key until it's deleted, so that a late copy of the message can't repeat its" +
-            ` work. To start another for the same ${mapsTo}, add ifCompleted: 'startNew' to the mapping of` +
-            ` startedBy(${message.$name}).`
-        }
-      )
-      return
-    }
-
-    this.logger.debug('Starting new workflow instance', logContext)
-    await this.dispatchMessageToWorkflowInstance(
-      message,
-      attributes,
-      workflow,
-      // What the lookup returned, rather than the value that's stored, so a Date is still one
-      Object.assign(this.createWorkflowState(workflowStateType), {
-        [mapsTo]: lookupResult
-      }),
-      invoke,
-      context,
-      {
-        key: createWorkflowKey(workflowStateName, mapsTo, value),
-        replaceCompleted: startsNewIfCompleted
       }
     )
   }
@@ -711,7 +596,7 @@ export class WorkflowRegistry {
     workflow: InitializedWorkflow,
     handlerRegistry: HandlerRegistry
   ): void {
-    const { workflowName, workflowStateType } = workflow
+    const { workflowName } = workflow
     this.logger.debug('Registering handles for workflow', {
       workflowName,
       numHandlers: workflow.when.size
@@ -730,37 +615,13 @@ export class WorkflowRegistry {
             messageId: attributes.messageId,
             workflowName
           })
-          const lookupResult: unknown = messageMapping.lookup(
+          const storedWorkflowState = await this.instanceFinder.findToHandle(
             message,
-            attributes
+            attributes,
+            workflow,
+            messageMapping
           )
-          const lookupValue = toPersistedLookupValue(
-            lookupResult,
-            this.dependencies.serializer
-          )
-          const storedWorkflowState =
-            lookupValue !== undefined
-              ? await this.workflowStateStore().getWorkflowState({
-                  workflowStateType,
-                  field: messageMapping.mapsTo,
-                  value: lookupValue,
-                  includeCompleted: false
-                })
-              : []
-
           if (!storedWorkflowState.length) {
-            // Read in the message's transaction too, so a miss doesn't wait for a second connection while the
-            // transaction holds one
-            await this.ignoreUnmatchedMessage(this.workflowStateStore(), {
-              message,
-              attributes,
-              workflowName,
-              workflowStateType,
-              mapsTo: messageMapping.mapsTo,
-              ifNotFound: messageMapping.ifNotFound,
-              lookupResult,
-              lookupValue
-            })
             return
           }
 
@@ -813,102 +674,6 @@ export class WorkflowRegistry {
     }
     if (reasons.length) {
       throw new HandlerDispatchRejected(reasons)
-    }
-  }
-
-  /**
-   * Logs a message that found no running workflow instance, which is then ignored. A message for an instance that
-   * has completed, such as a timeout that arrives after the step it guards, is expected, so it's logged at debug.
-   * One that matches no instance at all may be misrouted or mapped wrongly, so it's logged as a warning. So is one
-   * whose lookup value has the wrong type. It isn't failed: retrying can't change what's in the message, and an error
-   * would also fail the message's other handlers. With `ifNotFound: 'retry'`, one that matches no completed instance is.
-   * @param store where to look for completed instances: the message's transaction or the persistence
-   * @param unmatched the message, and the workflow and mapping it found no running instance with
-   * @throws WorkflowInstanceNotFound if the mapping says to retry the message
-   */
-  private async ignoreUnmatchedMessage(
-    store: Pick<Persistence, 'getWorkflowState'>,
-    unmatched: UnmatchedWorkflowMessage
-  ): Promise<void> {
-    const {
-      message,
-      attributes,
-      workflowName,
-      workflowStateType,
-      mapsTo,
-      ifNotFound,
-      lookupResult,
-      lookupValue
-    } = unmatched
-    const logContext = {
-      messageName: message.$name,
-      messageId: attributes.messageId,
-      workflowName,
-      mapsTo
-    }
-
-    if (
-      lookupValue === undefined &&
-      ![undefined, null, ''].includes(lookupResult as string | null | undefined)
-    ) {
-      this.logger.warn(
-        "A workflow message's lookup value has a type that no workflow instance is found by. Ignoring.",
-        {
-          ...logContext,
-          lookupValueType: describeType(lookupResult),
-          help:
-            `The lookup of ${workflowName} returned a value of type ${describeType(lookupResult)} to match against` +
-            ` ${mapsTo}. It must return a string, finite number, bigint, boolean or Date that the serializer writes as` +
-            ` a string, number or boolean.`
-        }
-      )
-      return
-    }
-
-    // Only read on a miss, so a message for a running instance costs no extra query, and only with a value to find
-    const workflowState =
-      lookupValue !== undefined
-        ? await store.getWorkflowState({
-            workflowStateType,
-            field: mapsTo,
-            value: lookupValue,
-            includeCompleted: true
-          })
-        : []
-    // An instance that started since the first query is running, not completed, so it doesn't count
-    const completed = workflowState.filter(
-      state => state.$status === WorkflowStatus.Complete
-    )
-    if (
-      ifNotFound === 'retry' &&
-      lookupValue !== undefined &&
-      // One that started since the first query hasn't been given the message, so that's retried too
-      (!completed.length || completed.length < workflowState.length)
-    ) {
-      throw new WorkflowInstanceNotFound(workflowName, message.$name, mapsTo)
-    }
-
-    if (completed.length) {
-      const { instances, workflowIds } = describeInstances(completed)
-      this.logger.debug(
-        'Workflow instance for message has already completed. Ignoring.',
-        { ...logContext, completedInstances: instances, workflowIds }
-      )
-    } else {
-      const lookupValueType =
-        lookupValue !== undefined ? describeType(lookupResult) : undefined
-      this.logger.warn('No workflow instance found for message. Ignoring.', {
-        ...logContext,
-        lookupValueType,
-        help:
-          `Check that the message was meant for ${workflowName}, and that its lookup returns the ${mapsTo}` +
-          ` of an instance` +
-          (lookupValueType
-            ? `, with the type it has in the state: it returned a value of type ${lookupValueType}`
-            : '') +
-          `. With the default mapping, only messages sent from the workflow, or from handlers of the` +
-          ` messages it sent, carry its workflowId.`
-      })
     }
   }
 
@@ -1079,7 +844,7 @@ export class WorkflowRegistry {
         }
       )
 
-      await this.persist(updatedWorkflowState, insert)
+      await this.persist(updatedWorkflowState, workflowName, insert)
     }
   }
 
@@ -1109,6 +874,7 @@ export class WorkflowRegistry {
 
   private async persist(
     data: WorkflowState,
+    workflowName: string,
     insert: InsertWorkflowStateOptions | undefined
   ) {
     this.unrestoredValueWarning.checkSavedState(data)
@@ -1119,14 +885,15 @@ export class WorkflowRegistry {
     const store = this.workflowStateStore()
     if (!insert) {
       await store.saveWorkflowState(plainWorkflowState)
-    } else if (store.insertWorkflowState) {
-      await store.insertWorkflowState(plainWorkflowState, insert)
     } else {
       // initialize() checked one transaction, but nothing makes a persistence begin the same kind each time
-      throw new WorkflowKeysNotSupported(
+      assertWorkflowKeysSupported(
+        store,
         this.persistence.constructor.name,
-        WorkflowKeysNotSupportedReason.NotImplementedInTransaction
+        workflowName,
+        store !== this.persistence
       )
+      await store.insertWorkflowState!(plainWorkflowState, insert)
     }
     this.logger.debug('Workflow state saved', {
       workflowId: data.$workflowId

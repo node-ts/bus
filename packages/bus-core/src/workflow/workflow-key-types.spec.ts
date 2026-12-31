@@ -171,6 +171,89 @@ describe('startedBy with a mapping', () => {
     expect(checks).toBeInstanceOf(Function)
   })
 
+  it('should compile a handler that types its state, with an inline lookup that has no types', () => {
+    // The compiler checks the handler before it knows the type of such a mapping
+    const checks = () => {
+      const starting = (_message: Message, state: Starting) => ({
+        address: state.address
+      })
+      const full = (_message: Message, state: OrderState) => ({
+        address: state.address.trim()
+      })
+      workflow
+        .startedBy(
+          PlaceOrder,
+          { lookup: m => m.orderId, mapsTo: 'orderId', ifRunning: 'continue' },
+          starting
+        )
+        .startedBy(
+          PayOrder,
+          { lookup: m => m.orderId, mapsTo: 'orderId', ifRunning: 'continue' },
+          (_message, state: Starting) => ({ address: state.address })
+        )
+      workflow
+        .startedBy(
+          PlaceOrder,
+          { lookup: m => m.orderId, mapsTo: 'orderId', ifRunning: 'ignore' },
+          full
+        )
+        .startedBy(
+          PayOrder,
+          { lookup: m => m.orderId, mapsTo: 'orderId', ifRunning: 'ignore' },
+          (_message, state: OrderState) => ({ address: state.address })
+        )
+      mapper
+        .startedBy(PlaceOrder, 'place', {
+          lookup: m => m.orderId,
+          mapsTo: 'orderId',
+          ifRunning: 'continue'
+        })
+        .startedBy(PlaceOrder, 'takesFullState', {
+          lookup: m => m.orderId,
+          mapsTo: 'orderId',
+          ifRunning: 'ignore'
+        })
+    }
+    expect(checks).toBeInstanceOf(Function)
+  })
+
+  it('should reject a wrong inline mapping where it is wrong, whatever state the handler takes', () => {
+    const checks = () => {
+      // @ts-expect-error ifRunning has no default
+      mapper.startedBy(PlaceOrder, 'takesFullState', {
+        lookup: m => m.orderId,
+        mapsTo: 'orderId'
+      })
+      mapper.startedBy(PlaceOrder, 'takesFullState', {
+        // @ts-expect-error orderId is a string, which a number never matches
+        lookup: m => m.line,
+        mapsTo: 'orderId',
+        ifRunning: 'ignore'
+      })
+      mapper.startedBy(PlaceOrder, 'takesFullState', {
+        lookup: m => m.orderId,
+        // @ts-expect-error the bus sets $workflowId
+        mapsTo: '$workflowId',
+        ifRunning: 'ignore'
+      })
+      mapper.startedBy(
+        PlaceOrder,
+        // @ts-expect-error address may be missing
+        'takesFullState',
+        { lookup: m => m.orderId, mapsTo: 'orderId', ifRunning: 'continue' }
+      )
+      workflow.startedBy(
+        PlaceOrder,
+        { lookup: m => m.orderId, mapsTo: 'orderId', ifRunning: 'continue' },
+        // @ts-expect-error address may be missing
+        (_message: Message, state: OrderState) => ({
+          address: state.address.trim()
+        })
+      )
+    }
+    expect(checks).toBeInstanceOf(Function)
+  })
+
   it('should leave the parameters of a start without a mapping last', () => {
     // Code that wraps startedBy may read them, and the compiler takes those of the last overload
     type StartedBy = FunctionWorkflow<OrderState>['startedBy']

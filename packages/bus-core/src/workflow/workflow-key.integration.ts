@@ -5,11 +5,16 @@ import {
 } from '@node-ts/bus-messages'
 import { handlerFor } from '../handler'
 import { Logger } from '../logger'
-import { deadLetter } from '../recoverability'
+import { deadLetter, retry } from '../recoverability'
 import { Bus, BusInstance } from '../service-bus'
-import { InMemoryQueue } from '../transport'
+import { InMemoryMessage, InMemoryQueue, TransportMessage } from '../transport'
+import { Milliseconds } from '../util'
 import { defineWorkflow } from './define-workflow'
-import { WorkflowKeyMisconfigured, WorkflowKeysNotSupported } from './error'
+import {
+  WorkflowKeyMisconfigured,
+  WorkflowKeysNotSupported,
+  WorkflowKeysNotSupportedReason
+} from './error'
 import {
   MessageWorkflowMapping,
   StartingWorkflowState,
@@ -17,8 +22,10 @@ import {
 } from './message-workflow-mapping'
 import {
   InMemoryPersistence,
+  InsertWorkflowStateOptions,
   Persistence,
   PersistenceTransaction,
+  WorkflowKeyHeld,
   WorkflowStateQuery
 } from './persistence'
 import { Workflow, WorkflowMapper } from './workflow'
@@ -518,6 +525,20 @@ describe('Workflow keys', () => {
       expect(queue.deadLetterQueueDepth).toEqual(0)
     })
 
+    it.each([
+      ['too long', 'x'.repeat(513)],
+      ['text with NUL', 'a\0b'],
+      ['text with half of a surrogate pair', 'a\ud800']
+    ])(
+      'should drop it if its lookup finds a value that is never a key: %s',
+      async (_, tripId) => {
+        await run(createWorkflow('retry'))
+        await send(ChangeTrip({ tripId }))
+        expect(loggedErrors()).toEqual([])
+        expect(queue.deadLetterQueueDepth).toEqual(0)
+      }
+    )
+
     it('should dead-letter it with an error that names what to check, but not the value', async () => {
       bus = configure(new InMemoryPersistence())
         .withRecoverability(() => deadLetter())
@@ -533,6 +554,116 @@ describe('Workflow keys', () => {
       ])
       expect(written).toContain('WorkflowInstanceNotFound')
       expect(written).not.toContain(SECRET)
+    })
+  })
+
+  describe('when a transaction that has not ended holds the key', () => {
+    const NUM_HELD = 5
+
+    class HoldingPersistence extends InMemoryPersistence {
+      numRefused = 0
+
+      override async insertWorkflowState<TState extends WorkflowState>(
+        state: TState,
+        options: InsertWorkflowStateOptions
+      ): Promise<void> {
+        if (this.numRefused < NUM_HELD) {
+          this.numRefused++
+          throw new WorkflowKeyHeld(state.$name, state.$workflowId)
+        }
+        await super.insertWorkflowState(state, options)
+      }
+    }
+
+    /**
+     * Puts messages back at once, whatever the delay
+     */
+    class ImpatientQueue extends InMemoryQueue {
+      readonly returned: Milliseconds[] = []
+
+      override async returnMessage(
+        message: TransportMessage<InMemoryMessage>,
+        delay: Milliseconds
+      ): Promise<void> {
+        this.returned.push(delay)
+        await super.returnMessage(message, 0)
+      }
+    }
+
+    class SettingAsideQueue extends ImpatientQueue {
+      readonly setAsideFor: Milliseconds[] = []
+
+      async setAside(
+        message: TransportMessage<InMemoryMessage>,
+        delay: Milliseconds
+      ): Promise<void> {
+        this.setAsideFor.push(delay)
+        await InMemoryQueue.prototype.returnMessage.call(this, message, 0)
+      }
+    }
+
+    const holdAndSend = async <TQueue extends InMemoryQueue>(
+      heldQueue: TQueue,
+      maxAttempts: number
+    ) => {
+      const persistence = new HoldingPersistence()
+      const asked: number[] = []
+      const configuration = configure(persistence)
+      queue = heldQueue
+      bus = configuration
+        .withTransport(heldQueue)
+        .withRecoverability(({ failedAttempts }) => {
+          asked.push(failedAttempts)
+          return failedAttempts < maxAttempts ? retry(1) : deadLetter()
+        })
+        .withWorkflow(
+          defineWorkflow(TripState).startedBy(
+            PlanTrip,
+            { ...byTripId, ifRunning: 'ignore' },
+            () => ({})
+          )
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await send(PlanTrip({ tripId: '1' }))
+      return { trips: await tripsOf(persistence, '1'), asked }
+    }
+
+    const expectPatient = (delays: Milliseconds[]) =>
+      delays.forEach(delay => {
+        expect(delay).toBeGreaterThanOrEqual(2_000)
+        expect(delay).toBeLessThanOrEqual(5_000)
+      })
+
+    it('should set the message aside for a few seconds without asking the policy, until the key is free', async () => {
+      const heldQueue = new SettingAsideQueue({ receiveTimeoutMs: 20 })
+      const { trips, asked } = await holdAndSend(heldQueue, 1)
+      expect(trips).toHaveLength(1)
+      expect(asked).toEqual([])
+      expect(heldQueue.setAsideFor).toHaveLength(NUM_HELD)
+      expectPatient(heldQueue.setAsideFor)
+      expect(heldQueue.deadLetterQueueDepth).toEqual(0)
+    })
+
+    it('should retry it after a few seconds when the policy would dead-letter it, on a transport that cannot set it aside', async () => {
+      const heldQueue = new ImpatientQueue({ receiveTimeoutMs: 20 })
+      const { trips, asked } = await holdAndSend(heldQueue, 3)
+      expect(trips).toHaveLength(1)
+      expect(asked).toEqual([1, 2, 3, 4, 5])
+      expect(heldQueue.returned.slice(0, 2)).toEqual([1, 1])
+      expectPatient(heldQueue.returned.slice(2))
+      expect(heldQueue.deadLetterQueueDepth).toEqual(0)
+    })
+
+    it('should not log it as an error', async () => {
+      await holdAndSend(new SettingAsideQueue({ receiveTimeoutMs: 20 }), 1)
+      const unsuccessful = logs.filter(({ message }) =>
+        message.includes('unsuccessfully handled')
+      )
+      expect(unsuccessful.map(({ level }) => level)).toEqual(
+        Array.from({ length: NUM_HELD }, () => 'warn')
+      )
     })
   })
 
@@ -577,6 +708,7 @@ describe('Workflow keys', () => {
       )
       expect(error).toBeInstanceOf(WorkflowKeysNotSupported)
       expect((error as Error).message).toContain('ObservedPersistence')
+      expect((error as Error).message).toContain(TripState.NAME)
       expect(persistence.isInitialized).toEqual(false)
     })
 
@@ -596,6 +728,113 @@ describe('Workflow keys', () => {
           configure(new EncryptingPersistence()).withWorkflow(unkeyedWorkflow)
         )
       ).toBeUndefined()
+    })
+
+    it.each<
+      [
+        string,
+        (
+          transaction: PersistenceTransaction,
+          saveWorkflowState: PersistenceTransaction['saveWorkflowState']
+        ) => PersistenceTransaction
+      ]
+    >([
+      [
+        'assigned',
+        (t, saveWorkflowState) => Object.assign(t, { saveWorkflowState })
+      ],
+      ['spread', (t, saveWorkflowState) => ({ ...t, saveWorkflowState })],
+      [
+        'inherited',
+        (t, saveWorkflowState) =>
+          Object.assign(Object.create(t), { saveWorkflowState })
+      ],
+      [
+        'in a Proxy',
+        (t, saveWorkflowState) =>
+          new Proxy(t, {
+            get: (target, property, receiver) =>
+              property === 'saveWorkflowState'
+                ? saveWorkflowState
+                : Reflect.get(target, property, receiver)
+          })
+      ]
+    ])(
+      'should fail at startup with withOutbox() if a wrapper only overrides saveWorkflowState of its transactions, %s',
+      async (_, wrap) => {
+        class EncryptingPersistence extends InMemoryPersistence {
+          override async beginTransaction(): Promise<PersistenceTransaction> {
+            const transaction = await super.beginTransaction()
+            const save = transaction.saveWorkflowState
+            return wrap(transaction, async state =>
+              save({ ...state, note: 'encrypted' })
+            )
+          }
+        }
+        const error = await initializationError(
+          configure(new EncryptingPersistence(), true).withWorkflow(
+            keyedWorkflow
+          )
+        )
+        expect(error).toMatchObject({
+          reason: WorkflowKeysNotSupportedReason.OnlySaveOverridden,
+          workflowName: TripState.NAME
+        })
+      }
+    )
+
+    it('should start if a wrapper overrides both', async () => {
+      class EncryptingPersistence extends InMemoryPersistence {
+        override async beginTransaction(): Promise<PersistenceTransaction> {
+          const transaction = await super.beginTransaction()
+          return {
+            ...transaction,
+            saveWorkflowState: async state =>
+              transaction.saveWorkflowState({ ...state, note: 'encrypted' }),
+            insertWorkflowState: async (state, options) =>
+              transaction.insertWorkflowState!(
+                { ...state, note: 'encrypted' },
+                options
+              )
+          }
+        }
+      }
+      expect(
+        await initializationError(
+          configure(new EncryptingPersistence(), true).withWorkflow(
+            keyedWorkflow
+          )
+        )
+      ).toBeUndefined()
+    })
+
+    it('should save nothing in a transaction that only overrides saveWorkflowState after startup', async () => {
+      class LaterEncryptingPersistence extends ObservedPersistence {
+        override async beginTransaction(): Promise<PersistenceTransaction> {
+          const transaction = await super.beginTransaction()
+          return this.transactions.length === 1
+            ? transaction
+            : { ...transaction, saveWorkflowState: async () => undefined }
+        }
+
+        override async initialize(): Promise<void> {
+          await InMemoryPersistence.prototype.initialize.call(this, {
+            workflows: [{ workflowStateType: TripState, lookupFields: [] }],
+            verifyResources: false
+          })
+        }
+      }
+      const persistence = new LaterEncryptingPersistence()
+      bus = configure(persistence, true)
+        .withRecoverability(() => deadLetter())
+        .withWorkflow(keyedWorkflow)
+        .build()
+      await bus.initialize()
+      await bus.start()
+      await send(PlanTrip({ tripId: '1' }))
+      expect(queue.deadLetterQueueDepth).toEqual(1)
+      expect(loggedErrors().join()).toContain('WorkflowKeysNotSupported')
+      expect(await tripsOf(persistence, '1')).toEqual([])
     })
 
     it('should fail at startup with withOutbox() if its transactions have no insertWorkflowState', async () => {
@@ -712,6 +951,23 @@ describe('Workflow keys', () => {
         'lookup'
       ],
       [
+        'with a misspelt option',
+        () => start(PlanTrip, { ...valid, ifcompleted: 'startNew' } as {}),
+        'ifcompleted'
+      ],
+      [
+        'with an unknown ifNotFound in when()',
+        () =>
+          defineWorkflow(TripState)
+            .startedBy(PlanTrip, () => ({}))
+            .when(
+              ChangeTrip,
+              { ...byTripId, ifNotFound: 'Retry' as 'retry' },
+              () => ({})
+            ),
+        'ifNotFound'
+      ],
+      [
         'without a mapsTo',
         () => start(PlanTrip, { ...valid, mapsTo: undefined }),
         'mapsTo'
@@ -763,6 +1019,37 @@ describe('Workflow keys', () => {
         expect(message).toContain(named)
       }
     )
+
+    it.each([
+      ['without a lookup', { ...valid, lookup: undefined }, 'lookup'],
+      ['that is undefined', undefined, 'undefined']
+    ])(
+      'should fail in the same way for a class workflow with a mapping %s',
+      async (_, mapping, named) => {
+        class TripWorkflow extends Workflow<TripState> {
+          configureWorkflow(mapper: WorkflowMapper<TripState, any>): void {
+            const { startedBy } = mapper.withState(TripState) as any
+            startedBy.call(mapper, PlanTrip, 'plan', mapping)
+          }
+
+          plan() {
+            return {}
+          }
+        }
+        const error = await initializationError(
+          configure(new InMemoryPersistence()).withWorkflow(TripWorkflow)
+        )
+        expect(error).toBeInstanceOf(WorkflowKeyMisconfigured)
+        expect((error as Error).message).toContain('TripWorkflow')
+        expect((error as Error).message).toContain(named)
+      }
+    )
+
+    it('should throw when there is a mapping but no handler', () => {
+      expect(() =>
+        (defineWorkflow(TripState) as any).startedBy(PlanTrip, valid)
+      ).toThrow(WorkflowKeyMisconfigured)
+    })
 
     it('should throw when the mapping is undefined, rather than start an instance for each message', () => {
       expect(() =>

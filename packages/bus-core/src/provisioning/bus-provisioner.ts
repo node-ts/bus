@@ -182,10 +182,8 @@ export class BusProvisioner {
    * @throws WorkflowKeysNotSupported if it can't, and the bus needs it
    */
   private async assertTransactionsSupportKeys(): Promise<void> {
-    if (
-      !this.options.handlesInTransactions ||
-      !this.getPersistedWorkflows().some(({ hasKey }) => hasKey)
-    ) {
+    const keyed = this.getPersistedWorkflows().find(({ hasKey }) => hasKey)
+    if (!this.options.handlesInTransactions || !keyed) {
       return
     }
     const transaction = await this.persistence.beginTransaction!()
@@ -193,6 +191,7 @@ export class BusProvisioner {
       assertWorkflowKeysSupported(
         transaction,
         this.persistence.constructor.name,
+        new keyed.workflowStateType().$name,
         true
       )
     } finally {

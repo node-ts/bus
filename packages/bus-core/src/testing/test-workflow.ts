@@ -26,6 +26,7 @@ import {
   isFunctionWorkflow
 } from '../workflow/function-workflow-definition'
 import { resolveKeyField } from '../workflow/resolve-key-field'
+import { resolveKeyedStart } from '../workflow/resolve-keyed-start'
 import { toPersistedLookupValue } from '../workflow/to-persisted-lookup-value'
 import { resolveWorkflowKeyValue } from '../workflow/workflow-key'
 import {
@@ -136,7 +137,9 @@ const readFunctionWorkflow = <TWorkflowState extends WorkflowState>(
       workflow.startedByHandlers.map(
         ({ messageType, customLookup }) => [messageType, customLookup] as const
       ),
-      workflow.whenHandlers.map(({ messageType }) => messageType)
+      workflow.whenHandlers.map(
+        ({ messageType, customLookup }) => [messageType, customLookup] as const
+      )
     ),
     startedBy: new Map(
       workflow.startedByHandlers.map(handler => [
@@ -221,7 +224,11 @@ const readClassWorkflow = <TWorkflowState extends WorkflowState>(
         ([messageType, { customLookup }]) =>
           [messageType, customLookup] as const
       ),
-      mapper.onWhen.keys()
+      Array.from(
+        mapper.onWhen,
+        ([messageType, { customLookup }]) =>
+          [messageType, customLookup] as const
+      )
     ),
     startedBy: new Map(
       Array.from(
@@ -500,7 +507,7 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
       return workflowState
     }
 
-    const { mapsTo, ifRunning, ifCompleted } = mapping
+    const { mapsTo } = mapping
     const lookupResult: unknown = mapping.lookup(message, attributes)
     const { value, problem } = resolveWorkflowKeyValue(lookupResult)
     if (problem !== undefined) {
@@ -513,13 +520,12 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
         problem
       )
     }
-    if (instance && hasFieldValue(instance, mapsTo, value)) {
-      if (instance.$status !== WorkflowStatus.Complete) {
-        return ifRunning === 'continue' ? instance : undefined
-      }
-      if (ifCompleted !== 'startNew') {
-        return undefined
-      }
+    const start = resolveKeyedStart(
+      instance && hasFieldValue(instance, mapsTo, value) ? [instance] : [],
+      mapping
+    )
+    if (start.action !== 'start') {
+      return start.action === 'continue' ? start.instances[0] : undefined
     }
     return Object.assign(workflowState, { [mapsTo]: lookupResult })
   }
@@ -566,11 +572,10 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
       )
     }
     const { mapping } = when
-    const lookupValue = toPersistedLookupValue(
-      mapping
-        ? mapping.lookup(handledMessage, attributes)
-        : attributes.stickyAttributes.workflowId
-    )
+    const lookupResult: unknown = mapping
+      ? mapping.lookup(handledMessage, attributes)
+      : attributes.stickyAttributes.workflowId
+    const lookupValue = toPersistedLookupValue(lookupResult)
     const mapsTo = mapping?.mapsTo ?? '$workflowId'
     const isForInstance = hasFieldValue(instance, mapsTo, lookupValue)
     if (instance?.$status === WorkflowStatus.Running && isForInstance) {
@@ -586,7 +591,10 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
     if (
       mapping?.ifNotFound === 'retry' &&
       lookupValue !== undefined &&
-      !isForInstance
+      !isForInstance &&
+      // The bus ignores a value that no instance can have as its key
+      (mapsTo !== scenarioWorkflow.keyField ||
+        resolveWorkflowKeyValue(lookupResult).problem === undefined)
     ) {
       throw new WorkflowInstanceNotFound(
         scenarioWorkflow.name,

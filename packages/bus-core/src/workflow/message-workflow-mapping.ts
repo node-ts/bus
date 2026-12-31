@@ -140,22 +140,39 @@ export type KeyedStartState<
     : never
 
 /**
+ * Whether a mapping's type says that a running instance may be continued. Before the compiler knows the type of a mapping
+ * whose `lookup` has a parameter without a type, it checks the other arguments with `WorkflowStartMapping` in its place,
+ * whose `ifRunning` is either. An error then is final, so only `continue` by itself counts.
+ */
+export type ContinuesRunning<TMapping> = TMapping extends {
+  ifRunning: infer TChoice
+}
+  ? [TChoice] extends ['continue']
+    ? true
+    : false
+  : false
+
+/**
  * Checks that a `startedBy` handler takes the state that its mapping gives it. It's `unknown` when it does, and otherwise
- * a type that says what to declare, which no handler has, so the compiler reports it.
+ * a type that says what to declare, which no handler has, so the compiler reports it. A mapping whose `ifRunning` is only
+ * known when it runs isn't checked.
  */
 export type CheckedStartingState<
   THandler,
   TWorkflowState extends WorkflowState,
   TMapping
-> = THandler extends (
-  message: any,
-  workflowState: KeyedStartState<TWorkflowState, TMapping>,
-  ...rest: any[]
-) => unknown
-  ? unknown
-  : {
-      "With ifRunning: 'continue' the instance may be new, so type the state parameter as StartingWorkflowState<State, Key>": never
-    }
+> =
+  ContinuesRunning<TMapping> extends false
+    ? unknown
+    : THandler extends (
+          message: any,
+          workflowState: KeyedStartState<TWorkflowState, TMapping>,
+          ...rest: any[]
+        ) => unknown
+      ? unknown
+      : {
+          "With ifRunning: 'continue' the instance may be new, so type the state parameter as StartingWorkflowState<State, Key>": never
+        }
 
 /**
  * Refuses options that a `startedBy` mapping doesn't have, such as a misspelt one, which the compiler allows in an
