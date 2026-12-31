@@ -45,6 +45,7 @@
     "@node-ts/bus-core": "workspace:^",
     "@node-ts/bus-messages": "workspace:^",
     "@node-ts/bus-mongodb": "workspace:^",
+    "@node-ts/bus-mysql": "workspace:^",
     "@node-ts/bus-nestjs": "workspace:^",
     "@node-ts/bus-postgres": "workspace:^",
     "@node-ts/bus-rabbitmq": "workspace:^",
@@ -74,6 +75,7 @@
     "sqs",
     "redis",
     "postgres",
+    "mysql",
     "mongodb",
     "typescript"
   ]

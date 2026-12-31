@@ -80,7 +80,7 @@ npm needs the `--` before the options. For NestJS, add `--framework nestjs`. The
 | --------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `--framework`, `-f`   | `none` (the default) or `nestjs`                                                                                      |
 | `--transport`, `-t`   | `postgres`, `rabbitmq`, `sqs` (on [LocalStack](/transports/amazon-sqs#running-sqs-locally) in development) or `redis` |
-| `--persistence`, `-p` | `postgres` or `mongodb`                                                                                               |
+| `--persistence`, `-p` | `postgres`, `mysql` or `mongodb`                                                                                      |
 
 **Azure Service Bus isn't a choice**, because its emulator needs about 2 GB of memory, a SQL Server container and your agreement to the licences of both, and code that a real namespace doesn't. To use it, choose another transport and replace `createTransport()` in `src/transport.ts`, as [Azure Service Bus](/transports/azure-service-bus) shows.
 

@@ -45,6 +45,13 @@ With [delayed delivery](/guide/delayed-delivery) or the [outbox](/guide/outbox),
 select count(*) from workflows.outgoing_messages where due_at < now() - interval '5 minutes';
 ```
 
+On MySQL and MariaDB:
+
+```sql
+SELECT count(*) FROM `workflows`.`bus_outgoing_messages`
+WHERE due_at < utc_timestamp() - INTERVAL 5 MINUTE AND parked_at IS NULL;
+```
+
 On MongoDB, count the documents in `outgoingmessages` whose `dueAt` is more than 5 minutes ago. If the count grows, check that a bus that [sends stored messages](/guide/delayed-delivery#running-a-dedicated-scheduler) is running, then look for its `Failed to send` logs, which have the broker's error. Nothing is lost meanwhile. If it stays at a few, they're probably messages the broker refuses, or [replies that can't be delivered](/guide/delayed-delivery#replies-that-can-t-be-delivered). With [`parkAfterRefusals`](/guide/delayed-delivery#parked-messages), the bus stops trying those. `bus failed list --source stored --check` alerts on them, and this query then needs `and available_at <> 'infinity'` to leave them out.
 
 [`@node-ts/bus-opentelemetry`](/guide/opentelemetry#metrics) records failed attempts as `node_ts_bus.failed.messages`, and the time from sending a message to handling it as `node_ts_bus.critical_time`, on any transport. [Which one do I need?](/guide/wide-events#which-one-do-i-need) compares it with logging a record of each message.
@@ -72,7 +79,7 @@ A bus handles one message at a time by default. `withConcurrency()` sets how man
 
 Before raising either, check that:
 
-- **What the handlers use can take it.** The total is what your database and APIs see. On Postgres, the pool needs [more connections than the concurrency](/guide/outbox#connections-postgres).
+- **What the handlers use can take it.** The total is what your database and APIs see. On Postgres and MySQL, the pool needs [more connections than the concurrency](/guide/outbox#connections-postgres).
 - **Handlers don't rely on order.** Messages that are handled at once finish in any order, and a retried message comes after later ones.
 - **Workflows share a database.** The default `InMemoryPersistence` is separate in each instance, so a message would only find the workflows of the instance that received it. When two messages for one workflow are handled at once, [one is retried](/guide/workflows), so a busy workflow sees more retries as you scale.
 

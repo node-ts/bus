@@ -12,5 +12,10 @@
       "@shop/messages": ["./order-fulfilment/messages/src/index.ts"]
     }
   },
-  "include": ["*/src", "order-fulfilment/*/src", "../docs/tutorial/steps"]
+  "include": [
+    "*/src",
+    "order-fulfilment/*/src",
+    "../docs/tutorial/steps",
+    "../docs/ddd/tutorial/steps"
+  ]
 }

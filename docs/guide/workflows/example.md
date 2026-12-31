@@ -39,5 +39,5 @@ Register the workflow, give the bus the message types of the messages and the st
 
 ## See also
 
-- [Persistence](/persistence), to store the state in Postgres or MongoDB
+- [Persistence](/persistence), to store the state in Postgres, MySQL or MongoDB
 - [Workflow state](/guide/workflows/state#testing-a-workflow-handler), for testing workflow handlers

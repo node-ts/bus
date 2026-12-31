@@ -206,6 +206,7 @@ const guide: DefaultTheme.SidebarItem[] = [
     collapsed: true,
     items: [
       { text: 'Postgres', link: '/persistence/postgres' },
+      { text: 'MySQL and MariaDB', link: '/persistence/mysql' },
       { text: 'MongoDB', link: '/persistence/mongodb' }
     ]
   },
@@ -215,6 +216,47 @@ const guide: DefaultTheme.SidebarItem[] = [
     items: [
       { text: 'Custom transports', link: '/transports/custom' },
       { text: 'Custom persistence', link: '/persistence/custom' }
+    ]
+  }
+]
+
+/**
+ * The sidebar of domain-driven design, which has a package of its own that the bus doesn't need
+ */
+const ddd: DefaultTheme.SidebarItem[] = [
+  { text: 'Domain-driven design', link: '/ddd' },
+  {
+    text: 'DDD tutorial',
+    link: '/ddd/tutorial',
+    items: [
+      {
+        text: '1. An aggregate and its rules',
+        link: '/ddd/tutorial/aggregate'
+      },
+      { text: '2. On the bus', link: '/ddd/tutorial/handlers' },
+      { text: '3. In Postgres', link: '/ddd/tutorial/postgres' }
+    ]
+  },
+  {
+    text: 'DDD guide',
+    items: [
+      { text: 'Aggregates and domain events', link: '/ddd/aggregates' },
+      {
+        text: 'Domain and integration events',
+        link: '/ddd/integration-events'
+      },
+      {
+        text: 'Saving an aggregate with its events',
+        link: '/ddd/repositories'
+      },
+      { text: 'Stores for Postgres, MongoDB and ORMs', link: '/ddd/stores' },
+      { text: 'Several aggregates and workflows', link: '/ddd/workflows' },
+      { text: 'Concurrent changes and duplicates', link: '/ddd/concurrency' },
+      { text: 'Testing', link: '/ddd/testing' },
+      { text: 'Common mistakes', link: '/ddd/common-mistakes' },
+      { text: 'Plain functions instead of classes', link: '/ddd/functions' },
+      { text: 'NestJS and other containers', link: '/ddd/containers' },
+      { text: 'Upgrading from 0.2', link: '/ddd/upgrading' }
     ]
   }
 ]
@@ -254,13 +296,15 @@ const apiSidebars = (): DefaultTheme.SidebarMulti => {
  * has the first page, which leads to the .md of the others.
  */
 const llmsSidebar = (): DefaultTheme.SidebarItem[] =>
-  [...gettingStarted, ...tutorial, ...guide, referenceGroup].map(group => ({
-    text: group.text,
-    items: [
-      ...(group.link ? [{ text: group.text, link: group.link }] : []),
-      ...(group.items ?? [])
-    ]
-  }))
+  [...gettingStarted, ...tutorial, ...guide, ...ddd, referenceGroup].map(
+    group => ({
+      text: group.text,
+      items: [
+        ...(group.link ? [{ text: group.text, link: group.link }] : []),
+        ...(group.items ?? [])
+      ]
+    })
+  )
 
 export default defineConfig({
   lang: 'en-AU',
@@ -338,6 +382,7 @@ export default defineConfig({
         activeMatch:
           '^/(guide/|transports|persistence|getting-started/shutting-down)'
       },
+      { text: 'DDD', link: '/ddd', activeMatch: '^/ddd' },
       {
         text: 'Reference',
         activeMatch: '^/(api|upgrading)',
@@ -360,6 +405,7 @@ export default defineConfig({
       '/guide/': guide,
       '/transports': guide,
       '/persistence': guide,
+      '/ddd': ddd,
       ...apiSidebars()
     },
     socialLinks: [{ icon: 'github', link: REPOSITORY_URL }],

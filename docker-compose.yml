@@ -26,6 +26,34 @@ services:
     ports:
       - '6432:5432'
 
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+    ports:
+      - '3316:3306'
+    healthcheck:
+      # Over TCP, since the server that runs while the image sets itself up only
+      # listens on a socket
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '--silent']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  # Optional: run bus-mysql's tests against MariaDB with
+  # MYSQL_URL=mysql://root:password@localhost:3317
+  mariadb:
+    image: mariadb:10.11
+    environment:
+      MARIADB_ROOT_PASSWORD: password
+    ports:
+      - '3317:3306'
+    healthcheck:
+      test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
   redis:
     image: redis:8
     ports:

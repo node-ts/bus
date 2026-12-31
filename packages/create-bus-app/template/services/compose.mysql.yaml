@@ -1,0 +1,16 @@
+services:
+  mysql:
+    image: mysql:8.4
+    # Keeps its logs out of the output of `docker compose up`
+    attach: false
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql
+    ports:
+      - '127.0.0.1:3306:3306'
+    healthcheck:
+      # Over TCP, since the server that runs while the image sets itself up only
+      # listens on a socket
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '--silent']
+      interval: 2s
+      timeout: 5s
+      retries: 60

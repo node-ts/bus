@@ -114,6 +114,7 @@ const checkExactOptional = () => {
     '@azure/service-bus',
     '@google-cloud/pubsub',
     'mongodb',
+    'mysql2',
     'pg'
   ]) {
     link(dependency, join(ROOT, 'docs'), appDir)

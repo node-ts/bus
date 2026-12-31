@@ -34,7 +34,7 @@ A scheduled message is stored in the bus' [persistence](/persistence) until it's
 <<< @/snippets/delayed-delivery.ts#configure
 
 - [Outgoing middleware](/guide/middleware#outgoing-middleware) runs once, when the message is scheduled. The message is stored with the attributes, headers and `messageId` the middleware left it with, and sent to the transport as it is. Its `sentAt` is when it was scheduled.
-- The bus checks its persistence every second, and when it stored a message itself, it also checks when that message is due. Postgres and MongoDB compare due times with the database's clock, so instances whose clocks differ agree on when a message is due. A message is never delivered before its due time by that clock, and usually arrives within a second of it.
+- The bus checks its persistence every second, and when it stored a message itself, it also checks when that message is due. Postgres, MySQL and MongoDB compare due times with the database's clock, so instances whose clocks differ agree on when a message is due. A message is never delivered before its due time by that clock, and usually arrives within a second of it.
 - Each bus claims due messages with a lease of 30 seconds, so several instances of a service that share a persistence send each message once. A message is deleted as soon as it's sent, and never otherwise. If the process stops before it's sent, it's sent when the lease ends, so make handlers of delayed messages idempotent, such as by checking the [message id](/guide/message-attributes/message-id).
 - A delayed message is stored under its `messageId`, so give each one its own. A message whose `messageId` is already scheduled isn't stored, and the bus logs a warning.
 
@@ -69,6 +69,15 @@ WHERE attempts > 5
 ORDER BY due_at;
 ```
 
+or on MySQL and MariaDB:
+
+```sql
+SELECT id, kind, destination, attempts, message_name, due_at
+FROM `workflows`.`bus_outgoing_messages`
+WHERE attempts > 5
+ORDER BY due_at;
+```
+
 or on MongoDB:
 
 ```js
@@ -89,7 +98,7 @@ To turn it on with Postgres, set it in the configuration, [run `bus provision`](
 
 `initialize()` fails if parking can't work:
 
-- with `ParkingNotSupported` if the persistence can't park messages. `PostgresPersistence`, `MongodbPersistence` and `InMemoryPersistence` can.
+- with `ParkingNotSupported` if the persistence can't park messages. `PostgresPersistence`, `MysqlPersistence`, `MongodbPersistence` and `InMemoryPersistence` can.
 - with `ResourcesNotProvisioned` if the Postgres column is missing.
 - with `InvalidOperation` on a [send-only bus or one with a receiver](#send-only-buses-and-lambda), which never sends what it stores.
 
@@ -180,7 +189,7 @@ FROM "workflows"."outgoing_messages"
 WHERE id = '0b0a3f6e';
 ```
 
-or on MongoDB:
+On MySQL and MariaDB, the same from `` `workflows`.`bus_outgoing_messages` ``, or on MongoDB:
 
 ```js
 db.outgoingmessages.find({ _id: '0b0a3f6e' }, { destination: 1 })
@@ -219,11 +228,12 @@ It works the same way on every transport. Transports don't delay messages themse
 
 Scheduled messages are only as durable as the persistence they're stored in. The default `InMemoryPersistence` loses them when the process stops, so a bus that uses it logs a warning the first time it schedules a message. Use a persistence that keeps them in a database:
 
-| Persistence                       | Stores scheduled messages in                                                  |
-| --------------------------------- | ----------------------------------------------------------------------------- |
-| [Postgres](/persistence/postgres) | an `outgoing_messages` table in the configured schema (Postgres 9.5 or later) |
-| [MongoDB](/persistence/mongodb)   | an `outgoingmessages` collection in the configured database                   |
-| `InMemoryPersistence`             | memory, until the process stops                                               |
+| Persistence                             | Stores scheduled messages in                                                  |
+| --------------------------------------- | ----------------------------------------------------------------------------- |
+| [Postgres](/persistence/postgres)       | an `outgoing_messages` table in the configured schema (Postgres 9.5 or later) |
+| [MySQL and MariaDB](/persistence/mysql) | a `bus_outgoing_messages` table in the configured database                    |
+| [MongoDB](/persistence/mongodb)         | an `outgoingmessages` collection in the configured database                   |
+| `InMemoryPersistence`                   | memory, until the process stops                                               |
 
 A [custom persistence](/persistence/custom) stores them if it implements `storeOutgoingMessages`, `claimDueOutgoingMessages`, `deleteOutgoingMessages` and `releaseOutgoingMessages`. Scheduling a message on a persistence without them throws `DelayedDeliveryNotSupported`. [Parking](#parked-messages) needs four more.
 

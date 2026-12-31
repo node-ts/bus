@@ -35,8 +35,8 @@ export class DelayedDeliveryNotSupported extends Error {
     )
     this.help =
       reason === DelayedDeliveryUnsupportedReason.NeverSent
-        ? `Configure a durable persistence that a started bus also uses with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres or MongodbPersistence from @node-ts/bus-mongodb, so that bus sends the message when it's due, or leave dispatching on for this bus with withDelayedDelivery({ dispatch: true }) if it's started.`
-        : `Configure a persistence that implements storeOutgoingMessages(), claimDueOutgoingMessages(), deleteOutgoingMessages() and releaseOutgoingMessages() with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres or MongodbPersistence from @node-ts/bus-mongodb, or implement them in ${persistenceName}.`
+        ? `Configure a durable persistence that a started bus also uses with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres, MysqlPersistence from @node-ts/bus-mysql or MongodbPersistence from @node-ts/bus-mongodb, so that bus sends the message when it's due, or leave dispatching on for this bus with withDelayedDelivery({ dispatch: true }) if it's started.`
+        : `Configure a persistence that implements storeOutgoingMessages(), claimDueOutgoingMessages(), deleteOutgoingMessages() and releaseOutgoingMessages() with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres, MysqlPersistence from @node-ts/bus-mysql or MongodbPersistence from @node-ts/bus-mongodb, or implement them in ${persistenceName}.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

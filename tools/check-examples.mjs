@@ -1,9 +1,9 @@
 // Does what the tutorial and the READMEs of the examples say, as a reader would. Run after `pnpm build`.
 //
-//   node tools/check-examples.mjs [--port-offset <n>] [tutorial | <example>] ...
+//   node tools/check-examples.mjs [--port-offset <n>] [tutorial | ddd-tutorial | <example>] ...
 //
-// The tutorial starts in an empty folder, and has to end with the files of examples/order-fulfilment. An example's README
-// is followed in a copy of its folder. The packages come from this branch, through a registry of its own.
+// A tutorial starts in an empty folder, and has to end with the files of its example, such as examples/order-fulfilment. An
+// example's README is followed in a copy of its folder. The packages come from this branch, through a registry of its own.
 //
 // What it does with a page, from top to bottom:
 //
@@ -39,14 +39,28 @@ import { run, startRegistry } from './local-registry.mjs'
 
 const ROOT = join(import.meta.dirname, '..')
 const EXAMPLES = join(ROOT, 'examples')
-const TUTORIAL = [
-  'first-message',
-  'broker-and-database',
-  'second-service',
-  'failures',
-  'saga',
-  'containers'
-].map(page => join(ROOT, 'docs', 'tutorial', `${page}.md`))
+/**
+ * The pages of each tutorial, and the example that it builds
+ */
+const TUTORIALS = {
+  tutorial: {
+    example: 'order-fulfilment',
+    folder: 'tutorial',
+    pages: [
+      'first-message',
+      'broker-and-database',
+      'second-service',
+      'failures',
+      'saga',
+      'containers'
+    ]
+  },
+  'ddd-tutorial': {
+    example: 'ddd-order',
+    folder: 'ddd/tutorial',
+    pages: ['aggregate', 'handlers', 'postgres']
+  }
+}
 
 const { values, positionals } = parseArgs({
   options: { 'port-offset': { type: 'string', default: '0' } },
@@ -422,9 +436,13 @@ const check = async name => {
   mkdirSync(directory)
   const project = process.env.COMPOSE_PROJECT_NAME ?? 'examples'
   const env = { ...registry.env, COMPOSE_PROJECT_NAME: `${project}-${name}` }
-  if (name === 'tutorial') {
-    await follow(TUTORIAL, directory, env)
-    assertSameFiles(directory, join(EXAMPLES, 'order-fulfilment'))
+  const tutorial = TUTORIALS[name]
+  if (tutorial) {
+    const pages = tutorial.pages.map(page =>
+      join(ROOT, 'docs', tutorial.folder, `${page}.md`)
+    )
+    await follow(pages, directory, env)
+    assertSameFiles(directory, join(EXAMPLES, tutorial.example))
     return
   }
   copyExample(name, directory)
@@ -434,17 +452,18 @@ const check = async name => {
 }
 
 try {
-  // At the same time, except for the tutorial and the example that it builds, which use the same ports
-  const isShop = name => ['tutorial', 'order-fulfilment'].includes(name)
-  const checkShop = async () => {
-    for (const name of positionals.filter(isShop)) {
-      await check(name)
-    }
-  }
-  const results = await Promise.allSettled([
-    checkShop(),
-    ...positionals.filter(name => !isShop(name)).map(check)
-  ])
+  // At the same time, except for a tutorial and the example that it builds, which use the same ports
+  const projects = Map.groupBy(
+    positionals,
+    name => TUTORIALS[name]?.example ?? name
+  )
+  const results = await Promise.allSettled(
+    [...projects.values()].map(async names => {
+      for (const name of names) {
+        await check(name)
+      }
+    })
+  )
   const failures = results.flatMap(({ reason }) => reason ?? [])
   if (failures.length) {
     throw new AggregateError(failures, `${failures.length} failed`)

@@ -12,7 +12,7 @@ export class SchedulesNotSupported extends Error {
     super(
       `withSchedule() needs a persistence that supports transactions, but ${persistenceName} doesn't`
     )
-    this.help = `Configure one that does with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres or MongodbPersistence from @node-ts/bus-mongodb, or implement beginTransaction(), removeIncomingMessagesBefore(), storeOutgoingMessages(), claimDueOutgoingMessages(), deleteOutgoingMessages() and releaseOutgoingMessages() in ${persistenceName}.`
+    this.help = `Configure one that does with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres, MysqlPersistence from @node-ts/bus-mysql or MongodbPersistence from @node-ts/bus-mongodb, or implement beginTransaction(), removeIncomingMessagesBefore(), storeOutgoingMessages(), claimDueOutgoingMessages(), deleteOutgoingMessages() and releaseOutgoingMessages() in ${persistenceName}.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }

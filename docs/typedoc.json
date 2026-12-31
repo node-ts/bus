@@ -13,10 +13,12 @@
     "../packages/bus-google-pubsub",
     "../packages/bus-postgres",
     "../packages/bus-redis",
+    "../packages/bus-mysql",
     "../packages/bus-mongodb",
     "../packages/bus-opentelemetry",
     "../packages/bus-nestjs",
-    "../packages/bus-test"
+    "../packages/bus-test",
+    "../packages/ddd"
   ],
   "packageOptions": {
     "entryPoints": ["src/index.ts"],
