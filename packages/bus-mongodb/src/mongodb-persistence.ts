@@ -4,6 +4,7 @@ import {
   ConnectionHealth,
   DisposeOptions,
   INBOX_RETENTION_MS,
+  InsertWorkflowStateOptions,
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
@@ -19,10 +20,12 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  WorkflowKeyConflict,
   WorkflowState,
   WorkflowStateNameReserved,
   WorkflowStateQuery,
-  WorkflowStateVersionConflict
+  WorkflowStateVersionConflict,
+  WorkflowStatus
 } from '@node-ts/bus-core'
 import {
   AnyBulkWriteOperation,
@@ -32,8 +35,10 @@ import {
   Filter,
   IndexDescription,
   MongoBulkWriteError,
-  MongoClient
+  MongoClient,
+  MongoServerError
 } from 'mongodb'
+import { isDeepStrictEqual } from 'node:util'
 import { hasDriverErrorCode } from './driver-error'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
@@ -57,6 +62,12 @@ import { PrimaryState } from './primary-state'
 const WORKFLOW_DATA_FIELD_NAME = 'data'
 
 /**
+ * The name of the field that holds the key of an instance that was started by one. Documents saved without a key don't have
+ * it.
+ */
+const KEY_FIELD_NAME = 'key'
+
+/**
  * The collection that stores messages sent with `deliverAfter` or `deliverAt`
  */
 const OUTGOING_MESSAGES_COLLECTION_NAME = 'outgoingmessages'
@@ -72,7 +83,9 @@ const INBOX_COLLECTION_NAME = 'inbox'
 interface MongodbIndex {
   name: string
   keys: { [field: string]: 1 }
-  options?: Pick<IndexDescription, 'unique' | 'expireAfterSeconds'>
+  options?: Pick<IndexDescription, 'unique' | 'expireAfterSeconds'> & {
+    partialFilterExpression?: { [field: string]: { $exists: true } }
+  }
 }
 
 /**
@@ -196,8 +209,9 @@ export class MongodbPersistence implements Persistence {
    * the inbox
    * collection that records the messages each endpoint has handled with `withOutbox()`, with a unique index on the
    * endpoint and message id and a TTL index that removes records after the inbox's retention, and for each workflow
-   * state a collection with an `{ id, version }` index and an index on each field its messages look it up by. What
-   * exists is left as it is, and no index is ever dropped.
+   * state a collection with an `{ id, version }` index and an index on each field its messages look it up by. That of a
+   * workflow whose `startedBy` has a mapping also gets a unique index on the keys of its instances. What exists is left as
+   * it is, and no index is ever dropped.
    *
    * It needs the `createCollection`, `createIndex` and `listCollections` actions on the database.
    * @param options the workflows of the bus, and whether it's a dry run
@@ -288,6 +302,13 @@ export class MongodbPersistence implements Persistence {
     workflowState: WorkflowStateType
   ): Promise<void> {
     await this.writeWorkflowState(undefined, workflowState)
+  }
+
+  async insertWorkflowState<WorkflowStateType extends WorkflowState>(
+    workflowState: WorkflowStateType,
+    options: InsertWorkflowStateOptions
+  ): Promise<void> {
+    await this.writeNewWorkflowState(undefined, workflowState, options)
   }
 
   async storeOutgoingMessages(
@@ -479,6 +500,8 @@ export class MongodbPersistence implements Persistence {
           this.queryWorkflowState(session, query),
         saveWorkflowState: async workflowState =>
           this.writeWorkflowState(session, workflowState),
+        insertWorkflowState: async (workflowState, options) =>
+          this.writeNewWorkflowState(session, workflowState, options),
         storeOutgoingMessages: async outgoingMessages =>
           this.insertOutgoingMessages(session, outgoingMessages),
         recordIncomingMessage: async (endpoint, messageId) =>
@@ -565,6 +588,61 @@ export class MongodbPersistence implements Persistence {
       plainWorkflowState,
       newVersion
     )
+  }
+
+  /**
+   * Inserts a workflow state under its key. MongoDB doesn't wait for a transaction that holds the key, but fails, which
+   * also aborts a transaction that this is in. So a completed state's key is freed before the insert rather than after it
+   * has failed.
+   * @throws WorkflowKeyConflict if another state has the key, or a transaction that hasn't ended does
+   */
+  private async writeNewWorkflowState(
+    session: ClientSession | undefined,
+    workflowState: WorkflowState,
+    { key, replaceCompleted }: InsertWorkflowStateOptions
+  ): Promise<void> {
+    const { $name, $workflowId, $version } = workflowState
+    this.logger.debug('Inserting new workflow state with a key', {
+      workflowStateName: $name,
+      id: $workflowId
+    })
+    const collection = this.database.collection(
+      resolveQualifiedTableName($name)
+    )
+    const newVersion = $version + 1
+    try {
+      if (replaceCompleted) {
+        await collection.updateOne(
+          {
+            [KEY_FIELD_NAME]: { $eq: key },
+            [resolveWorkflowStateFieldPath('$status')]: WorkflowStatus.Complete
+          },
+          { $unset: { [KEY_FIELD_NAME]: '' } },
+          { session }
+        )
+      }
+      await collection.insertOne(
+        {
+          id: $workflowId,
+          version: newVersion,
+          [KEY_FIELD_NAME]: key,
+          [WORKFLOW_DATA_FIELD_NAME]: encodeKeys({
+            ...workflowState,
+            $version: newVersion
+          })
+        },
+        { session }
+      )
+    } catch (error) {
+      if (isWriteConflict(error)) {
+        // Kept as the cause, for the label that says the transaction can be run again
+        throw new WorkflowKeyConflict($name, $workflowId, error)
+      }
+      // Its message quotes the key
+      throw isDuplicateWorkflowKey(error)
+        ? new WorkflowKeyConflict($name, $workflowId)
+        : error
+    }
   }
 
   /**
@@ -866,6 +944,21 @@ const isWriteConflict = (error: unknown): boolean =>
   hasDriverErrorCode(error, WRITE_CONFLICT_CODE)
 
 /**
+ * MongoDB's error code for a document that a unique index refuses
+ */
+const DUPLICATE_KEY_CODE = 11000
+
+/**
+ * Whether the unique index on the keys of workflow instances refused a document, rather than one that the application
+ * added
+ */
+const isDuplicateWorkflowKey = (error: unknown): boolean =>
+  hasDriverErrorCode(error, DUPLICATE_KEY_CODE) &&
+  isDeepStrictEqual((error as MongoServerError).keyPattern, {
+    [KEY_FIELD_NAME]: 1
+  })
+
+/**
  * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
  * logged
  */
@@ -918,7 +1011,7 @@ function resolveCollections(
       }
     ]
   })
-  for (const { workflowStateType, lookupFields } of workflows) {
+  for (const { workflowStateType, lookupFields, hasKey } of workflows) {
     const { $name } = new workflowStateType()
     const name = resolveQualifiedTableName($name)
     const existing = collections.get(name)
@@ -950,6 +1043,22 @@ function resolveCollections(
         })
       }
     }
+    // No field of a state starts with $ other than the bus' own, so it can't be the name of the index on a field
+    const keyIndexName = resolveIndexName(name, '$key')
+    if (
+      hasKey &&
+      !collection.indexes.some(index => index.name === keyIndexName)
+    ) {
+      collection.indexes.push({
+        name: keyIndexName,
+        keys: { [KEY_FIELD_NAME]: 1 },
+        options: {
+          unique: true,
+          // Or only one document could be without a key
+          partialFilterExpression: { [KEY_FIELD_NAME]: { $exists: true } }
+        }
+      })
+    }
   }
   return [...collections.values()]
 }
@@ -957,7 +1066,7 @@ function resolveCollections(
 /**
  * Whether an index exists with the options the persistence relies on, such as the inbox's unique and TTL indexes. An
  * index with the right name but without them, such as one made by hand, would let copies of a message both be handled,
- * or keep records forever.
+ * keep records forever, or refuse a second workflow instance without a key.
  */
 function hasIndexOptions(
   existing: Document | undefined,
@@ -969,7 +1078,12 @@ function hasIndexOptions(
   return (
     (options?.unique === undefined || existing.unique === options.unique) &&
     (options?.expireAfterSeconds === undefined ||
-      existing.expireAfterSeconds === options.expireAfterSeconds)
+      existing.expireAfterSeconds === options.expireAfterSeconds) &&
+    (options?.partialFilterExpression === undefined ||
+      isDeepStrictEqual(
+        existing.partialFilterExpression,
+        options.partialFilterExpression
+      ))
   )
 }
 
@@ -982,7 +1096,12 @@ function describeIndexOptions({ options }: MongodbIndex): string {
     ...(options?.unique ? ['unique'] : []),
     ...(options?.expireAfterSeconds === undefined
       ? []
-      : [`expireAfterSeconds ${options.expireAfterSeconds}`])
+      : [`expireAfterSeconds ${options.expireAfterSeconds}`]),
+    ...(options?.partialFilterExpression
+      ? [
+          `partialFilterExpression ${JSON.stringify(options.partialFilterExpression)}`
+        ]
+      : [])
   ]
   return described.length ? ` (${described.join(', ')})` : ''
 }

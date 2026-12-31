@@ -14,9 +14,10 @@ import { hasDriverErrorCode, hasDriverErrorLabel } from './driver-error'
  * What a transaction does in its session, other than ending it
  */
 export type TransactionOperations = Pick<
-  PersistenceTransaction,
+  Required<PersistenceTransaction>,
   | 'getWorkflowState'
   | 'saveWorkflowState'
+  | 'insertWorkflowState'
   | 'storeOutgoingMessages'
   | 'recordIncomingMessage'
 > & {
@@ -136,6 +137,12 @@ export class MongodbPersistenceTransaction implements PersistenceTransaction {
     this.assertActive('saveWorkflowState')
     return this.run(async () => this.operations.saveWorkflowState(...args))
   }
+
+  insertWorkflowState: Required<PersistenceTransaction>['insertWorkflowState'] =
+    async (...args) => {
+      this.assertActive('insertWorkflowState')
+      return this.run(async () => this.operations.insertWorkflowState(...args))
+    }
 
   async storeOutgoingMessages(
     ...args: Parameters<PersistenceTransaction['storeOutgoingMessages']>

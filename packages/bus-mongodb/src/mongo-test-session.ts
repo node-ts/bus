@@ -19,6 +19,7 @@ export const mongoTestSession = (session: object = {}): unknown =>
     start: async () => undefined,
     getWorkflowState: async () => [],
     saveWorkflowState: async () => undefined,
+    insertWorkflowState: async () => undefined,
     storeOutgoingMessages: async () => [],
     recordIncomingMessage: async () => true
   })
