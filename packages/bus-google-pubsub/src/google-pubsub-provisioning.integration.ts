@@ -135,6 +135,26 @@ describe('GooglePubSubTransport', () => {
       expect(await listNames()).toEqual([])
     })
 
+    it('should warn of messages that resolveTopicName gives the same topic', async () => {
+      const logger = Mock.ofType<Logger>()
+      bus = createBus(
+        createTransport({ resolveTopicName: () => 'everything' }),
+        logger.object
+      )
+      await bus.provision()
+      logger.verify(
+        x =>
+          x.warn(
+            It.is(message => message.includes('the same topic')),
+            It.isObjectWith({
+              topic: topicPath('everything'),
+              messages: ['@shop/charge-card', '@shop/order-placed']
+            })
+          ),
+        Times.atLeastOnce()
+      )
+    })
+
     it('should update the settings of a subscription that differ, and keep its messages', async () => {
       await createBus(createTransport()).provision()
       bus = createBus(

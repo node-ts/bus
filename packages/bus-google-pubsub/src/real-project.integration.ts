@@ -408,7 +408,7 @@ describeReal('GooglePubSubTransport on Google Cloud', () => {
       await bus.initialize()
       const Unknown = createCommand('unknown')
       await expect(bus.send(Unknown({ value: 'x' }))).rejects.toThrow(
-        topicPath(`${prefix}-unknown`)
+        topicPath(`${prefix}.unknown`)
       )
       await bus.dispose()
     })
