@@ -80,15 +80,14 @@ export class PostgresInbox {
     endpoint: string,
     messageId: string
   ): Promise<InboxRecord | undefined> {
-    const key = keyOf({ endpoint, messageId })
     // Read first, as it can be removed on another connection at any time
-    const kept = this.kept.get(key)
+    const kept = this.kept.get(keyOf({ endpoint, messageId }))
     const record = await this.insert(postgres, endpoint, messageId)
     if (record || !kept) {
       return record
     }
     if (!(await this.remove(postgres, kept))) {
-      this.kept.delete(key)
+      this.forget(kept)
     }
     // Still does nothing if another copy of the message made the record that's there
     return this.insert(postgres, endpoint, messageId)
