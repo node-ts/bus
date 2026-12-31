@@ -475,7 +475,12 @@ export class GooglePubSubReceiver {
       const subscription = subscriptions[index]
       const { ready, waiting, readAheadPolls, maxReadAheadPolls } = subscription
       let left =
-        share - ready.length - waiting.size - sum(readAheadPolls.values())
+        share -
+        ready.length -
+        waiting.size -
+        sum(readAheadPolls.values()) -
+        // What the other poll gets would have no worker, and be abandoned if one of the others stops the process
+        (this.settler.isCareful && subscription.poll ? 1 : 0)
       while (
         readAheadPolls.size < maxReadAheadPolls &&
         readAheadPollCount < MAX_READ_AHEAD_POLLS &&
