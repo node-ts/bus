@@ -14,8 +14,8 @@
     "docs:check-redirects": "node scripts/check-redirects.mjs",
     "docs:sync-readmes": "node scripts/sync-readmes.mjs",
     "docs:check-readmes": "node scripts/sync-readmes.mjs --check",
-    "generate:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga).ts' --out snippets/message-types.generated.ts",
-    "check:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga).ts' --out snippets/message-types.generated.ts --check"
+    "generate:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga|quick-start).ts' --out snippets/message-types.generated.ts",
+    "check:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga|quick-start).ts' --out snippets/message-types.generated.ts --check"
   },
   "devDependencies": {
     "@aws-sdk/client-sns": "^3.1142.0",
@@ -41,6 +41,7 @@
     "@node-ts/bus-sqs": "workspace:^",
     "@node-ts/bus-sqs-lambda": "workspace:^",
     "@node-ts/bus-test": "workspace:^",
+    "@node-ts/ddd": "workspace:^",
     "@opentelemetry/api": "^1.9.1",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",

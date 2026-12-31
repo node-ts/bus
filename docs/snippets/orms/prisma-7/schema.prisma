@@ -16,3 +16,13 @@ model Shipment {
 
   @@map("shipments")
 }
+
+model Order {
+  id      String  @id
+  lines   Json
+  status  String
+  note    String?
+  version Int
+
+  @@map("orders")
+}

@@ -131,7 +131,7 @@ jobs:
           # tests run here until it's given one. They share nothing, so two
           # files run at a time. More would keep every CPU busy, which makes
           # the tests that measure time fail.
-          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/bus-(azure-service-bus|mongodb|mysql|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda)/).*(src/.+\.|/)integration\.ts$'
+          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/(ddd|bus-(azure-service-bus|mongodb|mysql|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda))/).*(src/.+\.|/)integration\.ts$'
       - mark-passed
 
   test-rabbitmq:
@@ -204,10 +204,10 @@ jobs:
         default: ''
       build:
         type: string
-        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' run build
+        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' --filter '@node-ts/ddd...' --filter '@node-ts/bus-nestjs...' run build
       packages:
         type: string
-        default: bus-postgres|bus-mongodb
+        default: bus-postgres|bus-mongodb|ddd
     working_directory: ~/repo
     docker:
       - image: node:24.11.1
@@ -236,8 +236,8 @@ jobs:
           condition: << parameters.mongodb >>
           steps:
             - run:
-                name: Run what the docs show for each ORM on Postgres
-                command: pnpm run docs:test orms
+                name: Run what the docs show for each ORM and for DDD
+                command: pnpm run docs:test orms ddd
             - run:
                 # Only that it works and loses no message. Times on CI mean nothing.
                 name: Run each benchmark once on Postgres
@@ -385,7 +385,7 @@ jobs:
       - mark-passed
 
   examples:
-    # Follows the tutorial and the READMEs of the examples, with this branch's packages. They run containers of their
+    # Follows the tutorials and the READMEs of the examples, with this branch's packages. They run containers of their
     # own, so it needs a machine executor.
     machine:
       image: ubuntu-2404:current
@@ -413,8 +413,8 @@ jobs:
           # Every published package, since the check packs them all
           command: nvm use "$(cat .nvmrc)" && pnpm run build
       - run:
-          name: Follow the tutorial and run the examples
-          command: nvm use "$(cat .nvmrc)" && node tools/check-examples.mjs tutorial order-fulfilment sqs-lambda inversify
+          name: Follow the tutorials and run the examples
+          command: nvm use "$(cat .nvmrc)" && node tools/check-examples.mjs tutorial order-fulfilment ddd-tutorial ddd-order sqs-lambda inversify
       - mark-passed
 
   docs:

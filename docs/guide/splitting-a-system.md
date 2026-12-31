@@ -74,4 +74,5 @@ To save on processes, one can also run [several buses](/guide/multiple-buses), e
 
 - [Tutorial](/tutorial), which builds the shop
 - [Concepts](/guide/concepts)
+- [Domain-driven design](/ddd), for a service whose rules are the hard part
 - [Deploying](/guide/deploying) and [Monitoring and scaling](/guide/scaling-and-monitoring), for running each endpoint

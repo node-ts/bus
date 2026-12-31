@@ -7,7 +7,7 @@
   "commit": false,
   "ignore": [],
   "fixed": [],
-  "linked": [["@node-ts/*"]],
+  "linked": [["@node-ts/*", "!@node-ts/ddd"]],
   "updateInternalDependencies": "patch",
   "privatePackages": false,
   "___experimentalUnsafeOptions_WILL_CHANGE_IN_PATCH": {

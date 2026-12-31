@@ -10,6 +10,7 @@ import { RabbitMqTransport } from '@node-ts/bus-rabbitmq'
 import { RedisTransport } from '@node-ts/bus-redis'
 import { SqsTransport } from '@node-ts/bus-sqs'
 import { BusSqsLambdaReceiver } from '@node-ts/bus-sqs-lambda'
+import { defineRepository } from '@node-ts/ddd'
 import assert from 'node:assert/strict'
 
 for (const loaded of [
@@ -21,6 +22,7 @@ for (const loaded of [
   PostgresTransport,
   RedisTransport,
   SqsTransport,
+  defineRepository,
   openTelemetry
 ]) {
   assert.equal(typeof loaded, 'function')
