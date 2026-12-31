@@ -14,19 +14,17 @@ A command asks one service to do something, and is sent. An event says what happ
 <!-- <<< @/snippets/messages/reserve-room.ts -->
 
 ```ts
-import { defineCommand, defineEvent, MessageOf } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent } from '@node-ts/bus-messages'
 
 export const ReserveRoom = defineCommand('reservations/reserve-room')<{
   roomId: string
   bookingId: string
 }>()
-export type ReserveRoom = MessageOf<typeof ReserveRoom>
 
 export const RoomReserved = defineEvent('reservations/room-reserved')<{
   roomId: string
   bookingId: string
 }>()
-export type RoomReserved = MessageOf<typeof RoomReserved>
 ```
 
 Create a message by calling its definition with its fields, such as `ReserveRoom({ roomId, bookingId })`, without `new`. For its type, such as in a class handler, add `export type ReserveRoom = MessageOf<typeof ReserveRoom>`. A message that needs methods of its own can be [a class](https://node-ts.github.io/bus/guide/messages.md#as-a-class), with one object as its constructor's parameter.
@@ -44,12 +42,10 @@ import { reservationService } from '../services/reservation-service.js'
 
 export const reserveRoomHandler = handlerFor(
   ReserveRoom,
-  async (command, _attributes, ctx) => {
-    await reservationService.reserveRoom(command.roomId, command.bookingId)
+  async ({ roomId, bookingId }, _attributes, ctx) => {
+    await reservationService.reserveRoom(roomId, bookingId)
     // Published once the handler resolves, and dropped if it throws
-    await ctx.publish(
-      RoomReserved({ roomId: command.roomId, bookingId: command.bookingId })
-    )
+    await ctx.publish(RoomReserved({ roomId, bookingId }))
   }
 )
 ```

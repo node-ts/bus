@@ -21,19 +21,17 @@ A command is an instruction, sent to one handler, and an event is something that
 <!-- <<< @/snippets/messages/reserve-room.ts -->
 
 ```ts
-import { defineCommand, defineEvent, MessageOf } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent } from '@node-ts/bus-messages'
 
 export const ReserveRoom = defineCommand('reservations/reserve-room')<{
   roomId: string
   bookingId: string
 }>()
-export type ReserveRoom = MessageOf<typeof ReserveRoom>
 
 export const RoomReserved = defineEvent('reservations/room-reserved')<{
   roomId: string
   bookingId: string
 }>()
-export type RoomReserved = MessageOf<typeof RoomReserved>
 ```
 
 Each returns a function that creates the message, such as `ReserveRoom({ roomId, bookingId })`. For its type, such as in a class handler, add `export type ReserveRoom = MessageOf<typeof ReserveRoom>`.
