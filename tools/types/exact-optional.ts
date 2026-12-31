@@ -76,6 +76,7 @@ import {
   transportTests
 } from '@node-ts/bus-test'
 import {
+  Aggregate,
   AggregateChange,
   AggregateState,
   AggregateStore,
@@ -223,6 +224,11 @@ interface OrderState {
 }
 interface NoteChanged {
   readonly type: 'note-changed'
+}
+export class Order extends Aggregate<OrderState, NoteChanged> {
+  removeNote(): void {
+    this.record({ type: 'note-changed' }, { note: undefined })
+  }
 }
 export const changeNote = async (
   store: AggregateStore<OrderState, BusContext>

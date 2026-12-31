@@ -58,13 +58,13 @@ describe('defineRepository', () => {
   const saved = async (id = orderId) => store.load(ctx, id)
 
   beforeEach(() => {
-    store = inMemoryStore(Order.place(orderId).state)
+    store = inMemoryStore(Order.place({ id: orderId }).state)
     ctx = handlerContext({ transaction: {} })
     sut = orderRepository(store)
   })
 
   describe('when an aggregate is added', () => {
-    beforeEach(async () => sut.add(ctx, Order.place('order-2')))
+    beforeEach(async () => sut.add(ctx, Order.place({ id: 'order-2' })))
 
     it('should save it at version 1', async () => {
       expect(await saved('order-2')).toMatchObject({ version: 1 })
@@ -83,8 +83,8 @@ describe('defineRepository', () => {
 
     beforeEach(async () => {
       ;({ state, events } = await sut.change(ctx, orderId, order => {
-        order.changeNote('Ring twice')
-        order.cancel('Too slow')
+        order.changeNote({ note: 'Ring twice' })
+        order.cancel({ reason: 'Too slow' })
       }))
     })
 
@@ -96,7 +96,7 @@ describe('defineRepository', () => {
     it('should return all of its events', () => {
       expect(events).toEqual([
         new NoteChanged(),
-        new OrderCancelled('Too slow')
+        new OrderCancelled({ reason: 'Too slow' })
       ])
     })
 
@@ -109,7 +109,9 @@ describe('defineRepository', () => {
 
   describe('when an aggregate is changed twice in one transaction', () => {
     it('should keep both changes', async () => {
-      await sut.change(ctx, orderId, order => order.changeNote('Ring twice'))
+      await sut.change(ctx, orderId, order =>
+        order.changeNote({ note: 'Ring twice' })
+      )
       await sut.change(ctx, orderId, order => order.pay())
       expect(await saved()).toMatchObject({
         state: { status: 'paid', note: 'Ring twice' },
@@ -120,7 +122,9 @@ describe('defineRepository', () => {
     it('should keep both when neither waits for the other', async () => {
       // As two handlers of one message do, whose contexts differ
       await Promise.all([
-        sut.change(ctx, orderId, order => order.changeNote('Ring twice')),
+        sut.change(ctx, orderId, order =>
+          order.changeNote({ note: 'Ring twice' })
+        ),
         sut.change({ ...ctx }, orderId, order => order.pay())
       ])
       expect(await saved()).toMatchObject({
@@ -150,8 +154,8 @@ describe('defineRepository', () => {
     it('should save nothing, and leave the message to the handler', async () => {
       const error = await rejectionOf(
         sut.change(ctx, orderId, order => {
-          order.changeNote('Ring twice')
-          order.cancel('Too late')
+          order.changeNote({ note: 'Ring twice' })
+          order.cancel({ reason: 'Too late' })
         })
       )
       expect(error).toBeInstanceOf(OrderAlreadyPaid)
@@ -174,7 +178,7 @@ describe('defineRepository', () => {
       })
       error = await rejectionOf(
         sut.change(ctx, orderId, order => {
-          order.cancel('First')
+          order.cancel({ reason: 'First' })
           order.pay()
         })
       )
@@ -242,7 +246,7 @@ describe('defineRepository', () => {
         name: 'a version that is text, as pg returns a bigint',
         broken: {
           load: async () => ({
-            state: Order.place(orderId).state,
+            state: Order.place({ id: orderId }).state,
             version: '1' as unknown as number
           })
         }
@@ -251,7 +255,7 @@ describe('defineRepository', () => {
         name: 'a version of null',
         broken: {
           load: async () => ({
-            state: Order.place(orderId).state,
+            state: Order.place({ id: orderId }).state,
             version: null as unknown as number
           })
         }
@@ -281,9 +285,9 @@ describe('defineRepository', () => {
         ...store,
         insert: async () => ({ rowCount: 0 }) as unknown as boolean
       })
-      await expect(sut.add(ctx, Order.place('order-2'))).rejects.toBeInstanceOf(
-        StoreResultInvalid
-      )
+      await expect(
+        sut.add(ctx, Order.place({ id: 'order-2' }))
+      ).rejects.toBeInstanceOf(StoreResultInvalid)
       expect(ctx.published).toHaveLength(0)
     })
   })
@@ -312,7 +316,9 @@ describe('defineRepository', () => {
     }
 
     it('should refuse it, and say what to do with and without a bus', async () => {
-      const add = await rejectionOf(sut.add(old, Order.place('order-2')))
+      const add = await rejectionOf(
+        sut.add(old, Order.place({ id: 'order-2' }))
+      )
       const change = await rejectionOf(
         sut.change(old, orderId, order => order.pay())
       )
@@ -361,7 +367,7 @@ describe('defineRepository', () => {
     beforeEach(async () => {
       sut = orderRepository({ ...store, update: async () => false })
       error = await rejectionOf(
-        sut.change(ctx, orderId, order => order.cancel('Too slow'))
+        sut.change(ctx, orderId, order => order.cancel({ reason: 'Too slow' }))
       )
     })
 
@@ -378,7 +384,9 @@ describe('defineRepository', () => {
 
   describe('when the id is taken', () => {
     it('should say so, and leave the message to the handler', async () => {
-      const error = await rejectionOf(sut.add(ctx, Order.place(orderId)))
+      const error = await rejectionOf(
+        sut.add(ctx, Order.place({ id: orderId }))
+      )
       expect(error).toBeInstanceOf(AggregateAlreadyExists)
       expect(ctx.published).toHaveLength(0)
       expect(ctx.messageReturned).toEqual(false)
@@ -414,7 +422,7 @@ describe('defineRepository', () => {
     beforeEach(async () => {
       const change = async (loaded: Order): Promise<void> => {
         order = loaded
-        order.changeNote('Ring twice')
+        order.changeNote({ note: 'Ring twice' })
         await Promise.resolve()
         order.pay()
       }
@@ -438,7 +446,7 @@ describe('defineRepository', () => {
 
   describe('when a change gives it the id of another', () => {
     it('should refuse to overwrite that one', async () => {
-      await sut.add(ctx, Order.place('order-2'))
+      await sut.add(ctx, Order.place({ id: 'order-2' }))
       const functions = defineRepository<OrderState, OrderEvent, BusContext>({
         name: 'Order',
         store,
@@ -464,7 +472,7 @@ describe('defineRepository', () => {
       { context: bus, name: 'since it is the bus itself' }
     ])('should refuse the context $name', async ({ context }) => {
       await expect(
-        sut.add(context, Order.place('order-2'))
+        sut.add(context, Order.place({ id: 'order-2' }))
       ).rejects.toBeInstanceOf(TransactionMissing)
       await expect(
         sut.change(context, orderId, order => order.pay())
@@ -487,15 +495,18 @@ describe('defineRepository without publish', () => {
   let sut: Repository<Order, unknown>
 
   beforeEach(() => {
-    store = inMemoryStore(Order.place(orderId).state)
+    store = inMemoryStore(Order.place({ id: orderId }).state)
     sut = defineRepository({ name: 'Order', aggregate: Order, store })
   })
 
   describe('when an aggregate is added', () => {
     it('should save it, and return its state and events', async () => {
-      const { state, events } = await sut.add(tx, Order.place('order-2'))
+      const { state, events } = await sut.add(
+        tx,
+        Order.place({ id: 'order-2' })
+      )
       expect(await store.load(tx, 'order-2')).toEqual({ state, version: 1 })
-      expect(events).toEqual([new OrderPlaced(1)])
+      expect(events).toEqual([new OrderPlaced({ numLines: 1 })])
     })
   })
 
@@ -518,7 +529,9 @@ describe('defineRepository without publish', () => {
         }
       })
       const [{ events }] = await Promise.all([
-        sut.change(transaction, orderId, order => order.changeNote('First')),
+        sut.change(transaction, orderId, order =>
+          order.changeNote({ note: 'First' })
+        ),
         sut.change(transaction, orderId, order => order.pay())
       ])
       expect(events).toEqual([new NoteChanged()])
@@ -565,7 +578,7 @@ describe('defineRepository without publish', () => {
       { name: 'the bus itself', context: Bus.configure().asSendOnly().build() }
     ])('should save nothing with that of $name', async ({ context }) => {
       for (const work of [
-        async () => sut.add(context, Order.place('order-2')),
+        async () => sut.add(context, Order.place({ id: 'order-2' })),
         async () => sut.change(context, orderId, order => order.pay())
       ]) {
         const error = await rejectionOf(work())
@@ -667,8 +680,10 @@ export const types = (
   })
   // The contexts of the bus, and an aggregate as what a function returned
   void repository.change(handler!, '1', order => order.pay())
-  void functions.add(transactionContext, Order.place('1'))
-  const created: AggregateChange<OrderState, OrderEvent> = Order.place('1')
+  void functions.add(transactionContext, Order.place({ id: '1' }))
+  const created: AggregateChange<OrderState, OrderEvent> = Order.place({
+    id: '1'
+  })
   // @ts-expect-error a repository of classes only takes its class
   void repository.add(transactionContext, created)
 }

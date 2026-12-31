@@ -93,7 +93,9 @@ describe('defineRepository', () => {
 
   const givenOrder = async (): Promise<string> => {
     const orderId = randomUUID()
-    await bus.transaction(async ctx => sut.add(ctx, Order.place(orderId)))
+    await bus.transaction(async ctx =>
+      sut.add(ctx, Order.place({ id: orderId }))
+    )
     await queue.idle()
     published.length = 0
     return orderId
@@ -133,13 +135,15 @@ describe('defineRepository', () => {
         handlerFor(
           messages.ChangeNote,
           async ({ orderId, note }, _attributes, ctx) => {
-            await sut.change(ctx, orderId, order => order.changeNote(note))
+            await sut.change(ctx, orderId, order => order.changeNote({ note }))
           }
         ),
         handlerFor(
           messages.ChangeNote,
           async ({ orderId }, _attributes, ctx) => {
-            await sut.change(ctx, orderId, order => order.changeNote('Second'))
+            await sut.change(ctx, orderId, order =>
+              order.changeNote({ note: 'Second' })
+            )
           }
         ),
         handlerFor(messages.RunWork, async ({ orderId }, _attributes, ctx) => {
@@ -327,7 +331,9 @@ describe('defineRepository', () => {
           waiting.change(ctx, orderId, order => order.pay())
         ),
         bus.transaction(async ctx =>
-          waiting.change(ctx, orderId, order => order.cancel('Too slow'))
+          waiting.change(ctx, orderId, order =>
+            order.cancel({ reason: 'Too slow' })
+          )
         )
       ])
       await queue.idle()
@@ -389,7 +395,7 @@ describe('defineRepository', () => {
       refusals.set(orderId, 1)
       await expect(
         bus.transaction(async ctx =>
-          sut.add(ctx, Order.place(orderId)).catch(swallow)
+          sut.add(ctx, Order.place({ id: orderId })).catch(swallow)
         )
       ).rejects.toBeInstanceOf(TransactionRolledBack)
       expect(await savedOrder(orderId)).toBeUndefined()
@@ -418,10 +424,10 @@ describe('defineRepository', () => {
         await sut
           .change(ctx, 'none', order => order.pay())
           .catch(() => undefined)
-        await sut.add(ctx, Order.place(orderId)).catch(() => undefined)
+        await sut.add(ctx, Order.place({ id: orderId })).catch(() => undefined)
         await sut.change(ctx, orderId, order => order.pay())
         await sut
-          .change(ctx, orderId, order => order.cancel('Too late'))
+          .change(ctx, orderId, order => order.cancel({ reason: 'Too late' }))
           .catch(() => undefined)
       })
       expect(await savedOrder(orderId)).toMatchObject({ status: 'paid' })
@@ -488,7 +494,9 @@ describe('defineRepository', () => {
       {
         name: 'a taken id',
         work: async (orderId: string) =>
-          bus.transaction(async ctx => sut.add(ctx, Order.place(orderId))),
+          bus.transaction(async ctx =>
+            sut.add(ctx, Order.place({ id: orderId }))
+          ),
         error: AggregateAlreadyExists
       },
       {
@@ -504,7 +512,9 @@ describe('defineRepository', () => {
         work: async (orderId: string) =>
           bus.transaction(async ctx => {
             await sut.change(ctx, orderId, order => order.pay())
-            await sut.change(ctx, orderId, order => order.cancel('Too late'))
+            await sut.change(ctx, orderId, order =>
+              order.cancel({ reason: 'Too late' })
+            )
           }),
         error: OrderAlreadyPaid
       }

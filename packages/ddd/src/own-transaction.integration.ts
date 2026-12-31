@@ -34,7 +34,7 @@ describe('defineRepository in a transaction of your own', () => {
   const givenOrder = async (): Promise<string> => {
     const orderId = randomUUID()
     await inTransaction(pool, async client =>
-      sut.add(client, Order.place(orderId))
+      sut.add(client, Order.place({ id: orderId }))
     )
     return orderId
   }
@@ -58,7 +58,9 @@ describe('defineRepository in a transaction of your own', () => {
         }
       }
     })
-    return overtaken.change(client, orderId, order => order.cancel('Too slow'))
+    return overtaken.change(client, orderId, order =>
+      order.cancel({ reason: 'Too slow' })
+    )
   }
 
   beforeAll(async () => {
@@ -124,7 +126,9 @@ describe('defineRepository in a transaction of your own', () => {
       )
       await expect(work).rejects.toBeInstanceOf(AggregateChangedConcurrently)
       const again = inTransaction(pool, async client =>
-        sut.change(client, orderId, order => order.cancel('Too slow'))
+        sut.change(client, orderId, order =>
+          order.cancel({ reason: 'Too slow' })
+        )
       )
       await expect(again).rejects.toBeInstanceOf(OrderAlreadyPaid)
       expect(await savedOrder(orderId)).toMatchObject({
@@ -139,7 +143,9 @@ describe('defineRepository in a transaction of your own', () => {
       const refused = await givenOrder()
       const kept = await givenOrder()
       await inTransaction(pool, async client => {
-        await sut.change(client, kept, order => order.changeNote('Before'))
+        await sut.change(client, kept, order =>
+          order.changeNote({ note: 'Before' })
+        )
         await cancelTooLate(client, refused).catch(() => undefined)
         await sut.change(client, kept, order => order.pay())
       })

@@ -2,14 +2,15 @@
 import {
   Aggregate,
   defineRepository,
+  DomainEvent,
   inMemoryStore,
   storeChecks,
   type AggregateStore
 } from '@node-ts/ddd'
 
-class OrderCancelled {
-  readonly type = 'OrderCancelled'
-}
+class OrderCancelled extends DomainEvent('OrderCancelled')<{
+  reason: string
+}> {}
 
 interface OrderState {
   readonly id: string
@@ -17,8 +18,8 @@ interface OrderState {
 }
 
 class Order extends Aggregate<OrderState, OrderCancelled> {
-  cancel(): void {
-    this.record(new OrderCancelled(), { ...this.state, status: 'cancelled' })
+  cancel({ reason }: { reason: string }): void {
+    this.record(new OrderCancelled({ reason }), { status: 'cancelled' })
   }
 }
 
@@ -34,9 +35,9 @@ const transaction: Transaction = { name: 'transaction' }
 
 await orders.add(transaction, new Order({ id: 'order-1', status: 'open' }))
 const { state, events } = await orders.change(transaction, 'order-1', order =>
-  order.cancel()
+  order.cancel({ reason: 'Too slow' })
 )
-if (state.status !== 'cancelled' || events[0]?.type !== 'OrderCancelled') {
+if (state.status !== 'cancelled' || events[0]?.reason !== 'Too slow') {
   throw new Error('The order should be cancelled, and say so')
 }
 

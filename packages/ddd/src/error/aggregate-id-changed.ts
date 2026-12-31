@@ -1,10 +1,10 @@
 /**
- * Thrown by a repository's `change()` when the state has another id than the one that was loaded. Saving it could
+ * Thrown when a change gives an aggregate another id: by `record()`, or by a repository's `change()`. Saving it could
  * overwrite another aggregate, so nothing was saved or published.
  */
 export class AggregateIdChanged extends Error {
   readonly help =
-    'Return a state made from the one you were given, such as `{ ...state, status }`. To create another aggregate, use add().'
+    'Leave `id` out of what you give record(). A function returns a state made from the one it was given, such as `{ ...state, status }`. To create another aggregate, use add().'
 
   /**
    * @param aggregateName the repository's name for the aggregate

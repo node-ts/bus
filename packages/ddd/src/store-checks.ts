@@ -58,13 +58,13 @@ export interface StoreCheckOptions<
   /**
    * Makes a state with an id that the database doesn't have yet. Fill in the optional fields too, so that they're checked.
    */
-  readonly create: () => NoInfer<TState>
+  readonly create: () => TState
 
   /**
    * Returns the state with every field changed but the id, to find those that `update()` forgets. Leaving out an optional
    * field is a change too.
    */
-  readonly change: (state: NoInfer<TState>) => NoInfer<TState>
+  readonly change: (state: TState) => TState
 }
 
 /**

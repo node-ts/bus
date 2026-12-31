@@ -1,4 +1,5 @@
 import { Aggregate } from '../aggregate'
+import { DomainEvent } from '../domain-event'
 
 export interface OrderState {
   readonly id: string
@@ -7,22 +8,17 @@ export interface OrderState {
   readonly note?: string
 }
 
-export class OrderPlaced {
-  readonly type = 'OrderPlaced'
+export class OrderPlaced extends DomainEvent('OrderPlaced')<{
+  numLines: number
+}> {}
 
-  constructor(readonly numLines: number) {}
-}
+export class OrderPaid extends DomainEvent('OrderPaid') {}
 
-export class OrderPaid {
-  readonly type = 'OrderPaid'
-}
+export class OrderCancelled extends DomainEvent('OrderCancelled')<{
+  reason: string
+}> {}
 
-export class OrderCancelled {
-  readonly type = 'OrderCancelled'
-
-  constructor(readonly reason: string) {}
-}
-
+/** A class of its own, which an event can be too */
 export class NoteChanged {
   readonly type = 'NoteChanged'
 }
@@ -32,28 +28,25 @@ export type OrderEvent = OrderPlaced | OrderPaid | OrderCancelled | NoteChanged
 export class OrderAlreadyPaid extends Error {}
 
 export class Order extends Aggregate<OrderState, OrderEvent> {
-  static place(id: string): Order {
+  static place({ id }: { id: string }): Order {
     const lines = [{ sku: 'kettle', quantity: 2 }]
     const order = new Order({ id, status: 'awaiting-payment', lines })
-    order.record(new OrderPlaced(lines.length))
+    order.record(new OrderPlaced({ numLines: lines.length }))
     return order
   }
 
   pay(): void {
-    this.record(new OrderPaid(), { ...this.state, status: 'paid' })
+    this.record(new OrderPaid(), { status: 'paid' })
   }
 
-  cancel(reason: string): void {
+  cancel({ reason }: { reason: string }): void {
     if (this.state.status === 'paid') {
       throw new OrderAlreadyPaid()
     }
-    this.record(new OrderCancelled(reason), {
-      ...this.state,
-      status: 'cancelled'
-    })
+    this.record(new OrderCancelled({ reason }), { status: 'cancelled' })
   }
 
-  changeNote(note: string): void {
-    this.record(new NoteChanged(), { ...this.state, note })
+  changeNote({ note }: { note?: string | undefined }): void {
+    this.record(new NoteChanged(), { note })
   }
 }
