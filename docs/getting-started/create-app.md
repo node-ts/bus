@@ -76,11 +76,11 @@ npm create @node-ts/bus-app my-service -- --transport rabbitmq --persistence pos
 
 npm needs the `--` before the options. For NestJS, add `--framework nestjs`. The exit code is `0` once the service is created, `1` if it can't be, such as when the directory isn't empty, and `2` for an option that's wrong or missing. It never overwrites a file.
 
-| Option                | Choices                                                                                                               |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `--framework`, `-f`   | `none` (the default) or `nestjs`                                                                                      |
-| `--transport`, `-t`   | `postgres`, `rabbitmq`, `sqs` (on [LocalStack](/transports/amazon-sqs#running-sqs-locally) in development) or `redis` |
-| `--persistence`, `-p` | `postgres` or `mongodb`                                                                                               |
+| Option                | Choices                                                                                                                       |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--framework`, `-f`   | `none` (the default) or `nestjs`                                                                                              |
+| `--transport`, `-t`   | `postgres`, `rabbitmq`, `sqs` (on [LocalStack](/transports/amazon-sqs#running-sqs-locally) in development), `redis` or `nats` |
+| `--persistence`, `-p` | `postgres` or `mongodb`                                                                                                       |
 
 **Azure Service Bus isn't a choice**, because its emulator needs about 2 GB of memory, a SQL Server container and your agreement to the licences of both, and code that a real namespace doesn't. To use it, choose another transport and replace `createTransport()` in `src/transport.ts`, as [Azure Service Bus](/transports/azure-service-bus) shows.
 

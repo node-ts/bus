@@ -13,6 +13,7 @@
       "transports/rabbitmq",
       "transports/sqs",
       "transports/redis",
+      "transports/nats",
       "persistences/postgres",
       "persistences/mongodb"
     ]

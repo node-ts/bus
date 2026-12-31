@@ -277,7 +277,7 @@ describe('runCli', () => {
         const { status, stderr } = run('hotel', '-t', 'kafka', '-p', 'mongodb')
         expect(status).toEqual(2)
         expect(stderr).toContain(
-          'There\'s no transport "kafka". Choose one of: postgres, rabbitmq, sqs, redis.'
+          'There\'s no transport "kafka". Choose one of: postgres, rabbitmq, sqs, redis, nats.'
         )
       })
     })
