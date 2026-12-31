@@ -81,9 +81,10 @@ A server that becomes read-only, such as in a failover, can keep its connections
 
 All are InnoDB tables, whatever the server's default is.
 
-- **`bus_workflow_<name>`** for each workflow state, named after its `$name`, in lowercase and with `_` for other characters. It has the state as JSON text, its version for optimistic concurrency, and `lookups`, with a hash of each field that has text, a number or a boolean. Each field that messages look the state up by has a virtual column, computed from `lookups`, with an index. MySQL allows 64 indexes on a table, so that's at most 63 fields. That of a workflow that's [started by a key](#workflow-keys) has a `workflow_key` column too, with an index of its own.
+- **`bus_workflow_<name>`** for each workflow state, named after its `$name`, in lowercase and with `_` for other characters. It has the state as JSON text, its version for optimistic concurrency, and `lookups`, with a hash of each field that has text, a number or a boolean. Each field that messages look the state up by has a virtual column, computed from `lookups`, with an index. MySQL allows 64 indexes on a table, so that's at most 63 fields.
 - **`bus_outgoing_messages`** holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent. Buses claim them with `for update skip locked`. A [parked](/guide/delayed-delivery#parked-messages) message has a `parked_at`.
 - **`bus_inbox`** records the messages each endpoint has handled with `withOutbox()`, so the [inbox](/guide/outbox#the-inbox) skips a copy of one. Records are removed after 7 days. It's provisioned whether or not the bus uses `withOutbox()`, so turning the outbox on later needs no new resources.
+- **`bus_instance_keys`** says which instance has each key, on a bus with a workflow that's [started by one](#workflow-keys).
 - **`bus_workflow_bus_schedules`** has a row for each [recurring message](/guide/recurring-messages), on a bus that has any.
 
 Lookups and ids are compared by hash, so upper and lower case, accents and spaces at the end all count, unlike in most of MySQL's collations. Times are in UTC.
@@ -124,7 +125,7 @@ You don't need Drizzle's `transaction()` in a handler, since everything it write
 
 ## Provisioning
 
-The persistence creates nothing when the service starts. Create the database, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. That includes an index that's missing from a table that exists. The resource types are `mysql-database`, `mysql-table`, `mysql-index`, and `mysql-column` for the one that [workflow keys](#workflow-keys) need.
+The persistence creates nothing when the service starts. Create the database, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. That includes an index that's missing from a table that exists. The resource types are `mysql-database`, `mysql-table` and `mysql-index`.
 
 Deploy credentials need `CREATE`, `ALTER` and `INDEX` on the database.
 
@@ -132,13 +133,20 @@ When a new version of a workflow looks its state up by another field, `bus provi
 
 ### Workflow keys
 
-The table of a workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) has a `workflow_key` column, with a unique index of the same name. It holds a hash of the key, not the key itself, and is `null` for an instance that was started without one. Tables of other workflows don't have either. When you give a workflow that's already in use a key, provision with the new version before you start it. Otherwise `initialize()` throws `ResourcesNotProvisioned`. The old version can go on using the table.
+A bus with a workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) needs one more table, `bus_instance_keys`. It has a hash of each key, not the key itself, and the `id` of the instance that has it, for every workflow in the database. The tables of the workflows stay as they are, so giving one that's in use a key changes nothing that the old version uses. Provision with the new version before you start it. Otherwise `initialize()` throws `ResourcesNotProvisioned`.
 
-- Adding the column takes an instant, and other messages can be handled while the index is built. Both wait for open transactions as [above](#provisioning), and fail with `TableLocked` if those don't end.
-- `bus provision` and `initialize()` both refuse an index of that name that isn't unique, or is on something else. Drop it and provision again.
-- If rows have the same key already, such as after the index was dropped, provisioning fails with `WorkflowKeysDuplicated`. Decide which instance keeps it, and set the `workflow_key` of the others to `null`.
-- Never drop the index while a service runs. Nothing keeps keys unique from then on, and MySQL gives no error. The same goes for a bus with `withResourceVerification(false)` and no index.
-- To let a completed instance's key be used again without deleting its row, set its `workflow_key` to `null` and its `lookups` to `'{}'`, after which no message finds it.
+A completed instance keeps its key until you free it:
+
+- **Delete the instance's row**, and the next start for the key takes it over. The row in `bus_instance_keys` stays until then, so if the key won't come back, such as that of an order, delete both. For example, to remove an order's completed instances:
+
+  ```sql
+  delete state, held
+  from bus_workflow_order state
+  left join bus_instance_keys held on held.id = state.id
+  where state.status = 'complete';
+  ```
+
+- **To keep the instance's row**, delete the one in `bus_instance_keys` that has its `id`, and set the instance's `lookups` to `'{}'`, after which no message finds it.
 
 Messages that start the same key at once wait for each other, each with a connection of the pool, for about a second. Then the message is [put back and tried again](/guide/workflows/creating-a-workflow#while-another-message-holds-the-key). So is one that MySQL ends with a deadlock, such as when several wait and the first fails. For the statement that inserts the state, the bus sets the session's `innodb_lock_wait_timeout`, and puts it back after it. Your own queries in the transaction keep the one they had.
 

@@ -65,7 +65,7 @@ A workflow usually follows one thing: an order, a customer, a document. Give `st
 
 Every `startedBy` of a workflow needs a mapping if one has it, with the same `mapsTo` and `ifRunning`. Otherwise `initialize()` throws `WorkflowKeyMisconfigured`.
 
-Run [`bus provision`](/guide/provisioning) before you start a version that gives a workflow a key, since the persistence needs an index for it. Without it, `initialize()` throws `ResourcesNotProvisioned`. See [Postgres](/persistence/postgres#workflow-keys), [MySQL and MariaDB](/persistence/mysql#workflow-keys) and [MongoDB](/persistence/mongodb#workflow-keys) for what it adds to a workflow that's already in use.
+Run [`bus provision`](/guide/provisioning) before you start a version that gives a workflow a key, since the persistence needs an index or a table for it. Without it, `initialize()` throws `ResourcesNotProvisioned`. See [Postgres](/persistence/postgres#workflow-keys), [MySQL and MariaDB](/persistence/mysql#workflow-keys) and [MongoDB](/persistence/mongodb#workflow-keys) for what it adds to a workflow that's already in use.
 
 ### When messages arrive in any order
 
@@ -109,7 +109,7 @@ To start another instance instead, such as when each customer has one running at
 
 - **A failed process you want to retry under the same key** needs `startNew`, or should stay running until it has succeeded.
 - **`startNew` doesn't fit messages that arrive in any order.** In the second round, a message that comes early only finds the completed instance. Use a key that's new each round, such as the order rather than the customer.
-- **If you blank the key's field in a completed row**, such as to remove personal data, the row still holds the key, but isn't found, so each new start fails until it's dead-lettered. Delete the row, or clear its key too, in the `workflow_key` column of [Postgres](/persistence/postgres#workflow-keys) and [MySQL](/persistence/mysql#workflow-keys), or the `key` field of [MongoDB](/persistence/mongodb#workflow-keys).
+- **If you blank the key's field in a completed row**, such as to remove personal data, the row still holds the key, but isn't found, so each new start fails until it's dead-lettered. Delete the row, or clear its key too, in the `workflow_key` column of [Postgres](/persistence/postgres#workflow-keys), the `bus_instance_keys` table of [MySQL](/persistence/mysql#workflow-keys), or the `key` field of [MongoDB](/persistence/mongodb#workflow-keys).
 
 ### What can be a key
 
