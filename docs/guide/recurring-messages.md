@@ -24,7 +24,7 @@ Then add it to the bus, with a [persistence](/persistence) that supports transac
 
 <<< @/snippets/recurring-messages.ts#configure
 
-Run [`bus provision`](/guide/provisioning) before you deploy the first version with a schedule, since it needs a table or collection called `bus_schedules`, and the topic of its message.
+Run [`bus provision`](/guide/provisioning) before you deploy the first version with a schedule, since it needs a table or collection called `bus_schedules` (`bus_workflow_bus_schedules` on MySQL), and the topic of its message.
 
 `scheduledFor` is the time that the message is for. It can be sent later than that, so have the handler work with it rather than with the current time.
 
@@ -86,7 +86,7 @@ A handler that takes minutes needs a transport that [renews its lease](/guide/lo
 
 ### When a process hangs
 
-A process that hangs, or whose host is gone, while it sends holds that schedule until the database ends its transaction. On Postgres that takes 10 seconds. On MongoDB it takes 60 to 90 seconds, unless you lower the server's `transactionLifetimeLimitSeconds`. The times in between are skipped, other than the latest.
+A process that hangs, or whose host is gone, while it sends holds that schedule until the database ends its transaction. On Postgres and MySQL that takes 10 seconds. On MongoDB it takes 60 to 90 seconds, unless you lower the server's `transactionLifetimeLimitSeconds`. The times in between are skipped, other than the latest.
 
 If the process runs, but its outgoing middleware or the database doesn't answer, the bus gives up on that try after 15 seconds, rolls its transaction back and tries again. Nothing is sent for the try it gave up on.
 
@@ -102,7 +102,7 @@ Every started instance of that bus sends, whether or not it uses `withOutbox()`.
 
 ### What it needs
 
-- A persistence with transactions. `build()` throws `SchedulesNotSupported` for one without. [Postgres](/persistence/postgres) has to be 9.6 or later, and [MongoDB](/persistence/mongodb#transactions) a replica set or sharded cluster. `InMemoryPersistence` works for development: each process then sends every time, and forgets what it sent when it stops.
+- A persistence with transactions. `build()` throws `SchedulesNotSupported` for one without. [Postgres](/persistence/postgres) has to be 9.6 or later. [MySQL and MariaDB](/persistence/mysql) work as they are, and [MongoDB](/persistence/mongodb#transactions) a replica set or sharded cluster. `InMemoryPersistence` works for development: each process then sends every time, and forgets what it sent when it stops.
 - On Postgres, the version of `@node-ts/bus-postgres` that supports this, so upgrade it together with `@node-ts/bus-core`. An older one works, but ignores the 10 seconds above, so one frozen process can stop every schedule on every instance.
 - A bus that sends what's stored. With `withDelayedDelivery({ dispatch: false })` on this bus and no other that dispatches, a message that the broker refuses at first stays in the database.
 - The table or collection, and the topic or exchange of the message. `bus provision` creates them. `initialize()` checks both, unless it's configured with `withResourceVerification(false)`, so on SQS the service needs `sns:GetTopicAttributes` on the topic. `bus provision --permissions` prints everything it needs.
@@ -128,6 +128,13 @@ The bus logs the next time of each schedule when it starts, and each message it 
 ```sql
 SELECT data->>'endpoint' AS endpoint, data->>'scheduleId' AS schedule, data->>'last' AS last
 FROM "workflows"."bus_schedules";
+```
+
+on MySQL and MariaDB:
+
+```sql
+SELECT json_value(data, '$.endpoint') AS endpoint, json_value(data, '$.scheduleId') AS schedule, json_value(data, '$.last') AS last
+FROM `workflows`.`bus_workflow_bus_schedules`;
 ```
 
 or on MongoDB:

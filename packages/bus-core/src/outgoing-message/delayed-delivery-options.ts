@@ -21,7 +21,7 @@ export interface DelayedDeliveryOptions {
    * down, is retried for as long as it's stored.
    *
    * Set it on the bus that sends the stored messages. `initialize()` throws `ParkingNotSupported` if its persistence can't
-   * park messages, as `PostgresPersistence` and `MongodbPersistence` can, and `InvalidOperation` on a send-only bus or one
+   * park messages, as `PostgresPersistence`, `MysqlPersistence` and `MongodbPersistence` can, and `InvalidOperation` on a send-only bus or one
    * with a receiver, which never sends them. With `dispatch` off it does nothing, so that services can share it with
    * their scheduler. Postgres has to be provisioned again with this set, before the bus starts with it.
    * @default undefined, which never parks a message

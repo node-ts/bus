@@ -64,14 +64,14 @@ It ships `order-1`, and cancels `order-2` after 5 seconds. It first warns that t
 npm create @node-ts/bus-app
 ```
 
-This creates a service on RabbitMQ, Amazon SQS, Redis or Postgres, with Postgres or MongoDB as its database. It has a handler, a saga and their tests, and is ready to run in Docker. To add the bus to an application you have, start with [Installation](https://node-ts.github.io/bus/getting-started/installation).
+This creates a service on RabbitMQ, Amazon SQS, Redis or Postgres, with Postgres, MySQL or MongoDB as its database. It has a handler, a saga and their tests, and is ready to run in Docker. To add the bus to an application you have, start with [Installation](https://node-ts.github.io/bus/getting-started/installation).
 
 **[Documentation](https://node-ts.github.io/bus)** · [Tutorial](https://node-ts.github.io/bus/tutorial) · [Examples](./examples) · [Handling messages](https://node-ts.github.io/bus/getting-started/handling-messages) · [API reference](https://node-ts.github.io/bus/api/) · [Upgrading to 2.0](https://node-ts.github.io/bus/upgrading/v2)
 
 ## Features
 
 - **[Sagas](https://node-ts.github.io/bus/guide/workflows)** coordinate a process over seconds or weeks, with their state saved after each step and [timeouts](https://node-ts.github.io/bus/guide/workflows/timeouts) for the steps that never happen.
-- **[Transactional outbox](https://node-ts.github.io/bus/guide/outbox)**: brokers can deliver a message twice, and a crash can lose the ones a handler was about to send. Turn on `withOutbox()`, and your data, the saga's state and the messages a handler sends are saved in one transaction, in Postgres or a MongoDB replica set, and a message that was already handled is skipped.
+- **[Transactional outbox](https://node-ts.github.io/bus/guide/outbox)**: brokers can deliver a message twice, and a crash can lose the ones a handler was about to send. Turn on `withOutbox()`, and your data, the saga's state and the messages a handler sends are saved in one transaction, in Postgres, MySQL or a MongoDB replica set, and a message that was already handled is skipped.
 - **[Retries and dead letters](https://node-ts.github.io/bus/guide/recoverability)**: a failed message is tried again with growing delays, up to 10 attempts by default, then moved to a dead letter queue with the reason it failed.
 - **[Delayed messages](https://node-ts.github.io/bus/guide/delayed-delivery)** are kept in your database until they're due, minutes or months later, so they work on any broker.
 - **[Plain functions](https://node-ts.github.io/bus/getting-started/handling-messages)**: handlers need no classes, decorators or container, and are [tested](https://node-ts.github.io/bus/guide/testing) by calling them. Classes work too.
@@ -92,6 +92,7 @@ A _transport_ carries the messages, and a _persistence_ stores sagas, delayed me
 | [Azure Service Bus](https://node-ts.github.io/bus/transports/azure-service-bus) | Transport                                                                                                                            | [@node-ts/bus-azure-service-bus](./packages/bus-azure-service-bus) |
 | [Redis or Valkey](https://node-ts.github.io/bus/transports/redis)               | Transport                                                                                                                            | [@node-ts/bus-redis](./packages/bus-redis)                         |
 | PostgreSQL                                                                      | [Transport](https://node-ts.github.io/bus/transports/postgres) and [persistence](https://node-ts.github.io/bus/persistence/postgres) | [@node-ts/bus-postgres](./packages/bus-postgres)                   |
+| [MySQL and MariaDB](https://node-ts.github.io/bus/persistence/mysql)            | Persistence                                                                                                                          | [@node-ts/bus-mysql](./packages/bus-mysql)                         |
 | [MongoDB](https://node-ts.github.io/bus/persistence/mongodb)                    | Persistence                                                                                                                          | [@node-ts/bus-mongodb](./packages/bus-mongodb)                     |
 
 For another broker or database, [write an adapter](https://node-ts.github.io/bus/transports/custom) and check it with the test suites in [@node-ts/bus-test](./packages/bus-test).

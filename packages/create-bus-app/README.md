@@ -31,7 +31,7 @@ Add `--framework nestjs` for a [NestJS](https://node-ts.github.io/bus/guide/nest
 | `[directory]`              |                                        | Where to create the service, which is named after it |
 | `-f, --framework <name>`   | `none` (default), `nestjs`             | What it's built on                                   |
 | `-t, --transport <name>`   | `postgres`, `rabbitmq`, `sqs`, `redis` | What it sends and receives messages with             |
-| `-p, --persistence <name>` | `postgres`, `mongodb`                  | Where it keeps workflows and messages to send later  |
+| `-p, --persistence <name>` | `postgres`, `mysql`, `mongodb`         | Where it keeps workflows and messages to send later  |
 
 Without a terminal to ask in, all but `--framework` are required. It never overwrites a file.
 

@@ -66,6 +66,13 @@ Say that `OrderPlaced` has its address as one line of text, and it has to become
      where message->>'$name' = 'my-app/sales/order-placed';
      ```
 
+     on MySQL and MariaDB:
+
+     ```sql
+     select count(*) from workflows.bus_outgoing_messages
+     where message_name = 'my-app/sales/order-placed';
+     ```
+
      or on MongoDB, where a `$` is stored as `%24`:
 
      ```js
