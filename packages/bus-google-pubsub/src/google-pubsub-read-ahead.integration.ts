@@ -8,11 +8,14 @@ import {
 } from '@node-ts/bus-test'
 import { join } from 'node:path'
 import { GooglePubSubTransport } from './google-pubsub-transport'
+import { ABANDONED_DELIVERIES_ATTRIBUTE } from './message-attributes'
 import {
   configureBus,
   createEmulatorClient,
   createProjectId,
   deleteAll,
+  DistantServer,
+  emulatorAddress,
   emulatorHost,
   takeAll
 } from './test'
@@ -24,7 +27,7 @@ const LEASE_SECONDS = 2
 const projectId = createProjectId()
 const pubsub = createEmulatorClient(projectId)
 
-const createTransport = (queueName: string) =>
+const createTransport = (queueName: string, client = pubsub) =>
   new GooglePubSubTransport(
     {
       queueName,
@@ -32,7 +35,7 @@ const createTransport = (queueName: string) =>
       projectId,
       ackDeadlineSeconds: LEASE_SECONDS
     },
-    pubsub
+    client
   )
 
 const BacklogCommand = defineCommand(
@@ -208,6 +211,61 @@ describe('GooglePubSubTransport', () => {
 
     it('should not leave any for its lease to end', () => {
       expect(abandonedCount).toEqual(0)
+    })
+  })
+
+  describe('when messages that were abandoned twice arrive during a backlog', () => {
+    const MESSAGE_COUNT = 2_000
+    const ABANDONED_COUNT = 3
+    // Requests for more messages overlap, as they do on Google
+    const server = new DistantServer(emulatorAddress(), 25)
+    const order: number[] = []
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      const queueName = 'abandoned-backlog'
+      bus = configureBus(
+        createTransport(
+          queueName,
+          createEmulatorClient(projectId, await server.listen())
+        )
+      )
+        .withHandler(
+          handlerFor(BacklogCommand, async ({ value }) => {
+            await new Promise(resolve => setTimeout(resolve, 20))
+            order.push(value)
+          })
+        )
+        .withConcurrency(10)
+        .withAutoProvision()
+        .build()
+      await bus.initialize()
+      await Promise.all(
+        Array.from({ length: MESSAGE_COUNT }, async (_, value) =>
+          bus.send(BacklogCommand({ value }))
+        )
+      )
+      await Promise.all(
+        Array.from({ length: ABANDONED_COUNT }, async (_, index) =>
+          pubsub.topic(`${queueName}.queue`).publishMessage({
+            json: BacklogCommand({ value: -1 - index }),
+            attributes: { [ABANDONED_DELIVERIES_ATTRIBUTE]: '2' }
+          })
+        )
+      )
+      await bus.start()
+      await until(() => order.length >= MESSAGE_COUNT + ABANDONED_COUNT)
+    })
+
+    afterAll(async () => {
+      await bus.dispose()
+      await server.close()
+    })
+
+    it('should handle them before the backlog is gone, so that they no longer slow it down', () => {
+      expect(order).toHaveLength(MESSAGE_COUNT + ABANDONED_COUNT)
+      const last = order.findLastIndex(value => value < 0)
+      expect(last).toBeLessThan(MESSAGE_COUNT / 2)
     })
   })
 })
