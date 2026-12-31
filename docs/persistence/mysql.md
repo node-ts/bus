@@ -53,7 +53,7 @@ To share a pool with the rest of your application, pass it as the second constru
 
 ### Settings of the pool and server
 
-The bus' own statements work the same whatever a pool or its sessions are set to, such as `typeCast`, `dateStrings`, `timezone`, `autocommit`, `sql_mode` or another isolation level. If your application returns a connection to a shared pool with a transaction open, the bus rolls that back before it uses the connection.
+The bus' own statements work the same whatever a pool or its sessions are set to, such as `typeCast`, `dateStrings`, `timezone`, `autocommit`, `sql_mode` or another isolation level. If your application returns a connection to a shared pool with a transaction open, the bus rolls that back before it uses the connection. For this, each read outside a transaction of [`withOutbox()`](/guide/outbox) has a short one of its own, which takes three more round trips to the database.
 
 A few settings would lose data or make writes fail, so the bus doesn't start with them. It throws `DatabaseSettingNotSupported`, which names the setting:
 
@@ -103,7 +103,7 @@ It has the `query` and `execute` of a `mysql2/promise` connection, which throw o
 - **Transactions are read committed**, whatever the server's default. A statement sees what others have committed by then, so a row can change between two reads. Read it with `for update` if what you write depends on it.
 - **A deadlock fails the message, which is retried.** MySQL ends one of two transactions that wait for each other, so make handlers that write the same rows do so in the same order. If a handler catches the error, nothing more runs in the transaction, and the message fails with `TransactionRolledBack`.
 - **Any other statement that fails only undoes itself**, so a handler can catch the error of an insert with a key that exists, and go on.
-- **Don't begin, commit or roll back.** `mysqlTransaction(ctx)` refuses such a statement with `TransactionStatementRefused`. Savepoints work, but only use them if the message has one handler.
+- **Don't begin, commit or roll back.** `mysqlTransaction(ctx)` refuses such a statement with `TransactionStatementRefused`. Savepoints work, but only use them if the message has one handler. Run each savepoint statement in a call of its own, without a `;` in a comment, and don't name one `bus_before_statement`, or the message can fail with `TransactionEndedEarly` though nothing was committed.
 - **Don't run statements that commit.** MySQL commits the transaction before one such as `create table`, `truncate`, `lock tables` or `analyze table`, and a stored procedure can commit too. The bus notices as soon as the statement has run. Nothing more runs in the transaction, and the message fails with `TransactionEndedEarly` and is retried. What was written before the statement stays, so the retry writes it again. If the process stops or the database can't be reached before the bus has removed the message's [inbox](/guide/outbox#the-inbox) record, the retry is skipped as already handled, and the message is lost. The bus logs an error with its id if it can't remove the record.
 
 A copy of a message that's being handled waits for the first copy's transaction to end, and holds a connection while it does. Waiting longer than `innodb_lock_wait_timeout`, which is 50 seconds by default, only makes it wait again.
