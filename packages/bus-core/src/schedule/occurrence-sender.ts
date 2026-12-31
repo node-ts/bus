@@ -67,7 +67,7 @@ export class OccurrenceSender {
       new Date(occurrence).toISOString()
     ]
     return this.outboxRunner.runInTransaction(
-      async transaction => {
+      async ({ transaction }) => {
         // The database may only have begun it after that, or answer after that below
         assertNotGivenUp()
         // First, so that others wait for this transaction rather than call the function too. It isn't the message's id, or the

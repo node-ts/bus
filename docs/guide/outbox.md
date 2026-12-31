@@ -105,6 +105,8 @@ A handler that uses `mongoSession(ctx)` is tested the same way with `mongoTestSe
 
 The messages the work sends through its context are sent once the transaction is committed, and it returns what the work returns. If the work throws, the transaction is rolled back, nothing is sent, and the error is thrown. Called from inside a handler, it joins the handler's transaction, and if the work throws, the whole transaction is rolled back, even if the handler catches the error, and the message fails with `TransactionRolledBack`.
 
+An error that's caught inside the work doesn't roll anything back. So a function of yours that saves only half of what it should can call `ctx.failTransaction(error)` before it throws. Nothing in the transaction is kept then, whoever catches the error: `bus.transaction()` rejects with `TransactionRolledBack`, or the message of the handler around it is retried.
+
 If the connection is lost while the transaction is being committed, the call rejects although the database may have committed it. So look before you run the work again, or give it an id that the database only accepts once.
 
 It works on [send-only buses](/guide/delayed-delivery#send-only-buses-and-lambda) too. They send the messages straight away like any other bus, and leave any they can't send to a started bus that uses the same persistence. It throws `OutboxNotEnabled` on a bus without `withOutbox()`.

@@ -169,7 +169,7 @@ export class OutboxRunner {
 
   /**
    * Runs the work of a `transaction()`: in an outbox and transaction of its own, or joined to those already running
-   * @param work what to run, given the persistence transaction
+   * @param work what to run, given the outbox whose transaction it runs in
    * @param beginFlush as for `runInOutbox()`. It isn't called if the work joined a transaction, and nor is `onEnded`.
    * @param onEnded as for `runInOutbox()`
    * @param givenUp as for `runInOutbox()`
@@ -178,7 +178,7 @@ export class OutboxRunner {
    * transaction can't be begun or committed
    */
   async runInTransaction<TResult>(
-    work: (transaction: PersistenceTransaction | undefined) => Promise<TResult>,
+    work: (outbox: Outbox) => Promise<TResult>,
     beginFlush: () => void,
     onEnded?: () => void,
     givenUp?: AbortSignal
@@ -186,11 +186,14 @@ export class OutboxRunner {
     const outbox = this.current()
     if (outbox?.transaction && outbox.state === OutboxState.Open) {
       try {
-        return await work(outbox.transaction)
+        return await work(outbox)
       } catch (error) {
         // The work is part of the transaction it joined, so that can't be committed without it, even if the error
         // is caught
-        outbox.joinedWorkError ??= { error }
+        outbox.setRollbackOnly({
+          reason: TransactionRollbackReason.JoinedWorkFailed,
+          error
+        })
         throw error
       }
     }
@@ -199,7 +202,7 @@ export class OutboxRunner {
       async newOutbox => {
         let result: TResult
         try {
-          result = await work(newOutbox.transaction)
+          result = await work(newOutbox)
         } catch (error) {
           newOutbox
             .finishWork()
@@ -213,10 +216,13 @@ export class OutboxRunner {
         }
         const refusals = newOutbox.finishWork()
         if (refusals.length > 0) {
-          if (newOutbox.joinedWorkError) {
+          if (newOutbox.rollbackOnly) {
             this.logger.error(
-              'Work that joined a transaction() threw, and the transport also refused a message sent in it. The transaction() rejects with the refusal.',
-              { error: serializeError(newOutbox.joinedWorkError.error) }
+              'A transaction() had to be rolled back, and the transport also refused a message sent in it. The transaction() rejects with the refusal.',
+              {
+                reason: newOutbox.rollbackOnly.reason,
+                error: serializeError(newOutbox.rollbackOnly.error)
+              }
             )
           }
           throw refusals[0]
@@ -230,6 +236,26 @@ export class OutboxRunner {
   }
 
   /**
+   * Has the transaction of an outbox rolled back once its work finishes, for `failTransaction()`. If it's being rolled back
+   * already, there's nothing left to do.
+   * @param cause why, if the caller said
+   * @throws TransactionNotActive if it's too late, since the transaction is being committed or has been
+   */
+  failTransaction(outbox: Outbox, cause: unknown): void {
+    if (outbox.state === OutboxState.Flushed) {
+      throw new TransactionNotActive(
+        'failTransaction()',
+        this.persistence.constructor.name,
+        TransactionNotActiveReason.Ended
+      )
+    }
+    outbox.setRollbackOnly({
+      reason: TransactionRollbackReason.FailTransactionRequested,
+      error: cause
+    })
+  }
+
+  /**
    * Dispatches the messages buffered while the handlers ran, once they all resolve. If the message being handled was
    * failed or returned by then, with `failMessage()` or `returnMessage()`, the outbox is discarded instead and its
    * transaction rolled back, as when a handler throws: the message will be dead-lettered or handled again, so its
@@ -240,8 +266,8 @@ export class OutboxRunner {
    * @param message the message being handled, or `undefined` for the outbox of a `transaction()`
    * @throws ShutdownTimeoutPassed if the bus has been disposed without waiting for the work. That's only checked here:
    * once a flush has begun, it's finished, and the message is settled.
-   * @throws TransactionRolledBack if work given to `transaction()` threw while it was joined to the outbox's
-   * transaction
+   * @throws TransactionRolledBack if the outbox's transaction can only be rolled back: work given to `transaction()` threw
+   * while it was joined to it, or `failTransaction()` was called
    * @throws the persistence's error if the transaction can't be committed, or the workflow state can't be saved,
    * such as when it was saved elsewhere since it was read, in which case nothing is sent
    */
@@ -265,16 +291,14 @@ export class OutboxRunner {
       this.messageLifecycleContext.noteFlushBegan()
     }
 
-    if (outbox.joinedWorkError) {
-      outbox.discard(
-        OutgoingMessageDropReason.TransactionWorkFailed,
-        outbox.joinedWorkError.error
-      )
+    if (outbox.rollbackOnly) {
+      const { reason, error } = outbox.rollbackOnly
+      outbox.discard(OutgoingMessageDropReason.TransactionWorkFailed, error)
       await this.rollback(outbox)
       throw new TransactionRolledBack(
-        TransactionRollbackReason.JoinedWorkFailed,
+        reason,
         this.persistence.constructor.name,
-        outbox.joinedWorkError.error
+        error
       )
     }
 
