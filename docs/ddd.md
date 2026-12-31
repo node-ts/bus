@@ -78,6 +78,8 @@ This runs in memory. Save it as `order.mts` and run `node order.mts`:
 
 It prints `The order is cancelled`. On a real database, if the order may not be cancelled, or can't be saved, or the event can't be kept, then nothing is saved and nothing is published.
 
+To stay short, `cancel()` throws here if the order is paid for. The order in the rest of the guide records a refusal, as above, and [the next pages](/ddd/aggregates#when-the-answer-is-no) say when to do which.
+
 **What belongs to the order is a class here, and what others are told isn't.** `Order` and the events it records are classes. Messages are made with [`defineEvent()` and `defineCommand()`](/guide/messages#without-a-class), throughout this guide, so that you can tell the two apart: `new OrderCancelled()` is the order's own, and `messages.OrderCancelled()` is for others. Messages that are classes work just as well.
 
 ## What the library does
