@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-nats",
-  "version": "0.0.0",
+  "version": "2.5.0",
   "description": "Reliable events and sagas between TypeScript services on NATS: the JetStream transport for @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/transports/nats",
   "license": "MIT",

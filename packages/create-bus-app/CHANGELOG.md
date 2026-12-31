@@ -1,5 +1,15 @@
 # @node-ts/create-bus-app
 
+## 2.5.0
+
+### Minor Changes
+
+- d22bd94: New services can run on NATS: `npm create @node-ts/bus-app my-service -- --transport nats --persistence postgres` (#349).
+
+### Patch Changes
+
+- 7928a89: New services declare their messages with `defineCommand()` and `defineEvent()`, and name their fields where they're created (#528).
+
 ## 2.4.0
 
 ### Minor Changes

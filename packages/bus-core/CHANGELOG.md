@@ -1,5 +1,29 @@
 # @node-ts/bus-core
 
+## 2.5.0
+
+### Minor Changes
+
+- 079d0a8: **Breaking:** `defaultRecoverability()` throws `UnrecoverableErrorTypeInvalid` when something in `unrecoverable` isn't a class of error, such as the `undefined` left by a removed export or a circular import. Before, the policy could fail for every message, which dead-lettered each on its first failure.
+
+  See [Changes since 2.0](https://node-ts.github.io/bus/upgrading/v2#defaultrecoverability-checks-unrecoverable).
+
+- 079d0a8: **Breaking:** `signal` and `addTelemetryFields()` are always there in the type of a handler's context, and `onSettled()` in that of middleware, as they were on a running bus (#535). Handlers can call `ctx.addTelemetryFields({ orderId })` without `?.`. Only a fake context that a test writes out by hand has to change: use `handlerContext()` or `workflowContext()`, which already have them.
+
+  See [Changes since 2.0](https://node-ts.github.io/bus/upgrading/v2#handler-contexts-always-have-signal-and-addtelemetryfields).
+
+- 079d0a8: **Breaking:** a custom transport must implement `sendToAddress()` and `assertSendable()`, which were optional (#535). Without them, a reply failed once a request arrived, and a message that the broker always refuses could be retried for ever. `build()` now throws `TransportMethodsMissing`, which names what's missing. Every released 2.x transport of `@node-ts` has both, so those keep working. `TransportReplyNotSupported` is removed, as nothing throws it any more.
+
+  See [Changes since 2.0](https://node-ts.github.io/bus/upgrading/v2#custom-transports-need-two-more-methods).
+
+### Patch Changes
+
+- d3c63c9: The README lists the NATS (#349) and Google Cloud Pub/Sub transports, and the API reference covers NATS.
+- 7928a89: The README, `AGENTS.md` and API reference declare messages with `defineCommand()` and `defineEvent()`, and name their fields where they're created, as in `ReserveRoom({ roomId, bookingId })` (#528). Message classes work as before.
+- c01fe64: The documentation of `Transport.fail()` and `returnMessage()` says what to do with a message whose lease has ended: leave it as it is, and let the next delivery decide (#531).
+- Updated dependencies [7928a89]
+  - @node-ts/bus-messages@2.5.0
+
 ## 2.4.0
 
 ### Minor Changes

@@ -2,7 +2,7 @@
   "name": "@node-ts/bus-mysql",
   "description": "Sagas and a transactional outbox in MySQL and MariaDB, for TypeScript services on @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/persistence/mysql",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "license": "MIT",
   "engines": {
     "node": ">=24"

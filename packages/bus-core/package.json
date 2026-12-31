@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-core",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "A service bus (message bus) for Node.js: reliable events, sagas and a transactional outbox between TypeScript services, on the broker and database you already run.",
   "homepage": "https://node-ts.github.io/bus/",
   "type": "commonjs",

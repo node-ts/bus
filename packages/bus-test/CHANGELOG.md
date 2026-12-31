@@ -1,5 +1,18 @@
 # @node-ts/bus-test
 
+## 2.5.0
+
+### Minor Changes
+
+- c01fe64: `transportLeaseTests` checks that a handler that outlasts its lease and then fails neither dead-letters nor retries a message that was delivered again (#531). For a transport without `deadLetters`, pass `{ listsDeadLetters: false }` as the last argument, which skips the check of the dead letter.
+- 2394a2b: `deadLetterTests` takes `isAlwaysIncomplete`, for a transport whose broker never says for certain that a queue is empty. `transportConnectionTests` takes `leavesFrozenConnections`, for a client that leaves a connection to a broker that stopped answering to the operating system. `transportTests` accepts `ReturnAddressInvalid` for a reply to an address that can't be a queue.
+
+### Patch Changes
+
+- d22bd94: `deadLetterTests` checks that three services that dead-letter the same events each keep their own (#349).
+- Updated dependencies [7928a89]
+  - @node-ts/bus-messages@2.5.0
+
 ## 2.4.0
 
 ### Minor Changes

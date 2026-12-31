@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-cli",
-  "version": "2.2.0",
+  "version": "2.5.0",
   "description": "Command line for @node-ts/bus: creates its queues, topics and tables at deploy time, and generates message types.",
   "homepage": "https://node-ts.github.io/bus/guide/provisioning",
   "license": "MIT",
