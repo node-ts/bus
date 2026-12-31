@@ -1,11 +1,7 @@
 import { Command, Event, Message } from '@node-ts/bus-messages'
 import { OutgoingDraft } from '../outbox/outboxed-message'
 import { MessageSerializer } from '../serialization'
-import {
-  Transport,
-  TransportReplyNotSupported,
-  TransportSendOptions
-} from '../transport'
+import { Transport, TransportSendOptions } from '../transport'
 import { Milliseconds } from '../util'
 import { OutgoingMessageDestinationMissing } from './error'
 import { OutgoingMessage } from './outgoing-message'
@@ -51,13 +47,6 @@ export class TransportSender {
         )
         return
       case 'reply':
-        if (!this.transport.sendToAddress) {
-          // reply() checked this, so it only happens if the transport changed since
-          throw new TransportReplyNotSupported(
-            this.transport.constructor.name,
-            outgoingMessage.message.$name
-          )
-        }
         await this.transport.sendToAddress(
           outgoingMessage.destination,
           outgoingMessage.message,

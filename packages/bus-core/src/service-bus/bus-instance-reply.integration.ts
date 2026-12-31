@@ -24,7 +24,6 @@ import {
   ReturnAddressInvalid,
   Transport,
   TransportMessage,
-  TransportReplyNotSupported,
   TransportSendOptions
 } from '../transport'
 import { ClassConstructor } from '../util'
@@ -54,16 +53,6 @@ const QUEUE_CONFIGURATION = {
   endpointName: ENDPOINT_NAME
 }
 const silentLogger = () => Mock.ofType<Logger>().object
-
-/**
- * An in-memory queue that can't send to an endpoint, like a transport written before `sendToAddress` existed
- */
-class QueueWithoutReplies extends InMemoryQueue {}
-const queueWithoutReplies = (): Transport => {
-  const queue = new QueueWithoutReplies()
-  Object.defineProperty(queue, 'sendToAddress', { value: undefined })
-  return queue
-}
 
 /**
  * An in-memory queue that resolves the alias of an endpoint to its name, and sends to no other address
@@ -696,34 +685,6 @@ describe('BusInstance reply', () => {
     })
   })
 
-  describe('when the transport cannot send to an endpoint', () => {
-    let bus: BusInstance
-    let replyError: unknown
-
-    beforeAll(async () => {
-      const replied = new EventEmitter()
-      ;({ bus } = await startReplyingBus(async ctx => {
-        replyError = await ctx
-          .reply(new TestEvent())
-          .catch((error: unknown) => error)
-        replied.emit('replied')
-      }, queueWithoutReplies()))
-      const wasReplied = once(replied, 'replied')
-      await bus.send(new TestCommand())
-      await wasReplied
-    })
-
-    afterAll(async () => bus.dispose())
-
-    it('should throw TransportReplyNotSupported naming the transport', () => {
-      expect(replyError).toBeInstanceOf(TransportReplyNotSupported)
-      expect(replyError).toMatchObject({
-        transportName: 'QueueWithoutReplies',
-        replyName: TestEvent.NAME
-      })
-    })
-  })
-
   describe('when the transport does not send to the return address', () => {
     const { dispatched, onDispatched } = recordDispatched()
     const outgoing = Mock.ofType<(context: OutgoingContext) => void>()
@@ -973,13 +934,8 @@ describe('BusInstance reply', () => {
     let bus: BusInstance
     let outsideContext: unknown
     let delayed: unknown
-    const notSupported: unknown[] = []
 
     beforeAll(async () => {
-      const transport = queueWithoutReplies()
-      transport.resolveReturnAddress = () => {
-        throw new ReturnAddressInvalid('QueueWithoutReplies', 'Use another.')
-      }
       const replyError = async (
         ctx: HandlerContext,
         attributes?: Partial<MessageAttributes>
@@ -990,18 +946,14 @@ describe('BusInstance reply', () => {
       let keptContext: HandlerContext
       ;({ bus } = await startReplyingBus(async ctx => {
         keptContext = ctx
-        delayed ??= await replyError(ctx, withDelay)
-        notSupported.push(await replyError(ctx))
+        delayed = await replyError(ctx, withDelay)
         handled.emit('handled')
-      }, transport))
+      }, new InMemoryQueue()))
 
       const withoutAddress = once(handled, 'handled')
       await bus.send(new TestCommand(), { replyTo: undefined })
       await withoutAddress
       outsideContext = await replyError(keptContext!, withDelay)
-      const withInvalidAddress = once(handled, 'handled')
-      await bus.send(new TestCommand(), { replyTo: 'invalid' })
-      await withInvalidAddress
     })
 
     afterAll(async () => bus.dispose())
@@ -1010,14 +962,8 @@ describe('BusInstance reply', () => {
       expect(outsideContext).toBeInstanceOf(ReplyOutsideHandlingContext)
     })
 
-    it('should then throw DelayedReplyNotSupported', () => {
+    it('should then throw DelayedReplyNotSupported, before it looks for a return address', () => {
       expect(delayed).toBeInstanceOf(DelayedReplyNotSupported)
-    })
-
-    it('should throw TransportReplyNotSupported before it checks the return address', () => {
-      const [withoutAddress, withInvalidAddress] = notSupported
-      expect(withoutAddress).toBeInstanceOf(TransportReplyNotSupported)
-      expect(withInvalidAddress).toBeInstanceOf(TransportReplyNotSupported)
     })
   })
 })

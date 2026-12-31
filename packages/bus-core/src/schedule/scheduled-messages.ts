@@ -35,7 +35,7 @@ export class ScheduledMessages {
   assertSendable(transport: Pick<Transport, 'assertSendable'>): void {
     this.getSamples().forEach((message, { id }) => {
       try {
-        transport.assertSendable?.({
+        transport.assertSendable({
           message,
           attributes: {
             messageId: randomUUID(),

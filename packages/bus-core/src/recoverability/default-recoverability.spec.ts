@@ -1,11 +1,7 @@
 import { DelayedReplyNotSupported, ReturnAddressMissing } from '../error'
 import { HandlerDispatchRejected, MessageNameMismatch } from '../handler/error'
 import { TestCommand } from '../test'
-import {
-  EndpointNotFound,
-  ReturnAddressInvalid,
-  TransportReplyNotSupported
-} from '../transport/error'
+import { EndpointNotFound, ReturnAddressInvalid } from '../transport/error'
 import { WorkflowHandlerFailed } from '../workflow/error'
 import { defaultRecoverability } from './default-recoverability'
 import { MessageHandlingFailure } from './message-handling-failure'
@@ -106,10 +102,6 @@ describe('defaultRecoverability', () => {
   describe.each([
     ['DelayedReplyNotSupported', new DelayedReplyNotSupported('reply')],
     ['ReturnAddressMissing', new ReturnAddressMissing('request', 'reply')],
-    [
-      'TransportReplyNotSupported',
-      new TransportReplyNotSupported('MyTransport', 'reply')
-    ],
     ['EndpointNotFound', new EndpointNotFound('MyTransport')],
     [
       'ReturnAddressInvalid',

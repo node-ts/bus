@@ -512,11 +512,6 @@ export const transportTests = (
       let receivedAttributes: MessageAttributes
 
       beforeAll(async () => {
-        if (!transport.sendToAddress) {
-          throw new Error(
-            `${transport.constructor.name} must implement sendToAddress() so handlers can reply with ctx.reply()`
-          )
-        }
         const received = once(testReplyEmitter, message.id)
         await transport.sendToAddress(
           returnAddress(),
@@ -959,7 +954,7 @@ export const transportTests = (
       let deadMessages: DeadLetteredMessage[]
 
       beforeAll(async () => {
-        await transport.sendToAddress!(returnAddress(), unhandledMessage, {
+        await transport.sendToAddress(returnAddress(), unhandledMessage, {
           messageId,
           attributes: {},
           stickyAttributes: {}

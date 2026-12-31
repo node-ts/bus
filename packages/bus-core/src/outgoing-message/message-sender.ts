@@ -29,8 +29,7 @@ import { UnrestoredValueWarning } from '../serialization/unrestored-value-warnin
 import {
   Transport,
   TransportHeaderReserved,
-  TransportMessage,
-  TransportReplyNotSupported
+  TransportMessage
 } from '../transport'
 import { describeMessage } from '../transport/describe-message'
 import { isInstanceOf } from '../util/error-text'
@@ -148,7 +147,6 @@ export class MessageSender {
    * @throws ReplyOutsideHandlingContext if this bus isn't handling `request` in the current async context, or the
    * handler that replies has already finished
    * @throws DelayedReplyNotSupported if `deliverAfter` or `deliverAt` is given
-   * @throws TransportReplyNotSupported if the transport doesn't implement `sendToAddress`
    * @throws ReturnAddressMissing if the message being replied to has no return address, and there's no outbox to fail
    * @throws ReturnAddressInvalid if the transport doesn't send to addresses like the message's return address, and
    * there's no outbox to fail
@@ -167,12 +165,6 @@ export class MessageSender {
       'deliverAt' in messageAttributes
     ) {
       throw new DelayedReplyNotSupported(message.$name)
-    }
-    if (!this.transport.sendToAddress) {
-      throw new TransportReplyNotSupported(
-        this.transport.constructor.name,
-        message.$name
-      )
     }
     // Resolved before anything is buffered or stored, and synchronously, so that a reply the handler doesn't await still
     // reaches its outbox
@@ -378,7 +370,7 @@ export class MessageSender {
         this.transport.constructor.name
       )
     }
-    this.transport.assertSendable?.({
+    this.transport.assertSendable({
       message,
       attributes,
       headers,

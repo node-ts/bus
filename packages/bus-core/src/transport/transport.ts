@@ -369,8 +369,7 @@ export interface Transport<TransportMessageType = {}> {
    *
    * Write the message and its attributes as `send()` does, including `replyTo`, so the receiving transport reads
    * it like any other message. It arrives even if the receiving bus has no handler for it, and that bus' recoverability
-   * policy then retries and dead-letters it. A transport that doesn't implement it can't be used with `ctx.reply()`,
-   * which throws `TransportReplyNotSupported`.
+   * policy then retries and dead-letters it.
    * @param address the return address to send to, which is the `returnAddress` (or `endpointName`) of the
    * transport that reads the queue
    * @param message the command or event to send
@@ -385,7 +384,7 @@ export interface Transport<TransportMessageType = {}> {
    * @example
    * await transport.sendToAddress('orders-service', new CreditChecked('order-1', true), attributes)
    */
-  sendToAddress?(
+  sendToAddress(
     address: string,
     message: Message,
     messageAttributes?: MessageAttributes,
@@ -415,17 +414,18 @@ export interface Transport<TransportMessageType = {}> {
   resolveReturnAddress?(address: string): string
 
   /**
-   * An optional check that the broker would take a message. The bus calls it for every `send()`, `publish()` and
+   * Checks that the broker would take a message. The bus calls it for every `send()`, `publish()` and
    * `reply()`, delayed or not, after the outgoing middleware and before the message is buffered in a handler's outbox,
    * stored or sent. The caller's `send()` rejects with its error, or in a handler, the message being handled fails with
-   * it once the handlers finish. Without it, a message the broker always refuses can be stored, and is then retried for
-   * ever, while the message being handled counts as handled.
+   * it once the handlers finish. Otherwise, a message the broker always refuses can be stored, and is then retried
+   * for ever, while the message being handled counts as handled.
    *
    * Refuse only what the broker refuses however often it's sent, such as an attribute whose name or size it doesn't
    * allow. A message inherits the correlation id and sticky attributes of the message being handled, whose sender chose
    * them, so check whatever a queue can hold that a send can't. A transport that writes headers natively should check
    * their names too. Check again in `send()`, `publish()` and `sendToAddress()`, which may be called directly, or by
-   * another bus that shares the persistence.
+   * another bus that shares the persistence. The simplest way is one function that writes the headers and throws, which the
+   * sends and this all call. Leave this empty if there's nothing the broker refuses.
    *
    * It's synchronous, so that a send a handler doesn't await is still buffered before the handler resolves. Read any
    * limit you need from the broker in `connect()` or `initialize()`, and keep it. It runs for every message, so keep it
@@ -445,7 +445,7 @@ export interface Transport<TransportMessageType = {}> {
    *   }
    * }
    */
-  assertSendable?(outgoing: TransportOutgoingMessage): void
+  assertSendable(outgoing: TransportOutgoingMessage): void
 
   /**
    * Moves a message to the dead letter queue and removes it from the service queue, so it isn't handled again. The
