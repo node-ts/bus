@@ -7,8 +7,11 @@ import {
   InsertWorkflowStateOptions,
   Persistence,
   PersistenceTransaction,
+  ProvisioningPlan,
+  ResourcesNotProvisioned,
   sleep,
   WorkflowKeyConflict,
+  WorkflowKeyHeld,
   WorkflowState,
   WorkflowStatus
 } from '@node-ts/bus-core'
@@ -45,6 +48,28 @@ const MEET_TIMEOUT_MS = 1_000
 const FAILS_ONCE = 'fails-once'
 
 /**
+ * The most time a start may wait for a key that a transaction holds, with some to spare on a busy machine
+ */
+const HELD_KEY_LIMIT_MS = 5_000
+
+/**
+ * What the suite can only do with the adapter's help
+ */
+export interface WorkflowKeyTestOptions {
+  /**
+   * Has the database begin to build the index that keeps the keys of a workflow unique, and not finish it until the function
+   * that's returned is called, which waits until it's done. Leave it out for a database that never shows an unfinished
+   * index, or one whose build can't be held up.
+   * @param store the name that `createPersistence` was given
+   * @param plan what's to be provisioned for the workflow, of which only what its key needs is missing
+   */
+  holdIndexBuild?: (
+    store: string,
+    plan: ProvisioningPlan
+  ) => Promise<() => Promise<void>>
+}
+
+/**
  * What every text key of the suite starts with, to find it in logs
  */
 const KEY_PREFIX = `confidential-${randomUUID()}`
@@ -61,13 +86,15 @@ const newKey = (): string => `${KEY_PREFIX}-${randomUUID()}`
  * persistence and its transactions directly.
  * @param createPersistence creates a persistence that uses a store of its own for each name it's given. It's called for each
  * bus, so give each its own connections. One that's in memory has to be the same.
+ * @param options what the suite needs the adapter for
  * @example
  * describe('MyPersistence', () => {
  *   workflowKeyTests(store => new MyPersistence({ database: store }))
  * })
  */
 export const workflowKeyTests = (
-  createPersistence: (store: string) => Persistence
+  createPersistence: (store: string) => Persistence,
+  { holdIndexBuild }: WorkflowKeyTestOptions = {}
 ): void => {
   describe.each([
     { mode: 'without withOutbox()', store: 'keys', outbox: false },
@@ -487,89 +514,274 @@ export const workflowKeyTests = (
       const begin = async (): Promise<PersistenceTransaction> =>
         services[0].persistence.beginTransaction!()
 
-      it('should refuse a second state with the key of one that runs', async () => {
+      const inTransaction = async (
+        work: (transaction: PersistenceTransaction) => Promise<void>
+      ): Promise<void> => {
+        const transaction = await begin()
+        await work(transaction)
+        await transaction.commit()
+      }
+
+      describe('and one with the key runs', () => {
         const first = newState()
         const second = rivalOf(first)
-        await insert(first)
-        for (const replaceCompleted of [false, true]) {
-          const error = await insert(second, replaceCompleted)
-          expect(error).toBeInstanceOf(WorkflowKeyConflict)
-          expect(error).toMatchObject({
-            workflowStateName: KeyedJobState.NAME,
-            workflowId: second.$workflowId
+        const refusals: unknown[] = []
+
+        beforeAll(async () => {
+          await insert(first)
+          for (const replaceCompleted of [false, true]) {
+            refusals.push(await insert(second, replaceCompleted))
+          }
+        })
+
+        it('should refuse the second', async () => {
+          for (const refusal of refusals) {
+            expect(refusal).toBeInstanceOf(WorkflowKeyConflict)
+            expect(refusal).toMatchObject({
+              workflowStateName: KeyedJobState.NAME,
+              workflowId: second.$workflowId
+            })
+          }
+          expect(await isSaved(second)).toEqual(false)
+        })
+      })
+
+      describe.each([
+        {
+          where: 'the persistence',
+          run: async (work: (target: Persistence) => Promise<void>) =>
+            work(services[0].persistence)
+        },
+        {
+          where: 'a transaction',
+          run: async (
+            work: (target: PersistenceTransaction) => Promise<void>
+          ) => inTransaction(work)
+        }
+      ])(
+        'and one with the key is updated and completed with saveWorkflowState of $where',
+        ({ run }) => {
+          const first = newState()
+          const refusals: unknown[] = []
+
+          beforeAll(async () => {
+            await run(async target => {
+              await insert(first, false, target)
+            })
+            await run(async target =>
+              target.saveWorkflowState({ ...first, $version: 1 })
+            )
+            refusals.push(await insert(rivalOf(first)))
+            await run(async target =>
+              target.saveWorkflowState({
+                ...first,
+                $version: 2,
+                $status: WorkflowStatus.Complete
+              })
+            )
+            refusals.push(await insert(rivalOf(first)))
+          })
+
+          it('should still have the key each time', () => {
+            expect(
+              refusals.map(refusal => refusal instanceof WorkflowKeyConflict)
+            ).toEqual([true, true])
           })
         }
-        expect(await isSaved(second)).toEqual(false)
+      )
+
+      describe('and several are saved without a key', () => {
+        const states = [newState(), newState(), newState()]
+        const keyed = rivalOf(states[0])
+        let refusal: unknown
+
+        beforeAll(async () => {
+          // As versions of a service without the key save them, on the persistence and in a transaction
+          await services[0].persistence.saveWorkflowState(states[0])
+          await services[0].persistence.saveWorkflowState(states[1])
+          await inTransaction(async transaction =>
+            transaction.saveWorkflowState(states[2])
+          )
+          refusal = await insert(keyed)
+        })
+
+        it('should save them all, since only keys are unique', async () => {
+          expect(await Promise.all(states.map(isSaved))).toEqual([
+            true,
+            true,
+            true
+          ])
+        })
+
+        it('should not count them as having one', async () => {
+          expect(refusal).toBeUndefined()
+          expect(await isSaved(keyed)).toEqual(true)
+        })
       })
 
-      it('should only replace a completed state when asked to, and once', async () => {
+      describe('and one with the key has completed', () => {
         const completed = newState(WorkflowStatus.Complete)
         const [refused, next, last] = [1, 2, 3].map(() => rivalOf(completed))
-        await insert(completed)
-        expect(await insert(refused)).toBeInstanceOf(WorkflowKeyConflict)
-        expect(await insert(next, true)).toBeUndefined()
-        expect(await insert(last, true)).toBeInstanceOf(WorkflowKeyConflict)
-        expect(await isSaved(completed)).toEqual(true)
-        expect(await isSaved(next)).toEqual(true)
+        let outcomes: unknown[]
+
+        beforeAll(async () => {
+          await insert(completed)
+          outcomes = [
+            await insert(refused),
+            await insert(next, true),
+            await insert(last, true)
+          ]
+        })
+
+        it('should only replace it when asked to, and once', async () => {
+          expect(outcomes).toEqual([
+            expect.any(WorkflowKeyConflict),
+            undefined,
+            expect.any(WorkflowKeyConflict)
+          ])
+          expect(await isSaved(completed)).toEqual(true)
+          expect(await isSaved(next)).toEqual(true)
+        })
       })
 
-      it('should keep nothing of a transaction that is rolled back', async () => {
+      describe('and a transaction that replaces a completed one is rolled back', () => {
         const completed = newState(WorkflowStatus.Complete)
         const [rolledBack, refused, next] = [1, 2, 3].map(() =>
           rivalOf(completed)
         )
-        await insert(completed)
-        const transaction = await begin()
-        await insert(rolledBack, true, transaction)
-        await transaction.rollback()
-        expect(await isSaved(rolledBack)).toEqual(false)
-        // The completed one has its key again
-        expect(await insert(refused)).toBeInstanceOf(WorkflowKeyConflict)
-        expect(await insert(next, true)).toBeUndefined()
+        let outcomes: unknown[]
+
+        beforeAll(async () => {
+          await insert(completed)
+          const transaction = await begin()
+          await insert(rolledBack, true, transaction)
+          await transaction.rollback()
+          outcomes = [await insert(refused), await insert(next, true)]
+        })
+
+        it('should keep nothing of it, so that the completed one has its key again', async () => {
+          expect(await isSaved(rolledBack)).toEqual(false)
+          expect(outcomes).toEqual([expect.any(WorkflowKeyConflict), undefined])
+        })
       })
 
-      it('should let one of two transactions that are open at once have the key', async () => {
-        const first = newState()
-        const second = rivalOf(first)
-        const transactions = [await begin(), await begin()]
-        const commit = async (index: number): Promise<unknown> =>
-          transactions[index].commit().then(
-            () => undefined,
-            (error: unknown) => error
+      describe('and two transactions that are open at once insert the same key', () => {
+        const states = [newState()]
+        states.push(rivalOf(states[0]))
+        let outcomes: unknown[]
+
+        beforeAll(async () => {
+          const transactions = [await begin(), await begin()]
+          const commit = async (index: number): Promise<unknown> =>
+            transactions[index].commit().then(
+              () => undefined,
+              (error: unknown) => error
+            )
+          await insert(states[0], false, transactions[0])
+          // It may be refused at once, wait for the first to end, or take the key if it's committed before the first
+          const secondOutcome = insert(states[1], false, transactions[1]).then(
+            async error => error ?? commit(1)
           )
-        await insert(first, false, transactions[0])
-        // It may be refused at once, wait for the first to end, or take the key if it's committed before the first
-        const secondOutcome = insert(second, false, transactions[1]).then(
-          async error => error ?? commit(1)
-        )
-        await sleep(100)
-        const outcomes = [await commit(0), await secondOutcome]
-        await Promise.all(
-          transactions.map(async t => t.rollback().catch(() => undefined))
-        )
-        const refusals = outcomes.filter(error => error !== undefined)
-        errors.push(...refusals)
-        expect(refusals).toHaveLength(1)
-        expect(refusals[0]).toBeInstanceOf(WorkflowKeyConflict)
-        expect([await isSaved(first), await isSaved(second)]).toEqual(
-          outcomes.map(error => error === undefined)
-        )
+          await sleep(100)
+          outcomes = [await commit(0), await secondOutcome]
+          await Promise.all(
+            transactions.map(async t => t.rollback().catch(() => undefined))
+          )
+          errors.push(...outcomes.filter(error => error !== undefined))
+        })
+
+        it('should let one of them have it', async () => {
+          const refusals = outcomes.filter(error => error !== undefined)
+          expect(refusals).toEqual([expect.any(WorkflowKeyConflict)])
+          expect(await Promise.all(states.map(isSaved))).toEqual(
+            outcomes.map(error => error === undefined)
+          )
+        })
       })
 
-      it('should let transactions that are open at once insert different keys', async () => {
-        const states = [newState(), newState(), newState()]
-        const transactions = await Promise.all(states.map(begin))
-        // A database that locks the gap a key would be in deadlocks if completed states are looked for before inserting
-        const refusals = await Promise.all(
-          states.map(async (state, index) =>
-            insert(state, true, transactions[index])
-          )
-        )
-        expect(refusals).toEqual(states.map(() => undefined))
-        await Promise.all(transactions.map(async t => t.commit()))
-        for (const state of states) {
-          expect(await isSaved(state)).toEqual(true)
+      describe.each([
+        { what: 'is new', replaceCompleted: false },
+        { what: "is a completed one's", replaceCompleted: true }
+      ])(
+        'and a transaction holds a key that $what for long',
+        ({ replaceCompleted }) => {
+          const first = newState()
+          const inserted: { ms: number; error: unknown }[] = []
+          let afterwards: unknown
+
+          beforeAll(async () => {
+            if (replaceCompleted) {
+              await insert(
+                Object.assign(rivalOf(first), {
+                  $status: WorkflowStatus.Complete
+                })
+              )
+            }
+            const holder = await begin()
+            await insert(first, replaceCompleted, holder)
+            const waiting = await begin()
+            for (const target of [waiting, services[1].persistence]) {
+              const startedAt = Date.now()
+              const outcome = insert(
+                rivalOf(first),
+                replaceCompleted,
+                target
+              ).then(error => ({ ms: Date.now() - startedAt, error }))
+              inserted.push(
+                await Promise.race([
+                  outcome,
+                  sleep(HELD_KEY_LIMIT_MS).then(() => ({
+                    ms: Infinity,
+                    error: undefined
+                  }))
+                ])
+              )
+            }
+            // One that only checks when it's committed is refused by now, or once the first is
+            await holder.commit().catch((error: unknown) => errors.push(error))
+            await waiting.rollback()
+            afterwards = await insert(rivalOf(first), replaceCompleted)
+          })
+
+          it('should not wait for long, nor say that the key is taken for good', () => {
+            for (const { ms, error } of inserted) {
+              expect(ms).toBeLessThan(HELD_KEY_LIMIT_MS)
+              if (error !== undefined) {
+                expect(error).toBeInstanceOf(WorkflowKeyHeld)
+              }
+            }
+          })
+
+          it('should keep the key unique once it has ended', () => {
+            expect(afterwards).toBeInstanceOf(WorkflowKeyConflict)
+            expect(afterwards).not.toBeInstanceOf(WorkflowKeyHeld)
+          })
         }
+      )
+
+      describe('and transactions that are open at once insert different keys', () => {
+        const states = [newState(), newState(), newState()]
+        let refusals: unknown[]
+
+        beforeAll(async () => {
+          const transactions = await Promise.all(states.map(begin))
+          // A database that locks the gap a key would be in deadlocks if completed states are looked for before inserting
+          refusals = await Promise.all(
+            states.map(async (state, index) =>
+              insert(state, true, transactions[index])
+            )
+          )
+          await Promise.all(transactions.map(async t => t.commit()))
+        })
+
+        it('should save them all', async () => {
+          expect(refusals).toEqual([undefined, undefined, undefined])
+          expect(await Promise.all(states.map(isSaved))).toEqual([
+            true,
+            true,
+            true
+          ])
+        })
       })
     })
 
@@ -595,4 +807,76 @@ export const workflowKeyTests = (
       })
     })
   })
+
+  if (holdIndexBuild) {
+    describe('when the index that keeps keys unique is still being built', () => {
+      const store = 'keys_building'
+      const workflow = {
+        workflowStateType: KeyedJobState,
+        lookupFields: ['key']
+      }
+      const keyed = [{ ...workflow, hasKey: true }]
+      let persistence: Persistence
+      let errorWhileBuilding: unknown
+      let isProvisionedEarly: boolean
+      let errorAfter: unknown
+
+      const initialize = async (): Promise<unknown> =>
+        persistence.initialize!({
+          workflows: keyed,
+          verifyResources: true
+        }).then(
+          () => undefined,
+          (error: unknown) => error
+        )
+
+      beforeAll(async () => {
+        persistence = createPersistence(store)
+        persistence.prepare!({
+          loggerFactory: new RecordingLogger().factory
+        })
+        await persistence.provision!({ workflows: [workflow], dryRun: false })
+        const finishBuild = await holdIndexBuild(
+          store,
+          await persistence.provision!({ workflows: keyed, dryRun: true })
+        )
+        errorWhileBuilding = await initialize()
+        let isProvisioned = false
+        const provisioning = persistence.provision!({
+          workflows: keyed,
+          dryRun: false
+        }).then(
+          () => {
+            isProvisioned = true
+          },
+          () => undefined
+        )
+        await sleep(200)
+        isProvisionedEarly = isProvisioned
+        await finishBuild()
+        await provisioning
+        await persistence.provision!({ workflows: keyed, dryRun: false })
+        errorAfter = await initialize()
+      })
+
+      afterAll(async () =>
+        persistence.dispose?.({ signal: new AbortController().signal })
+      )
+
+      it('should fail at startup, and say to wait for it', () => {
+        expect(errorWhileBuilding).toBeInstanceOf(ResourcesNotProvisioned)
+        expect((errorWhileBuilding as Error).message).toMatch(
+          /still being built.*wait/i
+        )
+      })
+
+      it('should not say that it is provisioned either', () => {
+        expect(isProvisionedEarly).toEqual(false)
+      })
+
+      it('should start once it is done', () => {
+        expect(errorAfter).toBeUndefined()
+      })
+    })
+  }
 }

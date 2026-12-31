@@ -455,6 +455,9 @@ export class PostgresPersistence implements Persistence {
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
    * @throws OutgoingMessagesTableLocked if a column has to be added, and transactions that use the table don't end
+   * @throws ResourcesNotProvisioned if the index on a workflow's keys is there, but isn't unique, covers other rows or isn't
+   * finished
+   * @throws WorkflowKeysDuplicated if that index can't be made because instances have the same key already
    * @throws WorkflowTableLocked if a workflow's table needs what keeps its keys unique, and transactions that use it don't
    * end
    * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
@@ -918,6 +921,7 @@ export class PostgresPersistence implements Persistence {
   /**
    * Inserts a workflow state under its key
    * @throws WorkflowKeyConflict if another state has it
+   * @throws WorkflowKeyHeld if a transaction that doesn't end soon does
    */
   private async writeNewWorkflowState(
     postgres: Queryable,

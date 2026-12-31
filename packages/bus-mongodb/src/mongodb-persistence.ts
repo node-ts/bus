@@ -20,7 +20,10 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  sleep,
   WorkflowKeyConflict,
+  WorkflowKeyHeld,
+  WorkflowKeysDuplicated,
   WorkflowState,
   WorkflowStateNameReserved,
   WorkflowStateQuery,
@@ -30,6 +33,7 @@ import {
 import {
   AnyBulkWriteOperation,
   ClientSession,
+  Collection,
   Db,
   Document,
   Filter,
@@ -180,7 +184,8 @@ export class MongodbPersistence implements Persistence {
    * outbox
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    * @throws ReplicaSetRequired if the bus is configured with `withOutbox()` or `withSchedule()` and the server is standalone
-   * @throws ResourcesNotProvisioned if a collection or an index doesn't exist
+   * @throws ResourcesNotProvisioned if a collection or an index doesn't exist, or the index on a workflow's keys is still
+   * being built
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing mongodb persistence...')
@@ -216,6 +221,8 @@ export class MongodbPersistence implements Persistence {
    * It needs the `createCollection`, `createIndex` and `listCollections` actions on the database.
    * @param options the workflows of the bus, and whether it's a dry run
    * @returns the collections and indexes, and the privileges the persistence needs at runtime
+   * @throws WorkflowKeysDuplicated if the index on a workflow's keys can't be made because instances have the same key
+   * already
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    */
   async provision(
@@ -594,7 +601,8 @@ export class MongodbPersistence implements Persistence {
    * Inserts a workflow state under its key. MongoDB doesn't wait for a transaction that holds the key, but fails, which
    * also aborts a transaction that this is in. So a completed state's key is freed before the insert rather than after it
    * has failed.
-   * @throws WorkflowKeyConflict if another state has the key, or a transaction that hasn't ended does
+   * @throws WorkflowKeyConflict if another state has the key
+   * @throws WorkflowKeyHeld if a transaction that doesn't end soon does
    */
   private async writeNewWorkflowState(
     session: ClientSession | undefined,
@@ -610,6 +618,9 @@ export class MongodbPersistence implements Persistence {
       resolveQualifiedTableName($name)
     )
     const newVersion = $version + 1
+    const writeOptions = session
+      ? { session }
+      : { maxTimeMS: HELD_KEY_MAX_TIME_MS }
     try {
       if (replaceCompleted) {
         await collection.updateOne(
@@ -618,7 +629,7 @@ export class MongodbPersistence implements Persistence {
             [resolveWorkflowStateFieldPath('$status')]: WorkflowStatus.Complete
           },
           { $unset: { [KEY_FIELD_NAME]: '' } },
-          { session }
+          writeOptions
         )
       }
       await collection.insertOne(
@@ -631,17 +642,55 @@ export class MongodbPersistence implements Persistence {
             $version: newVersion
           })
         },
-        { session }
+        writeOptions
       )
     } catch (error) {
       if (isWriteConflict(error)) {
         // Kept as the cause, for the label that says the transaction can be run again
-        throw new WorkflowKeyConflict($name, $workflowId, error)
+        throw (await this.isKeyCommitted(collection, key, replaceCompleted))
+          ? new WorkflowKeyConflict($name, $workflowId, error)
+          : new WorkflowKeyHeld($name, $workflowId, error)
+      }
+      if (!session && hasDriverErrorCode(error, MAX_TIME_MS_EXPIRED_CODE)) {
+        throw new WorkflowKeyHeld($name, $workflowId, error)
       }
       // Its message quotes the key
       throw isDuplicateWorkflowKey(error)
         ? new WorkflowKeyConflict($name, $workflowId)
         : error
+    }
+  }
+
+  /**
+   * Whether the transaction that a start's key conflicted with is committed, which it waits for a little. The bus tries a
+   * start again at once if it is, and otherwise later, without counting an attempt.
+   * @param replaceCompleted whether a completed state that has the key doesn't count, since the start would replace it
+   */
+  private async isKeyCommitted(
+    collection: Collection,
+    key: string,
+    replaceCompleted: boolean
+  ): Promise<boolean> {
+    const holder: Filter<Document> = {
+      [KEY_FIELD_NAME]: { $eq: key },
+      ...(replaceCompleted
+        ? {
+            [resolveWorkflowStateFieldPath('$status')]: {
+              $ne: WorkflowStatus.Complete
+            }
+          }
+        : {})
+    }
+    const deadline = Date.now() + HELD_KEY_WAIT_MS
+    for (;;) {
+      // Not in the session, whose transaction MongoDB has aborted
+      if (await collection.findOne(holder, { projection: { _id: 1 } })) {
+        return true
+      }
+      if (Date.now() >= deadline) {
+        return false
+      }
+      await sleep(HELD_KEY_POLL_MS)
     }
   }
 
@@ -820,18 +869,47 @@ export class MongodbPersistence implements Persistence {
           index => [index.name as string, index] as const
         )
       )
-      missing.push(
-        ...indexes
-          .filter(
-            index => !hasIndexOptions(existingIndexes.get(index.name), index)
+      for (const index of indexes) {
+        const existing = existingIndexes.get(index.name)
+        const description = `MongoDB index ${index.name} on ${databaseName}.${name}${describeIndexOptions(index)}`
+        if (!hasIndexOptions(existing, index)) {
+          missing.push(description)
+        } else if (
+          KEY_FIELD_NAME in index.keys &&
+          !(await this.isIndexUsable(name, existing!))
+        ) {
+          missing.push(
+            `${description}, which is still being built, and keeps no key unique until it's done. Wait for that, or run provisioning again, which waits for it and says if it fails`
           )
-          .map(
-            index =>
-              `MongoDB index ${index.name} on ${databaseName}.${name}${describeIndexOptions(index)}`
-          )
-      )
+        }
+      }
     }
     return missing
+  }
+
+  /**
+   * Whether an index has been built. `listIndexes` gives one that's being built too, and only a replica set can say which
+   * those are. A query can't use one, so this asks for a key that no document has with the index as its hint, which takes
+   * no other permission than reading. One that an administrator hid from queries still keeps keys unique.
+   */
+  private async isIndexUsable(
+    collectionName: string,
+    { name, hidden }: Document
+  ): Promise<boolean> {
+    if (hidden) {
+      return true
+    }
+    try {
+      await this.database
+        .collection(collectionName)
+        .findOne({ [KEY_FIELD_NAME]: { $eq: '' } }, { hint: name as string })
+      return true
+    } catch (error) {
+      if (hasDriverErrorCode(error, BAD_VALUE_CODE)) {
+        return false
+      }
+      throw error
+    }
   }
 
   private async ensureCollectionExists(collectionName: string): Promise<void> {
@@ -861,8 +939,18 @@ export class MongodbPersistence implements Persistence {
       indexes: indexes.map(({ name }) => name)
     })
     await Promise.all(
+      // If another process is building an index already, MongoDB answers once that's done
       indexes.map(async ({ name, keys, options }) =>
-        collection.createIndex(keys, { ...options, name })
+        collection.createIndex(keys, { ...options, name }).catch(error => {
+          // Its message quotes a key
+          throw isDuplicateWorkflowKey(error)
+            ? new WorkflowKeysDuplicated(
+                'MongodbPersistence',
+                `${this.configuration.databaseName}.${collectionName}`,
+                KEY_FIELD_NAME
+              )
+            : error
+        })
       )
     )
   }
@@ -947,6 +1035,30 @@ const isWriteConflict = (error: unknown): boolean =>
  * MongoDB's error code for a document that a unique index refuses
  */
 const DUPLICATE_KEY_CODE = 11000
+
+/**
+ * MongoDB's error code for a query it can't run, such as one with a hint that isn't an index it can use
+ */
+const BAD_VALUE_CODE = 2
+
+/**
+ * MongoDB's error code for an operation that ran out of its `maxTimeMS`
+ */
+const MAX_TIME_MS_EXPIRED_CODE = 50
+
+/**
+ * How long a start in a transaction waits to see whether another that holds its key is committed. Two that arrive together
+ * usually need less.
+ */
+const HELD_KEY_WAIT_MS = 250
+
+const HELD_KEY_POLL_MS = 10
+
+/**
+ * How long a start without a transaction waits for one that holds its key. MongoDB makes it wait for that to end, up to its
+ * `transactionLifetimeLimitSeconds`, a minute by default.
+ */
+const HELD_KEY_MAX_TIME_MS = 1_000
 
 /**
  * Whether the unique index on the keys of workflow instances refused a document, rather than one that the application

@@ -20,6 +20,8 @@ export {
   PersistenceProvisionOptions,
   PersistenceTransaction,
   WorkflowKeyConflict,
+  WorkflowKeyHeld,
+  WorkflowKeysDuplicated,
   WorkflowStateNotInitialized,
   WorkflowStateQuery,
   WorkflowStateVersionConflict

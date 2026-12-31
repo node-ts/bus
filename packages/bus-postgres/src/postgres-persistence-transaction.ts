@@ -121,18 +121,20 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
       return this.operations.getWorkflowState(query)
     }
 
-  saveWorkflowState: PersistenceTransaction['saveWorkflowState'] = async (
-    ...args
-  ) => {
+  // Methods, so that the bus can tell when something overrides the first on a transaction and not the second
+  async saveWorkflowState(
+    ...args: Parameters<PersistenceTransaction['saveWorkflowState']>
+  ): Promise<void> {
     this.assertActive('saveWorkflowState')
     return this.operations.saveWorkflowState(...args)
   }
 
-  insertWorkflowState: Required<PersistenceTransaction>['insertWorkflowState'] =
-    async (...args) => {
-      this.assertActive('insertWorkflowState')
-      return this.operations.insertWorkflowState(...args)
-    }
+  async insertWorkflowState(
+    ...args: Parameters<Required<PersistenceTransaction>['insertWorkflowState']>
+  ): Promise<void> {
+    this.assertActive('insertWorkflowState')
+    return this.operations.insertWorkflowState(...args)
+  }
 
   async storeOutgoingMessages(
     ...args: Parameters<PersistenceTransaction['storeOutgoingMessages']>
