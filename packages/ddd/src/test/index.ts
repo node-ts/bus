@@ -1,3 +1,4 @@
+export * from './in-transaction'
 export * as messages from './messages'
 export * from './order'
 export * from './order-repository'

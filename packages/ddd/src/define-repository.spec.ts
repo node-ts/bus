@@ -6,8 +6,11 @@ import {
   serializeError,
   TransactionContext
 } from '@node-ts/bus-core'
+import { Pool, PoolClient } from 'pg'
 import { AggregateChange } from './aggregate-change'
 import { AggregateStore } from './aggregate-store'
+import { BusContext } from './bus-context'
+import { contextStore } from './context-store'
 import { defineRepository } from './define-repository'
 import {
   AggregateAlreadyExists,
@@ -19,6 +22,7 @@ import {
   ChangeResultInvalid,
   EventNotTranslated,
   FailTransactionMissing,
+  PublishMissing,
   StoreResultInvalid,
   TransactionMissing,
   TranslationNotAMessage
@@ -27,9 +31,12 @@ import { inMemoryStore } from './in-memory-store'
 import { FunctionRepository, Repository } from './repository'
 import {
   messages,
+  NoteChanged,
   Order,
   OrderAlreadyPaid,
+  OrderCancelled,
   OrderEvent,
+  OrderPlaced,
   orderRepository,
   OrderState,
   publish
@@ -44,9 +51,9 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<unknown> =>
   )
 
 describe('defineRepository', () => {
-  let store: AggregateStore<OrderState>
+  let store: AggregateStore<OrderState, BusContext>
   let ctx: RecordingHandlerContext
-  let sut: Repository<Order>
+  let sut: Repository<Order, BusContext>
 
   const saved = async (id = orderId) => store.load(ctx, id)
 
@@ -72,17 +79,25 @@ describe('defineRepository', () => {
 
   describe('when an aggregate is changed', () => {
     let state: OrderState
+    let events: readonly OrderEvent[]
 
     beforeEach(async () => {
-      state = await sut.change(ctx, orderId, order => {
+      ;({ state, events } = await sut.change(ctx, orderId, order => {
         order.changeNote('Ring twice')
         order.cancel('Too slow')
-      })
+      }))
     })
 
     it('should save it as the next version', async () => {
       expect(await saved()).toEqual({ state, version: 2 })
       expect(state).toMatchObject({ status: 'cancelled', note: 'Ring twice' })
+    })
+
+    it('should return all of its events', () => {
+      expect(events).toEqual([
+        new NoteChanged(),
+        new OrderCancelled('Too slow')
+      ])
     })
 
     it('should not publish private events', () => {
@@ -151,7 +166,7 @@ describe('defineRepository', () => {
 
     beforeEach(async () => {
       const { OrderPaid: _, ...incomplete } = publish
-      sut = defineRepository<Order>({
+      sut = defineRepository<Order, BusContext>({
         name: 'Order',
         aggregate: Order,
         store,
@@ -186,7 +201,7 @@ describe('defineRepository', () => {
 
   describe('when an event is called after a member of every object', () => {
     it('should not take that for a translation', async () => {
-      const functions = defineRepository<OrderState, OrderEvent>({
+      const functions = defineRepository<OrderState, OrderEvent, BusContext>({
         name: 'Order',
         store,
         publish
@@ -278,7 +293,7 @@ describe('defineRepository', () => {
       { name: 'nothing', change: () => undefined },
       { name: 'the state', change: (state: OrderState) => state }
     ])('should refuse $name', async ({ change }) => {
-      const functions = defineRepository<OrderState, OrderEvent>({
+      const functions = defineRepository<OrderState, OrderEvent, BusContext>({
         name: 'Order',
         store,
         publish
@@ -296,7 +311,7 @@ describe('defineRepository', () => {
       publish: async () => undefined
     }
 
-    it('should refuse it, and say to upgrade the bus', async () => {
+    it('should refuse it, and say what to do with and without a bus', async () => {
       const add = await rejectionOf(sut.add(old, Order.place('order-2')))
       const change = await rejectionOf(
         sut.change(old, orderId, order => order.pay())
@@ -304,7 +319,7 @@ describe('defineRepository', () => {
       for (const error of [add, change]) {
         expect(error).toBeInstanceOf(FailTransactionMissing)
         expect(error).toMatchObject({
-          help: expect.stringContaining('Upgrade @node-ts/bus-core')
+          help: expect.stringMatching(/leave out `publish`.*@node-ts\/bus-core/)
         })
       }
       expect(await saved('order-2')).toBeUndefined()
@@ -424,7 +439,7 @@ describe('defineRepository', () => {
   describe('when a change gives it the id of another', () => {
     it('should refuse to overwrite that one', async () => {
       await sut.add(ctx, Order.place('order-2'))
-      const functions = defineRepository<OrderState, OrderEvent>({
+      const functions = defineRepository<OrderState, OrderEvent, BusContext>({
         name: 'Order',
         store,
         publish
@@ -466,19 +481,143 @@ describe('defineRepository', () => {
   })
 })
 
+describe('defineRepository without publish', () => {
+  const tx = {}
+  let store: AggregateStore<OrderState, unknown>
+  let sut: Repository<Order, unknown>
+
+  beforeEach(() => {
+    store = inMemoryStore(Order.place(orderId).state)
+    sut = defineRepository({ name: 'Order', aggregate: Order, store })
+  })
+
+  describe('when an aggregate is added', () => {
+    it('should save it, and return its state and events', async () => {
+      const { state, events } = await sut.add(tx, Order.place('order-2'))
+      expect(await store.load(tx, 'order-2')).toEqual({ state, version: 1 })
+      expect(events).toEqual([new OrderPlaced(1)])
+    })
+  })
+
+  describe.each([
+    { name: 'an object', transaction: {} },
+    // As that of Knex is
+    { name: 'a function', transaction: () => undefined }
+  ])('when the transaction is $name', ({ transaction }) => {
+    it('should give it to the store, and save one change after the other', async () => {
+      const given: unknown[] = []
+      sut = defineRepository({
+        name: 'Order',
+        aggregate: Order,
+        store: {
+          ...store,
+          load: async (loadedIn, id) => {
+            given.push(loadedIn)
+            return store.load(loadedIn, id)
+          }
+        }
+      })
+      const [{ events }] = await Promise.all([
+        sut.change(transaction, orderId, order => order.changeNote('First')),
+        sut.change(transaction, orderId, order => order.pay())
+      ])
+      expect(events).toEqual([new NoteChanged()])
+      expect(given).toEqual([transaction, transaction])
+      expect(await store.load(tx, orderId)).toMatchObject({
+        state: { status: 'paid', note: 'First' },
+        version: 3
+      })
+    })
+  })
+
+  describe('when plain functions change the aggregate', () => {
+    it('should return the state and events', async () => {
+      const functions = defineRepository<OrderState, OrderEvent, unknown>({
+        name: 'Order',
+        store
+      })
+      const { state, events } = await functions.change(tx, orderId, order => ({
+        state: { ...order, status: 'paid' },
+        events: [{ type: 'OrderPaid' }]
+      }))
+      expect(await store.load(tx, orderId)).toEqual({ state, version: 2 })
+      expect(events).toEqual([{ type: 'OrderPaid' }])
+    })
+  })
+
+  describe('when it is given the context of a bus', () => {
+    let numFailed: number
+    const transactionContext = {
+      transaction: {},
+      publish: async () => undefined,
+      failTransaction: async () => {
+        numFailed++
+      }
+    }
+
+    beforeEach(() => {
+      numFailed = 0
+    })
+
+    it.each([
+      { name: 'a handler', context: handlerContext({ transaction: {} }) },
+      { name: 'bus.transaction()', context: transactionContext },
+      { name: 'the bus itself', context: Bus.configure().asSendOnly().build() }
+    ])('should save nothing with that of $name', async ({ context }) => {
+      for (const work of [
+        async () => sut.add(context, Order.place('order-2')),
+        async () => sut.change(context, orderId, order => order.pay())
+      ]) {
+        const error = await rejectionOf(work())
+        expect(error).toBeInstanceOf(PublishMissing)
+        expect(error).toMatchObject({
+          message: expect.stringMatching(/Order.*`publish`.*events/)
+        })
+      }
+      expect(await store.load(tx, 'order-2')).toBeUndefined()
+      expect(await store.load(tx, orderId)).toMatchObject({ version: 1 })
+    })
+
+    it('should have the message retried or the transaction rolled back, even if the error is caught', async () => {
+      const handling = handlerContext({ transaction: {} })
+      await rejectionOf(sut.change(handling, orderId, order => order.pay()))
+      await rejectionOf(
+        sut.change(transactionContext, orderId, order => order.pay())
+      )
+      expect(handling.messageReturned).toEqual(true)
+      expect(numFailed).toEqual(1)
+    })
+  })
+
+  describe('when there is no transaction', () => {
+    it.each([undefined, null, 'begin'])(
+      'should refuse %p, and say what to pass',
+      async transaction => {
+        const error = await rejectionOf(
+          sut.change(transaction, orderId, order => order.pay())
+        )
+        expect(error).toBeInstanceOf(TransactionMissing)
+        expect(error).toMatchObject({
+          help: expect.stringContaining('driver or ORM')
+        })
+      }
+    )
+  })
+})
+
 // Only compiled
 export const types = (
-  store: AggregateStore<OrderState>,
-  repository: Repository<Order>,
-  functions: FunctionRepository<OrderState, OrderEvent>,
+  store: AggregateStore<OrderState, BusContext>,
+  repository: Repository<Order, BusContext>,
+  functions: FunctionRepository<OrderState, OrderEvent, BusContext>,
   transactionContext: TransactionContext,
   handler: Parameters<Handler<never>['handle']>[2]
 ): void => {
   const options = { name: 'Order', aggregate: Order, store }
   const { NoteChanged: _, ...incomplete } = publish
   // @ts-expect-error NoteChanged is neither translated nor private
-  defineRepository<Order>({ ...options, publish: incomplete })
-  defineRepository<Order>({
+  defineRepository<Order, BusContext>({ ...options, publish: incomplete })
+  defineRepository<Order, BusContext>({
     ...options,
     publish: {
       ...publish,
@@ -486,7 +625,7 @@ export const types = (
       OrderLost: 'private'
     }
   })
-  defineRepository<Order>({
+  defineRepository<Order, BusContext>({
     ...options,
     publish: {
       ...publish,
@@ -506,7 +645,7 @@ export const types = (
   class Untyped {
     type = 'Untyped'
   }
-  defineRepository<OrderState, OrderEvent | Untyped>({
+  defineRepository<OrderState, OrderEvent | Untyped, BusContext>({
     name: 'Order',
     store,
     // @ts-expect-error the type of one event isn't literal, so nothing says which are missing
@@ -516,7 +655,8 @@ export const types = (
   defineRepository({ name: 'Order', store, publish: {} })
   defineRepository<
     OrderState,
-    { readonly type: 'Opened' | 'Closed'; readonly by: string }
+    { readonly type: 'Opened' | 'Closed'; readonly by: string },
+    BusContext
   >({
     name: 'Order',
     store,
@@ -531,4 +671,34 @@ export const types = (
   const created: AggregateChange<OrderState, OrderEvent> = Order.place('1')
   // @ts-expect-error a repository of classes only takes its class
   void repository.add(transactionContext, created)
+}
+
+// Only compiled
+export const ownTransactionTypes = (
+  store: AggregateStore<OrderState, PoolClient>,
+  client: PoolClient,
+  pool: Pool,
+  ctx: TransactionContext
+): void => {
+  const orders = defineRepository({ name: 'Order', aggregate: Order, store })
+  void orders.change(client, '1', order => order.pay())
+  // @ts-expect-error a pool isn't a transaction
+  void orders.change(pool, '1', order => order.pay())
+  // @ts-expect-error it doesn't publish, so it doesn't take the context of the bus
+  void orders.change(ctx, '1', order => order.pay())
+  // @ts-expect-error it has nowhere to publish to
+  defineRepository({ name: 'Order', aggregate: Order, store, publish })
+
+  const ofBus = contextStore(store, () => client)
+  // @ts-expect-error in a transaction of the bus, it has to say what to publish
+  defineRepository({ name: 'Order', aggregate: Order, store: ofBus })
+  const publishing = defineRepository({
+    name: 'Order',
+    aggregate: Order,
+    store: ofBus,
+    publish: { ...publish, OrderPaid: 'private' }
+  })
+  void publishing.change(ctx, '1', order => order.pay())
+  // @ts-expect-error it publishes, so it needs the context of the bus
+  void publishing.change(client, '1', order => order.pay())
 }

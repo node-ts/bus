@@ -1,16 +1,22 @@
 /**
- * Thrown by a repository when its context has no transaction. The aggregate could then be saved without its events being
- * published, or the other way round, so nothing was done.
+ * Thrown by a repository when it's given no transaction, so nothing was done. The aggregate could otherwise be saved without
+ * its events or the rest of the work, or the other way round.
  */
 export class TransactionMissing extends Error {
-  readonly help =
-    'In a handler, configure the bus with withOutbox() and a persistence that supports it. Elsewhere, use the context that bus.transaction() gives, not the bus itself. In a unit test, use `handlerContext({ transaction: {} })`. In a context of your own, `transaction` has to be an object, so wrap one that is a function, as that of Knex is: `{ transaction: { trx } }`.'
+  readonly help: string
 
   /**
    * @param aggregateName the repository's name for the aggregate
+   * @param isPublishing whether the repository has `publish`, and so takes the context of a bus
    */
-  constructor(readonly aggregateName: string) {
+  constructor(
+    readonly aggregateName: string,
+    isPublishing: boolean
+  ) {
     super(`${aggregateName} can't be saved without a transaction`)
+    this.help = isPublishing
+      ? 'This repository has `publish`, so it takes the context of a bus with withOutbox() and a persistence that supports it: that of a handler or of bus.transaction(), and not the bus itself. In a unit test, use `handlerContext({ transaction: {} })`. To save in a transaction of your own, without a bus, leave out `publish`.'
+      : 'Pass what your driver or ORM runs the queries of a transaction on, such as the client of `pg` after `begin`, or the `tx` that a transaction() gives its callback. In a test with inMemoryStore(), `{}` will do.'
     Object.setPrototypeOf(this, new.target.prototype)
   }
 }

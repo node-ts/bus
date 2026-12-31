@@ -1,4 +1,5 @@
 import { AggregateStore } from '../aggregate-store'
+import { BusContext } from '../bus-context'
 import { defineRepository } from '../define-repository'
 import { Repository } from '../repository'
 import { Translations } from '../translations'
@@ -13,11 +14,12 @@ export const publish: Translations<OrderState, OrderEvent> = {
   NoteChanged: 'private'
 }
 
+/** Publishes its events */
 export const orderRepository = (
-  store: AggregateStore<OrderState>,
+  store: AggregateStore<OrderState, BusContext>,
   translations = publish
-): Repository<Order> =>
-  defineRepository<Order>({
+): Repository<Order, BusContext> =>
+  defineRepository({
     name: 'Order',
     aggregate: Order,
     store,

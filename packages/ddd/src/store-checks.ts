@@ -1,7 +1,6 @@
 import { AggregateState } from './aggregate-state'
 import { AggregateStore, StoredAggregate } from './aggregate-store'
 import { StoreCheckFailed } from './error'
-import { StoreContext } from './store-context'
 import { isDeepStrictEqual } from './util'
 
 /**
@@ -37,32 +36,35 @@ const meetingOfTwo = (): { arrive: () => Promise<void>; end: () => void } => {
 /**
  * What `storeChecks()` checks, and how
  */
-export interface StoreCheckOptions<TState extends AggregateState> {
+export interface StoreCheckOptions<
+  TState extends AggregateState,
+  TTransaction
+> {
   /**
    * The store to check
    */
-  readonly store: AggregateStore<TState>
+  readonly store: AggregateStore<TState, TTransaction>
 
   /**
    * Runs work in a transaction of its own, which is rolled back if the work throws. At least two have to be able to run at
    * once.
    * @example
-   * work => bus.transaction(work)
+   * work => inTransaction(pool, work)
    */
   readonly transaction: (
-    work: (ctx: StoreContext) => Promise<void>
+    work: (transaction: TTransaction) => Promise<void>
   ) => Promise<void>
 
   /**
    * Makes a state with an id that the database doesn't have yet. Fill in the optional fields too, so that they're checked.
    */
-  readonly create: () => TState
+  readonly create: () => NoInfer<TState>
 
   /**
    * Returns the state with every field changed but the id, to find those that `update()` forgets. Leaving out an optional
    * field is a change too.
    */
-  readonly change: (state: TState) => TState
+  readonly change: (state: NoInfer<TState>) => NoInfer<TState>
 }
 
 /**
@@ -88,35 +90,35 @@ export interface StoreCheck {
  * @param options the store, and how to make and change a state for it
  * @returns the checks. Run each as a test, with any test runner.
  * @example
- * for (const { name, run } of storeChecks<OrderState>({
+ * for (const { name, run } of storeChecks<OrderState, PoolClient>({
  *   store: orderStore,
- *   transaction: work => bus.transaction(work),
+ *   transaction: work => inTransaction(pool, work),
  *   create: () => ({ id: randomUUID(), status: 'awaiting-payment', note: 'Ring twice' }),
  *   change: ({ id }) => ({ id, status: 'paid' })
  * })) {
  *   it(name, run)
  * }
  */
-export const storeChecks = <TState extends AggregateState>({
+export const storeChecks = <TState extends AggregateState, TTransaction>({
   store,
   transaction,
   create,
   change
-}: StoreCheckOptions<TState>): StoreCheck[] => {
+}: StoreCheckOptions<TState, TTransaction>): StoreCheck[] => {
   const read = async (
     id: TState['id']
   ): Promise<StoredAggregate<TState> | undefined> => {
     let loaded: StoredAggregate<TState> | undefined
-    await transaction(async ctx => {
-      loaded = await store.load(ctx, id)
+    await transaction(async tx => {
+      loaded = await store.load(tx, id)
     })
     return loaded
   }
 
   const insertNew = async (): Promise<TState> => {
     const state = create()
-    await transaction(async ctx => {
-      await store.insert(ctx, state, 1)
+    await transaction(async tx => {
+      await store.insert(tx, state, 1)
     })
     return state
   }
@@ -176,9 +178,9 @@ export const storeChecks = <TState extends AggregateState>({
       async () => {
         const state = create()
         let loaded: StoredAggregate<TState> | undefined
-        await transaction(async ctx => {
-          await store.insert(ctx, state, 1)
-          loaded = await store.load(ctx, state.id)
+        await transaction(async tx => {
+          await store.insert(tx, state, 1)
+          loaded = await store.load(tx, state.id)
         })
         return isDeepStrictEqual(loaded, { state, version: 1 })
       }
@@ -190,8 +192,8 @@ export const storeChecks = <TState extends AggregateState>({
         const other = await insertNew()
         const state = changeEveryField(await insertNew())
         let isUpdated = false
-        await transaction(async ctx => {
-          isUpdated = await store.update(ctx, state, { from: 1, to: 2 })
+        await transaction(async tx => {
+          isUpdated = await store.update(tx, state, { from: 1, to: 2 })
         })
         return (
           isUpdated && (await isSaved(state, 2)) && (await isSaved(other, 1))
@@ -204,8 +206,8 @@ export const storeChecks = <TState extends AggregateState>({
       async () => {
         const state = await insertNew()
         let isInserted = true
-        await transaction(async ctx => {
-          isInserted = await store.insert(ctx, change(state), 1)
+        await transaction(async tx => {
+          isInserted = await store.insert(tx, change(state), 1)
         })
         return !isInserted && (await isSaved(state, 1))
       }
@@ -216,8 +218,8 @@ export const storeChecks = <TState extends AggregateState>({
       async () => {
         const state = create()
         let isUpdated = true
-        await transaction(async ctx => {
-          isUpdated = await store.update(ctx, state, { from: 1, to: 2 })
+        await transaction(async tx => {
+          isUpdated = await store.update(tx, state, { from: 1, to: 2 })
         })
         return !isUpdated && (await read(state.id)) === undefined
       }
@@ -228,14 +230,14 @@ export const storeChecks = <TState extends AggregateState>({
       async () => {
         const state = await insertNew()
         const changed = change(state)
-        await transaction(async ctx => {
-          await store.update(ctx, changed, { from: 1, to: 2 })
-          await store.update(ctx, state, { from: 2, to: 3 })
+        await transaction(async tx => {
+          await store.update(tx, changed, { from: 1, to: 2 })
+          await store.update(tx, state, { from: 2, to: 3 })
         })
         let isUpdated = false
         // It may also throw, which rolls back what it wrote
-        await transaction(async ctx => {
-          isUpdated = await store.update(ctx, changed, { from: 1, to: 2 })
+        await transaction(async tx => {
+          isUpdated = await store.update(tx, changed, { from: 1, to: 2 })
         }).catch(() => {
           isUpdated = false
         })
@@ -244,14 +246,14 @@ export const storeChecks = <TState extends AggregateState>({
     ),
     check(
       'keep nothing when the transaction is rolled back',
-      "A query ran outside the transaction, such as on a connection of the ORM's own. Run each on the transaction in the context.",
+      "A query ran outside the transaction, such as on a connection of the ORM's own. Run each on the transaction that the store is given.",
       async () => {
         const kept = await insertNew()
         const dropped = create()
         const rollback = new Error('Rolls back the transaction')
-        await transaction(async ctx => {
-          await store.insert(ctx, dropped, 1)
-          await store.update(ctx, change(kept), { from: 1, to: 2 })
+        await transaction(async tx => {
+          await store.insert(tx, dropped, 1)
+          await store.update(tx, change(kept), { from: 1, to: 2 })
           throw rollback
         }).catch((error: unknown) => {
           if (error !== rollback) {
@@ -273,11 +275,11 @@ export const storeChecks = <TState extends AggregateState>({
         const attempt = async (): Promise<void> => {
           let from = 0
           let isUpdated = false
-          await transaction(async ctx => {
-            const loaded = await store.load(ctx, state.id)
+          await transaction(async tx => {
+            const loaded = await store.load(tx, state.id)
             await meeting.arrive()
             from = loaded?.version ?? 0
-            isUpdated = await store.update(ctx, change(state), {
+            isUpdated = await store.update(tx, change(state), {
               from,
               to: from + 1
             })
@@ -303,8 +305,8 @@ export const storeChecks = <TState extends AggregateState>({
         let numInserted = 0
         const attempt = async (): Promise<void> => {
           let isInserted = false
-          await transaction(async ctx => {
-            isInserted = await store.insert(ctx, state, 1)
+          await transaction(async tx => {
+            isInserted = await store.insert(tx, state, 1)
             await meeting.arrive()
           })
           if (isInserted) {
