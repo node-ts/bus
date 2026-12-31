@@ -5,19 +5,13 @@ import {
   TestCommandContextClassHandler,
   TestDefinedCommand
 } from '../test'
+import { handlerContext } from '../testing'
 import { HandlerContext } from './handler-context'
 import { handlerFor } from './handler-for'
 
 type TenantAttributes = MessageAttributes<{ tenantId: string }>
 
-const context: HandlerContext = {
-  correlationId: undefined,
-  send: async () => undefined,
-  publish: async () => undefined,
-  reply: async () => undefined,
-  failMessage: async () => undefined,
-  returnMessage: async () => undefined
-}
+const context: HandlerContext = handlerContext()
 
 // Each handler below only compiles if handlerFor's typing allows it; the @ts-expect-error lines fail the type check
 // if the code they mark is accepted

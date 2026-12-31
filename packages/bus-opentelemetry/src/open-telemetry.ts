@@ -210,7 +210,7 @@ const endOnceSettled = (
   span: Span,
   incomingContext: IncomingContext
 ): (() => void) => {
-  // An older bus-core doesn't say how a message was settled
+  // A bus-core before 2.3 doesn't say how a message was settled
   if (!incomingContext.onSettled || !span.isRecording()) {
     return () => span.end()
   }

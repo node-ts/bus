@@ -282,8 +282,8 @@ Three things behave differently:
   - `withConcurrency()` throws `ConcurrencyInvalid` for anything but a positive integer. `NaN` started a bus that never read a message, so give an environment variable a default. Convert a numeric string such as `'4'`, which plain JavaScript could pass, with `Number()`, and round a fraction such as `1.5`, which used to be rounded up. The plain `Error` thrown for values under 1 is now a `ConcurrencyInvalid` too.
 - **Sending a message whose class has a static `NAME` that isn't its `$name` throws `MessageNameMismatch`.** Handlers are subscribed to `NAME`, so they never received it. Set `readonly $name = Thing.NAME`. If other services already use the `$name`, change `NAME` to it instead. When a handler sends such a message, `defaultRecoverability()` dead-letters the message being handled on its first failure. Plain objects, messages from `defineCommand` and `defineEvent`, and messages already stored to send later aren't affected.
 - **Every message sent by a bus that receives messages has a `replyTo` attribute**, its transport's `returnAddress` or `endpointName`. Send-only buses and schedulers don't set it. Pass `replyTo: undefined` to `send()` or `publish()` to leave it out. Received attributes include it, so a test that compares a handler's attributes with `toEqual` needs `replyTo` too, or `toMatchObject`.
-- **A custom transport implements `sendToAddress(address, message, attributes, sendOptions)`** to support `ctx.reply()`: it sends the message straight to the queue at a return address, bypassing topic routing, and throws `EndpointNotFound` when there's no queue there. It's optional, but `ctx.reply()` throws `TransportReplyNotSupported` without it. Carry the new `replyTo` attribute with every message, and reserve the header name it's written under, if any. Give the transport a `returnAddress` if its queue names aren't enough for other services to reach its queue. If an address could reach something other than a queue, such as a URL, check it in the optional `resolveReturnAddress(address)` and in `sendToAddress()`, and throw `ReturnAddressInvalid`.
-- **`defaultRecoverability()` dead-letters reply errors on the first failure**: `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid`, `TransportReplyNotSupported` and `EndpointNotFound` (`ALWAYS_UNRECOVERABLE`), whatever its `unrecoverable` option is.
+- **A custom transport implements `sendToAddress(address, message, attributes, sendOptions)`** to support `ctx.reply()`: it sends the message straight to the queue at a return address, bypassing topic routing, and throws `EndpointNotFound` when there's no queue there. Without it, `build()` [throws `TransportMethodsMissing`](#custom-transports-need-two-more-methods). Carry the new `replyTo` attribute with every message, and reserve the header name it's written under, if any. Give the transport a `returnAddress` if its queue names aren't enough for other services to reach its queue. If an address could reach something other than a queue, such as a URL, check it in the optional `resolveReturnAddress(address)` and in `sendToAddress()`, and throw `ReturnAddressInvalid`.
+- **`defaultRecoverability()` dead-letters reply errors on the first failure**: `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid` and `EndpointNotFound` (`ALWAYS_UNRECOVERABLE`), whatever its `unrecoverable` option is.
 - **`Persistence.initializeWorkflow` is removed.** A custom persistence creates its tables, collections and indexes in the new optional `provision({ workflows, dryRun })`, which returns a `ProvisioningPlan`, and gets the bus' workflows in `initialize({ workflows, verifyResources })`, where it checks they exist, rather than creating them, when `verifyResources` is set. Each of `workflows` has a `workflowStateType`, and the `lookupFields` its messages look it up by, instead of the mappings that `initializeWorkflow` was called with.
 - **`Transport.initialize()` gets `verifyResources` and `autoProvision`.** A custom transport creates its queues and subscriptions in the new optional `provision()`, and `initialize()` checks they exist when `verifyResources` is set. Only create resources at runtime, such as the topic of a message being sent, when `autoProvision` is set.
 - **Transports and persistence are given only what they need.** This only matters to a custom one. The compiler finds most changes, but not a leftover `disconnect()`, or a persistence that still uses more than the logger factory it's given:
@@ -564,9 +564,34 @@ It stores dates as 2.0 does, as ISO strings, so they need [generated message typ
 
 Until 14 January 2027, minor versions of 2.x can have breaking changes to APIs, types and defaults. They're listed here, by version.
 
-### 2.5 of @node-ts/bus-postgres
+### 2.5
 
-**A handler can't end the bus' transaction** (#494). `begin`, `commit`, `rollback` and the like throw `TransactionStatementRefused` when they're run with `postgresTransaction(ctx)`, instead of ending the [outbox](https://node-ts.github.io/bus/guide/outbox)'s transaction and logging an error. So does an ORM's own `transaction()`, such as Drizzle's or Kysely's. The message then fails and is retried. Before you upgrade, search your logs for `The bus' transaction was ended before the bus did so`, and take that transaction out of the handler, since everything it writes is in the bus' transaction already. Savepoints still work. See [A transaction of its own](https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own).
+Nothing that's stored or sent has changed, so instances of 2.4 and 2.5 can run side by side. The adapters released with 2.0 to 2.4 work with `@node-ts/bus-core` 2.5, and newer ones with an older `@node-ts/bus-core`.
+
+#### Custom transports need two more methods
+
+`sendToAddress()` and `assertSendable()` were optional on `Transport`. Every transport from `@node-ts` has had both since 2.0. If yours lacks one, it no longer compiles, and `Bus.configure().build()` throws `TransportMethodsMissing`, which names it. Nothing has been connected to or read by then, so instances of the old version go on working.
+
+- `sendToAddress(address, message, attributes, sendOptions)` sends a message straight to the queue at an address, for `ctx.reply()`. Throw `EndpointNotFound` if there's no queue there.
+- `assertSendable({ message, attributes, headers, destination })` throws for a message that the broker would always refuse. Otherwise such a message can be stored, and tried again for ever. The simplest way is to call the function that writes the headers for your sends. Leave it empty if there's nothing the broker refuses.
+
+[Custom transports](https://node-ts.github.io/bus/transports/custom) has an example of both. `TransportReplyNotSupported`, which `ctx.reply()` threw without `sendToAddress()`, is removed, so delete it where you import it, and from your recoverability policies and `instanceof` checks: in JavaScript, or a build that doesn't check types, one left there is `undefined`, which throws, so a message that fails is dead-lettered without a retry.
+
+#### Handler contexts always have `signal` and `addTelemetryFields()`
+
+`signal` and `addTelemetryFields()` are no longer optional on `HandlerContext` and `WorkflowContext`, nor is `onSettled()` on `IncomingContext` and `HandlerInvocationContext`. The bus always set them, so this only changes types:
+
+- Handlers and middleware can drop their checks: `ctx.addTelemetryFields({ orderId })` rather than `ctx.addTelemetryFields?.({ orderId })`, and `ctx.signal` rather than `ctx.signal ?? null`. What you leave as it is still compiles.
+- A fake context that you wrote out in a test no longer compiles without them. Use `handlerContext()`, or `workflowContext()` for a workflow, which have them already, and pass it the members you replace, such as `handlerContext({ correlationId: '1' })`.
+- For a fake `IncomingContext`, keep the recorder, `const recorder = handlerContext()`, spread it, add `onSettled: () => undefined` to the members of your own, and assert on `recorder`: `messageFailed`, `messageReturned` and `telemetryFields` on the copy stay as they were when you made it.
+
+#### `defaultRecoverability()` checks `unrecoverable`
+
+It throws `UnrecoverableErrorTypeInvalid` when something in the list isn't a class of error, such as the `undefined` left by a removed export or a circular import. Before, a service started and could dead-letter each failed message without a retry. Remove or fix the entry that the error names.
+
+#### Handlers can't end the bus' Postgres transaction
+
+`begin`, `commit`, `rollback` and the like throw `TransactionStatementRefused` when they're run with `postgresTransaction(ctx)`, instead of ending the [outbox](https://node-ts.github.io/bus/guide/outbox)'s transaction and logging an error. So does an ORM's own `transaction()`, such as Drizzle's or Kysely's. The message then fails and is retried. Before you upgrade, search your logs for `The bus' transaction was ended before the bus did so`, and take that transaction out of the handler, since everything it writes is in the bus' transaction already. Savepoints still work. See [A transaction of its own](https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own).
 
 ## @node-ts/ddd
 

@@ -203,7 +203,7 @@ describe('BusInstance', () => {
       const sut = await createSut(configuration =>
         configuration.withHandler(
           handlerFor(TestCommand, async (_message, _attributes, ctx) => {
-            signals.push(ctx.signal!)
+            signals.push(ctx.signal)
             await (signals.length === 1 ? first.wait() : never())
           })
         )
@@ -288,7 +288,7 @@ describe('BusInstance', () => {
           .withHandler(
             handlerFor(TestCommand, async (_message, _attributes, ctx) => {
               await new Promise(resolve =>
-                ctx.signal!.addEventListener('abort', resolve)
+                ctx.signal.addEventListener('abort', resolve)
               )
               await onAborted(ctx)
               throw new Error('interrupted')
@@ -441,7 +441,7 @@ describe('BusInstance', () => {
           .withHandler(
             handlerFor(TestCommand, async (_message, _attributes, ctx) => {
               await new Promise(resolve =>
-                ctx.signal!.addEventListener('abort', resolve)
+                ctx.signal.addEventListener('abort', resolve)
               )
               throw new Error('interrupted')
             })

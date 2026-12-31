@@ -172,8 +172,12 @@ export class MessageProcessor<TTransportMessage> {
     let handlingFailure: { error: unknown } | undefined
     try {
       await this.middlewarePipeline.runIncoming(
-        this.handlerDispatcher.createIncomingContext(message),
-        async () => this.handlerDispatcher.dispatchMessageToHandlers(message)
+        this.handlerDispatcher.createIncomingContext(message, lease.signal),
+        async () =>
+          this.handlerDispatcher.dispatchMessageToHandlers(
+            message,
+            lease.signal
+          )
       )
     } catch (error) {
       handlingFailure = { error }

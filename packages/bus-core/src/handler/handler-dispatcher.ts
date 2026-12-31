@@ -12,7 +12,6 @@ import { OutboxRunner } from '../outbox/outbox-runner'
 import { UnitOfWorkContext } from '../outbox/unit-of-work-context'
 import { SendOptions } from '../outgoing-message'
 import { MessageSender } from '../outgoing-message/message-sender'
-import { MessageLease } from '../recoverability/message-lease'
 import { MessageSettler } from '../recoverability/message-settler'
 import { applyMessageSchema } from '../serialization/apply-message-schema'
 import { BusDependencies } from '../service-bus/bus-dependencies'
@@ -41,14 +40,6 @@ enum InboxResult {
 }
 
 /**
- * A context that the bus creates, which always has the members that are only optional for contexts of the user's own
- */
-type CreatedByBus<TContext extends HandlerContext> = TContext &
-  Required<
-    Pick<TContext, keyof TContext & ('onSettled' | 'addTelemetryFields')>
-  >
-
-/**
  * Names a handler for `HandlerInvocationContext.handlerName`. Class handlers and named functions have their own
  * name, and the workflow registry names the handlers it registers after their workflow.
  */
@@ -60,9 +51,6 @@ const handlerNameOf = (handler: HandlerDefinition): string =>
  * resolves class handlers
  */
 export class HandlerDispatcher {
-  /**
-   * @param leases the lease of each message the bus is handling right now
-   */
   constructor(
     private readonly dependencies: Pick<
       BusDependencies,
@@ -83,10 +71,6 @@ export class HandlerDispatcher {
       'current' | 'runInOutbox'
     >,
     private readonly unitOfWorkContext: Pick<UnitOfWorkContext, 'runInScope'>,
-    private readonly leases: ReadonlyMap<
-      TransportMessage<unknown>,
-      MessageLease
-    >,
     private readonly settledMessages: Pick<
       SettledMessageReporter,
       'onSettled' | 'addFields' | 'handlerCalled' | 'skippedAsDuplicate'
@@ -96,12 +80,14 @@ export class HandlerDispatcher {
 
   /**
    * Creates the context passed to incoming middleware. It's frozen, like the message it describes.
+   * @param signal the signal of the delivery's lease, which its handlers and middleware share
    */
   createIncomingContext(
-    transportMessage: TransportMessage<unknown>
-  ): CreatedByBus<IncomingContext> {
+    transportMessage: TransportMessage<unknown>,
+    signal: AbortSignal
+  ): IncomingContext {
     return Object.freeze({
-      ...this.createHandlerContext(transportMessage),
+      ...this.createHandlerContext(transportMessage, signal),
       message: transportMessage.domainMessage,
       attributes: transportMessage.attributes,
       transportMessage,
@@ -113,13 +99,16 @@ export class HandlerDispatcher {
   /**
    * Calls every handler of a message at once, in an outbox they share, unless the inbox shows this endpoint already
    * handled it
+   * @param signal the signal of the delivery's lease. It's passed on rather than looked up, since a middleware may call
+   * `next()` once the message has been settled.
    * @throws HandlerNotRegistered if the message has no handler
    * @throws ReceivedMessageSchemaMismatch if the message doesn't match its schema
    * @throws HandlerDispatchRejected if any handler failed, or the transport refused a message one sent
    * @throws the persistence's or transport's error if the outbox can't be committed or flushed
    */
   async dispatchMessageToHandlers(
-    transportMessage: TransportMessage<unknown>
+    transportMessage: TransportMessage<unknown>,
+    signal: AbortSignal
   ): Promise<void> {
     const message = transportMessage.domainMessage
     const handlers = this.dependencies.handlerRegistry.get(
@@ -163,7 +152,8 @@ export class HandlerDispatcher {
             this.dispatchMessageToHandler(
               transportMessage,
               handledMessage,
-              handler
+              handler,
+              signal
             )
           )
         )
@@ -244,11 +234,12 @@ export class HandlerDispatcher {
    * workflow id when called from a workflow handler. Replies use the attributes the message arrived with instead.
    */
   private createHandlerContext(
-    transportMessage: TransportMessage<unknown>
-  ): CreatedByBus<HandlerContext> {
+    transportMessage: TransportMessage<unknown>,
+    signal: AbortSignal
+  ): HandlerContext {
     return Object.freeze({
       correlationId: transportMessage.attributes.correlationId,
-      signal: this.leases.get(transportMessage)?.signal,
+      signal,
       // Only set inside the outbox of a message, so incoming middleware, which runs outside it, has none
       transaction: this.outboxRunner.current()?.transaction,
       send: async <TCommand extends Command>(
@@ -273,7 +264,7 @@ export class HandlerDispatcher {
 
   private bindOnSettled(
     transportMessage: TransportMessage<unknown>
-  ): NonNullable<IncomingContext['onSettled']> {
+  ): IncomingContext['onSettled'] {
     return listener =>
       this.settledMessages.onSettled(transportMessage, listener)
   }
@@ -286,21 +277,21 @@ export class HandlerDispatcher {
   private async dispatchMessageToHandler(
     transportMessage: TransportMessage<unknown>,
     message: Message,
-    handler: HandlerDefinition
+    handler: HandlerDefinition,
+    signal: AbortSignal
   ): Promise<void> {
     const { attributes } = transportMessage
     this.settledMessages.handlerCalled(transportMessage, handlerNameOf(handler))
-    const context = this.createHandlerContext(transportMessage)
-    const invocationContext: CreatedByBus<HandlerInvocationContext> =
-      Object.freeze({
-        ...context,
-        message,
-        attributes,
-        transportMessage,
-        requestedSettlement: this.messageSettler.bindRequestedSettlement(),
-        onSettled: this.bindOnSettled(transportMessage),
-        handlerName: handlerNameOf(handler)
-      })
+    const context = this.createHandlerContext(transportMessage, signal)
+    const invocationContext: HandlerInvocationContext = Object.freeze({
+      ...context,
+      message,
+      attributes,
+      transportMessage,
+      requestedSettlement: this.messageSettler.bindRequestedSettlement(),
+      onSettled: this.bindOnSettled(transportMessage),
+      handlerName: handlerNameOf(handler)
+    })
 
     // The workflow registry opens a scope of its own for each workflow instance the handler handles
     await this.unitOfWorkContext.runInScope(

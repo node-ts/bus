@@ -74,7 +74,7 @@ describe('openTelemetry', () => {
                 await next()
               } finally {
                 // Called after openTelemetry()'s own, which ends the process span
-                context.onSettled!(({ outcome }) => settled.emit(outcome))
+                context.onSettled(({ outcome }) => settled.emit(outcome))
               }
             }
           },
@@ -100,7 +100,7 @@ describe('openTelemetry', () => {
           )
           .withHandler(
             handlerFor(TracedCommand, async (_command, _attributes, ctx) => {
-              ctx.addTelemetryFields?.({ customerId: 'c-1', coupon: null })
+              ctx.addTelemetryFields({ customerId: 'c-1', coupon: null })
               throw new Error('No rooms left')
             })
           )
@@ -167,7 +167,7 @@ describe('openTelemetry', () => {
       bus = buildBus(configuration =>
         configuration.withShutdownTimeout(SHUTDOWN_TIMEOUT_MS).withHandler(
           handlerFor(TracedCommand, async (_command, _attributes, ctx) => {
-            ctx.addTelemetryFields?.({ customerId: 'c-1' })
+            ctx.addTelemetryFields({ customerId: 'c-1' })
             settled.emit('received')
             await handling.promise
           })

@@ -8,7 +8,7 @@ import { Handler, handlerFor, HandlerNotRecognized } from '../handler'
 import { Receiver } from '../receiver'
 import { TestCommand, testCommandHandler, TestDefinedCommand } from '../test'
 import { TestEventClassHandler } from '../test/test-event-class-handler'
-import { InMemoryQueue } from '../transport'
+import { InMemoryQueue, Transport, TransportMethodsMissing } from '../transport'
 import { ClassConstructor } from '../util'
 import {
   WideEventReporter,
@@ -414,6 +414,58 @@ describe('BusConfiguration', () => {
       expect(() =>
         sut.asSendOnly().withMaxLeaseRenewal(60_000).build()
       ).not.toThrow()
+    })
+  })
+
+  describe('when the transport lacks methods that every transport must have', () => {
+    /**
+     * A transport as an older version of bus-core allowed it
+     */
+    class OlderTransport extends InMemoryQueue {}
+
+    const olderTransport = (...missing: (keyof Transport)[]): Transport => {
+      const transport = new OlderTransport()
+      missing.forEach(name =>
+        Object.defineProperty(transport, name, { value: undefined })
+      )
+      return transport
+    }
+
+    const buildError = (
+      transport: Transport,
+      configure: (bus: BusConfiguration) => BusConfiguration = bus => bus
+    ): TransportMethodsMissing =>
+      errorOf(() =>
+        configure(Bus.configure().withTransport(transport)).build()
+      ) as TransportMethodsMissing
+
+    it('should throw TransportMethodsMissing from build(), naming the transport, the methods and the fix', () => {
+      const error = buildError(
+        olderTransport('sendToAddress', 'assertSendable')
+      )
+      expect(error).toBeInstanceOf(TransportMethodsMissing)
+      expect(error.message).toEqual(
+        "OlderTransport can't be used as a transport, because it has no sendToAddress() and assertSendable()"
+      )
+      expect(error.help).toContain(
+        'implement sendToAddress() and assertSendable()'
+      )
+    })
+
+    it.each(['sendToAddress', 'assertSendable'] as const)(
+      'should only name %s() when that is all it lacks',
+      name => {
+        expect(buildError(olderTransport(name))).toMatchObject({
+          transportName: 'OlderTransport',
+          methodNames: [name]
+        })
+      }
+    )
+
+    it('should throw for a bus that only sends too', () => {
+      expect(
+        buildError(olderTransport('sendToAddress'), bus => bus.asSendOnly())
+      ).toBeInstanceOf(TransportMethodsMissing)
     })
   })
 
