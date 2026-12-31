@@ -312,12 +312,6 @@ const insertIncomingMessage = async (
 }
 
 /**
- * How long removing a record waits for a transaction that's replacing it. The server only ends one whose connection was lost
- * once it notices.
- */
-const REMOVAL_LOCK_TIMEOUT = '5s'
-
-/**
  * Removes one record of a handled message, unless another copy of the message has made its own since
  * @returns whether it was there
  */
@@ -328,6 +322,30 @@ const deleteIncomingMessage = async (
 ): Promise<boolean> => {
   const result = await postgres.query(
     `
+    delete from ${table}
+    where endpoint = $1 and message_id = $2 and processed_at = $3::timestamptz;`,
+    [endpoint, messageId, processedAt]
+  )
+  return result.rowCount === 1
+}
+
+/**
+ * How long removing a record on another connection waits for a transaction that's replacing it. The server only ends one
+ * whose connection was lost once it notices.
+ */
+const REMOVAL_LOCK_TIMEOUT = '5s'
+
+/**
+ * Does what `deleteIncomingMessage` does on a connection that isn't in a transaction, and doesn't wait for long
+ */
+const deleteIncomingMessageElsewhere = async (
+  postgres: PostgresConnections,
+  table: string,
+  { endpoint, messageId, processedAt }: InboxRecord
+): Promise<void> => {
+  // The setting only lasts for this statement, which is a transaction of its own
+  await postgres.query(
+    `
     delete from ${table} using (
       select set_config('lock_timeout', '${REMOVAL_LOCK_TIMEOUT}', true) as value
     ) as lock_timeout
@@ -335,7 +353,6 @@ const deleteIncomingMessage = async (
       and lock_timeout.value is not null;`,
     [endpoint, messageId, processedAt]
   )
-  return result.rowCount === 1
 }
 
 /**
@@ -380,7 +397,7 @@ interface WorkflowTable {
 
 /**
  * Stores workflow state, and messages sent with `deliverAfter` or `deliverAt`, in Postgres. Delayed delivery needs
- * Postgres 9.5 or later.
+ * Postgres 9.6 or later.
  *
  * It supports `withOutbox()`: each message is handled in a transaction on a client checked out of the pool, which
  * handlers can write their own data in with `postgresTransaction(ctx)`. The client is held until the transaction is
@@ -833,7 +850,7 @@ export class PostgresPersistence implements Persistence {
       removeIncomingMessage: async record =>
         deleteIncomingMessage(postgres, inboxTable, record),
       removeIncomingMessageElsewhere: async record =>
-        deleteIncomingMessage(this.postgres, inboxTable, record),
+        deleteIncomingMessageElsewhere(this.postgres, inboxTable, record),
       beginAgain: async record => {
         await client.query(begin)
         // A delete and an insert, since the runtime role may not update the inbox

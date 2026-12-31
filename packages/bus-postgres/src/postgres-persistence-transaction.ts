@@ -50,7 +50,7 @@ export interface TransactionOperations extends Pick<
   /**
    * Removes a record on another connection, as the transaction's own may be lost
    */
-  removeIncomingMessageElsewhere(record: InboxRecord): Promise<boolean>
+  removeIncomingMessageElsewhere(record: InboxRecord): Promise<void>
 
   /**
    * Begins another transaction on the client, after a handler ended the one before. If a record was committed with that,
