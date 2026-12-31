@@ -129,6 +129,8 @@ Without `withOutbox()`, the handlers of a message still share one outbox in memo
 
 When several workflows handle the same message, their states are saved one at a time, so a conflict on one leaves the states saved before it. The messages of the workflows whose state was saved are still sent before the message is retried, since the retry finds their state saved and could skip sending them, so they aren't lost, but they can be sent twice. If several workflows handle one message, use `withOutbox()`, which saves every state and message together, or make the handlers of the messages they send idempotent.
 
+A workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) has the gap too. If the broker refuses what the start sent, or the process stops before it's sent, the retry finds the instance that was saved, and with `ifRunning: 'ignore'` it never sends it.
+
 ## Limits
 
 - **On MongoDB, a handler has 60 seconds.** MongoDB ends a transaction after its `transactionLifetimeLimitSeconds`, however long the message is held, so a handler that takes longer can never finish. Raise it on the server, or [do the work outside the handler](/guide/long-running-processes).

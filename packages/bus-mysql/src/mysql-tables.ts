@@ -20,6 +20,7 @@ import {
   ROLLBACK,
   run
 } from './mysql-sql'
+import { INSTANCE_KEYS_TABLE_NAME } from './mysql-workflow-key'
 import {
   LookupColumn,
   resolveLookupColumn,
@@ -53,6 +54,12 @@ const TRIES = 5
  * How long everything that waited behind one try has before the next
  */
 const RETRY_AFTER_MS: Milliseconds = 500
+
+/**
+ * How many times creating a table is tried when it deadlocks, and the longest wait before the second. Later ones are longer.
+ */
+const CREATE_TRIES = 10
+const MAX_CREATE_RETRY_DELAY_MS: Milliseconds = 50
 
 // Whatever the defaults of the server and database are. Text is compared by a hash of it, never by its collation.
 const TABLE_OPTIONS =
@@ -125,6 +132,22 @@ const INBOX_TABLE: MysqlTable = {
   lookups: []
 }
 
+/**
+ * The table that keeps the keys of workflows unique, only for a bus that has a workflow with one. The index on `id` finds
+ * the key of an instance that's deleted by hand. It isn't unique, as InnoDB then locks what's next to a duplicate too.
+ */
+const INSTANCE_KEYS_TABLE: MysqlTable = {
+  name: INSTANCE_KEYS_TABLE_NAME,
+  stores: 'the instance that has each key of a workflow',
+  definition: `
+    key_hash binary(32) not null primary key,
+    id char(36) not null,
+    index id (id)`,
+  privileges: 'SELECT, INSERT, UPDATE',
+  indexes: { id: 'id' },
+  lookups: []
+}
+
 const toLookupDefinitions = ({ name, expression }: LookupColumn): string[] => [
   `${quoteName(name)} binary(32) generated always as (${expression}) virtual`,
   `index ${quoteName(name)} (${quoteName(name)})`
@@ -146,6 +169,7 @@ export const resolveTables = (workflows: PersistedWorkflow[]): MysqlTable[] => {
   return [
     OUTGOING_MESSAGES_TABLE,
     INBOX_TABLE,
+    ...(workflows.some(({ hasKey }) => hasKey) ? [INSTANCE_KEYS_TABLE] : []),
     ...[...lookupsOfTables].map(([name, columns]): MysqlTable => {
       const lookups = [...columns.values()]
       return {
@@ -300,16 +324,18 @@ export const createMissingResources = async (
     await run(connection, 'set session transaction read write')
     const { hasDatabase } = await findExisting(connection, databaseName, tables)
     if (!hasDatabase) {
-      await run(
+      await create(
         connection,
+        logger,
         `create database if not exists ${quoteName(databaseName)}`
       )
     }
     const { names } = await findExisting(connection, databaseName, tables)
     for (const { name, definition } of tables) {
       if (!names.has(name)) {
-        await run(
+        await create(
           connection,
+          logger,
           `create table if not exists ${qualifyName(databaseName, name)} (${definition}) ${TABLE_OPTIONS}`
         )
       }
@@ -344,6 +370,36 @@ export const createMissingResources = async (
   } finally {
     // The settings of its session are only for this
     connection.destroy()
+  }
+}
+
+/**
+ * Creates a database or table. Several processes that do so at once can deadlock in the server's own tables, and nothing is
+ * kept of one that did, so it tries again.
+ */
+const create = async (
+  connection: Queryable,
+  logger: Logger,
+  statement: string
+): Promise<void> => {
+  for (let tries = 1; ; tries++) {
+    try {
+      await run(connection, statement)
+      return
+    } catch (error) {
+      if (
+        tries === CREATE_TRIES ||
+        !hasErrorNumber(error, ErrorNumber.Deadlock)
+      ) {
+        throw error
+      }
+      logger.debug(
+        'Creating a database or table deadlocked, so it is tried again',
+        { tries }
+      )
+    }
+    // Not all at the same moment again
+    await sleep(Math.random() * MAX_CREATE_RETRY_DELAY_MS * tries)
   }
 }
 

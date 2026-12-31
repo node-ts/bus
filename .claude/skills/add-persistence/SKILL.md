@@ -46,6 +46,15 @@ An interface with JSDoc on every field. The README repeats these docs.
   - Otherwise, update conditionally on `id` and the old `version`.
   - Store `$version + 1`.
   - If nothing matched, throw bus-core's `WorkflowStateVersionConflict`, so the message is retried with the latest state.
+- `insertWorkflowState?(state, { key, replaceCompleted })`, for workflows that are started by a key:
+  - Insert as `saveWorkflowState` does, with the key in a column or field of its own, next to the state. States saved without a key have none.
+  - `saveWorkflowState` has to keep the key when it updates a state, so never replace the whole row or document.
+  - Bound the wait for a key that an open transaction holds to about a second, only for this insert, and without leaving a changed setting on a pooled connection. Then throw `WorkflowKeyHeld`, which the bus tries again without dead-lettering. Throw it only for an open transaction, never for a saved state.
+  - Declare it and `saveWorkflowState` as methods of the class, not as properties, here and on the transaction. The bus can then tell when a subclass overrides only one of them.
+  - A unique index that leaves those out keeps it unique. Create the column and index in `provision()`, and check them in `initialize()` (that it's unique, finished, and which rows it covers, not only its name), only where `workflows[].hasKey`. The plan and statements for a workflow without a key must stay as they are.
+  - Throw bus-core's `WorkflowKeyConflict` when another state has the key. Don't let a driver error out that quotes the key, and don't log it.
+  - With `replaceCompleted`, a completed holder gives up the key, and a running one doesn't. On SQL, insert first, and free the key of a completed state only if that conflicts, then insert once more: MySQL locks the gap where a missing key would be, so looking first deadlocks starts for different keys. There, a duplicate in a unique index that isn't the primary key also locks the keys next to it until the transaction ends, so bus-mysql has a table with the key as its primary key. MongoDB frees it first, since a failed insert aborts the transaction.
+  - Put it on the transactions of `beginTransaction()` too. A bus with keys and `withOutbox()` checks that at startup.
 - `readonly durable = true` for a database that survives a restart.
 - `storeOutgoingMessages`, `claimDueOutgoingMessages`, `deleteOutgoingMessages` and `releaseOutgoingMessages` (delayed delivery, see `docs/guide/delayed-delivery.md`):
   - Create the table or collection in `provision()`, with an index on the kind and an "available at" field (Postgres: a partial index for replies and one for the rest; MongoDB: `{ kind: 1, availableAt: 1 }`), so a claim never reads through messages of the other kind. "Available at" is the due time (or, with a `leaseMs`, the store's clock plus `leaseMs` if that's later) when stored, and the end of the lease once claimed.
@@ -86,6 +95,7 @@ An interface with JSDoc on every field. The README repeats these docs.
   - Assert by querying the database directly.
   - In `afterAll`, drop what the test created and `dispose()` the bus.
   - At the end of the top-level `describe`, call `workflowStateRoundTripTests(new <Name>Persistence(configuration))` from `@node-ts/bus-test`, with an instance of its own, to check workflow state with Dates and nested classes survives the round trip.
+  - Call `workflowKeyTests(...)` with a function that creates a persistence for a store (`bus-postgres/src/postgres-workflow-key.integration.ts`), and test adding a key to a workflow that has rows, an index of the wrong kind, rows that share a key already (`WorkflowKeysDuplicated`), and that a plan without keys doesn't change. Pass `holdIndexBuild` if the database shows an index that isn't finished.
   - Then call `scheduledMessageRoundTripTests(...)` with an instance on its own schema or database (the test's own running bus would otherwise send the suite's messages), and drop it in `afterAll`.
   - If it implements `beginTransaction()`, call `outboxTests(...)` and `inboxTests(...)` the same way, and `recurringMessageTests(...)` with a function that creates a persistence for a store (`bus-postgres/src/postgres-schedules.integration.ts`), and test the accessor writing business data in a handler's transaction (`bus-postgres/src/postgres-transaction.integration.ts`).
 

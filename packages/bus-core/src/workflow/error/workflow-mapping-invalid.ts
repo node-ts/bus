@@ -21,7 +21,7 @@ export class WorkflowMappingInvalid extends Error {
       `Workflow ${workflowName} calls mapper.${mapperMethod}() with ${problem}`
     )
     this.help =
-      `Pass mapper.${mapperMethod}() the message, the name of a handler method and, for when(), a lookup with a` +
+      `Pass mapper.${mapperMethod}() the message, the name of a handler method and, if it maps by a field, a lookup with a` +
       " lookup function and a mapsTo field. Don't read them from the workflow's fields, which aren't set when" +
       ` ${workflowName}.configureWorkflow() is called.`
 

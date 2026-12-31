@@ -389,6 +389,69 @@ describe('Order without a bus', () => {
   })
 })
 
+describe('the workflow of an order', () => {
+  let sut: BusInstance
+
+  beforeAll(async () => {
+    sut = await startBus(configureBus(createPersistence()))
+  })
+
+  afterAll(async () => sut.dispose())
+
+  const processesOf = async (orderId: string): Promise<string[]> => {
+    const { rows } = await pool.query<{ status: string }>(
+      `select data->>'$status' as status from workflows."salesorder-process" where data->>'orderId' = $1`,
+      [orderId]
+    )
+    return rows.map(({ status }) => status)
+  }
+
+  describe('when two messages say that an order was placed', () => {
+    const orderId = randomUUID()
+
+    beforeAll(async () => {
+      const placed = messages.OrderPlaced({ orderId, total: 9_000 })
+      await Promise.all([sut.publish(placed), sut.publish(placed)])
+      await queue.idle()
+      await sut.publish(placed)
+      await queue.idle()
+    })
+
+    it('should ask for one payment', () => {
+      expect(
+        receivedAbout(orderId).filter(
+          name => name === messages.RequestPayment.NAME
+        )
+      ).toHaveLength(1)
+    })
+
+    it('should have one process', async () => {
+      expect(await processesOf(orderId)).toEqual(['running'])
+    })
+  })
+
+  describe('when the cancellation of an order arrives before the order', () => {
+    const orderId = randomUUID()
+
+    beforeAll(async () => {
+      await sut.publish(messages.OrderCancelled({ orderId }))
+      await queue.idle()
+      await sut.publish(messages.OrderPlaced({ orderId, total: 9_000 }))
+      await queue.idle()
+    })
+
+    it('should not ask for a payment', () => {
+      expect(receivedAbout(orderId)).toEqual(
+        [messages.OrderCancelled.NAME, messages.OrderPlaced.NAME].sort()
+      )
+    })
+
+    it('should not leave a process open', async () => {
+      expect(await processesOf(orderId)).toEqual(['complete'])
+    })
+  })
+})
+
 describe('inTransaction', () => {
   const pay = async (client: PoolClient, orderId: string): Promise<unknown> =>
     ownOrders.change(client, orderId, order => order.pay())

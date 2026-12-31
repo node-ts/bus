@@ -4,6 +4,7 @@ import {
   ConnectionHealth,
   DisposeOptions,
   INBOX_RETENTION_MS,
+  InsertWorkflowStateOptions,
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
@@ -19,14 +20,20 @@ import {
   ProvisionedResource,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  sleep,
+  WorkflowKeyConflict,
+  WorkflowKeyHeld,
+  WorkflowKeysDuplicated,
   WorkflowState,
   WorkflowStateNameReserved,
   WorkflowStateQuery,
-  WorkflowStateVersionConflict
+  WorkflowStateVersionConflict,
+  WorkflowStatus
 } from '@node-ts/bus-core'
 import {
   AnyBulkWriteOperation,
   ClientSession,
+  Collection,
   Db,
   Document,
   Filter,
@@ -34,7 +41,12 @@ import {
   MongoBulkWriteError,
   MongoClient
 } from 'mongodb'
-import { hasDriverErrorCode } from './driver-error'
+import { isDeepStrictEqual } from 'node:util'
+import {
+  hasDriverErrorCode,
+  isUnconfirmedWrite,
+  writeRefusalOf
+} from './driver-error'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
@@ -57,6 +69,12 @@ import { PrimaryState } from './primary-state'
 const WORKFLOW_DATA_FIELD_NAME = 'data'
 
 /**
+ * The name of the field that holds the key of an instance that was started by one. Documents saved without a key don't have
+ * it.
+ */
+const KEY_FIELD_NAME = 'key'
+
+/**
  * The collection that stores messages sent with `deliverAfter` or `deliverAt`
  */
 const OUTGOING_MESSAGES_COLLECTION_NAME = 'outgoingmessages'
@@ -72,7 +90,9 @@ const INBOX_COLLECTION_NAME = 'inbox'
 interface MongodbIndex {
   name: string
   keys: { [field: string]: 1 }
-  options?: Pick<IndexDescription, 'unique' | 'expireAfterSeconds'>
+  options?: Pick<IndexDescription, 'unique' | 'expireAfterSeconds'> & {
+    partialFilterExpression?: { [field: string]: { $exists: true } }
+  }
 }
 
 /**
@@ -167,7 +187,8 @@ export class MongodbPersistence implements Persistence {
    * outbox
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    * @throws ReplicaSetRequired if the bus is configured with `withOutbox()` or `withSchedule()` and the server is standalone
-   * @throws ResourcesNotProvisioned if a collection or an index doesn't exist
+   * @throws ResourcesNotProvisioned if a collection or an index doesn't exist, or the index on a workflow's keys is still
+   * being built
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing mongodb persistence...')
@@ -196,12 +217,15 @@ export class MongodbPersistence implements Persistence {
    * the inbox
    * collection that records the messages each endpoint has handled with `withOutbox()`, with a unique index on the
    * endpoint and message id and a TTL index that removes records after the inbox's retention, and for each workflow
-   * state a collection with an `{ id, version }` index and an index on each field its messages look it up by. What
-   * exists is left as it is, and no index is ever dropped.
+   * state a collection with an `{ id, version }` index and an index on each field its messages look it up by. That of a
+   * workflow whose `startedBy` has a mapping also gets a unique index on the keys of its instances. What exists is left as
+   * it is, and no index is ever dropped.
    *
    * It needs the `createCollection`, `createIndex` and `listCollections` actions on the database.
    * @param options the workflows of the bus, and whether it's a dry run
    * @returns the collections and indexes, and the privileges the persistence needs at runtime
+   * @throws WorkflowKeysDuplicated if the index on a workflow's keys can't be made because instances have the same key
+   * already
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    */
   async provision(
@@ -288,6 +312,13 @@ export class MongodbPersistence implements Persistence {
     workflowState: WorkflowStateType
   ): Promise<void> {
     await this.writeWorkflowState(undefined, workflowState)
+  }
+
+  async insertWorkflowState<WorkflowStateType extends WorkflowState>(
+    workflowState: WorkflowStateType,
+    options: InsertWorkflowStateOptions
+  ): Promise<void> {
+    await this.writeNewWorkflowState(undefined, workflowState, options)
   }
 
   async storeOutgoingMessages(
@@ -479,6 +510,8 @@ export class MongodbPersistence implements Persistence {
           this.queryWorkflowState(session, query),
         saveWorkflowState: async workflowState =>
           this.writeWorkflowState(session, workflowState),
+        insertWorkflowState: async (workflowState, options) =>
+          this.writeNewWorkflowState(session, workflowState, options),
         storeOutgoingMessages: async outgoingMessages =>
           this.insertOutgoingMessages(session, outgoingMessages),
         recordIncomingMessage: async (endpoint, messageId) =>
@@ -565,6 +598,153 @@ export class MongodbPersistence implements Persistence {
       plainWorkflowState,
       newVersion
     )
+  }
+
+  /**
+   * Inserts a workflow state under its key. MongoDB doesn't wait for a transaction that holds the key, but fails, which
+   * also aborts a transaction that this is in. So a completed state's key is freed before the insert rather than after it
+   * has failed.
+   * @throws WorkflowKeyConflict if another state has the key
+   * @throws WorkflowKeyHeld if a transaction that doesn't end soon does
+   */
+  private async writeNewWorkflowState(
+    session: ClientSession | undefined,
+    workflowState: WorkflowState,
+    { key, replaceCompleted }: InsertWorkflowStateOptions
+  ): Promise<void> {
+    const { $name, $workflowId, $version } = workflowState
+    this.logger.debug('Inserting new workflow state with a key', {
+      workflowStateName: $name,
+      id: $workflowId
+    })
+    const collection = this.database.collection(
+      resolveQualifiedTableName($name)
+    )
+    const newVersion = $version + 1
+    try {
+      if (replaceCompleted) {
+        await collection.updateOne(
+          {
+            [KEY_FIELD_NAME]: { $eq: key },
+            [resolveWorkflowStateFieldPath('$status')]: WorkflowStatus.Complete
+          },
+          { $unset: { [KEY_FIELD_NAME]: '' } },
+          // Without a session, the limit would also end the wait for a majority, which the insert waits for anyway
+          session
+            ? { session }
+            : { maxTimeMS: HELD_KEY_MAX_TIME_MS, writeConcern: { w: 1 } }
+        )
+      }
+      await collection.insertOne(
+        {
+          id: $workflowId,
+          version: newVersion,
+          [KEY_FIELD_NAME]: key,
+          [WORKFLOW_DATA_FIELD_NAME]: encodeKeys({
+            ...workflowState,
+            $version: newVersion
+          })
+        },
+        session ? { session } : { maxTimeMS: HELD_KEY_MAX_TIME_MS }
+      )
+    } catch (error) {
+      if (
+        !session &&
+        (await this.confirmInsert(collection, $workflowId, newVersion, error))
+      ) {
+        return
+      }
+      if (isWriteConflict(error)) {
+        // Kept as the cause, for the label that says the transaction can be run again
+        throw (await this.isKeyCommitted(collection, key, replaceCompleted))
+          ? new WorkflowKeyConflict($name, $workflowId, error)
+          : new WorkflowKeyHeld($name, $workflowId, error)
+      }
+      if (!session && isWriteTimedOut(error)) {
+        // Without the error, since that of a sharded cluster can quote the insert
+        throw new WorkflowKeyHeld($name, $workflowId)
+      }
+      // Its message quotes the key
+      throw isDuplicateWorkflowKey(error)
+        ? new WorkflowKeyConflict($name, $workflowId)
+        : error
+    }
+  }
+
+  /**
+   * Checks whether an insert that failed was made all the same, and if so, waits until it's confirmed. The limit on how long
+   * an insert waits for a held key also ends its wait for the write concern, by default a majority, when the state is saved
+   * already. If the start failed then, it would find its own instance when it's tried again, and never send its messages.
+   *
+   * The wait itself has no limit, as that of any other write. If it's cut short, such as because the primary steps down, it
+   * waits again, for up to `CONFIRM_RETRY_LIMIT_MS`. The next primary may not have the state.
+   * @returns whether the state is saved. If not, the error says why.
+   * @throws the driver's error if it can't be confirmed
+   */
+  private async confirmInsert(
+    collection: Collection,
+    id: string,
+    version: number,
+    error: unknown
+  ): Promise<boolean> {
+    const mayBeSaved =
+      isUnconfirmedWrite(error) ||
+      // The router of a sharded cluster can run out of time before it hears that the shard has saved it
+      (isWriteTimedOut(error) &&
+        (await collection.findOne({ id }, { projection: { _id: 1 } })))
+    if (!mayBeSaved) {
+      return false
+    }
+    const deadline = Date.now() + CONFIRM_RETRY_LIMIT_MS
+    for (;;) {
+      try {
+        // It changes nothing, whatever other messages have done to the state since, but MongoDB waits for all writes before
+        // it
+        const { matchedCount } = await collection.updateOne(
+          { id },
+          { $setOnInsert: { version } }
+        )
+        return matchedCount === 1
+      } catch (waitError) {
+        if (!isUnconfirmedWrite(waitError) || Date.now() >= deadline) {
+          throw waitError
+        }
+      }
+      await sleep(CONFIRM_RETRY_DELAY_MS)
+    }
+  }
+
+  /**
+   * Whether the transaction that a start's key conflicted with is committed, which it waits for a little. The bus tries a
+   * start again at once if it is, and otherwise later, without counting an attempt.
+   * @param replaceCompleted whether a completed state that has the key doesn't count, since the start would replace it
+   */
+  private async isKeyCommitted(
+    collection: Collection,
+    key: string,
+    replaceCompleted: boolean
+  ): Promise<boolean> {
+    const holder: Filter<Document> = {
+      [KEY_FIELD_NAME]: { $eq: key },
+      ...(replaceCompleted
+        ? {
+            [resolveWorkflowStateFieldPath('$status')]: {
+              $ne: WorkflowStatus.Complete
+            }
+          }
+        : {})
+    }
+    const deadline = Date.now() + HELD_KEY_WAIT_MS
+    for (;;) {
+      // Not in the session, whose transaction MongoDB has aborted
+      if (await collection.findOne(holder, { projection: { _id: 1 } })) {
+        return true
+      }
+      if (Date.now() >= deadline) {
+        return false
+      }
+      await sleep(HELD_KEY_POLL_MS)
+    }
   }
 
   /**
@@ -742,18 +922,47 @@ export class MongodbPersistence implements Persistence {
           index => [index.name as string, index] as const
         )
       )
-      missing.push(
-        ...indexes
-          .filter(
-            index => !hasIndexOptions(existingIndexes.get(index.name), index)
+      for (const index of indexes) {
+        const existing = existingIndexes.get(index.name)
+        const description = `MongoDB index ${index.name} on ${databaseName}.${name}${describeIndexOptions(index)}`
+        if (!hasIndexOptions(existing, index)) {
+          missing.push(description)
+        } else if (
+          KEY_FIELD_NAME in index.keys &&
+          !(await this.isIndexUsable(name, existing!))
+        ) {
+          missing.push(
+            `${description}, which is still being built, and keeps no key unique until it's done. Wait for that, or run provisioning again, which waits for it and says if it fails`
           )
-          .map(
-            index =>
-              `MongoDB index ${index.name} on ${databaseName}.${name}${describeIndexOptions(index)}`
-          )
-      )
+        }
+      }
     }
     return missing
+  }
+
+  /**
+   * Whether an index has been built. `listIndexes` gives one that's being built too, and only a replica set can say which
+   * those are. A query can't use one, so this asks for a key that no document has with the index as its hint, which takes
+   * no other permission than reading. One that an administrator hid from queries still keeps keys unique.
+   */
+  private async isIndexUsable(
+    collectionName: string,
+    { name, hidden }: Document
+  ): Promise<boolean> {
+    if (hidden) {
+      return true
+    }
+    try {
+      await this.database
+        .collection(collectionName)
+        .findOne({ [KEY_FIELD_NAME]: { $eq: '' } }, { hint: name as string })
+      return true
+    } catch (error) {
+      if (hasDriverErrorCode(error, BAD_VALUE_CODE)) {
+        return false
+      }
+      throw error
+    }
   }
 
   private async ensureCollectionExists(collectionName: string): Promise<void> {
@@ -783,8 +992,18 @@ export class MongodbPersistence implements Persistence {
       indexes: indexes.map(({ name }) => name)
     })
     await Promise.all(
+      // If another process is building an index already, MongoDB answers once that's done
       indexes.map(async ({ name, keys, options }) =>
-        collection.createIndex(keys, { ...options, name })
+        collection.createIndex(keys, { ...options, name }).catch(error => {
+          // Its message quotes a key
+          throw isDuplicateWorkflowKey(error)
+            ? new WorkflowKeysDuplicated(
+                'MongodbPersistence',
+                `${this.configuration.databaseName}.${collectionName}`,
+                KEY_FIELD_NAME
+              )
+            : error
+        })
       )
     )
   }
@@ -866,6 +1085,60 @@ const isWriteConflict = (error: unknown): boolean =>
   hasDriverErrorCode(error, WRITE_CONFLICT_CODE)
 
 /**
+ * MongoDB's error code for a document that a unique index refuses
+ */
+const DUPLICATE_KEY_CODE = 11000
+
+/**
+ * MongoDB's error code for a query it can't run, such as one with a hint that isn't an index it can use
+ */
+const BAD_VALUE_CODE = 2
+
+/**
+ * MongoDB's error code for an operation that ran out of its `maxTimeMS`
+ */
+const MAX_TIME_MS_EXPIRED_CODE = 50
+
+/**
+ * Whether a write ran out of its `maxTimeMS` before it was made, rather than while it waited for the write concern
+ */
+const isWriteTimedOut = (error: unknown): boolean =>
+  writeRefusalOf(error)?.code === MAX_TIME_MS_EXPIRED_CODE
+
+/**
+ * How long a start in a transaction waits to see whether another that holds its key is committed. Two that arrive together
+ * usually need less.
+ */
+const HELD_KEY_WAIT_MS = 250
+
+const HELD_KEY_POLL_MS = 10
+
+/**
+ * How long a start without a transaction waits for one that holds its key. MongoDB makes it wait for that to end, up to its
+ * `transactionLifetimeLimitSeconds`, a minute by default.
+ */
+const HELD_KEY_MAX_TIME_MS = 1_000
+
+/**
+ * How long confirming a start that's saved is tried again when it's cut short, as committing a transaction is
+ */
+const CONFIRM_RETRY_LIMIT_MS = 120_000
+
+const CONFIRM_RETRY_DELAY_MS = 100
+
+/**
+ * Whether the unique index on the keys of workflow instances refused a document, rather than one that the application
+ * added
+ */
+const isDuplicateWorkflowKey = (error: unknown): boolean => {
+  const refusal = writeRefusalOf(error)
+  return (
+    refusal?.code === DUPLICATE_KEY_CODE &&
+    isDeepStrictEqual(refusal.keyPattern, { [KEY_FIELD_NAME]: 1 })
+  )
+}
+
+/**
  * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
  * logged
  */
@@ -918,7 +1191,7 @@ function resolveCollections(
       }
     ]
   })
-  for (const { workflowStateType, lookupFields } of workflows) {
+  for (const { workflowStateType, lookupFields, hasKey } of workflows) {
     const { $name } = new workflowStateType()
     const name = resolveQualifiedTableName($name)
     const existing = collections.get(name)
@@ -950,6 +1223,22 @@ function resolveCollections(
         })
       }
     }
+    // No field of a state starts with $ other than the bus' own, so it can't be the name of the index on a field
+    const keyIndexName = resolveIndexName(name, '$key')
+    if (
+      hasKey &&
+      !collection.indexes.some(index => index.name === keyIndexName)
+    ) {
+      collection.indexes.push({
+        name: keyIndexName,
+        keys: { [KEY_FIELD_NAME]: 1 },
+        options: {
+          unique: true,
+          // Or only one document could be without a key
+          partialFilterExpression: { [KEY_FIELD_NAME]: { $exists: true } }
+        }
+      })
+    }
   }
   return [...collections.values()]
 }
@@ -957,7 +1246,7 @@ function resolveCollections(
 /**
  * Whether an index exists with the options the persistence relies on, such as the inbox's unique and TTL indexes. An
  * index with the right name but without them, such as one made by hand, would let copies of a message both be handled,
- * or keep records forever.
+ * keep records forever, or refuse a second workflow instance without a key.
  */
 function hasIndexOptions(
   existing: Document | undefined,
@@ -969,7 +1258,12 @@ function hasIndexOptions(
   return (
     (options?.unique === undefined || existing.unique === options.unique) &&
     (options?.expireAfterSeconds === undefined ||
-      existing.expireAfterSeconds === options.expireAfterSeconds)
+      existing.expireAfterSeconds === options.expireAfterSeconds) &&
+    (options?.partialFilterExpression === undefined ||
+      isDeepStrictEqual(
+        existing.partialFilterExpression,
+        options.partialFilterExpression
+      ))
   )
 }
 
@@ -982,7 +1276,12 @@ function describeIndexOptions({ options }: MongodbIndex): string {
     ...(options?.unique ? ['unique'] : []),
     ...(options?.expireAfterSeconds === undefined
       ? []
-      : [`expireAfterSeconds ${options.expireAfterSeconds}`])
+      : [`expireAfterSeconds ${options.expireAfterSeconds}`]),
+    ...(options?.partialFilterExpression
+      ? [
+          `partialFilterExpression ${JSON.stringify(options.partialFilterExpression)}`
+        ]
+      : [])
   ]
   return described.length ? ` (${described.join(', ')})` : ''
 }

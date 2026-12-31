@@ -5,6 +5,7 @@ import { recurringMessageTests } from './recurring-message-tests'
 import { scheduledMessageRoundTripTests } from './scheduled-message-round-trip-tests'
 import { TransportTestInMemoryQueue } from './test/transport-test-in-memory-queue'
 import { transportTests } from './transport-tests'
+import { workflowKeyTests } from './workflow-key-tests'
 import { workflowStateRoundTripTests } from './workflow-state-round-trip-tests'
 
 describe('InMemoryQueue', () => {
@@ -27,9 +28,11 @@ describe('InMemoryPersistence', () => {
   inboxTests(new InMemoryPersistence())
 
   const stores = new Map<string, InMemoryPersistence>()
-  recurringMessageTests(store => {
+  const createPersistence = (store: string) => {
     const persistence = stores.get(store) ?? new InMemoryPersistence()
     stores.set(store, persistence)
     return persistence
-  })
+  }
+  recurringMessageTests(createPersistence)
+  workflowKeyTests(createPersistence)
 })

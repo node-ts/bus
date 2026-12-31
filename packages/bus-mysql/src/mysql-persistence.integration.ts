@@ -580,6 +580,69 @@ describe('MysqlPersistence', () => {
     })
   })
 
+  describe('when creating a table deadlocks with another process that creates it', () => {
+    const name = 'bus_provision_deadlock_tests'
+
+    /**
+     * Provisions on a pool where the first attempts to create a table deadlock, which the server rarely does
+     * @returns what it failed with, and how often it tried to create the first table
+     */
+    const provisionWith = async (deadlocks: number) => {
+      const pool = createTestPool()
+      const getConnection = pool.getConnection.bind(pool)
+      let tries = 0
+      pool.getConnection = async () => {
+        const connection = await getConnection()
+        const query = connection.query.bind(connection) as (
+          ...args: unknown[]
+        ) => Promise<never>
+        connection.query = async (...args: unknown[]) => {
+          const [{ sql }] = args as [{ sql: string }]
+          if (sql.includes('create table') && sql.includes('`bus_inbox`')) {
+            tries++
+            if (tries <= deadlocks) {
+              throw Object.assign(new Error('Deadlock found'), { errno: 1213 })
+            }
+          }
+          return query(...args)
+        }
+        return connection
+      }
+      const sut = new MysqlPersistence(
+        { connection: {}, databaseName: name },
+        pool
+      )
+      sut.prepare({ loggerFactory })
+      const error = await sut.provision({ workflows: [], dryRun: false }).then(
+        () => undefined,
+        (e: unknown) => e
+      )
+      await sut.dispose()
+      return { error, tries }
+    }
+
+    beforeEach(async () => dropDatabase(name))
+    afterAll(async () => dropDatabase(name))
+
+    it('should try again', async () => {
+      const { error, tries } = await provisionWith(3)
+      expect(error).toBeUndefined()
+      expect(tries).toEqual(4)
+      const tables = await queryRows(
+        mysql,
+        'select 1 from information_schema.tables where table_schema = ?',
+        [name]
+      )
+      expect(tables).toHaveLength(2)
+    })
+
+    it('should give up in the end, with the error of the server', async () => {
+      const { error, tries } = await provisionWith(Infinity)
+      expect(error).toMatchObject({ errno: 1213 })
+      expect(tries).toEqual(10)
+    })
+  })
+
   describe('when a table lacks an index that is not of a lookup', () => {
     const name = 'bus_missing_index_tests'
     const sut = withDatabase(name)

@@ -56,7 +56,7 @@ cp sales/src/env.ts sales/src/index.ts shipping/src/
 
 :::
 
-- **`startedBy`** creates an instance for each `OrderPlaced`. What the handler returns is its state, which is saved in Postgres. Two orders placed with the same id start two instances, which both ship. [Workflows](/guide/workflows) says how to have only one.
+- **`startedBy`** creates an instance for each `OrderPlaced`. What the handler returns is its state, which is saved in Postgres. Two orders placed with the same id start two instances, which both ship. [Starting a workflow by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) has only one.
 - **`when`** handles a later message with the state of its order, and returns what changed. The handlers don't have to look the order up: messages sent from a workflow carry its id, and so do those sent in answer to them, such as `PaymentReceived`.
 - **The timeout** is a command that the workflow sends itself, to be delivered later. It also waits in Postgres, so it survives a restart. It isn't in the messages package, since it's nobody else's business.
 - **`ctx.complete()`** ends the instance. A cancelled order isn't complete yet, because its payment can still come in.

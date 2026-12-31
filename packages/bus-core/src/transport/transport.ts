@@ -521,10 +521,11 @@ export interface Transport<TransportMessageType = {}> {
   /**
    * Puts a message back in the queue for `delay`, unhandled. Both `failedAttempts` and `abandonedDeliveries` must be the
    * same when it's next read. The bus calls it for a message whose next abandoned delivery would be its last, while it
-   * gives another one its last attempt. If that one stops the process, this one isn't abandoned with it.
+   * gives another one its last attempt. If that one stops the process, this one isn't abandoned with it. It also calls it
+   * for a message that starts a workflow whose key is held by a transaction that hasn't ended, and at shutdown.
    *
    * Implement it if the transport reports `abandonedDeliveries`. Without it, a message's last attempt isn't isolated from
-   * others.
+   * others, and waiting for a key counts as a failed attempt.
    * @param message the message to put back
    * @param delay how long to wait before the message can be read again, in milliseconds
    */
