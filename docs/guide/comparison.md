@@ -148,7 +148,7 @@ Weigh this up before you depend on the library:
 
 - **It's maintained in spare time.** Issues and pull requests may not get a response, and there's [no support](https://github.com/node-ts/bus/blob/master/CONTRIBUTING.md).
 - **Only the latest release gets fixes**, security fixes included. Vulnerabilities are reported privately and handled on a best-effort basis, with no guaranteed response or fix time, as the [security policy](https://github.com/node-ts/bus/blob/master/SECURITY.md) says.
-- **Breaking changes only ship in a major version**, from 2.0 on. Each comes with [upgrade steps](/upgrading/v2). [Versioning and support](https://github.com/node-ts/bus/blob/master/CONTRIBUTING.md#versioning-and-support) says what counts as one.
+- **Breaking changes only ship in a major version**, from 14 January 2027. Until then, a minor version of 2.x may still have some, and its changelog starts them with **Breaking**. Each comes with [upgrade steps](/upgrading/v2). [Versioning and support](https://github.com/node-ts/bus/blob/master/CONTRIBUTING.md#versioning-and-support) says what counts as one.
 - **It needs Node.js 24 or later.** Raising that is a breaking change too.
 
 ## Trademarks

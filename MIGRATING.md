@@ -560,6 +560,10 @@ It stores dates as 2.0 does, as ISO strings, so they need [generated message typ
 - **`transportTests` checks `messageId` and `sentAt`**: a message arrives with both, a `messageId` the caller passes is kept, and both are the same on every retry and in the dead letter queue. `readAllFromDeadLetterQueue` must return them in each message's attributes.
 - **The suite checks that messages survive a round trip with their types restored**: class instances several levels deep, Dates, Maps, Sets, bigints, optional and null fields, and attributes. It uses generated message types, so serialize and deserialize message bodies with `coreDependencies.messageSerializer` in your transport rather than calling `JSON.stringify`/`JSON.parse` on them yourself.
 
+## Changes since 2.0
+
+Until 14 January 2027, minor versions of 2.x can have breaking changes to APIs, types and defaults. They're listed here, by version. There are none yet.
+
 ## @node-ts/ddd
 
 This package has versions of its own. 1.0 is a rewrite, which publishes with version 2 of the bus or works without it: see [upgrading from 0.2](https://node-ts.github.io/bus/ddd/upgrading).
