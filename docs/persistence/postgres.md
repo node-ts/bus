@@ -51,7 +51,7 @@ The bus' own statements work the same whatever type parsers your application set
 
 If your application releases a connection with a transaction open, the bus rolls that back before it uses the connection, and logs a warning. Otherwise what the bus writes would be lost with that transaction. It needs `pg` 8.21 or later, which knows whether one is open without asking the database.
 
-It doesn't roll one back in a pool with `max: 1`, or one that isn't of `pg` and doesn't say how many connections it has. The bus' statements are then part of the open transaction, and it logs a warning once. So a test can begin a transaction before the bus does its work and roll it back afterwards, with `pool.query()` or a library such as `pg-transactional-tests`: give the pool `max: 1`, which that library does itself.
+It doesn't roll one back in a pool with `max: 1`, or one that isn't of `pg` and doesn't say how many connections it has. The bus' statements are then part of the open transaction, and it logs a warning once. So a test can begin a transaction before the bus does its work and roll it back afterwards, with `pool.query()` or a library such as `pg-transactional-tests`: give the pool `max: 1`, which that library does itself. In a pool with more connections, use a client from `pool.connect()` for a transaction, never `pool.query('begin')`: the bus can get the same connection in between, and rolls the transaction back.
 
 #### Text encoding {#client-encoding}
 
