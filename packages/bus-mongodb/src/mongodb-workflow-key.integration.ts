@@ -6,7 +6,6 @@ import {
   Persistence,
   ProvisioningPlan,
   ResourcesNotProvisioned,
-  sleep,
   WorkflowKeyHeld,
   WorkflowKeysDuplicated,
   WorkflowKeysNotSupportedReason,
@@ -20,6 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { inspect } from 'node:util'
 import { Mock } from 'typemoq'
 import { MongodbPersistence } from './mongodb-persistence'
+import { holdIndexBuild } from './test/hold-index-build'
 
 const connection =
   process.env.MONGODB_URL ||
@@ -83,60 +83,17 @@ describe('MongodbPersistence', () => {
     holdIndexBuild: async (store, plan) => {
       const { name: index, properties } = keyIndexIn(plan)
       const databaseName = `${STORE_PREFIX}${store}`
-      const collection = client
-        .db(databaseName)
-        .collection(
-          (properties!.collection as string).slice(databaseName.length + 1)
-        )
-      const documents = Array.from({ length: 20_000 }, (_, n) => ({
-        id: String(n),
-        version: 1,
-        data: { pad: 'x'.repeat(100) }
-      }))
-      const session = client.startSession()
-      // A build only finishes once no transaction uses the collection, and one can begin while it reads the documents.
-      // Read more of them if it was done before that.
-      for (;;) {
-        await collection.insertMany(
-          documents.map(document => ({ ...document }))
-        )
-        let isDone = false
-        const build = collection
-          .createIndex(
-            { key: 1 },
-            {
-              name: index,
-              unique: true,
-              partialFilterExpression: { key: { $exists: true } }
-            }
-          )
-          .finally(() => {
-            isDone = true
-          })
-        const isListed = async () =>
-          (await collection.listIndexes().toArray()).some(
-            listed => listed.name === index
-          )
-        while (!isDone && !(await isListed())) {
-          // Asks again at once, since a build is short
+      return holdIndexBuild(
+        client,
+        databaseName,
+        (properties!.collection as string).slice(databaseName.length + 1),
+        { key: 1 },
+        {
+          name: index,
+          unique: true,
+          partialFilterExpression: { key: { $exists: true } }
         }
-        session.startTransaction()
-        await collection.updateOne(
-          { id: '0' },
-          { $set: { version: 2 } },
-          { session }
-        )
-        await sleep(300)
-        if (!isDone) {
-          return async () => {
-            await session.abortTransaction()
-            await session.endSession()
-            await build
-          }
-        }
-        await session.abortTransaction()
-        await collection.dropIndex(index)
-      }
+      )
     }
   })
 

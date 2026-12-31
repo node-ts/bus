@@ -8,6 +8,7 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   serializeError,
+  sleep,
   WorkflowState,
   WorkflowStateVersionConflict,
   WorkflowStatus
@@ -38,6 +39,7 @@ import {
 } from '../test'
 import { MongodbConfiguration } from './mongodb-configuration'
 import { MongodbPersistence } from './mongodb-persistence'
+import { holdIndexBuild } from './test/hold-index-build'
 
 const configuration: MongodbConfiguration = {
   connection:
@@ -594,6 +596,84 @@ describe('MongodbPersistence', () => {
           `MongoDB index "inbox_processedAt_idx" on ${databaseName}.inbox (expireAfterSeconds ${INBOX_RETENTION_MS / 1000})`
         ]
       })
+    })
+  })
+
+  describe('when the unique inbox index is still being built', () => {
+    const databaseName = 'workflows_inbox_building'
+    let withOutbox: unknown
+    let withoutOutbox: unknown
+    let whileBuilding: string
+    let afterwards: unknown
+
+    beforeAll(async () => {
+      await client.db(databaseName).dropDatabase()
+      const persistence = new MongodbPersistence({
+        ...configuration,
+        databaseName
+      })
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      const initialize = async (outbox: boolean): Promise<unknown> =>
+        persistence
+          .initialize({ workflows: [], verifyResources: true, outbox })
+          .catch((e: unknown) => e)
+      try {
+        await persistence.provision({ workflows: [], dryRun: false })
+        await persistence.initialize({
+          workflows: [],
+          verifyResources: true,
+          outbox: true
+        })
+        const name = '"inbox_endpoint_messageId_idx"'
+        await client.db(databaseName).collection('inbox').dropIndex(name)
+        const finish = await holdIndexBuild(
+          client,
+          databaseName,
+          'inbox',
+          { endpoint: 1, messageId: 1 },
+          { name, unique: true }
+        )
+        withOutbox = await initialize(true)
+        withoutOutbox = await initialize(false)
+        const provisioning = persistence
+          .provision({ workflows: [], dryRun: false })
+          .then(() => 'provisioned')
+        whileBuilding = await Promise.race([
+          provisioning,
+          sleep(1_000).then(() => 'waiting')
+        ])
+        await finish()
+        await provisioning
+        afterwards = await initialize(true)
+      } finally {
+        await persistence.dispose()
+        await client.db(databaseName).dropDatabase()
+      }
+    }, 60_000)
+
+    it('should refuse to start a bus with an outbox, naming the index', () => {
+      expect(withOutbox).toBeInstanceOf(ResourcesNotProvisioned)
+      expect(withOutbox).toMatchObject({
+        missingResources: [
+          expect.stringMatching(
+            /^MongoDB index "inbox_endpoint_messageId_idx" on workflows_inbox_building\.inbox \(unique\), which is still being built/
+          )
+        ]
+      })
+    })
+
+    it('should start a bus that does not use the inbox', () => {
+      expect(withoutOutbox).toBeUndefined()
+    })
+
+    it('should wait for it when provisioning', () => {
+      expect(whileBuilding).toEqual('waiting')
+    })
+
+    it('should start once it is built', () => {
+      expect(afterwards).toBeUndefined()
     })
   })
 
