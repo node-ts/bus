@@ -47,6 +47,80 @@ A function handler is called with the message, the state and a `WorkflowContext`
 
 A handler that returns nothing starts the workflow with that empty state. To not start one at all for some messages, [discard](/guide/workflows/state#discarding-state) it.
 
+This starts an instance for each message, so two messages for one order start two. To have only one, give the workflow a key.
+
+## One instance for each key
+
+A workflow usually follows one thing: an order, a customer, a document. Give `startedBy` a mapping, and there's only ever one instance for each value of a field of the state, its key. The database keeps the key unique, however many messages arrive at once and however many instances of the service handle them.
+
+<<< @/snippets/workflows/starting-by-key.ts#ignore
+
+- `lookup` gets the key from the message, and `mapsTo` is the field of the state that holds it. A new instance's state has the key before the handler runs.
+- `ifRunning` says what a message does when its key has a running instance. There's no default, since either choice is a silent mistake in the wrong place: `continue` can charge a customer twice for a copy of a message, and `ignore` can lose a message that the workflow waits for.
+
+| `ifRunning`  | What happens                                     | Use it when                                                      |
+| ------------ | ------------------------------------------------ | ---------------------------------------------------------------- |
+| `'ignore'`   | The message is deleted, and no handler runs      | Only the first message counts, and others for the key are copies |
+| `'continue'` | The handler runs, with the state of the instance | Several messages can start it, and any of them may come first    |
+
+Every `startedBy` of a workflow needs a mapping if one has it, with the same `mapsTo` and `ifRunning`. Otherwise `initialize()` throws `WorkflowKeyMisconfigured`.
+
+Run [`bus provision`](/guide/provisioning) before you start a version that gives a workflow a key, since the persistence needs an index for it. Without it, `initialize()` throws `ResourcesNotProvisioned`. See [Postgres](/persistence/postgres#workflow-keys) and [MongoDB](/persistence/mongodb#workflow-keys) for what it adds to a workflow that's already in use.
+
+### When messages arrive in any order
+
+An order ships once it's placed and paid for, and either message can come first. Both start the workflow, and the second continues the instance that the first one started:
+
+::: code-group
+
+<<< @/snippets/workflows/starting-by-key.ts#function [Functions]
+
+<<< @/snippets/workflows/starting-by-key.ts#class [Class]
+
+<<< @/snippets/workflows/shipment-state.ts [State]
+
+:::
+
+With `continue`, the state may be a new instance's or a running one's, so every field but the key may be missing. In a class, type the parameter as `StartingWorkflowState<State, Key>`. Declare the fields that a start may lack as optional in the state too, since a `when` handler gets the state as it's declared. `$version` is 0 only when the instance is new.
+
+A message that starts the workflow finds its running instance by itself, so don't handle it with `when` as well.
+
+Register the workflow on a bus with [`withOutbox()`](/guide/outbox):
+
+<<< @/snippets/workflows/starting-by-key.ts#register
+
+::: warning Use the outbox
+Without `withOutbox()`, there's still one instance for each key, but the state is saved before the messages that the handler sent. If the broker then refuses one, the message is retried and finds the instance: with `ignore`, what it sent is lost. If you can't use the outbox, use `continue`, send the messages again when the instance is running, and have their handlers skip copies.
+:::
+
+### After it completes
+
+A completed instance keeps its key, so a late copy of `OrderPlaced` doesn't start the order again. The message is ignored, and the bus logs it at `info`. Deleting the instance from the database frees the key.
+
+To start another instance instead, such as when each customer has one running at a time, add `ifCompleted: 'startNew'` to the mapping. The new one takes the key, and the completed one stays as it was.
+
+- **A failed process you want to retry under the same key** needs `startNew`, or should stay running until it has succeeded.
+- **`startNew` doesn't fit messages that arrive in any order.** In the second round, a message that comes early only finds the completed instance. Use a key that's new each round, such as the order rather than the customer.
+- **If you blank the key's field in a completed row**, such as to remove personal data, the row still holds the key, but isn't found, so each new start fails until it's dead-lettered. Delete the row, or clear its [key column](/persistence/postgres#workflow-keys) too.
+
+### What can be a key
+
+A key is text of 1 to 512 characters, a finite number, a bigint, a boolean or a `Date`. Its type and case count: `5` and `'5'` are different keys, and so are `'a'` and `'A'`.
+
+A message with anything else, such as no value at all, is dead-lettered at once with `WorkflowKeyInvalid`, rather than lost. Its other handlers are dropped with it, so [replay it](/guide/dead-letters) once the `lookup` is fixed. A handler can't change the key: returning another value for the field dead-letters the message with `WorkflowKeyChanged`.
+
+The bus never logs a key, or puts it in an error.
+
+### What it doesn't do
+
+- **It doesn't stop a handler from running twice.** Copies that arrive together may each run it, even with `ignore`, and all but one then fail to save and are retried. Only one's state and messages are kept, but anything else the handler did, such as calling an API, happened more than once. Leave that to the handler of a message that it sends.
+- **It isn't quick for a busy key.** With `continue`, many messages at once for one key conflict, and are retried one after another.
+- **It only covers instances started with a key.** One saved before the workflow had a key is found by its field, and continues. But while old and new versions of the service run side by side, an old one can still start a second instance.
+
+::: tip Sharing a mapping
+A mapping that's annotated as `MessageWorkflowMapping` can't be passed to `startedBy`, since that type lets `lookup` return `undefined`. Keep it in a `const` without an annotation, as `byOrderId` is above, and add `ifRunning` where it's used.
+:::
+
 ## Completing it
 
 Mark a workflow that has finished its work as complete, after which it handles no more messages. Return `ctx.complete()` from a function, or `this.completeWorkflow()` from a class. Either can be given final changes to the state, which are saved with it:

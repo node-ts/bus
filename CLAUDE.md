@@ -49,7 +49,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-cli`: `bus provision`, `bus prune`, `bus failed` and `bus generate-message-types`.
 - `create-bus-app`: `npm create @node-ts/bus-app`, which creates a service from its template.
 - `examples/` holds projects that run with the packages from npm. They aren't in the pnpm workspace.
-- `bus-test`: the conformance suites every adapter runs: `transportTests`, `transportConnectionTests` and `transportLeaseTests`, `messageTopicTests` for transports with `hasMessageTopics`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests`, `inboxTests`, `recurringMessageTests` and `persistenceConnectionTests`.
+- `bus-test`: the conformance suites every adapter runs: `transportTests`, `transportConnectionTests` and `transportLeaseTests`, `messageTopicTests` for transports with `hasMessageTopics`, and for persistence `workflowStateRoundTripTests`, `scheduledMessageRoundTripTests`, `outboxTests`, `inboxTests`, `recurringMessageTests`, `workflowKeyTests` and `persistenceConnectionTests`.
 
 The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold an adapter.
 

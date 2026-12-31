@@ -4,6 +4,7 @@ import {
   inboxTests,
   outboxTests,
   scheduledMessageRoundTripTests,
+  workflowKeyTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
 import { documentStore } from './document-store.js'
@@ -14,6 +15,8 @@ jest.setTimeout(30_000)
 describe('MyPersistence', () => {
   // Each suite disposes its persistence when it's done, so give each its own
   workflowStateRoundTripTests(new MyPersistence(documentStore))
+  // Only if MyPersistence implements insertWorkflowState(), for workflows that are started by a key
+  workflowKeyTests(() => new MyPersistence(documentStore))
   // Only if MyPersistence stores outgoing messages, ideally on a database of its own
   scheduledMessageRoundTripTests(new MyPersistence(documentStore))
   // Only if MyPersistence implements beginTransaction(), for withOutbox()

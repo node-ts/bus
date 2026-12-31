@@ -56,7 +56,7 @@ To share a client with the rest of your application, pass your `MongoClient` as 
 
 ## Collections
 
-Each workflow state has a collection, named after its `$name` with invalid characters removed and lowercased, with an `{ id, version }` index and an index on each field that messages look it up by.
+Each workflow state has a collection, named after its `$name` with invalid characters removed and lowercased, with an `{ id, version }` index and an index on each field that messages look it up by. That of a workflow that's [started by a key](#workflow-keys) has a unique index too.
 
 An `outgoingmessages` collection, indexed on the kind of each message and when it's next available, since [replies are claimed separately](/guide/delayed-delivery#replies-that-can-t-be-delivered), holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent. For a bus that [parks messages](/guide/delayed-delivery#parked-messages), a message's `failure` has what the transport last refused it with. That needs no provisioning.
 
@@ -132,6 +132,14 @@ To unit test such a handler, put `mongoTestSession(session)` on a fake context, 
 ## Provisioning
 
 The persistence creates nothing when the service starts. Create the collections and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. What exists is left as it is, and indexes are never dropped, so ones you add are safe. The resource types are `mongodb-collection` and `mongodb-index`. Deploy credentials need the `createCollection`, `createIndex` and `listCollections` actions on the database.
+
+### Workflow keys
+
+The collection of a workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) has a unique index on `key`, whose `partialFilterExpression` leaves out documents without one. The field holds a hash of the key, not the key itself. When you give a workflow that's already in use a key, provision with the new version before you start it. Otherwise `initialize()` throws `ResourcesNotProvisioned`, as it does for an index of that name with other options. The old version can go on using the collection.
+
+It works on a standalone server too, but [the outbox](/guide/outbox), which keeps the state and the messages that the start sent together, needs a replica set.
+
+To let a completed instance's key be used again without deleting its document, `$unset` its `key`, and clear or change the key's field in `data`.
 
 ### Runtime permissions
 

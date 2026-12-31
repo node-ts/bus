@@ -2,6 +2,7 @@ import {
   ClassConstructor,
   closeOrDestroy,
   DisposeOptions,
+  InsertWorkflowStateOptions,
   Logger,
   Persistence,
   PersistenceDependencies,
@@ -9,6 +10,7 @@ import {
   PersistenceProvisionOptions,
   ProvisioningPlan,
   ResourcesNotProvisioned,
+  WorkflowKeyConflict,
   WorkflowState,
   WorkflowStateQuery,
   WorkflowStateVersionConflict,
@@ -36,10 +38,13 @@ export class MyPersistence implements Persistence {
       return
     }
     const missing: string[] = []
-    for (const { workflowStateType } of workflows) {
+    for (const { workflowStateType, hasKey } of workflows) {
       const name = collectionName(workflowStateType)
       if (!(await this.store.collectionExists(name))) {
         missing.push(`collection ${name}`)
+      }
+      if (hasKey && !(await this.store.uniqueIndexExists(name, 'key'))) {
+        missing.push(`unique index on key of ${name}`)
       }
     }
     if (missing.length) {
@@ -63,23 +68,28 @@ export class MyPersistence implements Persistence {
     dryRun
   }: PersistenceProvisionOptions): Promise<ProvisioningPlan> {
     const collections = workflows.map(
-      ({ workflowStateType, lookupFields }) => ({
+      ({ workflowStateType, lookupFields, hasKey }) => ({
         name: collectionName(workflowStateType),
-        indexedFields: lookupFields
+        indexedFields: lookupFields,
+        // Only the workflows that are started by a key
+        uniqueFields: hasKey ? ['key'] : []
       })
     )
     if (!dryRun) {
       await this.store.connect()
-      for (const { name, indexedFields } of collections) {
+      for (const { name, indexedFields, uniqueFields } of collections) {
         await this.store.createCollection(name, indexedFields)
+        for (const field of uniqueFields) {
+          await this.store.createUniqueIndex(name, field)
+        }
       }
     }
     return {
       adapter: 'MyPersistence',
-      resources: collections.map(({ name, indexedFields }) => ({
+      resources: collections.map(({ name, indexedFields, uniqueFields }) => ({
         type: 'collection',
         name,
-        properties: { indexedFields }
+        properties: { indexedFields, uniqueFields }
       }))
     }
   }
@@ -127,6 +137,37 @@ export class MyPersistence implements Persistence {
         workflowState.$workflowId,
         workflowState.$version,
         undefined
+      )
+    }
+  }
+
+  // Optional, for workflows that are started by a key. A unique index decides which of two inserts wins.
+  async insertWorkflowState<TWorkflowState extends WorkflowState>(
+    workflowState: TWorkflowState,
+    { key, replaceCompleted }: InsertWorkflowStateOptions
+  ): Promise<void> {
+    const collection = collectionNameOf(workflowState)
+    const insert = async () =>
+      this.store.insertIfUnique(collection, {
+        id: workflowState.$workflowId,
+        version: 1,
+        data: { ...workflowState, $version: 1 },
+        key
+      })
+    const freeCompleted = async () =>
+      this.store.removeField(collection, 'key', {
+        key,
+        'data.$status': WorkflowStatus.Complete
+      })
+
+    const isInserted =
+      (await insert()) ||
+      (replaceCompleted && (await freeCompleted()) > 0 && (await insert()))
+    if (!isInserted) {
+      // The message is retried, and then finds the instance that has the key
+      throw new WorkflowKeyConflict(
+        workflowState.$name,
+        workflowState.$workflowId
       )
     }
   }

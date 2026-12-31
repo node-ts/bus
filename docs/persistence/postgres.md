@@ -66,7 +66,7 @@ Keepalive doesn't end every query:
 
 ## Tables
 
-Each workflow state has a table in the schema, named after its `$name` with invalid characters removed and lowercased. It has the state's id, its version for optimistic concurrency, and the state itself as `jsonb`, with an `(id, version)` index and a partial index on each field that messages look it up by.
+Each workflow state has a table in the schema, named after its `$name` with invalid characters removed and lowercased. It has the state's id, its version for optimistic concurrency, and the state itself as `jsonb`, with an `(id, version)` index and a partial index on each field that messages look it up by. That of a workflow that's [started by a key](#workflow-keys) has a `workflow_key` column too.
 
 An `outgoing_messages` table in the schema holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent, with one partial index on when each reply is next available, and another for the rest, since [replies are claimed separately](/guide/delayed-delivery#replies-that-can-t-be-delivered). Buses claim them with `for update skip locked`, which needs Postgres 9.5 or later.
 
@@ -96,7 +96,7 @@ To write with an ORM or query builder instead, see [Using an ORM with the outbox
 
 ## Provisioning
 
-The persistence creates nothing when the service starts. Create the schema, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. The resource types are `postgres-schema`, `postgres-table`, `postgres-index`, and `postgres-column` for the one that [parked messages](#parked-messages) need.
+The persistence creates nothing when the service starts. Create the schema, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. The resource types are `postgres-schema`, `postgres-table`, `postgres-index`, and `postgres-column` for the ones that [parked messages](#parked-messages) and [workflow keys](#workflow-keys) need.
 
 Deploy credentials need to create the schema, or the `CREATE` privilege on it if it exists, and to create tables and indexes in it. Creating an index on a large existing table blocks writes to it while it builds, so on a busy table create it yourself first with `CREATE INDEX CONCURRENTLY`, using the name and definition that `bus provision --dry-run --json` lists.
 
@@ -106,6 +106,18 @@ An outgoing messages table provisioned before 2.1 has no `failure` column. `bus 
 
 - Only the table's owner can add a column, so run it with the role that provisioned the table. Any other fails with Postgres' `42501`.
 - Adding it takes an instant, but has to wait for open transactions that use the table, such as those of handlers with the [outbox](/guide/outbox), and other messages wait behind it. So it gives up after 2 seconds and tries 5 times, then fails with `OutgoingMessagesTableLocked`. Run it again when no long handler is running.
+
+### Workflow keys
+
+The table of a workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) has a `workflow_key` column, with a unique index on the rows that have one. It holds a hash of the key, not the key itself. Tables of other workflows don't have either. When you give a workflow that's already in use a key, provision with the new version before you start it. Otherwise `initialize()` throws `ResourcesNotProvisioned`. The old version can go on using the table.
+
+- Only the table's owner can add a column, as for [parked messages](#parked-messages).
+- Adding the column takes an instant. Creating the index blocks writes to the table while Postgres reads it once, so for a very large table, add the column and then the index yourself first, with `CREATE UNIQUE INDEX CONCURRENTLY` and the name and predicate that `bus provision --dry-run --json` lists.
+- Both have to wait for open transactions that use the table, and other messages of the workflow wait behind them. So each gives up after 2 seconds and tries 5 times, then fails with `WorkflowTableLocked`. Run it again when no long handler is running.
+- An index of that name that isn't unique, or has another predicate, is reported by `initialize()`. Drop it and provision again.
+- To let a completed instance's key be used again without deleting its row, set its `workflow_key` to `null`, and clear or change the key's field in `data`.
+
+Messages that start the same key at once wait for each other, each with a connection of the pool.
 
 ### Runtime permissions
 
