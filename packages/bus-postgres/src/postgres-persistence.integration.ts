@@ -18,7 +18,7 @@ import {
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { Pool } from 'pg'
+import { Client, Pool, QueryConfig } from 'pg'
 import { It, Mock } from 'typemoq'
 import {
   messageTypes,
@@ -810,19 +810,16 @@ describe('PostgresPersistence', () => {
       persistence: PostgresPersistence,
       replies: boolean
     ): Promise<string> => {
-      const query = jest.spyOn(claimPool, 'query')
+      const query = jest.spyOn(Client.prototype, 'query')
       await persistence.claimDueOutgoingMessages({
         replies,
         limit: 10,
         leaseMs: 1_000,
         maxLeaseMs: 1_000
       })
-      const [sql, values] = query.mock.calls[0] as unknown as [
-        string,
-        unknown[]
-      ]
+      const [{ text, values }] = query.mock.calls[0] as unknown as [QueryConfig]
       query.mockRestore()
-      const result = await claimPool.query(`explain ${sql}`, values)
+      const result = await claimPool.query(`explain ${text}`, values)
       return (result.rows as { 'QUERY PLAN': string }[])
         .map(row => row['QUERY PLAN'])
         .join('\n')

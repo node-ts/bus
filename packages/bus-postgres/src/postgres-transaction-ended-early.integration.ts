@@ -32,6 +32,7 @@ const connection = {
     'postgres://postgres:password@localhost:6432/postgres'
 }
 const writesTable = `"${schemaName}"."writes"`
+const LOSE_CONNECTION = 'select pg_terminate_backend(pg_backend_pid())'
 const ENDED_EARLY = /transaction was ended before the bus did so/
 
 /**
@@ -291,6 +292,21 @@ describe('PostgresPersistence', () => {
           await postgresTransaction(ctx).query('select 1')
           await postgresTransaction(ctx).query('commit')
         }
+      },
+      {
+        how: 'commits it, then loses its connection',
+        end: async ctx => {
+          await postgresTransaction(ctx).query('commit')
+          await postgresTransaction(ctx).query(LOSE_CONNECTION)
+        }
+      },
+      {
+        how: 'commits it and begins another, then loses its connection',
+        end: async ctx => {
+          await postgresTransaction(ctx).query('commit')
+          await postgresTransaction(ctx).query('begin')
+          await postgresTransaction(ctx).query(LOSE_CONNECTION)
+        }
       }
     ])('and $how, then fails', ({ end }) => {
       let value: string
@@ -459,6 +475,99 @@ describe('PostgresPersistence', () => {
           Times.once()
         )
       })
+    })
+  })
+
+  describe('when a handler commits the transaction, and the bus loses the connection as it commits', () => {
+    let losesConnection = false
+    const lossyPool = new Pool(connection)
+    // One of a transaction can be lost, and the persistence listens for that
+    lossyPool.on('error', () => undefined)
+    lossyPool.on('connect', client => {
+      const query = client.query.bind(client) as (
+        ...args: unknown[]
+      ) => Promise<unknown>
+      Object.assign(client, {
+        query: async (...args: unknown[]) => {
+          if (args[0] === 'commit' && losesConnection) {
+            losesConnection = false
+            return query(LOSE_CONNECTION)
+          }
+          return query(...args)
+        }
+      })
+    })
+    const harness = createHarness(lossyPool)
+    let value: string
+
+    beforeAll(async () => {
+      await harness.start()
+      value = await harness.run(async (ctx, attempt) => {
+        if (attempt === 1) {
+          await postgresTransaction(ctx).query('commit; select 1')
+          losesConnection = true
+        }
+      })
+    })
+
+    afterAll(async () => harness.bus.dispose())
+
+    itShouldRetryIt(() => ({ harness, value }))
+
+    it('should not keep the messages of the first attempt', async () => {
+      const { rows } = await pool.query(
+        `select 1 from "${schemaName}".outgoing_messages where message->>'value' = $1`,
+        [value]
+      )
+      expect(rows).toEqual([])
+    })
+  })
+
+  describe('when a transaction stores messages after a handler committed it', () => {
+    const messageId = randomUUID()
+    const outgoingId = randomUUID()
+    let sut: PostgresPersistence
+    let isRecordedAgain: boolean
+    let stored: unknown[]
+
+    beforeAll(async () => {
+      sut = new PostgresPersistence({ connection, schemaName })
+      sut.prepare({ loggerFactory: () => Mock.ofType<Logger>().object })
+      await sut.provision({ workflows: [], dryRun: false })
+      const transaction = await sut.beginTransaction()
+      await transaction.recordIncomingMessage!('endpoint', messageId)
+      await postgresTransaction({ transaction }).query('commit')
+      await transaction.storeOutgoingMessages([
+        {
+          id: outgoingId,
+          kind: 'send',
+          message: new RunTask('value'),
+          attributes: { attributes: {}, stickyAttributes: {} },
+          headers: {},
+          dueAt: new Date()
+        }
+      ])
+      await transaction.rollback()
+      ;({ rows: stored } = await pool.query(
+        `select 1 from "${schemaName}".outgoing_messages where id = $1`,
+        [outgoingId]
+      ))
+      const retry = await sut.beginTransaction()
+      isRecordedAgain = await retry.recordIncomingMessage!(
+        'endpoint',
+        messageId
+      )
+      await retry.rollback()
+    })
+
+    afterAll(async () => sut.dispose())
+
+    it('should not keep the messages once it is rolled back', () => {
+      expect(stored).toEqual([])
+    })
+
+    it('should not keep that the message was handled', () => {
+      expect(isRecordedAgain).toEqual(true)
     })
   })
 

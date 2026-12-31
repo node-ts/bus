@@ -4,7 +4,7 @@ import {
   ResourcesNotProvisioned
 } from '@node-ts/bus-core'
 import { EventEmitter } from 'node:events'
-import { Pool, PoolClient, PoolConfig } from 'pg'
+import { Pool, PoolClient, PoolConfig, QueryResult } from 'pg'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { TestWorkflowState } from '../test'
 import { InvalidSchemaName } from './error'
@@ -19,6 +19,13 @@ const testWorkflow = {
   workflowStateType: TestWorkflowState,
   lookupFields: ['property1']
 }
+
+/**
+ * What looking for the schema returns
+ */
+const schemaFound = (schema_exists: boolean): Partial<QueryResult> => ({
+  rows: [{ schema_exists, client_encoding: 'UTF8', server_encoding: 'UTF8' }]
+})
 
 describe('PostgresPersistence', () => {
   let sut: PostgresPersistence
@@ -140,7 +147,7 @@ describe('PostgresPersistence', () => {
     let error: unknown
 
     beforeAll(async () => {
-      ;({ pool, statements } = createFakePool())
+      ;({ pool, statements } = createFakePool(() => schemaFound(false)))
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
         pool
@@ -172,7 +179,7 @@ describe('PostgresPersistence', () => {
     beforeAll(async () => {
       ;({ pool } = createFakePool(({ text, values }) =>
         text.includes('pg_namespace')
-          ? { rowCount: 1, rows: [{}] }
+          ? schemaFound(true)
           : {
               rows: (values as [string[]])[0]
                 .filter(name => !name.includes('testworkflowstate"'))
@@ -202,7 +209,7 @@ describe('PostgresPersistence', () => {
     beforeAll(async () => {
       ;({ pool } = createFakePool(({ text, values }) =>
         text.includes('pg_namespace')
-          ? { rowCount: 1, rows: [{}] }
+          ? schemaFound(true)
           : {
               rows: (values as [string[]])[0]
                 .filter(name => !name.includes('inbox'))
@@ -363,7 +370,7 @@ describe('PostgresPersistence', () => {
     beforeAll(() => {
       logger = Mock.ofType<Logger>()
       sut = new PostgresPersistence({ connection: {}, schemaName: 'bus' })
-      madePool = (sut as any).postgres
+      madePool = (sut as any).postgres.pool
     })
 
     it('should not throw before the persistence is prepared', () => {

@@ -35,7 +35,9 @@ import { Client, escapeIdentifier, escapeLiteral, Pool } from 'pg'
 import { assertStorable } from './assert-storable'
 import { InvalidTransportDuration } from './error'
 import { PendingReads } from './pending-reads'
+import { PostgresConnections } from './postgres-connections'
 import { PostgresDeadLetters } from './postgres-dead-letters'
+import { findSchema } from './postgres-settings'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
@@ -177,7 +179,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   private poolEnded: Promise<void> | undefined
   private logger: Logger
   private reportUnreadableMessage: TransportInitializationOptions['reportUnreadableMessage']
-  private readonly postgres: Pool
+  private readonly postgres: PostgresConnections
   /**
    * Whether the pool was made by the transport, so it's the transport's to end
    */
@@ -234,12 +236,13 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
   ) {
     this.endpointName = configuration.queueName
     this.ownsPool = !postgres
-    this.postgres =
+    const pool =
       postgres ?? new Pool(this.sockets.track(configuration.connection))
     if (this.ownsPool) {
       // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
-      logIdleConnectionErrors(this.postgres, () => this.logger)
+      logIdleConnectionErrors(pool, () => this.logger)
     }
+    this.postgres = new PostgresConnections(pool, () => this.logger)
     this.leaseMs =
       configuration.visibilityTimeoutMs ?? DEFAULT_VISIBILITY_TIMEOUT_MS
     this.pollIntervalMs =
@@ -308,6 +311,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * @param options the messages the bus handles, and whether to check its resources
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist
+   * @throws DatabaseSettingNotSupported if the pool's connections have a setting that would change the text that's stored
    * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
@@ -408,7 +412,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     this.logger.info('Provisioning postgres transport', {
       resources: plan.resources.length
     })
-    await connectWith('PostgresTransport', this.postgres, async () =>
+    await connectWith('PostgresTransport', this.postgres.pool, async () =>
       this.createTables()
     )
     if (!options.sendOnly) {
@@ -696,7 +700,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
         await this.stop()
         if (this.ownsPool) {
           // A pool throws if it's ended twice, as it would be when the bus is disposed twice
-          this.poolEnded ??= this.postgres.end()
+          this.poolEnded ??= this.postgres.pool.end()
           await this.poolEnded
         }
         await this.sockets.closed()
@@ -955,7 +959,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     }
     const settings = this.ownsPool
       ? this.configuration.connection
-      : this.postgres.options
+      : this.postgres.pool.options
     const client = new Client({
       ...this.sockets.track(settings),
       // pg-pool keeps the password non-enumerable, so spreading its options leaves it out
@@ -1070,15 +1074,7 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOnly: boolean
   ): Promise<string[]> {
     const { schemaName, queueName } = this.configuration
-    const schema = await connectWith(
-      'PostgresTransport',
-      this.postgres,
-      async () =>
-        this.postgres.query('select 1 from pg_namespace where nspname = $1;', [
-          schemaName
-        ])
-    )
-    if (schema.rowCount === 0) {
+    if (!(await findSchema('PostgresTransport', this.postgres, schemaName))) {
       return [`Postgres schema ${escapeIdentifier(schemaName)}`]
     }
     const relations = [

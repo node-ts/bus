@@ -300,7 +300,7 @@ describe('PostgresTransport', () => {
 
     beforeAll(async () => {
       sut = new PostgresTransport(configuration)
-      madePool = (sut as any).postgres
+      madePool = (sut as any).postgres.pool
       await sut.dispose()
     })
 

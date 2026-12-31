@@ -14,7 +14,8 @@ import {
   RecoverabilityPolicy,
   ResourcesNotProvisioned,
   retry,
-  serializeError
+  serializeError,
+  sleep
 } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import {
@@ -27,7 +28,7 @@ import {
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { Pool } from 'pg'
+import { Pool, PoolConfig, QueryConfig } from 'pg'
 import { It, Mock } from 'typemoq'
 import { PostgresPersistence } from './postgres-persistence'
 import { PostgresTransport } from './postgres-transport'
@@ -103,18 +104,26 @@ class SlowClaimPool extends Pool {
   claimDelayMs = 0
   delaying = 0
 
-  query(...args: any[]): any {
-    const result = (super.query as any)(...args)
-    const delay = this.claimDelayMs
-    if (!String(args[0]).includes('for update skip locked') || !delay) {
-      return result
-    }
-    return result.then(async (rows: unknown) => {
-      this.delaying++
-      this.events.emit('delaying')
-      await new Promise(resolve => setTimeout(resolve, delay))
-      this.delaying--
-      return rows
+  constructor(config: PoolConfig) {
+    super(config)
+    this.on('connect', client => {
+      const query = client.query.bind(client) as (
+        ...args: unknown[]
+      ) => Promise<unknown>
+      Object.assign(client, {
+        query: async (...args: unknown[]) => {
+          const delay = this.claimDelayMs
+          const result = await query(...args)
+          const { text } = args[0] as Partial<QueryConfig>
+          if (text?.includes('for update skip locked') && delay) {
+            this.delaying++
+            this.events.emit('delaying')
+            await sleep(delay)
+            this.delaying--
+          }
+          return result
+        }
+      })
     })
   }
 }

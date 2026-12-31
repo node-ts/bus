@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
 import { assertStorable, isStorable } from './assert-storable'
 import { PostgresConfiguration } from './postgres-configuration'
+import { PostgresConnections, queryableOf } from './postgres-connections'
 import {
   describeFailureColumn,
   ensureFailureColumnExists,
@@ -47,10 +48,10 @@ import {
   PostgresPersistenceTransaction,
   TransactionOperations
 } from './postgres-persistence-transaction'
+import { findSchema } from './postgres-settings'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
-  checkOutTransactionClient,
   connectWith,
   createIfMissing,
   isUndefinedTableError,
@@ -58,7 +59,8 @@ import {
   Queryable,
   queryStoredData,
   relationNames,
-  RUNTIME_ROLE
+  RUNTIME_ROLE,
+  selectTime
 } from './postgres-sql'
 import { TRANSPORT_RELATION_NAMES } from './postgres-transport-tables'
 import {
@@ -140,7 +142,7 @@ const RESERVED_NAMES = new Map([
 ])
 
 /**
- * A row of the outgoing messages table, as `pg` parses it
+ * A row of the outgoing messages table, as a claim reads it
  */
 interface OutgoingMessageRow {
   id: string
@@ -149,7 +151,10 @@ interface OutgoingMessageRow {
   message: object
   attributes: OutgoingMessage['attributes']
   headers: OutgoingMessage['headers']
-  due_at: Date
+  /**
+   * In milliseconds since 1970
+   */
+  due_at: number
   attempts: number
 }
 
@@ -266,7 +271,7 @@ const claimOutgoingMessages = async (
     from claimable
     where outgoing.id = claimable.id
     returning outgoing.id, outgoing.kind, outgoing.destination, outgoing.message, outgoing.attributes,
-      outgoing.headers, outgoing.due_at, outgoing.attempts;`,
+      outgoing.headers, ${selectTime('outgoing.due_at')} as due_at, outgoing.attempts;`,
     [now ?? null, limit, leaseMs, maxLeaseMs]
   )
   return (result.rows as OutgoingMessageRow[]).map((row): OutgoingMessage => ({
@@ -276,7 +281,7 @@ const claimOutgoingMessages = async (
     message: row.message,
     attributes: row.attributes,
     headers: row.headers,
-    dueAt: row.due_at,
+    dueAt: new Date(row.due_at),
     attempts: row.attempts
   }))
 }
@@ -307,6 +312,12 @@ const insertIncomingMessage = async (
 }
 
 /**
+ * How long removing a record waits for a transaction that's replacing it. The server only ends one whose connection was lost
+ * once it notices.
+ */
+const REMOVAL_LOCK_TIMEOUT = '5s'
+
+/**
  * Removes one record of a handled message, unless another copy of the message has made its own since
  * @returns whether it was there
  */
@@ -317,8 +328,11 @@ const deleteIncomingMessage = async (
 ): Promise<boolean> => {
   const result = await postgres.query(
     `
-    delete from ${table}
-    where endpoint = $1 and message_id = $2 and processed_at = $3::timestamptz;`,
+    delete from ${table} using (
+      select set_config('lock_timeout', '${REMOVAL_LOCK_TIMEOUT}', true) as value
+    ) as lock_timeout
+    where endpoint = $1 and message_id = $2 and processed_at = $3::timestamptz
+      and lock_timeout.value is not null;`,
     [endpoint, messageId, processedAt]
   )
   return result.rowCount === 1
@@ -381,7 +395,7 @@ export class PostgresPersistence implements Persistence {
    */
   readonly durable = true
   private logger: Logger
-  private readonly postgres: Pool
+  private readonly postgres: PostgresConnections
   private readonly sockets = new PostgresSockets()
 
   /**
@@ -392,12 +406,13 @@ export class PostgresPersistence implements Persistence {
     private readonly configuration: PostgresConfiguration,
     postgres?: Pool
   ) {
-    this.postgres =
+    const pool =
       postgres ?? new Pool(this.sockets.track(configuration.connection))
     if (!postgres) {
       // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
-      logIdleConnectionErrors(this.postgres, () => this.logger)
+      logIdleConnectionErrors(pool, () => this.logger)
     }
+    this.postgres = new PostgresConnections(pool, () => this.logger)
   }
 
   prepare(dependencies: PersistenceDependencies): void {
@@ -415,6 +430,7 @@ export class PostgresPersistence implements Persistence {
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
    * @throws ResourcesNotProvisioned if the schema, a table or an index doesn't exist
+   * @throws DatabaseSettingNotSupported if the pool's connections have a setting that would change the text that's stored
    * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
@@ -571,7 +587,7 @@ export class PostgresPersistence implements Persistence {
     this.logger.info('Provisioning postgres persistence', {
       resources: plan.resources.length
     })
-    await connectWith('PostgresPersistence', this.postgres, async () =>
+    await connectWith('PostgresPersistence', this.postgres.pool, async () =>
       this.ensureSchemaExists(schemaName)
     )
     await this.ensureOutgoingMessagesTableExists()
@@ -608,7 +624,7 @@ export class PostgresPersistence implements Persistence {
     this.logger.info('Disposing postgres persistence...')
     await closeOrDestroy(
       async () => {
-        await this.postgres.end()
+        await this.postgres.pool.end()
         await this.sockets.closed()
       },
       () => this.sockets.destroy(),
@@ -779,51 +795,67 @@ export class PostgresPersistence implements Persistence {
   async beginTransaction(
     options?: BeginTransactionOptions
   ): Promise<PersistenceTransaction> {
-    const { client, stopLoggingErrors } = await checkOutTransactionClient(
-      this.postgres,
-      this.logger
-    )
+    const { client, stopListening } =
+      await this.postgres.checkOutForTransaction()
+    // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
+    // and then skips it, where a stricter level fails it with a serialization error
+    const begin = `begin isolation level read committed${
+      options?.timeoutMs === undefined
+        ? ''
+        : // Only for this transaction. Handlers with withOutbox() may wait for something else for longer.
+          `; set local idle_in_transaction_session_timeout = ${Math.ceil(options.timeoutMs)}`
+    }`
     try {
-      // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
-      // and then skips it, where a stricter level fails it with a serialization error
-      await client.query(
-        `begin isolation level read committed${
-          options?.timeoutMs === undefined
-            ? ''
-            : // Only for this transaction. Handlers with withOutbox() may wait for something else for longer.
-              `; set local idle_in_transaction_session_timeout = ${Math.ceil(options.timeoutMs)}`
-        }`
-      )
+      await client.query(begin)
     } catch (error) {
       // Destroys the client rather than returning a broken connection to the pool
-      stopLoggingErrors()
+      stopListening()
       client.release(error as Error)
       throw error
     }
     this.logger.debug('Began transaction')
+    const postgres = queryableOf(client)
+    const inboxTable = this.inboxTable()
     const operations: TransactionOperations = {
-      getWorkflowState: async query => this.queryWorkflowState(client, query),
+      getWorkflowState: async query => this.queryWorkflowState(postgres, query),
       saveWorkflowState: async workflowState =>
-        this.writeWorkflowState(client, workflowState),
+        this.writeWorkflowState(postgres, workflowState),
       insertWorkflowState: async (workflowState, insertOptions) =>
-        this.writeNewWorkflowState(client, workflowState, insertOptions),
+        this.writeNewWorkflowState(postgres, workflowState, insertOptions),
       storeOutgoingMessages: async outgoingMessages =>
         insertOutgoingMessages(
-          client,
+          postgres,
           this.outgoingMessagesTable(),
           outgoingMessages
         ),
       recordIncomingMessage: async (endpoint, messageId) =>
-        insertIncomingMessage(client, this.inboxTable(), endpoint, messageId),
+        insertIncomingMessage(postgres, inboxTable, endpoint, messageId),
       removeIncomingMessage: async record =>
-        deleteIncomingMessage(client, this.inboxTable(), record)
+        deleteIncomingMessage(postgres, inboxTable, record),
+      removeIncomingMessageElsewhere: async record =>
+        deleteIncomingMessage(this.postgres, inboxTable, record),
+      beginAgain: async record => {
+        await client.query(begin)
+        // A delete and an insert, since the runtime role may not update the inbox
+        if (
+          record &&
+          (await deleteIncomingMessage(postgres, inboxTable, record))
+        ) {
+          await insertIncomingMessage(
+            postgres,
+            inboxTable,
+            record.endpoint,
+            record.messageId
+          )
+        }
+      }
     }
     return new PostgresPersistenceTransaction(
       client,
       this.logger,
       operations,
       options?.messageName,
-      stopLoggingErrors
+      stopListening
     )
   }
 
@@ -952,7 +984,7 @@ export class PostgresPersistence implements Persistence {
     assertValidSchemaName(this.configuration.schemaName)
     const table = this.outgoingMessagesTable()
     return withFailureColumn(table, async () =>
-      connectWith('PostgresPersistence', this.postgres, async () =>
+      connectWith('PostgresPersistence', this.postgres.pool, async () =>
         statement(table)
       )
     )
@@ -1062,15 +1094,7 @@ export class PostgresPersistence implements Persistence {
     parking
   }: PersistenceInitializationOptions): Promise<string[]> {
     const { schemaName } = this.configuration
-    const schema = await connectWith(
-      'PostgresPersistence',
-      this.postgres,
-      async () =>
-        this.postgres.query('select 1 from pg_namespace where nspname = $1;', [
-          schemaName
-        ])
-    )
-    if (schema.rowCount === 0) {
+    if (!(await findSchema('PostgresPersistence', this.postgres, schemaName))) {
       return [`Postgres schema ${escapeIdentifier(schemaName)}`]
     }
 
