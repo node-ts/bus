@@ -1,11 +1,16 @@
 import { IntegrationEvent } from './integration-event'
-import { StoreContext } from './store-context'
 
 /**
  * Where an aggregate is saved and its events are published, together. On `@node-ts/bus` it's the context of a handler or
- * of `bus.transaction()`, on a bus with `withOutbox()`.
+ * of `bus.transaction()`, on a bus with `withOutbox()`. Only a repository that publishes needs it.
  */
-export interface UnitOfWork extends StoreContext {
+export interface BusContext {
+  /**
+   * Holds the open transaction. Read it with the accessor of your persistence, such as `postgresTransaction(ctx)` or
+   * `mongoSession(ctx)`, which `busStore()` does for a store.
+   */
+  readonly transaction?: unknown
+
   /**
    * Publishes an event if, and only if, the transaction is committed
    */

@@ -3,11 +3,11 @@ import { postgresTransaction } from '@node-ts/bus-postgres'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { Pool } from 'pg'
 import { ItemShipped, ShipItem } from '../messages/index.js'
-import { PrismaClient } from './prisma-7/generated/client.js'
+import { Prisma, PrismaClient } from './prisma-7/generated/client.js'
 
 export const transactionPrisma = (
   ctx: Pick<HandlerContext, 'transaction'>
-): PrismaClient => {
+): Prisma.TransactionClient => {
   const { query } = postgresTransaction(ctx)
   // A pool that never connects, since its queries run on the bus' connection
   const factory = new PrismaPg(Object.assign(new Pool(), { query }))

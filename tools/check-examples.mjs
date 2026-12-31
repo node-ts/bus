@@ -58,7 +58,7 @@ const TUTORIALS = {
   'ddd-tutorial': {
     example: 'ddd-order',
     folder: 'ddd/tutorial',
-    pages: ['aggregate', 'handlers', 'postgres']
+    pages: ['aggregate', 'postgres', 'handlers']
   }
 }
 

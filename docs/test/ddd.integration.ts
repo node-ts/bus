@@ -4,39 +4,51 @@ import {
   BusConfiguration,
   BusInstance,
   defaultRecoverability,
-  handlerContext,
   handlerFor,
   InMemoryQueue,
   Logger
 } from '@node-ts/bus-core'
-import { Message, messageAttributes } from '@node-ts/bus-messages'
+import { Message } from '@node-ts/bus-messages'
 import { BusModule } from '@node-ts/bus-nestjs'
-import { PostgresPersistence } from '@node-ts/bus-postgres'
-import { inMemoryStore } from '@node-ts/ddd'
+import { PostgresPersistence, postgresTransaction } from '@node-ts/bus-postgres'
+import { busStore, defineRepository } from '@node-ts/ddd'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
+import { join } from 'node:path'
+import { Pool, PoolClient } from 'pg'
 import 'reflect-metadata'
 import { Mock } from 'typemoq'
+import { inTransaction } from '../snippets/ddd/in-transaction.js'
 import * as messages from '../snippets/ddd/messages.js'
-import { configureBus } from '../snippets/ddd/order-bus.js'
+import { configureBus, placeOrder } from '../snippets/ddd/order-bus.js'
 import {
-  cancelOrderHandler,
-  place,
+  placeAndCancel as placeAndCancelWithFunctions,
   testFunctions
 } from '../snippets/ddd/order-functions-usage.js'
-import * as functions from '../snippets/ddd/order-functions.js'
-import { cancelOrderHandler as repositoryCancelOrderHandler } from '../snippets/ddd/order-handlers.js'
-import { OrdersModule } from '../snippets/ddd/order-nestjs.js'
-import { orderRepository } from '../snippets/ddd/order-repository.js'
-import { putOrder } from '../snippets/ddd/order-routes.js'
+import { cancelOrderHandler } from '../snippets/ddd/order-handlers.js'
+import { OrdersModule as BusOrdersModule } from '../snippets/ddd/order-nestjs-bus.js'
+import { OrderService, OrdersModule } from '../snippets/ddd/order-nestjs.js'
+import { orderRepository } from '../snippets/ddd/order-publishing.js'
+import {
+  cancelOrder,
+  cancelOrderWithAudit,
+  orders as ownOrders
+} from '../snippets/ddd/order-repository.js'
+import { postCancellation, putOrder } from '../snippets/ddd/order-routes.js'
 import { orderStore } from '../snippets/ddd/order-store.js'
 import {
   testAggregate,
   testHandler,
-  testProcess
+  testProcess,
+  testSaving
 } from '../snippets/ddd/order-testing.js'
-import { Order } from '../snippets/ddd/order.js'
-import { cancelOrderHandler as plainCancelOrderHandler } from '../snippets/ddd/plain-handler.js'
+import {
+  CancellationRefused,
+  Order,
+  OrderCancelled
+} from '../snippets/ddd/order.js'
+import { cancelOrder as plainCancelOrder } from '../snippets/ddd/plain-function.js'
+import { tryAgain } from '../snippets/ddd/try-again.js'
 import {
   EmailAddress,
   EmailAddressInvalid
@@ -47,7 +59,8 @@ import { CREATE_ORDERS } from './orders-table.js'
 jest.setTimeout(20_000)
 
 const lines = [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }]
-const orders = orderRepository(orderStore)
+const storeOnBus = busStore(orderStore, postgresTransaction)
+const orders = orderRepository(storeOnBus)
 
 let pool: Pool
 let queue: InMemoryQueue
@@ -125,6 +138,7 @@ afterAll(async () => {
 describe('the tests that the guide shows', () => {
   it.each<{ name: string; run: () => void | Promise<void> }>([
     { name: 'an aggregate', run: testAggregate },
+    { name: 'code that saves', run: testSaving },
     { name: 'a handler', run: testHandler },
     { name: 'a workflow', run: testProcess },
     { name: 'plain functions', run: testFunctions }
@@ -151,23 +165,17 @@ describe('Order on a bus', () => {
 
   afterAll(async () => sut.dispose())
 
-  describe('when a route places an order twice', () => {
+  const place = async (orderId: string): Promise<void> => {
+    await placeOrder(sut, orders, { id: orderId, lines })
+    await queue.idle()
+  }
+
+  describe('when an order is placed', () => {
     const orderId = randomUUID()
-    let statuses: number[]
 
-    beforeAll(async () => {
-      const first = await putOrder(sut, orders, orderId, lines)
-      const second = await putOrder(sut, orders, orderId, lines)
-      statuses = [first.status, second.status]
-      await queue.idle()
-    })
+    beforeAll(async () => place(orderId))
 
-    it('should save it once', async () => {
-      expect(statuses).toEqual([201, 409])
-      expect(await statusOf(orderId)).toEqual('awaiting-payment')
-    })
-
-    it('should publish it once, and have the workflow ask for the payment', () => {
+    it('should publish it, and have the workflow ask for the payment', () => {
       expect(receivedAbout(orderId)).toEqual([
         messages.RequestPayment.NAME,
         messages.OrderPlaced.NAME
@@ -178,31 +186,11 @@ describe('Order on a bus', () => {
     })
   })
 
-  describe('when a route places an order that makes no sense', () => {
-    it.each([
-      { name: 'no lines', wrongLines: [] },
-      {
-        name: 'a negative quantity',
-        wrongLines: [{ ...lines[0], quantity: -2 }]
-      }
-    ])(
-      'should refuse $name, and save and publish nothing',
-      async ({ wrongLines }) => {
-        const orderId = randomUUID()
-        const { status } = await putOrder(sut, orders, orderId, wrongLines)
-        await queue.idle()
-        expect(status).toEqual(422)
-        expect(await statusOf(orderId)).toBeUndefined()
-        expect(receivedAbout(orderId)).toEqual([])
-      }
-    )
-  })
-
   describe('when two messages say that an order is paid for', () => {
     const orderId = randomUUID()
 
     beforeAll(async () => {
-      await putOrder(sut, orders, orderId, lines)
+      await place(orderId)
       await queue.idle()
       await sut.publish(messages.PaymentReceived({ orderId }))
       await queue.idle()
@@ -225,7 +213,7 @@ describe('Order on a bus', () => {
     const orderId = randomUUID()
 
     beforeAll(async () => {
-      await putOrder(sut, orders, orderId, lines)
+      await place(orderId)
       await sut.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
       await queue.idle()
       await sut.publish(messages.PaymentReceived({ orderId }))
@@ -244,7 +232,7 @@ describe('Order on a bus', () => {
     const orderId = randomUUID()
 
     beforeAll(async () => {
-      await putOrder(sut, orders, orderId, lines)
+      await place(orderId)
       await sut.publish(messages.PaymentReceived({ orderId }))
       await queue.idle()
       await sut.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
@@ -263,29 +251,140 @@ describe('Order on a bus', () => {
       expect(queue.deadLetterQueue).toHaveLength(0)
     })
   })
+})
 
-  describe('when plain functions place and cancel an order', () => {
+describe('Order without a bus', () => {
+  const place = async (): Promise<string> => {
     const orderId = randomUUID()
-    const functionOrders = functions.orderRepository(orderStore)
+    await putOrder({ pool, orderId, lines })
+    return orderId
+  }
 
-    beforeAll(async () => {
-      await place(sut, functionOrders, orderId, lines)
-      await sut.transaction(async ctx =>
-        functionOrders.change(ctx, orderId, order =>
-          functions.cancelOrder(order, 'Too slow')
-        )
-      )
-      await queue.idle()
+  describe('when a route places an order twice', () => {
+    it('should save it once', async () => {
+      const orderId = randomUUID()
+      const first = await putOrder({ pool, orderId, lines })
+      const second = await putOrder({ pool, orderId, lines })
+      expect([first.status, second.status]).toEqual([201, 409])
+      expect(await statusOf(orderId)).toEqual('awaiting-payment')
+    })
+  })
+
+  describe('when a route places an order that makes no sense', () => {
+    it.each([
+      { name: 'no lines', wrongLines: [] },
+      {
+        name: 'a negative quantity',
+        wrongLines: [{ ...lines[0], quantity: -2 }]
+      }
+    ])('should refuse $name, and save nothing', async ({ wrongLines }) => {
+      const orderId = randomUUID()
+      const { status } = await putOrder({ pool, orderId, lines: wrongLines })
+      expect(status).toEqual(422)
+      expect(await statusOf(orderId)).toBeUndefined()
+    })
+  })
+
+  describe('when an order is cancelled', () => {
+    it('should return its state and events', async () => {
+      const { state, events } = await cancelOrder({
+        pool,
+        orderId: await place(),
+        reason: 'Too slow'
+      })
+      expect(state.status).toEqual('cancelled')
+      expect(events).toEqual([new OrderCancelled({ reason: 'Too slow' })])
     })
 
-    it('should save and publish both', async () => {
-      expect(await statusOf(orderId)).toEqual('cancelled')
-      expect(receivedAbout(orderId)).toEqual(
-        expect.arrayContaining([
-          messages.OrderPlaced.NAME,
-          messages.OrderCancelled.NAME
-        ])
+    it('should save its events with it', async () => {
+      const orderId = await place()
+      await pool.query(
+        'create table order_events (order_id text not null, event jsonb not null)'
       )
+      await cancelOrderWithAudit({ pool, orderId, reason: 'Too slow' })
+      const { rows } = await pool.query('select * from order_events')
+      expect(rows).toEqual([
+        {
+          order_id: orderId,
+          event: { type: 'OrderCancelled', reason: 'Too slow' }
+        }
+      ])
+    })
+  })
+
+  describe('when a route cancels an order', () => {
+    const cancel = async (orderId: string): Promise<number> =>
+      (await postCancellation({ pool, orderId, reason: 'Too slow' })).status
+
+    it('should do so, and do nothing the second time', async () => {
+      const orderId = await place()
+      expect([await cancel(orderId), await cancel(orderId)]).toEqual([204, 204])
+      expect(await statusOf(orderId)).toEqual('cancelled')
+    })
+
+    it('should say so if it is paid for, or not there', async () => {
+      const orderId = await place()
+      await inTransaction(pool, async client =>
+        ownOrders.change(client, orderId, order => order.pay())
+      )
+      expect([await cancel(orderId), await cancel('none')]).toEqual([409, 404])
+      expect(await statusOf(orderId)).toEqual('paid')
+    })
+
+    it('should cancel it if that is asked several times at once', async () => {
+      const orderId = await place()
+      const statuses = await Promise.all([
+        cancel(orderId),
+        cancel(orderId),
+        cancel(orderId)
+      ])
+      expect(statuses).toEqual([204, 204, 204])
+    })
+  })
+
+  describe('when someone else pays for it in the meantime', () => {
+    it('should be tried again, and refuse', async () => {
+      const orderId = await place()
+      let numTries = 0
+      const overtaken = defineRepository({
+        name: 'Order',
+        aggregate: Order,
+        store: {
+          ...orderStore,
+          load: async (client: PoolClient, id: string) => {
+            const loaded = await orderStore.load(client, id)
+            if (++numTries === 1) {
+              await inTransaction(pool, async other =>
+                ownOrders.change(other, id, order => order.pay())
+              )
+            }
+            return loaded
+          }
+        }
+      })
+      const { state, events } = await tryAgain(async () =>
+        inTransaction(pool, async client =>
+          overtaken.change(client, orderId, order =>
+            order.cancel({ reason: 'Too slow' })
+          )
+        )
+      )
+      expect(numTries).toEqual(2)
+      expect(state.status).toEqual('paid')
+      expect(events).toEqual([new CancellationRefused()])
+    })
+  })
+
+  describe('when plain functions place and cancel an order', () => {
+    it('should save it', async () => {
+      const orderId = randomUUID()
+      await placeAndCancelWithFunctions({
+        pool,
+        orderId,
+        lines,
+        reason: 'Too slow'
+      })
+      expect(await statusOf(orderId)).toEqual('cancelled')
     })
   })
 })
@@ -353,21 +452,95 @@ describe('the workflow of an order', () => {
   })
 })
 
-describe('a handler that uses plain functions', () => {
-  it('should publish that the order is cancelled', async () => {
-    const { state } = functions.placeOrder('order-1', lines)
-    const handler = cancelOrderHandler(
-      functions.orderRepository(inMemoryStore(state))
+describe('inTransaction', () => {
+  const pay = async (client: PoolClient, orderId: string): Promise<unknown> =>
+    ownOrders.change(client, orderId, order => order.pay())
+
+  const terminate = async (client: PoolClient): Promise<void> => {
+    const { rows } = await client.query<{ pid: number }>(
+      'select pg_backend_pid() as pid'
     )
-    const ctx = handlerContext({ transaction: {} })
-    await handler.messageHandler(
-      messages.CancelOrder({ orderId: 'order-1', reason: 'Too slow' }),
-      messageAttributes(),
-      ctx
+    const ended = new Promise(resolve => client.once('end', resolve))
+    await pool.query('select pg_terminate_backend($1)', [rows[0].pid])
+    await ended
+  }
+
+  let orderId: string
+
+  beforeEach(async () => {
+    orderId = randomUUID()
+    await putOrder({ pool, orderId, lines })
+  })
+
+  describe('when the error of a query is caught', () => {
+    it('should reject, since Postgres keeps nothing', async () => {
+      const work = inTransaction(pool, async client => {
+        await pay(client, orderId)
+        await client.query('select nope').catch(() => undefined)
+      })
+      await expect(work).rejects.toThrow('one of its queries failed')
+      expect(await statusOf(orderId)).toEqual('awaiting-payment')
+    })
+  })
+
+  describe('when the connection is lost', () => {
+    it('should reject, and leave the pool working', async () => {
+      const work = inTransaction(pool, async client => {
+        await pay(client, orderId)
+        await terminate(client)
+      })
+      await expect(work).rejects.toThrow()
+      expect(await statusOf(orderId)).toEqual('awaiting-payment')
+      await inTransaction(pool, async client => pay(client, orderId))
+      expect(await statusOf(orderId)).toEqual('paid')
+    })
+
+    it('should reject with the first error, and not that of the rollback', async () => {
+      const failure = new Error('Fails after the connection')
+      const work = inTransaction(pool, async client => {
+        await terminate(client)
+        throw failure
+      })
+      await expect(work).rejects.toBe(failure)
+    })
+  })
+
+  describe('when the rollback fails on a connection that still works', () => {
+    it('should close it, so that nobody else gets its transaction', async () => {
+      const impatient = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        query_timeout: 200
+      })
+      const work = inTransaction(impatient, async client => {
+        await pay(client, orderId)
+        await client.query('select pg_sleep(1)')
+      })
+      await expect(work).rejects.toThrow('timeout')
+      expect(impatient.totalCount).toEqual(0)
+      await impatient.end()
+      expect(await statusOf(orderId)).toEqual('awaiting-payment')
+    })
+  })
+})
+
+// Node.js runs it as it is, without compiling it, as the README and the guide say
+describe('the quick start', () => {
+  it('should print that the order is cancelled', async () => {
+    await pool.query('create schema quick_start')
+    const output = execFileSync(
+      process.execPath,
+      [join(__dirname, '../snippets/ddd/quick-start.ts')],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          NODE_OPTIONS: '',
+          DATABASE_URL: `${process.env.DATABASE_URL}?options=-csearch_path%3Dquick_start`
+        }
+      }
     )
-    expect(ctx.published.map(({ message }) => message)).toEqual([
-      messages.OrderCancelled({ orderId: 'order-1' })
-    ])
+    expect(output).toContain('The order is cancelled')
+    expect(output).toContain("reason: 'Too expensive'")
   })
 })
 
@@ -376,7 +549,7 @@ describe('when a container makes the handler', () => {
 
   const placeAndCancel = async (bus: BusInstance): Promise<void> => {
     await bus.transaction(async ctx =>
-      orders.add(ctx, Order.place(orderId, lines))
+      orders.add(ctx, Order.place({ id: orderId, lines }))
     )
     await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
     await queue.idle()
@@ -386,6 +559,19 @@ describe('when a container makes the handler', () => {
     await pool.query('delete from orders')
   })
 
+  it('should give a service the repository without the bus too', async () => {
+    const app = await Test.createTestingModule({
+      imports: [OrdersModule]
+    }).compile()
+    await putOrder({ pool, orderId, lines })
+    const { events } = await app
+      .get(OrderService)
+      .cancel({ orderId, reason: 'Too slow' })
+    await app.get(Pool).end()
+    expect(events).toEqual([new OrderCancelled({ reason: 'Too slow' })])
+    expect(await statusOf(orderId)).toEqual('cancelled')
+  })
+
   it('should be given the repository by NestJS', async () => {
     const app = await Test.createTestingModule({
       imports: [
@@ -393,7 +579,7 @@ describe('when a container makes the handler', () => {
           configure: bus =>
             forTest(bus).withPersistence(createPersistence()).withOutbox()
         }),
-        OrdersModule
+        BusOrdersModule
       ]
     }).compile()
     await app.init()
@@ -403,17 +589,19 @@ describe('when a container makes the handler', () => {
   })
 })
 
-// What the guide says goes wrong with the handler that it starts with
-describe('the plain handler', () => {
+// What the guide says goes wrong with the function that it starts with
+describe('the plain function', () => {
   const orderId = randomUUID()
-  let bus: BusInstance
+  let published: string[]
+  let isDown: boolean
 
-  const placeAwaitingPayment = async (): Promise<void> => {
-    await pool.query('delete from orders')
-    await pool.query(
-      `insert into orders (id, lines, status, version) values ($1, $2, 'awaiting-payment', 1)`,
-      [orderId, JSON.stringify(lines)]
-    )
+  const broker = {
+    publish: async (name: string) => {
+      if (isDown) {
+        throw new Error('The broker is down')
+      }
+      published.push(name)
+    }
   }
 
   const pay = async (): Promise<unknown> =>
@@ -422,19 +610,21 @@ describe('the plain handler', () => {
       [orderId]
     )
 
-  beforeEach(placeAwaitingPayment)
-
-  afterEach(async () => bus.dispose())
+  beforeEach(async () => {
+    published = []
+    isDown = false
+    await pool.query('delete from orders')
+    await pool.query(
+      `insert into orders (id, lines, status, version) values ($1, $2, 'awaiting-payment', 1)`,
+      [orderId, JSON.stringify(lines)]
+    )
+  })
 
   describe('when nothing goes wrong', () => {
     it('should cancel the order, and say so', async () => {
-      bus = await startBus(
-        Bus.configure().withHandler(plainCancelOrderHandler(pool))
-      )
-      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
-      await queue.idle()
+      await plainCancelOrder({ pool, broker, orderId })
       expect(await statusOf(orderId)).toEqual('cancelled')
-      expect(receivedAbout(orderId)).toEqual([messages.OrderCancelled.NAME])
+      expect(published).toEqual(['order-cancelled'])
     })
   })
 
@@ -449,28 +639,24 @@ describe('the plain handler', () => {
           return result
         }
       } as unknown as Pool
-      bus = await startBus(
-        Bus.configure().withHandler(plainCancelOrderHandler(slowPool))
-      )
-      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
-      await queue.idle()
+      await plainCancelOrder({ pool: slowPool, broker, orderId })
       expect(await statusOf(orderId)).toEqual('cancelled')
     })
 
-    it('should stay paid with a repository, which says that it was refused', async () => {
+    it('should stay paid with a repository on the bus, which says that it was refused', async () => {
       const slowOrders = orderRepository({
-        ...orderStore,
+        ...storeOnBus,
         load: async (ctx, id) => {
-          const loaded = await orderStore.load(ctx, id)
+          const loaded = await storeOnBus.load(ctx, id)
           await pay()
           return loaded
         }
       })
-      bus = await startBus(
+      const bus = await startBus(
         Bus.configure()
           .withPersistence(createPersistence())
           .withOutbox()
-          .withHandler(repositoryCancelOrderHandler(slowOrders))
+          .withHandler(cancelOrderHandler(slowOrders))
       )
       await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
       await queue.idle()
@@ -478,29 +664,20 @@ describe('the plain handler', () => {
       expect(receivedAbout(orderId)).toEqual([
         messages.CancellationRefused.NAME
       ])
+      await bus.dispose()
     })
   })
 
   describe('when the event cannot be sent the first time', () => {
     it('should cancel the order, and never say so', async () => {
-      bus = await startBus(
-        Bus.configure().withHandler(plainCancelOrderHandler(pool))
+      isDown = true
+      await expect(plainCancelOrder({ pool, broker, orderId })).rejects.toThrow(
+        'The broker is down'
       )
-      const publish = queue.publish.bind(queue)
-      let isDown = true
-      queue.publish = async (...args) => {
-        if (isDown) {
-          isDown = false
-          throw new Error('The broker is down')
-        }
-        return publish(...args)
-      }
-      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
-      await queue.idle()
-      expect(isDown).toEqual(false)
+      isDown = false
+      await plainCancelOrder({ pool, broker, orderId })
       expect(await statusOf(orderId)).toEqual('cancelled')
-      expect(receivedAbout(orderId)).toEqual([])
-      expect(queue.deadLetterQueue).toHaveLength(0)
+      expect(published).toEqual([])
     })
   })
 })

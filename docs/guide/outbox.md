@@ -142,7 +142,7 @@ A workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-in
 ## See also
 
 - [Using an ORM with the outbox](/guide/outbox-orms)
-- [Saving an aggregate with its events](/ddd/repositories), for domain-driven design
+- [Publishing the events of an aggregate](/ddd/integration-events), for domain-driven design
 - [Delayed delivery](/guide/delayed-delivery), which sends the messages left in the table
 - [Retries and dead letters](/guide/recoverability)
 - [Postgres](/persistence/postgres), [MySQL and MariaDB](/persistence/mysql) and [MongoDB](/persistence/mongodb)

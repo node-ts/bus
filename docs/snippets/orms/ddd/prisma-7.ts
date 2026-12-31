@@ -1,13 +1,18 @@
 import { AggregateStore } from '@node-ts/ddd'
 import { OrderLine, OrderState } from '../../ddd/order.js'
-import { transactionPrisma } from '../prisma-7.js'
+import { Prisma } from '../prisma-7/generated/client.js'
 
 /** Prisma's type for a JSON column is an object with any fields */
 const toJson = (lines: readonly OrderLine[]) => lines.map(line => ({ ...line }))
 
-export const orderStore: AggregateStore<OrderState> = {
-  async load(ctx, id) {
-    const row = await transactionPrisma(ctx).order.findUnique({ where: { id } })
+/** Refuses the client itself, which can connect: it would save the order outside your transaction */
+export type Transaction = Prisma.TransactionClient & {
+  readonly $connect?: never
+}
+
+export const orderStore: AggregateStore<OrderState, Transaction> = {
+  async load(tx, id) {
+    const row = await tx.order.findUnique({ where: { id } })
     if (!row) {
       return undefined
     }
@@ -17,16 +22,16 @@ export const orderStore: AggregateStore<OrderState> = {
     return { state: note === null ? order : { ...order, note }, version }
   },
 
-  async insert(ctx, { lines, ...order }, version) {
-    const { count } = await transactionPrisma(ctx).order.createMany({
+  async insert(tx, { lines, ...order }, version) {
+    const { count } = await tx.order.createMany({
       data: [{ ...order, lines: toJson(lines), version }],
       skipDuplicates: true
     })
     return count === 1
   },
 
-  async update(ctx, { id, lines, status, note }, { from, to }) {
-    const { count } = await transactionPrisma(ctx).order.updateMany({
+  async update(tx, { id, lines, status, note }, { from, to }) {
+    const { count } = await tx.order.updateMany({
       where: { id, version: from },
       // Prisma leaves out what's undefined, so clear the note with null
       data: { lines: toJson(lines), status, note: note ?? null, version: to }

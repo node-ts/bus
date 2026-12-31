@@ -11,7 +11,7 @@ console.log('Waiting for messages. Press Ctrl+C to stop.')
 const orderId = randomUUID()
 await bus.transaction(async ctx => {
   const lines = [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }]
-  await orders.add(ctx, Order.place(orderId, lines))
+  await orders.add(ctx, Order.place({ id: orderId, lines }))
 })
 
 // And when they change their mind

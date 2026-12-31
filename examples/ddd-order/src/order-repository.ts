@@ -1,9 +1,15 @@
-import { defineRepository, type AggregateStore } from '@node-ts/ddd'
+import {
+  defineRepository,
+  type AggregateStore,
+  type BusContext
+} from '@node-ts/ddd'
 import * as messages from './messages.js'
 import { Order, type OrderState } from './order.js'
 
-export const orderRepository = (store: AggregateStore<OrderState>) =>
-  defineRepository<Order>({
+export const orderRepository = (
+  store: AggregateStore<OrderState, BusContext>
+) =>
+  defineRepository({
     name: 'Order',
     aggregate: Order,
     store,

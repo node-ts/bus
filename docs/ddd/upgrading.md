@@ -12,13 +12,13 @@ description: Upgrade @node-ts/ddd from 0.2 to 1.0. What replaces AggregateRoot, 
 
 ## Before you start
 
-- It needs Node.js 24 and version 2 of the bus, with a persistence [that supports `withOutbox()`](/guide/outbox#turning-it-on).
+- It needs Node.js 24. It no longer needs the bus: if you only want aggregates, [save them in your own transactions](/ddd/repositories). To go on publishing their events, you need version 2 of the bus, with a persistence [that supports `withOutbox()`](/guide/outbox#turning-it-on).
 - **0.2 ran on version 0.6 of the bus, so that's the larger step.** The [upgrade guide of the bus](/upgrading/v2) starts at 1.x, and running 0.6 next to version 2 was never tested, whatever it says about 1.x. So don't run both: let the queues empty, stop the service, and start the new one. Try it on a copy of your system first.
 - Remove `@node-ts/ddd-types`. Remove `typeorm`, `inversify`, `@node-ts/logger-core` and `reflect-metadata` too, unless your own code uses them.
 
 ## An aggregate, before and after
 
-In 0.2, a method recorded a message of the bus, and another method changed the fields to match. Now `record()` does both, and the event is a class of your own:
+In 0.2, a method recorded a message of the bus, and another method changed the fields to match. Now `record()` does both. The event is a class of your own, and `record()` takes the fields that change:
 
 ::: code-group
 
@@ -65,15 +65,16 @@ async handle({ orderId, reason }: CancelOrder): Promise<void> {
 | In 0.2                                          | In 1.0                                                                                               |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `AggregateRoot`                                 | [`Aggregate`](/ddd/aggregates), or [plain functions](/ddd/functions)                                 |
-| `when()` and the `whenX()` methods              | `record(event, newState)`, in the method that decides                                                |
+| `when()` and the `whenX()` methods              | `record(event, { status: 'cancelled' })`, in the method that decides                                 |
 | `async` methods that call other services        | Call them first, and pass in what they return                                                        |
-| Recording a bus `Event`                         | A class of your own, which `publish` [turns into that message](/ddd/integration-events)              |
+| Recording a bus `Event`                         | A class made with `DomainEvent()`, which `publish` [turns into a message](/ddd/integration-events)   |
 | `changes`                                       | `events`                                                                                             |
 | `clearChanges()`                                | In a test, start from `new Order(state)`, which has no events                                        |
 | `version`, `fetchVersion`                       | Kept by the repository, outside the aggregate                                                        |
 | `delete()`, `isDeleted`, `DeletingNewAggregate` | A status such as `'deleted'`, with an event. Remove the row with a query of your own if it has to go |
 | `WriteRepository`                               | [`defineRepository()`](/ddd/repositories) with [a store](/ddd/stores)                                |
 | `getById()` and `save()`                        | `change()`, which does both, and `add()` for a new one                                               |
+| `new OrderCancelled(id, reason)`                | `new OrderCancelled({ reason })`. The id is in the state                                             |
 | `toAggregateRoot()`                             | The store's `load()`                                                                                 |
 | `WriteModel`, `AggregateRootModel`, `Model`     | Your own table or entity, such as the one for [TypeORM](/ddd/stores#postgres)                        |
 | `ReadRepository`, `EntityNotFound`              | A query                                                                                              |
@@ -93,4 +94,5 @@ Stop the services on 0.2 before those on 1.0 start to write. 0.2 doesn't check t
 ## See also
 
 - [Domain-driven design](/ddd), where the new guide starts
-- [Saving an aggregate with its events](/ddd/repositories)
+- [Saving an aggregate](/ddd/repositories)
+- [Publishing events](/ddd/integration-events)

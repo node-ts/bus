@@ -1,18 +1,15 @@
-import {
-  BusInstance,
-  handlerContext,
-  testWorkflow,
-  WorkflowStatus
-} from '@node-ts/bus-core'
+import { handlerContext, testWorkflow, WorkflowStatus } from '@node-ts/bus-core'
 import { messageAttributes } from '@node-ts/bus-messages'
-import { inMemoryStore, storeChecks } from '@node-ts/ddd'
+import { defineRepository, inMemoryStore, storeChecks } from '@node-ts/ddd'
 import { deepStrictEqual, strictEqual, throws } from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { it } from 'node:test'
+import { Pool } from 'pg'
+import { inTransaction } from './in-transaction.js'
 import * as messages from './messages.js'
 import { cancelOrderHandler } from './order-handlers.js'
-import { orderRepository } from './order-repository.js'
-import { orderStore } from './order-store.js'
+import { orderRepository } from './order-publishing.js'
+import { Client, orderStore } from './order-store.js'
 import { orderWorkflow, TIME_TO_PAY_MS } from './order-workflow.js'
 import {
   CancellationRefused,
@@ -29,26 +26,43 @@ export const testAggregate = (): void => {
   // #region aggregate
   const lines = [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }]
 
-  const order = Order.place('order-1', lines)
+  const order = Order.place({ id: 'order-1', lines })
   order.pay()
-  order.cancel('Too expensive')
+  order.cancel({ reason: 'Too expensive' })
 
   strictEqual(order.state.status, 'paid')
   deepStrictEqual(order.events, [
-    new OrderPlaced(9_000),
+    new OrderPlaced({ total: 9_000 }),
     new OrderPaid(),
     new CancellationRefused()
   ])
-  throws(() => Order.place('order-2', []), OrderInvalid)
+  throws(() => Order.place({ id: 'order-2', lines: [] }), OrderInvalid)
   // #endregion aggregate
+}
+
+export const testSaving = async (): Promise<void> => {
+  const lines = [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }]
+  // #region saving
+  const orders = defineRepository({
+    name: 'Order',
+    aggregate: Order,
+    store: inMemoryStore<OrderState>()
+  })
+  // Any object will do for the transaction, since this store has none
+  await orders.add({}, Order.place({ id: 'order-1', lines }))
+
+  const { state } = await orders.change({}, 'order-1', order => order.pay())
+
+  strictEqual(state.status, 'paid')
+  // #endregion saving
 }
 
 export const testHandler = async (): Promise<void> => {
   const lines = [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }]
   // #region handler
-  const store = inMemoryStore(Order.place('order-1', lines).state)
+  const store = inMemoryStore(Order.place({ id: 'order-1', lines }).state)
   const handler = cancelOrderHandler(orderRepository(store))
-  // Any object will do for the transaction, since this store has none
+  // Records what the handler publishes. Any object will do for the transaction.
   const ctx = handlerContext({ transaction: {} })
 
   await handler.messageHandler(
@@ -64,11 +78,11 @@ export const testHandler = async (): Promise<void> => {
   // #endregion handler
 }
 
-export const testStore = (bus: BusInstance): void => {
+export const testStore = (pool: Pool): void => {
   // #region store
-  const checks = storeChecks<OrderState>({
+  const checks = storeChecks<OrderState, Client>({
     store: orderStore,
-    transaction: work => bus.transaction(work),
+    transaction: work => inTransaction(pool, work),
     create: () => ({
       id: randomUUID(),
       lines: [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }],

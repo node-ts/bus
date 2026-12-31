@@ -10,7 +10,7 @@ An aggregate doesn't have to be a class. This page writes the same order as plai
 
 ## The order
 
-Each function takes the state and returns the new state with what happened. Here the events are plain objects too:
+Each function takes the state and returns all of the new state with what happened. Here the events are plain objects too:
 
 <<< @/snippets/ddd/order-functions.ts#domain
 
@@ -18,17 +18,17 @@ Each function takes the state and returns the new state with what happened. Here
 
 ## The repository
 
-Leave out `aggregate`, and name the types of the state and the events:
+Leave out `aggregate`, and name the types of the state, the events and [your transaction](/ddd/repositories#change-one):
 
 <<< @/snippets/ddd/order-functions.ts#repository
 
 ## Using it
 
-`change()` takes a function that returns what yours do, and `add()` takes the result of one:
+`add()` takes the result of a function, and `change()` a function that returns one:
 
-<<< @/snippets/ddd/order-functions-usage.ts#handler
+<<< @/snippets/ddd/order-functions-usage.ts#use
 
-<<< @/snippets/ddd/order-functions-usage.ts#add
+On the bus, add [`publish`](/ddd/integration-events#turning-one-into-the-other), and use `BusContext` as the third type.
 
 ## Testing it
 
