@@ -10,23 +10,18 @@ import { PoolConnection, RowDataPacket } from 'mysql2/promise'
 import {
   ErrorNumber,
   hasErrorNumber,
+  hashOf,
   MYSQL_PERSISTENCE_NAME,
   qualifyName,
-  Queryable,
-  quoteName,
   run
 } from './mysql-sql'
-import { createRow, resolveTableName } from './mysql-workflow-state'
+import { resolveTableName, saveWorkflowState } from './mysql-workflow-state'
 
 /**
- * The column of a workflow's table that holds the key of an instance that was started by one, and the name of the unique
- * index on it. Only the tables of workflows with keys have them. It's null for instances that were saved without a key, and
- * a unique index allows any number of those.
+ * The table that says which instance has each key, of every workflow that's started by one. No workflow's own table can
+ * have this name, as those start with `bus_workflow_`.
  */
-export const KEY_COLUMN_NAME = 'workflow_key'
-
-export const KEY_COLUMN_DEFINITION = `${KEY_COLUMN_NAME} char(64) character set ascii collate ascii_bin null`
-export const KEY_INDEX_DEFINITION = `unique index ${KEY_COLUMN_NAME} (${KEY_COLUMN_NAME})`
+export const INSTANCE_KEYS_TABLE_NAME = 'bus_instance_keys'
 
 /**
  * How long a start waits for a transaction that holds its key, which is the least that InnoDB can be set to. Two that
@@ -36,8 +31,9 @@ export const KEY_INDEX_DEFINITION = `unique index ${KEY_COLUMN_NAME} (${KEY_COLU
 const HELD_KEY_TIMEOUT_S = 1
 
 /**
- * Sets what an insert with a key needs of the session, and keeps what it was in variables of the session. InnoDB may not
- * check a unique index without `unique_checks`. No hint does this for one statement on MySQL.
+ * Sets what an insert with a key needs of the session, and keeps what it was in variables of the session. With
+ * `unique_checks` and `foreign_key_checks` both off, MariaDB locks the whole table for the first insert into one that's
+ * empty, and undoes that insert too if a later one fails. No hint does this for one statement on MySQL.
  */
 const SET_SESSION = `set
   @bus_lock_wait_timeout = @@session.innodb_lock_wait_timeout,
@@ -48,33 +44,6 @@ const SET_SESSION = `set
 const RESTORE_SESSION = `set
   session innodb_lock_wait_timeout = @bus_lock_wait_timeout,
   session unique_checks = @bus_unique_checks`
-
-export const describeKeyColumn = (table: string): string =>
-  `MySQL column ${quoteName(KEY_COLUMN_NAME)} of ${table}`
-
-export const describeKeyIndex = (table: string): string =>
-  `MySQL index ${quoteName(KEY_COLUMN_NAME)} (unique, on ${KEY_COLUMN_NAME}) of ${table}`
-
-/**
- * Finds the tables whose index on the key keeps it unique, rather than being another index with its name
- */
-export const findTablesWithKeyIndex = async (
-  connection: Queryable,
-  databaseName: string,
-  tableNames: string[]
-): Promise<Set<string>> => {
-  const rows = await run<({ name: string } & RowDataPacket)[]>(
-    connection,
-    `select table_name as name from information_schema.statistics
-      where table_schema = ? and index_name = '${KEY_COLUMN_NAME}'
-        and table_name in (${tableNames.map(() => '?').join(', ')})
-      group by table_name
-      having count(*) = 1 and max(non_unique) = 0 and max(sub_part) is null
-        and max(column_name) = '${KEY_COLUMN_NAME}'`,
-    [databaseName, ...tableNames]
-  )
-  return new Set(rows.map(({ name }) => name))
-}
 
 /**
  * Does something with the session set for an insert with a key, and puts it back. The caller must be the only one who uses
@@ -94,13 +63,84 @@ const withKeySession = async <TResult>(
 }
 
 /**
- * Inserts a new workflow state unless another has its key. While another transaction that hasn't ended has inserted the
- * key, it waits for that to end, but not for long.
+ * Inserts a key for an instance. While another transaction that hasn't ended has inserted or replaced it, it waits for
+ * that to end, but not for long.
+ * @returns whether the key was free
+ * @throws ResourcesNotProvisioned if the table doesn't exist
+ */
+const insertKey = async (
+  connection: PoolConnection,
+  keysTable: string,
+  keyHash: string,
+  workflowId: string
+): Promise<boolean> => {
+  try {
+    await run(
+      connection,
+      `insert into ${keysTable} (key_hash, id) values (unhex(?), ?)`,
+      [keyHash, workflowId]
+    )
+    return true
+  } catch (error) {
+    // Only the statement failed. The error isn't kept, as its message quotes the key.
+    if (hasErrorNumber(error, ErrorNumber.DuplicateEntry)) {
+      return false
+    }
+    if (hasErrorNumber(error, ErrorNumber.NoSuchTable)) {
+      // Only when initialize() didn't check
+      throw new ResourcesNotProvisioned(MYSQL_PERSISTENCE_NAME, [
+        `MySQL table ${keysTable}`
+      ])
+    }
+    throw error
+  }
+}
+
+/**
+ * Takes a key over from an instance whose row was deleted, or one that has completed if that's asked for.
  *
- * It inserts first, and only frees the key of a completed state if that conflicts, since most keys are new. When several
- * replace the same completed state at once, each has a shared lock on it by then, so all but one deadlock.
- * @throws WorkflowKeyConflict if another state has the key
- * @throws ResourcesNotProvisioned if the table lacks the column
+ * It looks before it updates. An update that checks the instance itself locks the key even if it can't have it, so all but
+ * one of those that lost a race for a new key would deadlock. One that joins the instance also keeps a running one locked
+ * until the transaction ends. Nothing can come in between: a completed instance never runs again, and the update only
+ * takes the key from the instance that was looked at. One that's being completed still counts as running, and the retry finds
+ * out.
+ * @returns whether it has the key now
+ */
+const takeKeyOver = async (
+  connection: PoolConnection,
+  keysTable: string,
+  workflowTable: string,
+  keyHash: string,
+  workflowId: string,
+  replaceCompleted: boolean
+): Promise<boolean> => {
+  const [holder] = await run<({ id: string } & RowDataPacket)[]>(
+    connection,
+    `select held.id as id from ${keysTable} held
+      left join ${workflowTable} instance on instance.id = held.id
+      where held.key_hash = unhex(?) and (instance.id is null
+        ${replaceCompleted ? `or instance.status = '${WorkflowStatus.Complete}'` : ''})`,
+    [keyHash]
+  )
+  if (!holder) {
+    return false
+  }
+  const { affectedRows } = await run(
+    connection,
+    `update ${keysTable} set id = ? where key_hash = unhex(?) and id = ?`,
+    [workflowId, keyHash, holder.id]
+  )
+  return affectedRows === 1
+}
+
+/**
+ * Inserts a new workflow state and its key, unless another instance has the key. Call it in a transaction, which keeps
+ * the two together.
+ *
+ * The key comes first, and who has it is only looked at if that conflicts, since most keys are new. When several replace
+ * the same completed instance at once, each has a shared lock on the key by then, so most of them deadlock.
+ * @throws WorkflowKeyConflict if another instance has the key
+ * @throws ResourcesNotProvisioned if there's no table for keys
  * @throws WorkflowStateTooLarge if the server wouldn't accept the state
  * @throws the driver's error for a deadlock, or if a transaction still holds the key after the wait. `reportHeldKey` turns
  * those into `WorkflowKeyHeld`.
@@ -112,58 +152,26 @@ export const insertWithKey = async (
   { key, replaceCompleted }: InsertWorkflowStateOptions
 ): Promise<void> => {
   const { $name, $workflowId } = workflowState
-  const table = qualifyName(databaseName, resolveTableName($name))
-  const { version, status, lookups, data } = await createRow(
-    connection,
-    workflowState
-  )
-  const insert = async (): Promise<boolean> => {
-    try {
-      await run(
+  const keysTable = qualifyName(databaseName, INSTANCE_KEYS_TABLE_NAME)
+  const workflowTable = qualifyName(databaseName, resolveTableName($name))
+  // The keys of every workflow are in one table
+  const keyHash = hashOf($name, key)
+  await withKeySession(connection, async () => {
+    const hasKey =
+      (await insertKey(connection, keysTable, keyHash, $workflowId)) ||
+      (await takeKeyOver(
         connection,
-        `insert into ${table} (id, version, status, lookups, data, ${KEY_COLUMN_NAME}) values (?, ?, ?, ?, ?, ?)`,
-        [$workflowId, version, status, lookups, data, key]
-      )
-      return true
-    } catch (error) {
-      // Only the statement failed. The error isn't kept, as its message quotes the key.
-      if (hasErrorNumber(error, ErrorNumber.DuplicateEntry)) {
-        return false
-      }
-      throw error
+        keysTable,
+        workflowTable,
+        keyHash,
+        $workflowId,
+        replaceCompleted
+      ))
+    if (!hasKey) {
+      throw new WorkflowKeyConflict($name, $workflowId)
     }
-  }
-  const freeCompleted = async (): Promise<boolean> => {
-    const { affectedRows } = await run(
-      connection,
-      `update ${table} set ${KEY_COLUMN_NAME} = null
-        where ${KEY_COLUMN_NAME} = ? and status = '${WorkflowStatus.Complete}'`,
-      [key]
-    )
-    return affectedRows === 1
-  }
-
-  let isInserted: boolean
-  try {
-    isInserted = await withKeySession(
-      connection,
-      async () =>
-        (await insert()) ||
-        (replaceCompleted && (await freeCompleted()) && (await insert()))
-    )
-  } catch (error) {
-    if (hasErrorNumber(error, ErrorNumber.UnknownColumn)) {
-      // Only when initialize() didn't check
-      throw new ResourcesNotProvisioned(MYSQL_PERSISTENCE_NAME, [
-        describeKeyColumn(table),
-        describeKeyIndex(table)
-      ])
-    }
-    throw error
-  }
-  if (!isInserted) {
-    throw new WorkflowKeyConflict($name, $workflowId)
-  }
+    await saveWorkflowState(connection, databaseName, workflowState)
+  })
 }
 
 /**
