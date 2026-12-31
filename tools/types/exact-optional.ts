@@ -30,6 +30,10 @@ import {
   WorkflowState
 } from '@node-ts/bus-core'
 import {
+  GooglePubSubTransport,
+  GooglePubSubTransportConfiguration
+} from '@node-ts/bus-google-pubsub'
+import {
   Command,
   DefineMessageOptions,
   MessageAttributes,
@@ -78,6 +82,7 @@ import {
 import { SNSClient } from '@aws-sdk/client-sns'
 import { SQSClient } from '@aws-sdk/client-sqs'
 import { ServiceBusClient } from '@azure/service-bus'
+import { PubSub } from '@google-cloud/pubsub'
 import { MongoClient } from 'mongodb'
 import { Pool } from 'pg'
 
@@ -119,6 +124,7 @@ takesUndefined<Rejected<DefaultRecoverabilityOptions>>()
 takesUndefined<Rejected<ExponentialBackoffOptions>>()
 takesUndefined<Rejected<WorkflowScenarioOptions<WorkflowState>>>()
 takesUndefined<Rejected<AzureServiceBusTransportConfiguration>>()
+takesUndefined<Rejected<GooglePubSubTransportConfiguration>>()
 takesUndefined<Rejected<PostgresTransportConfiguration>>()
 takesUndefined<Rejected<RabbitMqTransportConfiguration>>()
 takesUndefined<Rejected<RedisTransportConfiguration>>()
@@ -145,6 +151,7 @@ const mongodbConnection = { connection: '', databaseName: 'bus' }
 export const transports: Transport[] = [
   new InMemoryQueue(),
   new AzureServiceBusTransport({ queueName: 'app' }),
+  new GooglePubSubTransport({ queueName: 'app' }),
   new PostgresTransport({ queueName: 'app', ...postgresConnection }),
   new RabbitMqTransport({ queueName: 'app', connectionString: '' }),
   new RedisTransport({ queueName: 'app' }),
@@ -200,6 +207,9 @@ export const azureWithOwnClient = (
   client: ServiceBusClient
 ): AzureServiceBusTransport =>
   new AzureServiceBusTransport({ queueName: 'app' }, client)
+
+export const googleWithOwnClient = (client: PubSub): GooglePubSubTransport =>
+  new GooglePubSubTransport({ queueName: 'app' }, client)
 
 // A transport of the application's own
 export class OwnTransport extends InMemoryQueue implements Transport {

@@ -249,6 +249,9 @@ importers:
       '@azure/service-bus':
         specifier: ^7.10.0
         version: 7.10.0(supports-color@8.1.1)
+      '@google-cloud/pubsub':
+        specifier: ^6.5.2
+        version: 6.5.2(supports-color@8.1.1)
       '@mikro-orm/core':
         specifier: ^7.2.16
         version: 7.2.16
@@ -276,6 +279,9 @@ importers:
       '@node-ts/bus-core':
         specifier: workspace:^
         version: link:../packages/bus-core
+      '@node-ts/bus-google-pubsub':
+        specifier: workspace:^
+        version: link:../packages/bus-google-pubsub
       '@node-ts/bus-messages':
         specifier: workspace:^
         version: link:../packages/bus-messages
