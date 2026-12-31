@@ -8,6 +8,7 @@ import {
   ProvisioningPlan,
   ResourcesNotProvisioned,
   sleep,
+  WorkflowKeyHeld,
   WorkflowKeysDuplicated,
   WorkflowKeysNotSupportedReason,
   WorkflowState,
@@ -414,6 +415,32 @@ describe('PostgresPersistence', () => {
         await look(next.client)
         await next.rollback()
         expect(seen).toEqual(['3s', '3s', '0'])
+      })
+    })
+
+    describe('and its table is locked for longer than the lock_timeout of the application', () => {
+      it("should throw Postgres' own error, rather than say that the key is held", async () => {
+        const store = 'table_locked'
+        const sut = await createSut(store)
+        await provision(sut)
+        const migration = await pool.connect()
+        await migration.query(
+          `begin; lock table ${tableOf(store)} in exclusive mode`
+        )
+        const transaction =
+          (await sut.beginTransaction()) as PersistenceTransaction & {
+            client: PoolClient
+          }
+        await transaction.client.query(`set local lock_timeout = '200ms'`)
+        const error = await transaction.insertWorkflowState!(newBooking(), {
+          key: 'e'.repeat(64),
+          replaceCompleted: false
+        }).catch((e: unknown) => e)
+        await transaction.rollback()
+        await migration.query('rollback')
+        migration.release()
+        expect(error).not.toBeInstanceOf(WorkflowKeyHeld)
+        expect(error).toMatchObject({ code: '55P03' })
       })
     })
 

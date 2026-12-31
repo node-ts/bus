@@ -7,7 +7,7 @@ import {
   WorkflowKeysDuplicated,
   WorkflowState
 } from '@node-ts/bus-core'
-import { escapeLiteral } from 'pg'
+import { DatabaseError, escapeLiteral } from 'pg'
 import { WorkflowTableLocked } from './error'
 import {
   addColumn,
@@ -200,6 +200,14 @@ export const ensureKeyResourcesExist = async (
 }
 
 /**
+ * Whether a statement that ran out of a `lock_timeout` waited for its table, such as while a migration has it locked, rather
+ * than for a row or a key. Postgres locks a table as it parses the statement, before it sets `HELD_KEY_TIMEOUT`, so the
+ * timeout was one that the application or the database set. Only an error from parsing says where in the statement it is.
+ */
+const isWaitForTable = (error: unknown): boolean =>
+  (error as DatabaseError).position !== undefined
+
+/**
  * Inserts a new workflow state unless another has its key. While another transaction that hasn't ended has inserted the
  * key, it waits for that to end, but not for long.
  *
@@ -250,7 +258,7 @@ export const insertWithKey = async (
       (await insert()) ||
       (replaceCompleted && (await freeCompleted()) && (await insert()))
   } catch (error) {
-    if (hasErrorCode(error, LOCK_NOT_AVAILABLE)) {
+    if (hasErrorCode(error, LOCK_NOT_AVAILABLE) && !isWaitForTable(error)) {
       throw new WorkflowKeyHeld($name, $workflowId, error)
     }
     if (
