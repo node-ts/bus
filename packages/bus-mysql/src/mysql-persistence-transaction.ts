@@ -335,7 +335,7 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
   private runForHandler(
     method: 'query' | 'execute'
   ): (...args: unknown[]) => Promise<unknown> {
-    return async (...args) => {
+    const runInTurn = async (...args: unknown[]): Promise<unknown> => {
       // A client kept after the transaction ended would run in another message's transaction
       this.assertActive(`mysqlTransaction(ctx).${method}`)
       const [statement] = args as [string | { sql: string }]
@@ -364,6 +364,18 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
           ? runStatement()
           : this.runWithSavepoint(runStatement)
       )
+    }
+    return (...args) => {
+      const result = runInTurn(...args)
+      const given = result.then(value => value)
+      // One that isn't awaited is still reported as unhandled for its own error, but not for the one that the message fails
+      // with anyway: that would end the process, even for a query that worked
+      result.catch((error: unknown) => {
+        if (error === this.endedBy) {
+          given.catch(() => undefined)
+        }
+      })
+      return given
     }
   }
 
