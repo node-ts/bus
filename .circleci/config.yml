@@ -131,7 +131,7 @@ jobs:
           # tests run here until it's given one. They share nothing, so two
           # files run at a time. More would keep every CPU busy, which makes
           # the tests that measure time fail.
-          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/bus-(azure-service-bus|mongodb|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda)/).*(src/.+\.|/)integration\.ts$'
+          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/bus-(azure-service-bus|mongodb|mysql|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda)/).*(src/.+\.|/)integration\.ts$'
       - mark-passed
 
   test-rabbitmq:
@@ -237,7 +237,7 @@ jobs:
           steps:
             - run:
                 name: Run what the docs show for each ORM on Postgres
-                command: pnpm run docs:test
+                command: pnpm run docs:test orms
             - run:
                 # Only that it works and loses no message. Times on CI mean nothing.
                 name: Run each benchmark once on Postgres
@@ -253,6 +253,34 @@ jobs:
                 # The docs job does this with the lockfile's version
                 name: Type check an application's own client with this driver
                 command: pnpm run docs:typecheck
+      - mark-passed
+
+  test-mysql:
+    # Runs on the oldest and newest versions of MySQL and MariaDB that are
+    # supported
+    parameters:
+      image:
+        type: string
+    working_directory: ~/repo
+    docker:
+      - image: node:24.11.1
+        environment:
+          MYSQL_URL: mysql://root:password@127.0.0.1:3306?allowPublicKeyRetrieval=true
+      - image: << parameters.image >>
+        environment:
+          # MariaDB's image reads it too
+          MYSQL_ROOT_PASSWORD: password
+    resource_class: medium
+    steps:
+      - setup:
+          build: --filter '@node-ts/bus-mysql...' run build
+      - wait-for-ports:
+          ports: '3306'
+      - integration-test:
+          packages: bus-mysql
+      - run:
+          name: Run what the docs show on MySQL
+          command: pnpm run docs:test mysql
       - mark-passed
 
   test-redis:
@@ -524,6 +552,18 @@ workflows:
           mongodb: 7.9.1
           build: run build
           packages: bus-mongodb
+      - test-mysql:
+          name: test-mysql
+          image: mysql:8.4
+      - test-mysql:
+          name: test-mysql-latest
+          image: mysql:26.10
+      - test-mysql:
+          name: test-mariadb
+          image: mariadb:10.11
+      - test-mysql:
+          name: test-mariadb-latest
+          image: mariadb:13.1
       - test-redis:
           name: test-redis
           image: redis:8
@@ -541,12 +581,12 @@ workflows:
           # runs the one on SQS, since the AWS SDK reads its settings from the
           # environment and not from Nest's configuration.
           name: created-apps-2
-          services: postgres,redis,mongodb,localstack
-          args: --framework nestjs redis-mongodb nestjs-sqs-postgres
+          services: postgres,redis,mongodb,mysql,localstack
+          args: --framework nestjs redis-mongodb redis-mysql nestjs-sqs-postgres
       - examples
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-redis test-valkey azure-service-bus created-apps created-apps-2 examples
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-mysql test-mysql-latest test-mariadb test-mariadb-latest test-redis test-valkey azure-service-bus created-apps created-apps-2 examples
           requires:
             - checks: terminal
             - test: terminal
@@ -555,6 +595,10 @@ workflows:
             - test-sqs: terminal
             - test-databases: terminal
             - test-mongodb-7: terminal
+            - test-mysql: terminal
+            - test-mysql-latest: terminal
+            - test-mariadb: terminal
+            - test-mariadb-latest: terminal
             - test-redis: terminal
             - test-valkey: terminal
             - azure-service-bus: terminal

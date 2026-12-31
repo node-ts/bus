@@ -6,7 +6,7 @@ The source of the consumer docs at https://node-ts.github.io/bus, built with [Vi
 pnpm build             # the packages, which the snippets and API reference are built from
 pnpm docs:dev          # http://localhost:5173/bus/, reloading as you edit
 pnpm docs:typecheck    # type check every snippet against the built packages, esm/ as an ES module app and cjs/ as a CommonJS one
-pnpm docs:test         # run the examples in guide/outbox-orms.md on Postgres (POSTGRES_URL, or docker compose's)
+pnpm docs:test         # run the examples in guide/outbox-orms.md on Postgres and those in persistence/mysql.md on MySQL (POSTGRES_URL and MYSQL_URL, or docker compose's)
 pnpm docs:build        # build to docs/.vitepress/dist; fails on dead links, in the markdown for agents too
 pnpm docs:check-redirects
 pnpm docs:sync-readmes # write the code blocks of the READMEs and AGENTS.md files from snippets/

@@ -19,6 +19,7 @@ Everything is worked out from the bus' configuration: its transport, persistence
 | [Postgres transport](/transports/postgres#provisioning)         | The schema, the messages, queues, subscriptions and dead letters tables, the service's queue, and a subscription per handled message |
 | [Redis](/transports/redis#provisioning)                         | The service queue's stream and its consumer group, and the queue in the subscription set of each handled message                     |
 | [Postgres](/persistence/postgres#provisioning)                  | The schema, a table per workflow state with indexes on its lookups, and the outgoing messages table                                  |
+| [MySQL and MariaDB](/persistence/mysql#provisioning)            | The database, a table per workflow state with indexes on its lookups, and the outgoing messages and inbox tables                     |
 | [MongoDB](/persistence/mongodb#provisioning)                    | A collection per workflow state with indexes on its lookups, and the outgoing messages collection                                    |
 
 A topic or exchange is provisioned for every message the bus handles, and every message in the [message types](/guide/serializers/message-types) passed to `withMessageTypes()`, other than workflow state. That includes messages with a [schema](/guide/messages/schemas#using-it-with-the-rest-of-the-bus), which have an entry too. That way a service that sends a message doesn't depend on the service that handles it being deployed first. The in-memory queue and persistence have nothing to provision.
@@ -228,5 +229,5 @@ A [custom transport](/transports/custom) or [persistence](/persistence/custom) i
 
 - [Deploying](/guide/deploying), for when to provision in a deployment
 - [Pruning old queues and subscriptions](/guide/pruning)
-- [Amazon SQS](/transports/amazon-sqs#provisioning), [RabbitMQ](/transports/rabbitmq#provisioning), [Azure Service Bus](/transports/azure-service-bus#provisioning), the [Postgres transport](/transports/postgres#provisioning), [Redis](/transports/redis#provisioning), [Postgres](/persistence/postgres#provisioning) and [MongoDB](/persistence/mongodb#provisioning), for what each provisions and the permissions it needs
+- [Amazon SQS](/transports/amazon-sqs#provisioning), [RabbitMQ](/transports/rabbitmq#provisioning), [Azure Service Bus](/transports/azure-service-bus#provisioning), the [Postgres transport](/transports/postgres#provisioning), [Redis](/transports/redis#provisioning), [Postgres](/persistence/postgres#provisioning), [MySQL and MariaDB](/persistence/mysql#provisioning) and [MongoDB](/persistence/mongodb#provisioning), for what each provisions and the permissions it needs
 - [`BusInstance.provision`](/api/bus-core/classes/BusInstance#provision), [`ProvisioningPlan`](/api/bus-core/interfaces/ProvisioningPlan) and [`ResourcesNotProvisioned`](/api/bus-core/classes/ResourcesNotProvisioned) in the API reference
