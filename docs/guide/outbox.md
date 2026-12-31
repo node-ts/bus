@@ -134,6 +134,7 @@ When several workflows handle the same message, their states are saved one at a 
 ## See also
 
 - [Using an ORM with the outbox](/guide/outbox-orms)
+- [Saving an aggregate with its events](/ddd/repositories), for domain-driven design
 - [Delayed delivery](/guide/delayed-delivery), which sends the messages left in the table
 - [Retries and dead letters](/guide/recoverability)
 - [Postgres](/persistence/postgres) and [MongoDB](/persistence/mongodb)

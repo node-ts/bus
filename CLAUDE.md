@@ -46,6 +46,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-mongodb`: a persistence.
 - `bus-opentelemetry`: tracing and metrics middleware.
 - `bus-nestjs`: `BusModule` for NestJS.
+- `ddd`: aggregates saved with their domain events, for domain-driven design. The bus and its docs never need it, and it has versions of its own.
 - `bus-cli`: `bus provision`, `bus prune`, `bus failed` and `bus generate-message-types`.
 - `create-bus-app`: `npm create @node-ts/bus-app`, which creates a service from its template.
 - `examples/` holds projects that run with the packages from npm. They aren't in the pnpm workspace.
@@ -113,8 +114,8 @@ They apply to every API and change; [CONTRIBUTING.md](./CONTRIBUTING.md#design-p
 ### Docs
 
 - A PR that changes user-visible behaviour adds or updates its page in `docs/`, following the template and using only the components in `docs/README.md` (`docs/guide/messages/events.md`), with a sidebar entry in `docs/.vitepress/config.mts` for a new page. A moved or removed page gets an entry in `docs/redirects.json`, and a renamed heading that READMEs or code link to keeps its address with `{#old-address}`.
-- TypeScript snippets live in `docs/snippets` and are embedded with `<<< @/snippets/x.ts#region`, never inline. After `pnpm build`, run `pnpm docs:typecheck` and `pnpm docs:build` (which fails on dead links). CI runs them, `pnpm docs:check-redirects` and `pnpm docs:test`, which runs the examples in `docs/guide/outbox-orms.md` on Postgres.
-- The tutorial's files are those of `examples/order-fulfilment`, or of `docs/tutorial/steps` for a file that a later page changes. `tools/check-examples.mjs` does what its pages and the examples' READMEs say, and checks the output they show, so follow the notation in `docs/README.md`. An example keeps to what `create-bus-app` creates, and has no link to the rest of the repo, so that its folder can be copied out.
+- TypeScript snippets live in `docs/snippets` and are embedded with `<<< @/snippets/x.ts#region`, never inline. After `pnpm build`, run `pnpm docs:typecheck` and `pnpm docs:build` (which fails on dead links). CI runs them, `pnpm docs:check-redirects` and `pnpm docs:test`, which runs the examples in `docs/guide/outbox-orms.md` and `docs/ddd` on Postgres and MongoDB.
+- The tutorial's files are those of `examples/order-fulfilment`, or of `docs/tutorial/steps` for a file that a later page changes. The DDD tutorial's are those of `examples/ddd-order` and `docs/ddd/tutorial/steps`. `tools/check-examples.mjs` does what its pages and the examples' READMEs say, and checks the output they show, so follow the notation in `docs/README.md`. An example keeps to what `create-bus-app` creates, and has no link to the rest of the repo, so that its folder can be copied out.
 - Package READMEs are published to npm and follow their template in `docs/README.md` (`packages/bus-rabbitmq/README.md`): install, a minimal example, an adapter's configuration table and links to `https://node-ts.github.io/bus/<page>`. No Development, support or community sections, and no READMEs inside `src/`. Their TypeScript comes from `docs/snippets` through a `<!-- <<< @/snippets/x.ts#region -->` marker: run `pnpm docs:sync-readmes` after changing a snippet, then `pnpm docs:check-readmes`. The `AGENTS.md` files that bus-core and `create-bus-app`'s template publish work the same way. A README change needs a `patch` changeset.
 
 ### Commits and releases

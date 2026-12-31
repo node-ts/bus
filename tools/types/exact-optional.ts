@@ -74,6 +74,12 @@ import {
   TransportTestOptions,
   transportTests
 } from '@node-ts/bus-test'
+import {
+  AggregateStore,
+  defineRepository,
+  StoreContext,
+  UnitOfWork
+} from '@node-ts/ddd'
 // The application's own drivers, which it can pass to the packages
 import { SNSClient } from '@aws-sdk/client-sns'
 import { SQSClient } from '@aws-sdk/client-sqs'
@@ -137,6 +143,8 @@ takesUndefined<Rejected<GenerateMessageTypesOptions>>()
 takesUndefined<Rejected<TransportTestOptions>>()
 takesUndefined<Rejected<TransportAttributeLimits>>()
 takesUndefined<Rejected<TransportConnectionTestOptions>>()
+takesUndefined<Rejected<StoreContext>>()
+takesUndefined<Rejected<Pick<UnitOfWork, 'transaction'>>>()
 
 const postgresConnection = { connection: {}, schemaName: 'bus' }
 const mongodbConnection = { connection: '', databaseName: 'bus' }
@@ -200,6 +208,27 @@ export const azureWithOwnClient = (
   client: ServiceBusClient
 ): AzureServiceBusTransport =>
   new AzureServiceBusTransport({ queueName: 'app' }, client)
+
+interface OrderState {
+  readonly id: string
+  readonly note?: string
+}
+interface NoteChanged {
+  readonly type: 'note-changed'
+}
+export const changeNote = async (
+  store: AggregateStore<OrderState>
+): Promise<OrderState> =>
+  bus.build().transaction(async ctx =>
+    defineRepository<OrderState, NoteChanged>({
+      name: 'Order',
+      store,
+      publish: { 'note-changed': 'private' }
+    }).change(ctx, 'order-1', state => ({
+      state: { ...state, note: 'Ring twice' },
+      events: [{ type: 'note-changed' }]
+    }))
+  )
 
 // A transport of the application's own
 export class OwnTransport extends InMemoryQueue implements Transport {

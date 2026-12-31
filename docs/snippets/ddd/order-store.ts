@@ -2,7 +2,6 @@ import { postgresTransaction } from '@node-ts/bus-postgres'
 import { AggregateStore } from '@node-ts/ddd'
 import { OrderState } from './order.js'
 
-// #region store
 export const orderStore: AggregateStore<OrderState> = {
   async load(ctx, id) {
     const { rows } = await postgresTransaction(ctx).query(
@@ -36,4 +35,3 @@ export const orderStore: AggregateStore<OrderState> = {
     return rowCount === 1
   }
 }
-// #endregion store

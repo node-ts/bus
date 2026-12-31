@@ -18,6 +18,8 @@ It's a library that runs inside your services, so there's no server to operate. 
 - For messages that must be handled in order, or exactly once, use something else. Delivery is at least once, in any order.
 - It needs Node.js 24 or later, and has no version for other languages.
 
+Domain-driven design has a small package of its own, `@node-ts/ddd`, which saves an aggregate together with its events. The bus doesn't need it.
+
 More in [Comparison](https://node-ts.github.io/bus/guide/comparison.md).
 
 ## Install it

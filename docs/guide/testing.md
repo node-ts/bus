@@ -118,5 +118,6 @@ The in-memory queue drops a message that the bus has no handler for when it's se
 ## See also
 
 - [Handling messages](/getting-started/handling-messages)
+- [Testing an aggregate](/ddd/testing), for domain-driven design
 - [Workflow state](/guide/workflows/state) and [timeouts](/guide/workflows/timeouts)
 - [`handlerContext`](/api/bus-core/functions/handlerContext), [`workflowContext`](/api/bus-core/functions/workflowContext) and [`testWorkflow`](/api/bus-core/functions/testWorkflow) in the API reference

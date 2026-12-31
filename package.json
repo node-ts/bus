@@ -12,7 +12,7 @@
     "bench": "node tools/benchmark.mjs",
     "check:packages": "node tools/check-packages.mjs",
     "check:created-apps": "node tools/check-created-apps.mjs",
-    "check:examples": "node tools/check-examples.mjs tutorial order-fulfilment sqs-lambda inversify",
+    "check:examples": "node tools/check-examples.mjs tutorial order-fulfilment ddd-tutorial ddd-order sqs-lambda inversify",
     "check:bundles": "node tools/check-bundles.mjs",
     "check:message-types": "pnpm --recursive --if-present run check:message-types",
     "docs:dev": "pnpm --filter bus-docs run docs:dev",
