@@ -94,6 +94,7 @@ The bus waits for 5 seconds after it notices an outage before `status` changes, 
 | [RabbitMQ](/transports/rabbitmq#configuration)                    | 5 seconds              | 3 minutes, or 31 seconds with `heartbeat=10` |
 | [Amazon SQS](/transports/amazon-sqs)                              | 5 seconds              | 17 seconds                                   |
 | [Azure Service Bus](/transports/azure-service-bus)                | 5 seconds              | 2 minutes                                    |
+| [Google Cloud Pub/Sub](/transports/google-pubsub)                 | 5 seconds              | 40 seconds                                   |
 | [Redis and Valkey](/transports/redis)                             | 5 seconds              | 17 seconds                                   |
 | [NATS](/transports/nats)                                          | 5 seconds              | 20 seconds                                   |
 | [Postgres](/transports/postgres), as the transport or persistence | 11 seconds             | 11 seconds                                   |

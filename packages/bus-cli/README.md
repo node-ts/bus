@@ -110,7 +110,7 @@ Run it with the version and exactly the environment the service runs with: an ou
 
 `bus failed` lists the messages a service couldn't handle or send, with their errors, replays them once the cause is fixed, or removes them. It never prints a message's body, attributes or address:
 
-- `--source dead-letters`: those in the dead letter queue of its transport, on RabbitMQ, SQS, Redis, NATS or Postgres. A replay puts them back in the service's own queue. Those of other services in the same queue are only counted.
+- `--source dead-letters`: those in the dead letter queue of its transport, on RabbitMQ, SQS, Google Cloud Pub/Sub, Redis, NATS or Postgres. A replay puts them back in the service's own queue. Those of other services in the same queue are only counted.
 - `--source stored`: those that a bus with `withDelayedDelivery({ parkAfterRefusals })` stopped trying to send, since its transport kept refusing them.
 
 ```sh

@@ -129,4 +129,4 @@ A service made by [`npm create @node-ts/bus-app`](/getting-started/create-app) a
 - [Tutorial](/tutorial), to build a system of several services step by step
 - [Handling messages](/getting-started/handling-messages), to receive your first message
 - [Dates and classes in messages](/guide/serializers), for messages with Dates, Maps and classes
-- [Transports](/transports), to run on RabbitMQ, Amazon SQS, Azure Service Bus, Redis, NATS or Postgres
+- [Transports](/transports), to run on RabbitMQ, Amazon SQS, Azure Service Bus, Google Cloud Pub/Sub, Redis, NATS or Postgres

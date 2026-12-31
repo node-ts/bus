@@ -64,7 +64,7 @@ Raise the [concurrency](/guide/scaling-and-monitoring#concurrency-and-instances)
 
 - **Which broker is faster.** Each was set up as the tests need it, not tuned, and they don't make the same promises: they differ in what they write to disk before they confirm a message, for example.
 - **What you'll get.** There was no network between the bus and the broker. Over one, each message takes longer, so the concurrency matters more.
-- **Azure Service Bus and Amazon SQS.** Only emulators of them run locally, and how fast those are says nothing about the real service.
+- **Azure Service Bus, Amazon SQS and Google Cloud Pub/Sub.** Only emulators of them run locally, and how fast those are says nothing about the real service.
 
 ## Requests on Amazon SQS
 

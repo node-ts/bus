@@ -37,6 +37,13 @@ const BUNDLES = [
     'sqs-lambda',
     { ...esm, mainFields: ['module', 'main'] }
   ],
+  [
+    'the Google Cloud Pub/Sub transport as ESM',
+    'google-pubsub',
+    // google-gax reads __dirname as it loads
+    { ...esmWithBanner, define: { __dirname: 'import.meta.dirname' } }
+  ],
+  // But the one above
   ['every package as ESM', 'every-package', esmWithBanner],
   ['every package as CommonJS', 'every-package', cjs],
   [

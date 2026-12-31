@@ -5,12 +5,14 @@ packages:
   - docs
 # Dependency install scripts that pnpm may run. None are needed:
 # aws-sdk only prints a maintenance warning, typemoq ships a prebuilt dist,
-# and esbuild, @parcel/watcher and unrs-resolver (both pulled in by jest 30)
+# protobufjs only checks for a version mismatch and prints a warning, and
+# esbuild, @parcel/watcher and unrs-resolver (both pulled in by jest 30)
 # get their native binaries through optionalDependencies.
 allowBuilds:
   '@parcel/watcher': false
   aws-sdk: false
   esbuild: false
+  protobufjs: false
   typemoq: false
   unrs-resolver: false
 # vitepress 1.x, the latest stable major, only accepts vite 5, which has no fix

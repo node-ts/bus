@@ -7,7 +7,7 @@ description: What to do when a message is in the dead letter queue. List dead le
 
 A message in a dead letter queue failed every attempt, and waits there for someone to replay or remove it. Other messages are still handled. This page is for when you've found one.
 
-On RabbitMQ, Amazon SQS, Redis, NATS and Postgres, [`bus failed`](https://www.npmjs.com/package/@node-ts/bus-cli) from `@node-ts/bus-cli` does it, with the bus configuration that a module exports, as [`bus provision`](/guide/provisioning#exporting-the-bus-configuration) does:
+On RabbitMQ, Amazon SQS, Google Cloud Pub/Sub, Redis, NATS and Postgres, [`bus failed`](https://www.npmjs.com/package/@node-ts/bus-cli) from `@node-ts/bus-cli` does it, with the bus configuration that a module exports, as [`bus provision`](/guide/provisioning#exporting-the-bus-configuration) does:
 
 ```sh
 npx bus failed list dist/bus-configuration.js --source dead-letters
@@ -33,6 +33,7 @@ How long you have depends on the broker:
 
 - **Amazon SQS** deletes a dead letter after 14 days by default. For one without a `bus-failure`, which SQS moved itself, the 14 days count from when the message was first sent, not from when it failed.
 - **Redis** deletes them after 14 days by default.
+- **Google Cloud Pub/Sub** deletes them after 31 days, the longest it allows.
 - **RabbitMQ, Azure Service Bus, NATS and Postgres** keep them until you remove them, unless you gave the queue a time limit.
 
 If there are many, look at one first. Messages that failed for the same reason can be replayed together.
@@ -110,17 +111,18 @@ The same is on the bus:
 
 It connects as the service does, but a service doesn't need to read its dead letters, so [`bus provision --permissions`](/guide/provisioning) leaves these out. Give them to whoever runs the command:
 
-| Broker     | What it needs, besides what the service has                                                                                                                                                                                                                                  |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| RabbitMQ   | Nothing over AMQP. If you set [`managementUrl`](#rabbitmq), a user that can use the management API                                                                                                                                                                           |
-| Amazon SQS | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey` |
-| Redis      | The commands `XRANGE` and `XREVRANGE`, for the ACL user                                                                                                                                                                                                                      |
-| NATS       | To publish to `$JS.API.STREAM.INFO.bus-dead-letters`, `$JS.API.STREAM.MSG.GET.bus-dead-letters` and `$JS.API.STREAM.MSG.DELETE.bus-dead-letters`                                                                                                                             |
-| Postgres   | `SELECT` and `DELETE` on `transport_dead_letters`                                                                                                                                                                                                                            |
+| Broker               | What it needs, besides what the service has                                                                                                                                                                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RabbitMQ             | Nothing over AMQP. If you set [`managementUrl`](#rabbitmq), a user that can use the management API                                                                                                                                                                           |
+| Amazon SQS           | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey` |
+| Google Cloud Pub/Sub | The roles `roles/pubsub.subscriber` on the dead letter queue's subscription, `roles/pubsub.viewer` on that and the service queue's, and `roles/pubsub.publisher` on the service queue's topic                                                                                |
+| Redis                | The commands `XRANGE` and `XREVRANGE`, for the ACL user                                                                                                                                                                                                                      |
+| NATS                 | To publish to `$JS.API.STREAM.INFO.bus-dead-letters`, `$JS.API.STREAM.MSG.GET.bus-dead-letters` and `$JS.API.STREAM.MSG.DELETE.bus-dead-letters`                                                                                                                             |
+| Postgres             | `SELECT` and `DELETE` on `transport_dead_letters`                                                                                                                                                                                                                            |
 
 ## Whose message is it? {#shared-queues}
 
-On RabbitMQ, Amazon SQS and Azure Service Bus, **services share one dead letter queue** unless each has [its own](/guide/deploying#naming-queues): `dlq` on SQS, and `dead-letter` on the other two. An event that two services handle can be in there twice, once for each. Postgres, Redis and NATS keep each service's apart.
+On RabbitMQ, Amazon SQS, Azure Service Bus and Google Cloud Pub/Sub, **services share one dead letter queue** unless each has [its own](/guide/deploying#naming-queues): `dlq` on SQS, and `dead-letter` on the others. An event that two services handle can be in there twice, once for each. Postgres, Redis and NATS keep each service's apart.
 
 Each message has to go back to the service that failed on it. That's the `endpoint` in its `bus-failure`, which is the name of that service's queue. `bus failed` compares that with the queue of the bus it's given, and never changes a message of another service. For a message without a `bus-failure`, it asks the broker where it came from.
 
@@ -164,7 +166,7 @@ These errors come from the bus rather than from your code:
 | `EndpointNotFound`, `ReturnAddressInvalid`     | The handler replied to a queue that doesn't exist or can't be used                                                                                                | Fix the [return address](/guide/workflows/request-reply#the-return-address) of the service that sent the request                                                                            |
 | `MessageNotSendable`                           | The handler sent a message that the broker would refuse                                                                                                           | The error names the message and the attribute. [Change it where it's set](/guide/message-attributes#attributes-the-broker-refuses)                                                          |
 
-**Without a `bus-failure`**, the broker moved the message itself, after it was delivered too many times without being settled. That happens on Amazon SQS and Azure Service Bus, and means the same as `MessageAbandoned`: a crash, or a handler that takes longer than the [time it has](/guide/long-running-processes#how-long-a-handler-can-take), 5 minutes by default. One that hangs each time gets there after about 80 minutes on Amazon SQS.
+**Without a `bus-failure`**, the broker moved the message itself, after it was delivered too many times without being settled. That happens on Amazon SQS and Azure Service Bus, and rarely on Google Cloud Pub/Sub, and means the same as `MessageAbandoned`: a crash, or a handler that takes longer than the [time it has](/guide/long-running-processes#how-long-a-handler-can-take), 5 minutes by default. One that hangs each time gets there after about 80 minutes on Amazon SQS.
 
 [Failure metadata](/guide/recoverability#failure-metadata) describes each field, and how to read it from code.
 
