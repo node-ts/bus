@@ -17,7 +17,7 @@ Watch these for each service, whichever broker it uses:
 | The oldest message keeps getting older, or the backlog keeps growing | The service has stopped, or can't keep up                                                                                                                                  |
 | Failed attempts rise                                                 | A dependency is down or a release is broken. You see it before the dead letters, which take 41 minutes with the [default policy](/guide/recoverability#the-default-policy) |
 
-**The backlog leaves out messages that are waiting to be retried**, so it can look empty while everything fails. Alert on failed attempts too. The waiting messages are in the `<queue>-retry-<n>ms` queues on RabbitMQ, the queue's scheduled messages on Azure Service Bus `ZCARD 'bus:{<queue>}:delayed'` on Redis, and `nats stream subjects bus-queue-<queue> 'bus.retry.>'` on NATS. With those being handled, they're also in `ApproximateNumberOfMessagesNotVisible` on Amazon SQS, and the rows with a `visible_at` in the future on Postgres. On a standard SQS queue, `ApproximateAgeOfOldestMessage` also leaves out messages that were received 3 times or more.
+**The backlog leaves out messages that are waiting to be retried**, so it can look empty while everything fails. Alert on failed attempts too. The waiting messages are in the `<queue>-retry-<n>ms` queues on RabbitMQ, the queue's scheduled messages on Azure Service Bus, `ZCARD 'bus:{<queue>}:delayed'` on Redis, and `nats stream subjects 'bus-queue~<queue>' 'bus.retry.>'` on NATS. With those being handled, they're also in `ApproximateNumberOfMessagesNotVisible` on Amazon SQS, and the rows with a `visible_at` in the future on Postgres. On a standard SQS queue, `ApproximateAgeOfOldestMessage` also leaves out messages that were received 3 times or more.
 
 Where to find them:
 
@@ -28,7 +28,7 @@ Where to find them:
 | Azure Service Bus | Active messages of the service queue                                                                                                 | Active messages of the dead letter queue, which is a normal queue                       |
 | Postgres          | The first query below                                                                                                                | The second query below                                                                  |
 | Redis             | `XLEN 'bus:{<queue>}:queue'`, which includes messages being handled                                                                  | `XLEN 'bus:{<queue>}:dead-letter'`                                                      |
-| NATS              | `num_pending` of the service's consumers in `bus-messages` and `bus-queue-<queue>`, such as with `nats consumer report bus-messages` | The messages of `bus.dead-letter.<queue>`, with `nats stream subjects bus-dead-letters` |
+| NATS              | `num_pending` of the service's consumers in `bus-messages` and `bus-queue~<queue>`, such as with `nats consumer report bus-messages` | The messages of `bus.dead-letter.<queue>`, with `nats stream subjects bus-dead-letters` |
 
 For RabbitMQ, `rabbitmqctl list_queues name messages_ready consumers` prints them. For the Postgres transport, with its tables in the `bus` schema:
 

@@ -153,11 +153,11 @@ The `rabbitmqadmin` that comes with RabbitMQ 3.13 takes `name=<queue>` instead o
 
 ```sh
 nats consumer rm bus-messages <queue>
-nats stream rm bus-queue-<queue>
+nats stream rm 'bus-queue~<queue>'
 nats stream purge bus-dead-letters --subject bus.dead-letter.<queue>
 ```
 
-If it had a custom handler with a `topicIdentifier`, also delete the consumer `bus-<queue>` from the stream with that subject.
+If it had a custom handler with a `topicIdentifier`, also delete the consumer `bus~<queue>` from the stream with that subject.
 
 ## Pruning from code
 

@@ -42,13 +42,13 @@ Configure a `NatsTransport` and pass it to the bus configuration:
 
 ## Configuration
 
-| Option       | Default                | Description                                                                                                                                                                                                                                               |
-| ------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queueName`  |                        | The queue this service receives from. Every instance of the service has the same one.                                                                                                                                                                     |
-| `connection` | `{}` (localhost)       | The [`connect()` options](https://github.com/nats-io/nats.js/blob/main/core/README.md#connection-options) of `@nats-io/transport-node`, such as `servers`, `user`, `pass`, `token`, `authenticator` and `tls`.                                            |
-| `prefix`     | `bus`                  | What every stream and subject starts with. Services that send each other messages need the same one. Give each environment that shares a NATS account its own.                                                                                            |
-| `ackWaitMs`  | `30000`                | How long a received message is held for, in milliseconds, before it's delivered again. The bus renews it while the message is handled, so it's how long a message waits after its process stopped. Changing it takes effect once you provision the queue. |
-| `replicas`   | `3`, or `1` on its own | How many servers of a cluster keep each stream that provisioning creates: `1`, `3` or `5`. It doesn't change streams that exist.                                                                                                                          |
+| Option       | Default                | Description                                                                                                                                                                                                                                                                                          |
+| ------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queueName`  |                        | The queue this service receives from. Every instance of the service has the same one.                                                                                                                                                                                                                |
+| `connection` | `{}` (localhost)       | The [`connect()` options](https://github.com/nats-io/nats.js/blob/main/core/README.md#connection-options) of `@nats-io/transport-node`, such as `servers`, `user`, `pass`, `token`, `authenticator` and `tls`. A user and password in the address of a server are ignored, so use `user` and `pass`. |
+| `prefix`     | `bus`                  | What every stream and subject starts with. Services that send each other messages need the same one. Give each environment that shares a NATS account its own.                                                                                                                                       |
+| `ackWaitMs`  | `30000`                | How long a received message is held for, in milliseconds, before it's delivered again. The bus renews it while the message is handled, so it's how long a message waits after its process stopped. Changing it takes effect once you provision the queue.                                            |
+| `replicas`   | `3`, or `1` on its own | How many servers of a cluster keep each stream that provisioning creates: `1`, `3` or `5`. It doesn't change streams that exist.                                                                                                                                                                     |
 
 To connect to a cluster with a credentials file, which holds a JWT and an NKey:
 
@@ -66,13 +66,15 @@ A sent command or published event goes to the subject `bus.message.<$name>`, in 
 NATS drops a message that no service has been provisioned to receive, and doesn't say so: `send()` and `publish()` resolve, and nothing is logged. So [provision](#provisioning) a service that handles a message before another one sends it.
 :::
 
-A service also has a stream of its own, `bus-queue-<queue>`, for replies, retries and replayed dead letters.
+A service that handles an event for the first time can also get earlier ones: those that NATS still keeps for another service.
+
+A service also has a stream of its own, `bus-queue~<queue>`, for replies, retries and replayed dead letters.
 
 `send()` and `publish()` resolve once NATS has stored the message. Until then the transport sends it again, with an id by which NATS recognises a second copy for two minutes.
 
 Each instance only asks for as many messages as it has free workers. It asks both of its streams, so now and then more arrive than it can handle. It holds those until a worker is free, and puts them back after `ackWaitMs`, for another instance.
 
-A message that isn't settled within `ackWaitMs`, such as when the process stops, is delivered again. While it's handled, the bus [renews that time](/guide/long-running-processes#how-long-a-handler-can-take), for up to 5 minutes. A handler that takes longer has its message handled a second time while it's still running. Make handlers idempotent, or use [`withOutbox()`](/guide/outbox), whose inbox skips a copy of a message that was already handled. There's no strict ordering between messages.
+A message that isn't settled within `ackWaitMs`, such as when the process stops, is delivered again. While it's handled, the bus [renews that time](/guide/long-running-processes#how-long-a-handler-can-take), for up to 5 minutes. A handler that takes longer has its message handled a second time while it's still running. If the first run then fails, it changes nothing: the message isn't retried or dead-lettered twice. The same goes for a service that's cut off from NATS, or blocks its event loop, for longer than `ackWaitMs`. Make handlers idempotent, or use [`withOutbox()`](/guide/outbox), whose inbox skips a copy of a message that was already handled. There's no strict ordering between messages.
 
 ### Messages from other systems
 
@@ -84,7 +86,7 @@ nats pub --jetstream 'bus.message.billing/order-paid' \
   -H 'bus-attributes:{"messageId":"a-unique-id","attributes":{},"stickyAttributes":{}}'
 ```
 
-To receive from a stream of another system, use a [custom handler](/guide/messages/system-messages) with a subject of that stream as its `topicIdentifier`. The stream has to exist. Provisioning adds a consumer to it, named `bus-<queue>`, which receives messages published from then on.
+To receive from a stream of another system, use a [custom handler](/guide/messages/system-messages) with a subject of that stream as its `topicIdentifier`. The stream has to exist. Provisioning adds a consumer to it, named `bus~<queue>`, which receives messages published from then on.
 
 ## Retries and dead letters
 
@@ -92,7 +94,7 @@ When the [recoverability policy](/guide/recoverability) retries a message, the t
 
 Deliveries that weren't settled in time aren't failed attempts. They're counted apart, and after 10 in a row the message is [dead-lettered](/guide/recoverability#messages-that-never-finish).
 
-A dead-lettered message goes to the stream `bus-dead-letters`, on the subject `bus.dead-letter.<queue>`, with its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header. A message that can't be parsed goes there straight away. **NATS keeps them until you remove them.** To list, replay or remove them, use [`bus failed --source dead-letters`](/guide/dead-letters#nats).
+A dead-lettered message goes to the stream `bus-dead-letters`, on the subject `bus.dead-letter.<queue>`, with its [failure metadata](/guide/recoverability#failure-metadata) in a `bus-failure` header. A message that can't be parsed goes there straight away. If its headers can't be read either, such as one with a space in a name, its dead letter doesn't have them. **NATS keeps them until you remove them.** To list, replay or remove them, use [`bus failed --source dead-letters`](/guide/dead-letters#nats).
 
 ## Delayed delivery
 
@@ -114,10 +116,10 @@ Messages sent with [`deliverAfter` or `deliverAt`](/guide/delayed-delivery) are 
 | Stream              | Subjects                                      | Holds                                                          |
 | ------------------- | --------------------------------------------- | -------------------------------------------------------------- |
 | `bus-messages`      | `bus.message.<$name>`                         | Sent and published messages, until each service handles them   |
-| `bus-queue-<queue>` | `bus.queue.<queue>` and `bus.retry.<queue>.*` | Replies, retries and replayed dead letters of one service      |
+| `bus-queue~<queue>` | `bus.queue.<queue>` and `bus.retry.<queue>.*` | Replies, retries and replayed dead letters of one service      |
 | `bus-dead-letters`  | `bus.dead-letter.<queue>`                     | Dead letters of every service, until you replay or remove them |
 
-`bus` is the `prefix`. Characters that NATS reserves are written as `=` and their hexadecimal code: a queue called `@hotel/reservations` has the stream `bus-queue-@hotel=2Freservations`. In a message's `$name`, that's `.`, `*`, `>`, `%`, `=` and spaces, but not `/`.
+`bus` is the `prefix`. Characters that NATS reserves are written as `=` and their hexadecimal code: a queue called `@hotel/reservations` has the stream `bus-queue~@hotel=2Freservations`. So is a `~`, which separates the prefix from the queue, so that no two services get the same names. In a message's `$name`, `/` and `~` stay as they are.
 
 ## Provisioning
 
@@ -128,11 +130,11 @@ The transport creates nothing when the service starts. Create its streams and co
 | `nats-stream`       | The [three streams](#streams-and-subjects) above. A send-only bus only provisions `bus-messages`                                                                         |
 | `nats-subscription` | A subject that a consumer of the service receives: its queue, each message it handles, and each `topicIdentifier` of a [custom handler](/guide/messages/system-messages) |
 
-It adds what's missing and never removes anything, so the version that's running keeps receiving. It never changes a stream that exists, and throws `NatsStreamNotUsable` if one has settings that would lose messages. On a cluster with too few servers for `replicas`, it throws `NatsReplicasNotAvailable`.
+It adds what's missing and never removes anything, so the version that's running keeps receiving. It never changes a stream that exists, and throws `NatsStreamNotUsable` if one has settings that would lose messages. It does set `max_deliver`, `max_ack_pending`, `headers_only` and `inactive_threshold` of the service's consumers back to what the bus needs. If a consumer has a setting that NATS can't change, such as its `ack_policy`, it throws `NatsConsumerNotUsable`. On a cluster with too few servers for `replicas`, it throws `NatsReplicasNotAvailable`.
 
-At `initialize()`, the transport checks with read-only calls that all of this exists, and throws `ResourcesNotProvisioned` naming what doesn't. `withResourceVerification(false)` turns that off.
+At `initialize()`, the transport checks with read-only calls that all of this exists, with those settings, and throws `ResourcesNotProvisioned` naming what doesn't. `withResourceVerification(false)` turns that off.
 
-If a consumer is deleted while the service runs, [`bus.health()`](/guide/health-checks) reports the transport as `down`. Provision the service again, and it carries on without a restart.
+If a consumer is deleted or paused while the service runs, [`bus.health()`](/guide/health-checks) reports the transport as `down`. Provision the service again, or resume the consumer, and it carries on without a restart.
 
 ### Permissions
 
@@ -147,17 +149,17 @@ If a consumer is deleted while the service runs, [`bus.health()`](/guide/health-
       "bus.retry.reservations-service.*",
       "bus.dead-letter.reservations-service",
       "$JS.API.STREAM.NAMES",
-      "$JS.API.CONSUMER.INFO.bus-queue-reservations-service.reservations-service",
-      "$JS.API.CONSUMER.MSG.NEXT.bus-queue-reservations-service.reservations-service",
-      "$JS.ACK.bus-queue-reservations-service.reservations-service.>",
-      "$JS.ACK.*.*.bus-queue-reservations-service.reservations-service.>",
+      "$JS.API.CONSUMER.INFO.bus-queue~reservations-service.reservations-service",
+      "$JS.API.CONSUMER.MSG.NEXT.bus-queue~reservations-service.reservations-service",
+      "$JS.ACK.bus-queue~reservations-service.reservations-service.>",
+      "$JS.ACK.*.*.bus-queue~reservations-service.reservations-service.>",
       "$JS.API.CONSUMER.INFO.bus-messages.reservations-service",
       "$JS.API.CONSUMER.MSG.NEXT.bus-messages.reservations-service",
       "$JS.ACK.bus-messages.reservations-service.>",
       "$JS.ACK.*.*.bus-messages.reservations-service.>"
     ]
   },
-  "subscribe": { "allow": ["_INBOX.reservations-service.>"] }
+  "subscribe": { "allow": ["_INBOX.bus.reservations-service.>"] }
 }
 ```
 
@@ -178,6 +180,8 @@ On NATS, that also deletes those of them that are waiting, since they're kept in
 Up to 2 messages of bus.message.reservations/cancel-room are still waiting for this service, and removing the subscription would delete them. It was left as it is.
 ```
 
+**Prune once nothing sends those messages to this service any more.** It counts them again just before it removes the subscription, but one that arrives in that instant is lost.
+
 Normally you only have to wait. The new version receives them, and [dead-letters](/guide/recoverability#leftover-subscriptions) those it has no handler for. Then prune again.
 
 To delete them unread, use the [`nats` CLI](https://github.com/nats-io/natscli) command that the error gives. It sets which subjects the consumer keeps, and asks you to confirm:
@@ -191,7 +195,7 @@ NATS counts all the messages that a consumer hasn't settled together, so the num
 
 ## Replies
 
-A [reply](/guide/workflows/request-reply) from `ctx.reply()` goes straight to the queue of the service that sent the request, which is its `queueName`. A reply to a queue that doesn't exist throws `EndpointNotFound`.
+A [reply](/guide/workflows/request-reply) from `ctx.reply()` goes straight to the queue of the service that sent the request, which is its `queueName`. A reply to a queue that doesn't exist throws `EndpointNotFound`. While NATS doesn't confirm a reply, the transport tries again for up to 30 seconds, and then throws `NatsSendTimedOut`.
 
 ## Message attributes
 

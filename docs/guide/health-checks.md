@@ -100,6 +100,8 @@ The bus waits for 5 seconds after it notices an outage before `status` changes, 
 | [MySQL and MariaDB](/persistence/mysql)                           | 7 seconds              | 10 seconds                                   |
 | [MongoDB](/persistence/mongodb)                                   | 5 seconds              | 10 seconds                                   |
 
+A NATS cluster that lost most of its servers still accepts connections. That's noticed in 20 seconds too.
+
 Once the broker or database answers again, `status` is `healthy` as soon as the bus has reconnected. That took up to 25 seconds for a broker, and it can take up to a minute for a persistence, since the bus waits longer between attempts the longer an outage lasts.
 
 It can take longer:
