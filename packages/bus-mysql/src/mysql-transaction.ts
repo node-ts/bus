@@ -35,7 +35,7 @@ export { MysqlTransactionClient } from './mysql-persistence-transaction'
  * @example
  * const placeOrderHandler = handlerFor(PlaceOrder, async (message, _attributes, ctx) => {
  *   await mysqlTransaction(ctx).execute('insert into orders (id) values (?)', [message.orderId])
- *   await ctx.publish(new OrderPlaced(message.orderId))
+ *   await ctx.publish(OrderPlaced({ orderId: message.orderId }))
  * })
  */
 export const mysqlTransaction = (

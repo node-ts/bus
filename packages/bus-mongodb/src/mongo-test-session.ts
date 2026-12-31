@@ -11,7 +11,7 @@ import { MongodbPersistenceTransaction } from './mongodb-persistence-transaction
  * @example
  * const session = {}
  * const ctx = handlerContext({ transaction: mongoTestSession(session) })
- * await placeOrderHandler.messageHandler(new PlaceOrder('1'), messageAttributes(), ctx)
+ * await placeOrderHandler.messageHandler(PlaceOrder({ orderId: '1' }), messageAttributes(), ctx)
  * // the handler passed { session } to its collection
  */
 export const mongoTestSession = (session: object = {}): unknown =>

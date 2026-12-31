@@ -17,7 +17,7 @@ import {
  *     execute: async (...args: unknown[]) => { statements.push(args); return [[], []] }
  *   })
  * }
- * await placeOrderHandler.messageHandler(new PlaceOrder('1'), attributes, ctx)
+ * await placeOrderHandler.messageHandler(PlaceOrder({ orderId: '1' }), attributes, ctx)
  */
 export const mysqlTestTransaction = (client: {
   query?: (...args: never[]) => unknown

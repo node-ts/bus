@@ -8,7 +8,7 @@ import { BusConfiguration } from './bus-configuration'
  * const bus = Bus.configure().withHandler(placeOrderHandler).build()
  * await bus.initialize()
  * await bus.start()
- * await bus.send(new PlaceOrder('order-1'))
+ * await bus.send(PlaceOrder({ orderId: 'order-1' }))
  */
 export class Bus {
   private constructor() {}

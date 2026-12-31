@@ -30,7 +30,7 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
    * @param workflowState the state. `$workflowId` defaults to a new id, `$status` to running and `$version` to 1.
    * @returns the scenario
    * @example
-   * const result = await testWorkflow(orderWorkflow).given({ orderId: '1' }).when(new CardCharged('1'))
+   * const result = await testWorkflow(orderWorkflow).given({ orderId: '1' }).when(CardCharged({ orderId: '1' }))
    */
   given(
     workflowState: Partial<TWorkflowState>
@@ -69,7 +69,7 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
    * @example
    * const scenario = testWorkflow(orderWorkflow)
    * const started = await scenario.when(OrderPlaced({ orderId: '1' }))
-   * deepStrictEqual(started.sent.map(s => s.message), [new ChargeCard('1')])
+   * deepStrictEqual(started.sent.map(s => s.message), [ChargeCard({ orderId: '1' })])
    */
   when(
     message: Message,

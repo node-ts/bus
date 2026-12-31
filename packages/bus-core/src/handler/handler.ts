@@ -51,7 +51,7 @@ export interface Handler<
  * @returns Anything. A returned promise is awaited, and the value it resolves to is ignored
  * @example
  * const placeOrderHandler: FunctionHandler<PlaceOrder> = async (message, _attributes, ctx) =>
- *   ctx.publish(new OrderPlaced(message.orderId))
+ *   ctx.publish(OrderPlaced({ orderId: message.orderId }))
  */
 export type FunctionHandler<
   TMessage,

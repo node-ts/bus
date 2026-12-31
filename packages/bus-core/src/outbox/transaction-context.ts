@@ -13,7 +13,7 @@ import { BusSender } from '../handler'
  * @example
  * await bus.transaction(async ctx => {
  *   await postgresTransaction(ctx).query('insert into orders (id) values ($1)', [orderId])
- *   await ctx.publish(new OrderPlaced(orderId))
+ *   await ctx.publish(OrderPlaced({ orderId }))
  * })
  */
 export interface TransactionContext extends BusSender {

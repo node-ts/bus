@@ -14,7 +14,7 @@ import { PostgresPersistenceTransaction } from './postgres-persistence-transacti
  *   ...fakeContext,
  *   transaction: postgresTestTransaction({ query: async (...args: unknown[]) => { queries.push(args) } })
  * }
- * await placeOrderHandler.messageHandler(new PlaceOrder('1'), attributes, ctx)
+ * await placeOrderHandler.messageHandler(PlaceOrder({ orderId: '1' }), attributes, ctx)
  */
 export const postgresTestTransaction = (client: {
   query: (...args: never[]) => unknown
