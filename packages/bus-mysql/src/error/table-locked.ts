@@ -1,6 +1,6 @@
 /**
- * Thrown by `provision()` when it can't add an index to a table that exists, such as that of a field a workflow is now
- * looked up by, because transactions that use the table kept it locked. It gives up rather than wait, since everything
+ * Thrown by `provision()` when it can't add an index, or the column it's on, to a table that exists, such as that of a
+ * field a workflow is now looked up by, or of its key, because transactions that use the table kept it locked. It gives up rather than wait, since everything
  * else that uses the table would wait behind it.
  */
 export class TableLocked extends Error {
@@ -9,7 +9,8 @@ export class TableLocked extends Error {
 
   /**
    * @param table the quoted name of the table, with its database
-   * @param index the index it couldn't add. That of a field that a workflow is looked up by has the field in its name.
+   * @param index the index it couldn't add. That of a field that a workflow is looked up by has the field in its name, and that of its key
+   * is `workflow_key`.
    * @param tries how many times it tried
    */
   constructor(
