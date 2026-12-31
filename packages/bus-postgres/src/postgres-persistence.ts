@@ -3,6 +3,7 @@ import {
   ClaimOutgoingMessagesOptions,
   closeOrDestroy,
   DisposeOptions,
+  InsertWorkflowStateOptions,
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
@@ -60,6 +61,14 @@ import {
   RUNTIME_ROLE
 } from './postgres-sql'
 import { TRANSPORT_RELATION_NAMES } from './postgres-transport-tables'
+import {
+  ensureKeyResourcesExist,
+  findMissingKeyResources,
+  insertWithKey,
+  KEY_COLUMN_NAME,
+  KEY_INDEX_PREDICATE,
+  KeyedTable
+} from './postgres-workflow-key'
 
 /**
  * The name of the field that stores workflow state as JSON in the database row.
@@ -400,7 +409,8 @@ export class PostgresPersistence implements Persistence {
   /**
    * Checks, unless `verifyResources` is off, that the schema, the outgoing messages and inbox tables and their
    * indexes, and the table and indexes of each workflow exist, by looking their names up with `to_regclass`. When the
-   * bus parks messages, it also checks the column that takes. It creates nothing.
+   * bus parks messages, it also checks the column that takes, and for a workflow with a key, the column and unique index
+   * that keep it unique. It creates nothing.
    * @param options the workflows of the bus, and whether to check their tables exist
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
@@ -435,7 +445,9 @@ export class PostgresPersistence implements Persistence {
    * up by. Each is only created if it doesn't exist, and it's safe to run from several processes at once.
    *
    * The outgoing messages table of 2.0 lacks a column that parking messages needs. It's only added to an existing table
-   * for a bus that parks messages, since that locks the table for a moment.
+   * for a bus that parks messages, since that locks the table for a moment. In the same way, only the table of a workflow
+   * whose `startedBy` has a mapping gets a column for its key, with a unique index, whose creation stops writes to the
+   * table while Postgres reads it.
    *
    * It needs permission to create the schema (or to create in it, if it exists) and tables in it.
    * @param options the workflows of the bus, and whether it's a dry run
@@ -443,6 +455,8 @@ export class PostgresPersistence implements Persistence {
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
    * @throws OutgoingMessagesTableLocked if a column has to be added, and transactions that use the table don't end
+   * @throws WorkflowTableLocked if a workflow's table needs what keeps its keys unique, and transactions that use it don't
+   * end
    * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async provision(
@@ -456,7 +470,8 @@ export class PostgresPersistence implements Persistence {
         new workflow.workflowStateType().$name,
         schemaName
       ),
-      indexes: resolveWorkflowIndexes(workflow.lookupFields)
+      indexes: resolveWorkflowIndexes(workflow.lookupFields),
+      hasKey: workflow.hasKey ?? false
     }))
     const plan: ProvisioningPlan = {
       adapter: 'PostgresPersistence',
@@ -495,7 +510,7 @@ export class PostgresPersistence implements Persistence {
           name: INBOX_INDEX_NAME,
           properties: { table: this.inboxTable(), keys: 'processed_at' }
         },
-        ...workflowTables.flatMap(({ table, indexes }) => [
+        ...workflowTables.flatMap(({ table, indexes, hasKey }) => [
           {
             type: 'postgres-table',
             name: table.qualifiedName,
@@ -509,7 +524,26 @@ export class PostgresPersistence implements Persistence {
               keys: index.keys,
               ...(index.predicate ? { predicate: index.predicate } : {})
             }
-          }))
+          })),
+          ...(hasKey
+            ? [
+                {
+                  type: 'postgres-column',
+                  name: `${table.qualifiedName}.${escapeIdentifier(KEY_COLUMN_NAME)}`,
+                  properties: { table: table.qualifiedName }
+                },
+                {
+                  type: 'postgres-index',
+                  name: resolveKeyIndexName(table),
+                  properties: {
+                    table: table.qualifiedName,
+                    keys: KEY_COLUMN_NAME,
+                    predicate: KEY_INDEX_PREDICATE,
+                    unique: true
+                  }
+                }
+              ]
+            : [])
         ])
       ],
       runtimePermissions: {
@@ -546,11 +580,18 @@ export class PostgresPersistence implements Persistence {
       )
     }
     await this.ensureInboxTableExists()
-    for (const { table, indexes } of workflowTables) {
+    for (const { table, indexes, hasKey } of workflowTables) {
       await this.ensureTableExists(table)
       await Promise.all(
         indexes.map(async index => this.ensureIndexExists(table, index))
       )
+      if (hasKey) {
+        await ensureKeyResourcesExist(
+          this.postgres,
+          this.logger,
+          resolveKeyedTable(table)
+        )
+      }
     }
     return plan
   }
@@ -583,6 +624,13 @@ export class PostgresPersistence implements Persistence {
     workflowState: WorkflowStateType
   ): Promise<void> {
     await this.writeWorkflowState(this.postgres, workflowState)
+  }
+
+  async insertWorkflowState<WorkflowStateType extends WorkflowState>(
+    workflowState: WorkflowStateType,
+    options: InsertWorkflowStateOptions
+  ): Promise<void> {
+    await this.writeNewWorkflowState(this.postgres, workflowState, options)
   }
 
   async storeOutgoingMessages(
@@ -754,6 +802,8 @@ export class PostgresPersistence implements Persistence {
       getWorkflowState: async query => this.queryWorkflowState(client, query),
       saveWorkflowState: async workflowState =>
         this.writeWorkflowState(client, workflowState),
+      insertWorkflowState: async (workflowState, insertOptions) =>
+        this.writeNewWorkflowState(client, workflowState, insertOptions),
       storeOutgoingMessages: async outgoingMessages =>
         insertOutgoingMessages(
           client,
@@ -862,6 +912,30 @@ export class PostgresPersistence implements Persistence {
       workflowState,
       plainWorkflowState,
       newVersion
+    )
+  }
+
+  /**
+   * Inserts a workflow state under its key
+   * @throws WorkflowKeyConflict if another state has it
+   */
+  private async writeNewWorkflowState(
+    postgres: Queryable,
+    workflowState: WorkflowState,
+    options: InsertWorkflowStateOptions
+  ): Promise<void> {
+    const { $name, $workflowId, $version } = workflowState
+    this.logger.debug('Inserting new workflow state with a key', {
+      workflowStateName: $name,
+      id: $workflowId
+    })
+    await insertWithKey(
+      postgres,
+      resolveKeyedTable(
+        resolveWorkflowTable($name, this.configuration.schemaName)
+      ),
+      { ...workflowState, $version: $version + 1 },
+      options
     )
   }
 
@@ -1073,6 +1147,18 @@ export class PostgresPersistence implements Persistence {
       !(await hasFailureColumn(this.postgres, table))
     ) {
       missing.push(describeFailureColumn(table))
+    }
+    for (const { workflowStateType, hasKey } of workflows) {
+      if (hasKey) {
+        missing.push(
+          ...(await findMissingKeyResources(
+            this.postgres,
+            resolveKeyedTable(
+              resolveWorkflowTable(new workflowStateType().$name, schemaName)
+            )
+          ))
+        )
+      }
     }
     return [...new Set(missing)]
   }
@@ -1301,6 +1387,22 @@ const resolveIndexName = (
     IDENTIFIER_MAX_BYTES - Buffer.byteLength(suffix)
   )
   return `${prefix}${suffix}`
+}
+
+/**
+ * Resolves the unquoted name of the unique index on the keys of a workflow. No field of a state starts with `$` other than
+ * the bus' own, so it can't be the name of the index on a field.
+ */
+const resolveKeyIndexName = (table: WorkflowTable): string =>
+  resolveIndexName(table, '$key')
+
+const resolveKeyedTable = (table: WorkflowTable): KeyedTable => {
+  const indexName = resolveKeyIndexName(table)
+  return {
+    table: table.qualifiedName,
+    indexName: escapeIdentifier(indexName),
+    qualifiedIndexName: `${escapeIdentifier(table.schemaName)}.${escapeIdentifier(indexName)}`
+  }
 }
 
 /**
