@@ -88,7 +88,7 @@ Messages travel as JSON. To use Dates, Maps, Sets, bigints or classes in them, [
 
 The in-memory transport and persistence lose everything when the process stops. In production, add:
 
-- **a transport**, which carries the messages: [@node-ts/bus-rabbitmq](https://www.npmjs.com/package/@node-ts/bus-rabbitmq), [@node-ts/bus-sqs](https://www.npmjs.com/package/@node-ts/bus-sqs), [@node-ts/bus-azure-service-bus](https://www.npmjs.com/package/@node-ts/bus-azure-service-bus), [@node-ts/bus-redis](https://www.npmjs.com/package/@node-ts/bus-redis) or [@node-ts/bus-postgres](https://www.npmjs.com/package/@node-ts/bus-postgres)
+- **a transport**, which carries the messages: [@node-ts/bus-rabbitmq](https://www.npmjs.com/package/@node-ts/bus-rabbitmq), [@node-ts/bus-sqs](https://www.npmjs.com/package/@node-ts/bus-sqs), [@node-ts/bus-azure-service-bus](https://www.npmjs.com/package/@node-ts/bus-azure-service-bus), [@node-ts/bus-google-pubsub](https://www.npmjs.com/package/@node-ts/bus-google-pubsub), [@node-ts/bus-redis](https://www.npmjs.com/package/@node-ts/bus-redis) or [@node-ts/bus-postgres](https://www.npmjs.com/package/@node-ts/bus-postgres)
 - **a persistence**, which stores sagas, delayed messages and the outbox: [@node-ts/bus-postgres](https://www.npmjs.com/package/@node-ts/bus-postgres) or [@node-ts/bus-mongodb](https://www.npmjs.com/package/@node-ts/bus-mongodb)
 
 ## Learn more

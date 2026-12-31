@@ -104,13 +104,14 @@ A [custom handler](/guide/messages/system-messages) without a `topicIdentifier` 
 For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
 :::
 
-Once no running version of the service handles the message, remove the subscription. On Amazon SQS and RabbitMQ, `bus prune --apply` does it. To do it by hand:
+Once no running version of the service handles the message, remove the subscription. On Amazon SQS, RabbitMQ and Google Cloud Pub/Sub, `bus prune --apply` does it. To do it by hand:
 
 | Transport                                          | How to remove it                                                                                                                                                                                                              |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Amazon SQS](/transports/amazon-sqs)               | List the queue's subscriptions with `aws sns list-subscriptions --query "Subscriptions[?Endpoint=='<queue ARN>']"`, then `aws sns unsubscribe --subscription-arn <ARN>`. If other tooling manages them, remove it there       |
 | [RabbitMQ](/transports/rabbitmq)                   | List the bindings with `rabbitmqctl list_bindings source_name destination_name`, then unbind the message's exchange from the queue on the queue's page of the management UI. Keep the binding to the exchange named `<queue>` |
 | [Azure Service Bus](/transports/azure-service-bus) | Delete the subscription named after the queue from the message's topic, in the Azure portal or with `az servicebus topic subscription delete`                                                                                 |
+| [Google Cloud Pub/Sub](/transports/google-pubsub)  | Delete the subscription named `<queue>.from.<topic>`, in the Google Cloud console or with `gcloud pubsub subscriptions delete`                                                                                                |
 | [Postgres](/transports/postgres)                   | `delete from "<schema>".transport_subscriptions where queue = '<queue>' and message_name = '<$name>'`                                                                                                                         |
 | [Redis](/transports/redis)                         | `SREM 'bus:subscriptions:<$name>' <queue>`                                                                                                                                                                                    |
 
@@ -153,6 +154,7 @@ What counts as a delivery that didn't finish depends on the transport:
 | [Postgres](/transports/postgres) and [Redis](/transports/redis)           | The message wasn't settled or renewed within `visibilityTimeoutMs`                                                            | The bus, after 10                                                                          |
 | [Amazon SQS](/transports/amazon-sqs) and [Lambda](/transports/sqs-lambda) | It can't be told from a failed attempt                                                                                        | SQS, after [`maxReceiveCount`](#the-sqs-redrive-policy) receives, without failure metadata |
 | [Azure Service Bus](/transports/azure-service-bus)                        | It can't be told from a delivery that was throttled                                                                           | Service Bus, after `maxDeliveryCount` deliveries, without failure metadata                 |
+| [Google Cloud Pub/Sub](/transports/google-pubsub)                         | The message wasn't acknowledged or renewed within `ackDeadlineSeconds`. Google's count is approximate                         | The bus, after 10                                                                          |
 
 A slow handler doesn't count, since the bus [renews its message](/guide/long-running-processes#how-long-a-handler-can-take) for up to 5 minutes. One that never finishes counts each time that has passed, so its message is dead-lettered after about 55 minutes, or 80 on Amazon SQS. Give the calls it makes a timeout, or lower `withMaxLeaseRenewal()`, to have it tried again sooner.
 
@@ -179,6 +181,7 @@ A message that was failed with `failMessage()` without anything throwing has a `
 | [RabbitMQ](/transports/rabbitmq)                   | an AMQP header on the dead-lettered message                                                                                               |
 | [Amazon SQS](/transports/amazon-sqs)               | an SQS message attribute on the dead-lettered message. The SNS envelope in its body, with the message's attributes, is kept               |
 | [Azure Service Bus](/transports/azure-service-bus) | an application property on the dead-lettered message, which the service queue forwards to the dead letter queue with its other properties |
+| [Google Cloud Pub/Sub](/transports/google-pubsub)  | a `bus-failure` attribute on the dead-lettered message, split into several when it's over 1,024 bytes                                     |
 | [Redis](/transports/redis)                         | a `bus-failure` field of the entry in the queue's dead letter stream                                                                      |
 | In-memory queue                                    | the dead-lettered message's `raw.headers`                                                                                                 |
 

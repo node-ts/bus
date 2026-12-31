@@ -195,6 +195,7 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Amazon SQS', link: '/transports/amazon-sqs' },
       { text: 'AWS Lambda (SQS)', link: '/transports/sqs-lambda' },
       { text: 'Azure Service Bus', link: '/transports/azure-service-bus' },
+      { text: 'Google Cloud Pub/Sub', link: '/transports/google-pubsub' },
       { text: 'Redis', link: '/transports/redis' },
       { text: 'Postgres as a queue', link: '/transports/postgres' }
     ]

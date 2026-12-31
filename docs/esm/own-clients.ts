@@ -5,8 +5,10 @@ import {
   ServiceBusAdministrationClient,
   ServiceBusClient
 } from '@azure/service-bus'
+import { PubSub } from '@google-cloud/pubsub'
 import { AzureServiceBusTransport } from '@node-ts/bus-azure-service-bus'
 import { HandlerContext } from '@node-ts/bus-core'
+import { GooglePubSubTransport } from '@node-ts/bus-google-pubsub'
 import {
   MongodbPersistence,
   mongoSession,
@@ -21,6 +23,11 @@ export const azureServiceBus = new AzureServiceBusTransport(
   { queueName: 'orders-service' },
   new ServiceBusClient('Endpoint=sb://localhost'),
   new ServiceBusAdministrationClient('Endpoint=sb://localhost')
+)
+
+export const googlePubSub = new GooglePubSubTransport(
+  { queueName: 'orders-service' },
+  new PubSub({ projectId: 'orders' })
 )
 
 export const sqs = new SqsTransport(

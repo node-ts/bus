@@ -21,7 +21,7 @@ SqsTransport (1 resource)
   sns-subscription  arn:aws:sns:us-east-1:123456789012:reservations-cancel-room -> arn:aws:sqs:us-east-1:123456789012:reservations-service
 ```
 
-It works on [Amazon SQS](/transports/amazon-sqs#pruning) and [RabbitMQ](/transports/rabbitmq#pruning), whose pages list the permissions it needs on top of provisioning's. The other transports don't implement it yet, so it says there's nothing to prune.
+It works on [Amazon SQS](/transports/amazon-sqs#pruning), [RabbitMQ](/transports/rabbitmq#pruning) and [Google Cloud Pub/Sub](/transports/google-pubsub#pruning), whose pages list the permissions it needs on top of provisioning's. The other transports don't implement it yet, so it says there's nothing to prune.
 
 ## When to prune
 

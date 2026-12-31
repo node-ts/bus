@@ -84,6 +84,8 @@ npm needs the `--` before the options. For NestJS, add `--framework nestjs`. The
 
 **Azure Service Bus isn't a choice**, because its emulator needs about 2 GB of memory, a SQL Server container and your agreement to the licences of both, and code that a real namespace doesn't. To use it, choose another transport and replace `createTransport()` in `src/transport.ts`, as [Azure Service Bus](/transports/azure-service-bus) shows.
 
+**Google Cloud Pub/Sub isn't a choice either**, because its emulator is a download of over 1 GB. Replace `createTransport()` in the same way, as [Google Cloud Pub/Sub](/transports/google-pubsub) shows.
+
 The service uses npm. With another package manager, change the `Dockerfile` to install with it.
 
 ## See also

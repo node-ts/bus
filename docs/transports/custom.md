@@ -112,7 +112,7 @@ The suite builds its own bus around the transport, provisions it with `bus.provi
 
 <<< @/snippets/transports/my-transport-connection.integration.ts#suite
 
-Pass `{ keepsConnecting: true }` as the third argument if `connect()` keeps trying to reach the broker instead of rejecting, and `noticesFrozenBroker: true` if `connectionHealth()` reports within a minute that the broker stopped answering, to check that too. With `confidential: ['user', 'password']`, it also checks that these are never shown.
+Pass `{ keepsConnecting: true }` as the third argument if `connect()` keeps trying to reach the broker instead of rejecting, and `noticesFrozenBroker: true` if `connectionHealth()` reports within a minute that the broker stopped answering, to check that too. If your client leaves a connection to a broker that stopped answering open, on a socket that doesn't keep the process running, pass `leavesFrozenConnections: true` and test that a process ends. With `confidential: ['user', 'password']`, it also checks that these are never shown.
 
 `deadLetterTests()` is for a transport with `deadLetters`. It has two services fail on one event, and checks that each lists, replays and removes only its own, that nothing is lost when a process is killed part way, and that nothing changes when the service's queue is gone. See how the [Postgres transport](https://github.com/node-ts/bus/blob/master/packages/bus-postgres/src/postgres-dead-letters.integration.ts) runs it.
 

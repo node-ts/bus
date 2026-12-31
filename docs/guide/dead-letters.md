@@ -33,6 +33,7 @@ How long you have depends on the broker:
 
 - **Amazon SQS** deletes a dead letter after 14 days by default. For one without a `bus-failure`, which SQS moved itself, the 14 days count from when the message was first sent, not from when it failed.
 - **Redis** deletes them after 14 days by default.
+- **Google Cloud Pub/Sub** deletes them after 31 days, the longest it allows.
 - **RabbitMQ, Azure Service Bus and Postgres** keep them until you remove them, unless you gave the queue a time limit.
 
 If there are many, look at one first. Messages that failed for the same reason can be replayed together.
@@ -119,7 +120,7 @@ It connects as the service does, but a service doesn't need to read its dead let
 
 ## Whose message is it? {#shared-queues}
 
-On RabbitMQ, Amazon SQS and Azure Service Bus, **services share one dead letter queue** unless each has [its own](/guide/deploying#naming-queues): `dlq` on SQS, and `dead-letter` on the other two. An event that two services handle can be in there twice, once for each. Postgres and Redis keep each service's apart.
+On RabbitMQ, Amazon SQS, Azure Service Bus and Google Cloud Pub/Sub, **services share one dead letter queue** unless each has [its own](/guide/deploying#naming-queues): `dlq` on SQS, and `dead-letter` on the others. An event that two services handle can be in there twice, once for each. Postgres and Redis keep each service's apart.
 
 Each message has to go back to the service that failed on it. That's the `endpoint` in its `bus-failure`, which is the name of that service's queue. `bus failed` compares that with the queue of the bus it's given, and never changes a message of another service. For a message without a `bus-failure`, it asks the broker where it came from.
 
@@ -163,7 +164,7 @@ These errors come from the bus rather than from your code:
 | `EndpointNotFound`, `ReturnAddressInvalid`     | The handler replied to a queue that doesn't exist or can't be used                                                                                                | Fix the [return address](/guide/workflows/request-reply#the-return-address) of the service that sent the request                                                                            |
 | `MessageNotSendable`                           | The handler sent a message that the broker would refuse                                                                                                           | The error names the message and the attribute. [Change it where it's set](/guide/message-attributes#attributes-the-broker-refuses)                                                          |
 
-**Without a `bus-failure`**, the broker moved the message itself, after it was delivered too many times without being settled. That happens on Amazon SQS and Azure Service Bus, and means the same as `MessageAbandoned`: a crash, or a handler that takes longer than the [time it has](/guide/long-running-processes#how-long-a-handler-can-take), 5 minutes by default. One that hangs each time gets there after about 80 minutes on Amazon SQS.
+**Without a `bus-failure`**, the broker moved the message itself, after it was delivered too many times without being settled. That happens on Amazon SQS and Azure Service Bus, and rarely on Google Cloud Pub/Sub, and means the same as `MessageAbandoned`: a crash, or a handler that takes longer than the [time it has](/guide/long-running-processes#how-long-a-handler-can-take), 5 minutes by default. One that hangs each time gets there after about 80 minutes on Amazon SQS.
 
 [Failure metadata](/guide/recoverability#failure-metadata) describes each field, and how to read it from code.
 

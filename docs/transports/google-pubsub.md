@@ -1,0 +1,186 @@
+---
+title: Google Cloud Pub/Sub
+titleTemplate: ':title transport | @node-ts/bus'
+description: Send events and commands between TypeScript services on Google Cloud Pub/Sub, with retries and dead letters, using @node-ts/bus-google-pubsub.
+---
+
+# Google Cloud Pub/Sub
+
+[Pub/Sub](https://cloud.google.com/pubsub/docs/overview) is Google Cloud's managed message broker. `@node-ts/bus-google-pubsub` sends each message to a topic of its own, and each service has a subscription to the topic of every message it handles. Failed messages are retried after the delay your [recoverability policy](/guide/recoverability) chooses, however long that is, and `bus provision` creates the topics and subscriptions at deploy time. This page covers installing, configuring and provisioning it.
+
+<PackageBadge pkg="bus-google-pubsub" />
+
+## Installation
+
+::: code-group
+
+```sh [npm]
+npm i @node-ts/bus-google-pubsub @node-ts/bus-core
+```
+
+```sh [pnpm]
+pnpm add @node-ts/bus-google-pubsub @node-ts/bus-core
+```
+
+```sh [yarn]
+yarn add @node-ts/bus-google-pubsub @node-ts/bus-core
+```
+
+:::
+
+Google's client depends on `protobufjs`, whose install script only prints a warning. If your package manager asks whether it may run, such as pnpm with `allowBuilds`, you can refuse it.
+
+Configure a `GooglePubSubTransport` and pass it to the bus configuration:
+
+<<< @/snippets/google-pubsub.ts
+
+## Credentials
+
+The transport uses Google's [application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials):
+
+- **On Google Cloud**, attach a service account to what runs the service.
+- **On your computer**, run `gcloud auth application-default login`, or use [the emulator](#running-it-locally).
+- **Anywhere else**, set `GOOGLE_APPLICATION_CREDENTIALS` to a credentials file.
+
+For other credentials, pass your own `PubSub` client. The transport makes connections with its settings, and doesn't close it:
+
+<<< @/snippets/google-pubsub-client.ts
+
+Without credentials `initialize()` rejects with `GooglePubSubCredentialsMissing`, and without a project with `GooglePubSubProjectMissing`.
+
+## Configuration
+
+| Option                    | Default       | Description                                                                                                                                                                                                                                           |
+| ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queueName`               |               | The name of the service. Its queue, and its subscription to each message, are named after it.                                                                                                                                                         |
+| `deadLetterQueueName`     | `dead-letter` | Where messages go once they're out of attempts. Every service shares the default, so give each its own.                                                                                                                                               |
+| `projectId`               |               | The project of the topics and subscriptions. The default is that of the `PubSub` client you pass, then `PUBSUB_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, and that of the credentials.                                                                      |
+| `ackDeadlineSeconds`      | `30`          | How long Pub/Sub holds a message before it delivers it again, from 10 to 600. The bus [renews it](/guide/long-running-processes#how-long-a-handler-can-take) while a handler runs, so it mostly sets how soon a message is tried again after a crash. |
+| `messageRetentionSeconds` | `604800`      | How long Pub/Sub keeps a message that isn't handled, from 600 to 2,678,400 (31 days). It's then lost.                                                                                                                                                 |
+| `resolveTopicName`        |               | Maps a message name to its topic. By default a leading `@` is dropped, and characters other than letters, digits, `_` and `-` become `-`, so `@acme/orders/order-placed` is sent to `acme-orders-order-placed`.                                       |
+
+## Topology
+
+For a service with the `queueName` `billing`, the transport uses:
+
+- a topic for each message, named by `resolveTopicName`. `send()` and `publish()` both send to it.
+- `billing.from.<topic>`, a subscription to the topic of each message the service handles, and to each `topicIdentifier` of a [custom handler](/guide/messages/system-messages). That can be the name of a topic, or its path in another project, such as `projects/other/topics/uploads`.
+- `billing.queue`, a topic with one subscription. Only [replies](#replies), retries and replayed dead letters go there.
+- `<deadLetterQueueName>.dlq`, a topic with one subscription, which keeps dead letters for 31 days.
+
+A message that no service subscribes to is dropped by its topic. Messages are delivered in any order: the transport sets no ordering key.
+
+The transport asks for messages only while a worker is free, and takes them from the subscriptions in turn, so a message with a backlog doesn't keep the others waiting. Each subscription is polled with a request of its own, and there's one connection for every 80.
+
+## Retries and dead-lettering
+
+To retry a message, the transport publishes a copy to `billing.queue`, with one more failed attempt, and then acknowledges the original. If the process stops between the two, the message is handled twice rather than lost, so make handlers [idempotent](/guide/outbox).
+
+Pub/Sub can't publish a message for later. The copy says when it's due, and the service that receives it has Pub/Sub hide it until then. Pub/Sub does that for 10 minutes at the most, so a longer delay takes several copies.
+
+When the policy dead-letters a message, the transport publishes it to the dead letter queue with its attributes and its [failure metadata](/guide/recoverability#failure-metadata). [`bus failed`](/guide/dead-letters#bus-failed) lists, replays and removes them.
+
+**Pub/Sub never says that a queue is empty.** `bus failed list` therefore always says that its list may be incomplete, and exits with 1. Look again if you miss one. Replaying or removing by id exits with 0 once it has found every id. It holds the dead letters it looks at, so a second person sees none of them until the first has finished, or a minute after their process was killed. Replaying takes a few seconds for each message.
+
+### Messages that crash the process {#messages-that-crash}
+
+Pub/Sub counts how often it delivers a message, and the bus dead-letters one that [never finishes](/guide/recoverability#messages-that-never-finish). Google calls that count approximate, so it can take a delivery more or less.
+
+As a backstop, each subscription has Pub/Sub itself move a message to the dead letter queue after 100 deliveries, the most it allows. That's without failure metadata, and only if Google's own account has [its two roles](#runtime-permissions). Keep the limit of `withAbandonedMessageLimit()` well below 100.
+
+## Provisioning
+
+The transport creates nothing when the service starts. Create its topics and subscriptions at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. It provisions:
+
+| Type                         | Resource                                                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `google-pubsub-topic`        | A topic for each message the bus handles, has message types for or lists with [`withSentMessages()`](/guide/provisioning#what-gets-provisioned), and one each for the service queue and the dead letter queue |
+| `google-pubsub-subscription` | The subscriptions of those two queues, and one to each message the service handles                                                                                                                            |
+
+A send-only bus only creates the topics of its messages. The topics of custom handlers are managed outside the bus, so they're subscribed to but not created. Provisioning can be repeated: it creates what's missing, and updates `ackDeadlineSeconds`, `messageRetentionSeconds` and the dead letter policy of a subscription when they differ. It can't change a subscription that has a filter, pushes its messages, or is attached to another topic, and throws `SubscriptionNotUsable`. Creating a topic or subscription takes Pub/Sub 5 to 10 seconds, and ten are created at a time.
+
+Subscriptions never expire. By default Pub/Sub deletes one that nothing has read for 31 days.
+
+**Provision a service before others send to it.** A topic only keeps messages for subscriptions that exist, so what's published before that is lost.
+
+Provisioning needs `roles/pubsub.editor` on the project. It gives nobody a role, as that would need `roles/pubsub.admin`.
+
+### Runtime permissions
+
+`bus provision --dry-run --permissions` prints the roles the service needs once it's provisioned, in the `gcp-iam` format. Each is for one topic or subscription:
+
+| Role                      | On                                                                                                            | Why                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `roles/pubsub.publisher`  | The topic of each message, or the project for a [scheduler](/guide/provisioning#schedulers-and-shared-stores) | Sending and publishing                     |
+| `roles/pubsub.publisher`  | The topics of the service queue and the dead letter queue                                                     | Retrying and dead-lettering                |
+| `roles/pubsub.subscriber` | The service's subscriptions                                                                                   | Receiving                                  |
+| `roles/pubsub.viewer`     | The service's subscriptions, and that of the dead letter queue                                                | The [check at startup](#checks-at-startup) |
+| `roles/pubsub.viewer`     | The topic of each message, only [with `sentMessages`](/guide/provisioning#checking-the-messages-a-bus-sends)  | Checking that it exists                    |
+
+The entries with a `member` are for **Google's own account**, `service-PROJECT_NUMBER@gcp-sa-pubsub.iam.gserviceaccount.com`. It needs `roles/pubsub.publisher` on the dead letter queue's topic and `roles/pubsub.subscriber` on the service's subscriptions, to [move a message there itself](#messages-that-crash). Nothing tells you when it doesn't have them: Pub/Sub just goes on delivering.
+
+These aren't in the plan:
+
+- A service that replies needs `roles/pubsub.publisher` on the `<queue>.queue` topic of each service it replies to.
+- To use `bus failed`, you need `roles/pubsub.subscriber` on the dead letter queue's subscription, `roles/pubsub.viewer` on that and the service queue's, and `roles/pubsub.publisher` on the service queue's topic.
+
+### Checks at startup
+
+`initialize()` checks that each of the service's subscriptions exists and is attached to the right topic, and throws `ResourcesNotProvisioned` naming those that aren't. A topic that was deleted and created again needs its subscriptions deleted and provisioned again: Pub/Sub leaves them attached to `_deleted-topic_`.
+
+That's one request for each subscription, ten at a time.
+
+### Pruning
+
+[`bus prune`](/guide/pruning) finds the service's subscriptions to messages it no longer handles. With `--apply` it deletes them, **and the messages in them are lost**. It needs `roles/pubsub.editor` on the project.
+
+It only removes subscriptions named `<queue>.from.…` that have the label `created-by: bus`. One that you made with such a name is left, with a warning.
+
+## Limits
+
+The transport [refuses](/guide/message-attributes#attributes-the-broker-refuses) a message with any of these with `MessageNotSendable`, before anything is sent or stored:
+
+- **Over 9.98 MB**, with its attributes. Pub/Sub allows 10 MB. Keep large payloads elsewhere, such as in Cloud Storage, and send a reference to them.
+- **Over 88 attributes.** Pub/Sub allows 100, and the rest is room for what a retry or a dead letter adds. A header takes one, and so do `messageId`, `correlationId`, `sentAt`, `replyTo`, all of the message's `attributes` together, and all of its `stickyAttributes`. A value over 1,024 bytes takes one for each 1,024.
+- A header whose name is empty or over 256 bytes.
+
+Another sender can use all 100. If such a message fails, it can't be retried and is dead-lettered instead, with as much of its failure as there's room for.
+
+## Message attributes
+
+The body is the serialized message. `messageId`, `correlationId`, `sentAt` and `replyTo` are Pub/Sub attributes, and `attributes` and `stickyAttributes` are one each, as JSON. [Transport headers](/guide/middleware#transport-headers) are attributes under their own names.
+
+Pub/Sub's own id is `TransportMessage.id`. It's another one for each retry.
+
+## Replies
+
+A [reply](/guide/workflows/request-reply) is sent straight to the requester's `<queue>.queue` topic, so no other service receives it. The return address is that topic's path, such as `projects/shop/topics/billing.queue`, so services in different projects can reply to each other. One that isn't the topic of a queue is refused with `ReturnAddressInvalid`.
+
+## Closing
+
+When Pub/Sub doesn't answer while the bus is disposed, the transport ends its requests as soon as the bus' [time to close](/getting-started/shutting-down#what-dispose-waits-for) is up. The process can then end. If it keeps running, the operating system closes the connection later.
+
+## Running it locally
+
+Google's emulator runs in Docker:
+
+```sh
+docker run --rm -p 8085:8085 \
+  gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.2-emulators \
+  gcloud beta emulators pubsub start --host-port=0.0.0.0:8085
+```
+
+Set `PUBSUB_EMULATOR_HOST=localhost:8085` for your service, and `GOOGLE_CLOUD_PROJECT` to any name. The transport then needs no credentials. Everything in the emulator is lost when it stops.
+
+It isn't Pub/Sub, so test on a real project before you go live. The emulator:
+
+- doesn't check roles
+- accepts attributes without a name, which Pub/Sub refuses
+- creates topics and subscriptions at once, and delivers messages faster
+- counts deliveries exactly
+
+## See also
+
+- [Provisioning](/guide/provisioning)
+- [Retries and dead letters](/guide/recoverability)
+- [`GooglePubSubTransportConfiguration`](/api/bus-google-pubsub/interfaces/GooglePubSubTransportConfiguration) in the API reference

@@ -2,7 +2,7 @@
 layout: home
 title: '@node-ts/bus'
 titleTemplate: A service bus for Node.js and TypeScript
-description: 'A TypeScript service bus for Node.js: reliable events, sagas and a transactional outbox on RabbitMQ, SQS, Azure Service Bus, Redis, Postgres or MongoDB.'
+description: 'A TypeScript service bus for Node.js: reliable events, sagas and a transactional outbox on RabbitMQ, SQS, Azure Service Bus, Google Cloud Pub/Sub, Redis, Postgres or MongoDB.'
 
 hero:
   name: '@node-ts/bus'
@@ -94,6 +94,7 @@ Write messages and handlers once, and pick a transport for the queues and a pers
   <Card title="RabbitMQ" tag="@node-ts/bus-rabbitmq" link="/transports/rabbitmq">Exchanges and queues declared for you, with retry queues that follow your recoverability policy.</Card>
   <Card title="Amazon SQS" tag="@node-ts/bus-sqs" link="/transports/amazon-sqs">SNS topics fanned out to SQS queues, created and subscribed for you, or managed by your own infrastructure code.</Card>
   <Card title="Azure Service Bus" tag="@node-ts/bus-azure-service-bus" link="/transports/azure-service-bus">A topic per message, forwarded into each service's queue, with scheduled retries and native dead-lettering.</Card>
+  <Card title="Google Cloud Pub/Sub" tag="@node-ts/bus-google-pubsub" link="/transports/google-pubsub">A topic per message with a subscription for each service, with retries and dead letters built on top.</Card>
   <Card title="Redis" tag="@node-ts/bus-redis" link="/transports/redis">A Redis Stream for each service's queue, on Redis or Valkey, with retries and dead letters built on top.</Card>
   <Card title="AWS Lambda (SQS)" tag="@node-ts/bus-sqs-lambda" link="/transports/sqs-lambda">Handle SQS batches in AWS Lambda, with partial batch failures.</Card>
   <Card title="Postgres as a queue" tag="@node-ts/bus-postgres" link="/transports/postgres">Queues in the Postgres database you already have, with no broker to run.</Card>

@@ -29,7 +29,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 ```
 
 - **Build before testing across packages.** Packages import each other's `dist`, so a change in bus-core isn't seen by the others, or by their lint, until `pnpm build`.
-- **Infra:** `docker compose up -d --wait` starts LocalStack, RabbitMQ, Postgres, MongoDB (a replica set), Redis and Valkey. The Service Bus emulator needs `docker compose --profile azure-service-bus up -d` and about 2 GB. Tests default to the compose ports; `test.env` lists the env vars that override them (`LOCALSTACK_ENDPOINT`, `RABBITMQ_URL`, `POSTGRES_URL`, `MONGODB_URL`, `REDIS_URL`, `SERVICE_BUS_EMULATOR_*`). CI (`.circleci/config.yml`) runs them all, and bus-redis' on Valkey too.
+- **Infra:** `docker compose up -d --wait` starts LocalStack, RabbitMQ, Postgres, MongoDB (a replica set), Redis, Valkey and the Pub/Sub emulator. The Service Bus emulator needs `docker compose --profile azure-service-bus up -d` and about 2 GB. Tests default to the compose ports; `test.env` lists the env vars that override them (`LOCALSTACK_ENDPOINT`, `RABBITMQ_URL`, `POSTGRES_URL`, `MONGODB_URL`, `REDIS_URL`, `PUBSUB_EMULATOR_HOST`, `SERVICE_BUS_EMULATOR_*`). CI (`.circleci/config.yml`) runs them all, and bus-redis' on Valkey too.
 - The bus' own console warnings and errors are hidden in tests; `BUS_TEST_LOGS=true` shows them. Don't leave `console.log` in tests.
 - Prettier runs on files changed with Edit or Write, and lint-staged runs Prettier and ESLint on commit.
 - Await or `.catch` every promise. Use `void` only for deliberate fire-and-forget, with a comment saying why. Prefix unused parameters with `_`.
@@ -41,6 +41,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-sqs`: SNS topics fanned out to SQS queues. `bus-sqs-lambda`: a `Receiver` for Lambda SQS events.
 - `bus-rabbitmq`: a RabbitMQ transport.
 - `bus-azure-service-bus`: a topic per message, forwarded into each service's queue.
+- `bus-google-pubsub`: a topic per message, with a subscription for each service.
 - `bus-redis`: a Redis Stream per queue, on Redis or Valkey.
 - `bus-postgres`: a persistence, and `PostgresTransport`, which needs no broker.
 - `bus-mongodb`: a persistence.

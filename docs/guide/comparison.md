@@ -57,7 +57,7 @@ Sources: [`amqplib` recovery](https://github.com/amqp-node/amqplib#readme), [Rab
 
 **Choose BullMQ when** your work is jobs: sending emails, resizing images, calling a slow API. Its priorities and rate limits have no equivalent here, and it can add and remove schedules while it runs, where [ours](/guide/recurring-messages) are part of the code. It's also the better choice when workers in other languages share the queues.
 
-**Choose `@node-ts/bus` when** services tell each other what happened, and each subscribes to the events it wants. It's also the better fit when you run RabbitMQ, Amazon SQS or Azure Service Bus, or need a process that keeps state as messages arrive.
+**Choose `@node-ts/bus` when** services tell each other what happened, and each subscribes to the events it wants. It's also the better fit when you run RabbitMQ, Amazon SQS, Azure Service Bus or Google Cloud Pub/Sub, or need a process that keeps state as messages arrive.
 
 Sources: [What is BullMQ](https://docs.bullmq.io/), [introduction](https://docs.bullmq.io/guide/introduction), [flows](https://docs.bullmq.io/guide/flows), [job schedulers](https://docs.bullmq.io/guide/job-schedulers), [PostgreSQL backend](https://docs.bullmq.io/guide/postgresql).
 

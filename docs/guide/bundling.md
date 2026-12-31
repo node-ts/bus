@@ -28,12 +28,13 @@ esbuild src/index.ts --bundle --platform=node --target=node24 \
   --format=cjs --outfile=dist/index.cjs
 ```
 
-| Package                                                                             | ES module                                 | CommonJS                      |
-| ----------------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------- |
-| `bus-core`, `bus-messages`, `bus-opentelemetry`                                     | Nothing extra                             | Nothing extra                 |
-| `bus-sqs`, `bus-sqs-lambda`                                                         | Banner, or `--main-fields=module,main`    | Nothing extra                 |
-| `bus-rabbitmq`, `bus-redis`, `bus-azure-service-bus`, `bus-postgres`, `bus-mongodb` | Banner                                    | Nothing extra                 |
-| `bus-nestjs`                                                                        | Banner, and `--external` [below](#nestjs) | `--external` [below](#nestjs) |
+| Package                                                                             | ES module                                            | CommonJS                      |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------------------------- |
+| `bus-core`, `bus-messages`, `bus-opentelemetry`                                     | Nothing extra                                        | Nothing extra                 |
+| `bus-sqs`, `bus-sqs-lambda`                                                         | Banner, or `--main-fields=module,main`               | Nothing extra                 |
+| `bus-rabbitmq`, `bus-redis`, `bus-azure-service-bus`, `bus-postgres`, `bus-mongodb` | Banner                                               | Nothing extra                 |
+| `bus-google-pubsub`                                                                 | Banner, and `--define:__dirname=import.meta.dirname` | Nothing extra                 |
+| `bus-nestjs`                                                                        | Banner, and `--external` [below](#nestjs)            | `--external` [below](#nestjs) |
 
 If you minify, add `--keep-names`. The bus works without it, but minifying shortens or removes the names of classes, both yours and the bus'. An error such as `DelayedDeliveryNotSupported` is then called something like `An` in logs, in the failure stored with a dead-lettered message, and in the `error.type` of [OpenTelemetry](/guide/opentelemetry). The `handlerName` that [middleware](/guide/middleware) gets changes too.
 
