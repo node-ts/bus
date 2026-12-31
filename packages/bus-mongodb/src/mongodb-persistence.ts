@@ -960,14 +960,13 @@ export class MongodbPersistence implements Persistence {
       return true
     }
     try {
-      await this.database
-        .collection(collectionName)
-        .findOne(
-          Object.fromEntries(
-            Object.keys(keys).map(field => [field, { $eq: '' }])
-          ),
-          { hint: name as string }
-        )
+      await this.database.collection(collectionName).findOne(
+        Object.fromEntries(
+          Object.keys(keys).map(field => [field, { $eq: '' }])
+        ),
+        // A secondary can still be building one that the primary has built
+        { hint: name as string, readPreference: 'primaryPreferred' }
+      )
       return true
     } catch (error) {
       if (hasDriverErrorCode(error, BAD_VALUE_CODE)) {

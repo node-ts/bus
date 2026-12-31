@@ -677,6 +677,42 @@ describe('MongodbPersistence', () => {
     })
   })
 
+  describe('when its client reads from secondaries', () => {
+    const databaseName = 'workflows_secondary_reads'
+    const readPreferences: unknown[] = []
+
+    beforeAll(async () => {
+      const secondaryClient = new MongoClient(configuration.connection, {
+        readPreference: 'secondary',
+        monitorCommands: true
+      })
+      const persistence = new MongodbPersistence(
+        { ...configuration, databaseName },
+        secondaryClient
+      )
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      await persistence.provision({ workflows: [], dryRun: false })
+      secondaryClient.on('commandStarted', ({ commandName, command }) => {
+        if (commandName === 'find') {
+          readPreferences.push(command.$readPreference)
+        }
+      })
+      await persistence.initialize({
+        workflows: [],
+        verifyResources: true,
+        outbox: true
+      })
+      await persistence.dispose()
+      await client.db(databaseName).dropDatabase()
+    })
+
+    it('should ask the primary whether an index is built, as a secondary can be behind', () => {
+      expect(readPreferences).toEqual([{ mode: 'primaryPreferred' }])
+    })
+  })
+
   describe('when a dry run is provisioned', () => {
     const databaseName = 'workflows_dry_run'
     let plan: ProvisioningPlan
