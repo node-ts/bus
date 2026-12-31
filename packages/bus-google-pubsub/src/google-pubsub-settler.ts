@@ -10,6 +10,7 @@ import {
   toFailureHeader
 } from '@node-ts/bus-core'
 import { MAX_ATTRIBUTES } from './assert-sendable'
+import { BackgroundWork } from './background-work'
 import { CopyDestination } from './copy-destination'
 import { GooglePubSubLeaseEnded } from './error'
 import { GooglePubSubClients } from './google-pubsub-clients'
@@ -44,10 +45,16 @@ const MIN_COPY_TIMEOUT_MS: Milliseconds = 5_000
 const CONFIRM_FOR_MS: Milliseconds = 60_000
 
 /**
- * How many messages can wait for Pub/Sub to confirm that they're settled before the workers do too. If the process stops,
- * that many are handled again.
+ * How many acknowledgements can wait for Pub/Sub to confirm them before the workers do too. If the process is killed, that many
+ * messages that were handled are handled again.
  */
 const MAX_UNCONFIRMED = 200
+
+/**
+ * The same for retries and dead letters. They have a limit of their own, since each waits for a look at its queue, which takes
+ * up to half a second, so a few failures would otherwise hold up the workers.
+ */
+const MAX_UNCONFIRMED_COPIES = 200
 
 /**
  * How long it's careful for after a message arrived that was abandoned before
@@ -112,8 +119,8 @@ export class GooglePubSubSettler {
   private readonly deadLetterQueue: CopyDestination
   private isReceiving = false
   private carefulUntil = -Infinity
-  private readonly unconfirmed = new Set<Promise<void>>()
-  private readonly waitingForRoom: (() => void)[] = []
+  private readonly acknowledging = new BackgroundWork(MAX_UNCONFIRMED)
+  private readonly copying = new BackgroundWork(MAX_UNCONFIRMED_COPIES)
 
   constructor(
     private readonly clients: GooglePubSubClients,
@@ -189,16 +196,19 @@ export class GooglePubSubSettler {
    * Waits until Pub/Sub has answered about every message that was settled
    */
   async flush(): Promise<void> {
-    while (this.unconfirmed.size) {
-      await Promise.all(this.unconfirmed)
-    }
+    await Promise.all([this.acknowledging.flush(), this.copying.flush()])
   }
 
   /**
    * Removes a message that was handled
    */
   async delete(message: GooglePubSubMessage): Promise<void> {
-    await this.confirm(message, async () => this.acknowledge(message))
+    await this.confirm(
+      message,
+      async () =>
+        this.acknowledge(message).finally(() => this.leases.end(message)),
+      this.acknowledging
+    )
   }
 
   /**
@@ -338,7 +348,11 @@ export class GooglePubSubSettler {
     publish: () => Promise<void>,
     isLast: boolean
   ): Promise<void> {
-    const letGo = await this.keepHolding(message, messageName)
+    const stopRenewing = await this.keepHolding(message, messageName)
+    const letGo = () => {
+      stopRenewing()
+      this.leases.end(message)
+    }
     try {
       await destination.assertKeeps()
       await publish()
@@ -354,11 +368,11 @@ export class GooglePubSubSettler {
         letGo()
       }
     }
-    await (isLast ? finish() : this.confirm(message, finish))
+    await (isLast ? finish() : this.confirm(message, finish, this.copying))
   }
 
   /**
-   * Renews a message until the function it returns is called
+   * Renews a message until the function it returns is called. If it rejects, the message is left for Pub/Sub to deliver again.
    * @throws GooglePubSubLeaseEnded if it isn't certain that it's still held
    */
   private async keepHolding(
@@ -368,7 +382,6 @@ export class GooglePubSubSettler {
     const { leaseMs } = this.leases
     const assertHeld = () => {
       if (!this.leases.remainingMs(message)) {
-        this.leases.end(message)
         throw new GooglePubSubLeaseEnded(
           messageName,
           message.attributes.messageId,
@@ -376,10 +389,15 @@ export class GooglePubSubSettler {
         )
       }
     }
-    assertHeld()
-    if (this.leases.remainingMs(message) < leaseMs / 2) {
-      await this.renew(message)
+    try {
       assertHeld()
+      if (this.leases.remainingMs(message) < leaseMs / 2) {
+        await this.renew(message)
+        assertHeld()
+      }
+    } catch (error) {
+      this.leases.end(message)
+      throw error
     }
     const renewing = setInterval(() => {
       // Tried again after another third of the lease
@@ -418,18 +436,20 @@ export class GooglePubSubSettler {
   /**
    * Finishes settling a message. While the transport receives, that isn't waited for, unless many others aren't finished
    * either or a message may stop the process.
+   * @param others what isn't finished yet
    */
   private async confirm(
     message: GooglePubSubMessage,
-    finish: () => Promise<void>
+    finish: () => Promise<void>,
+    others: BackgroundWork
   ): Promise<void> {
-    const finished = finish().finally(() => this.leases.end(message))
+    const finished = finish()
     if (!this.isReceiving || this.isCareful) {
       await finished
       return
     }
-    const settled = finished
-      .catch((error: unknown) => {
+    await others.add(
+      finished.catch((error: unknown) => {
         this.logger.error(
           'Could not make sure that a message was settled, so Pub/Sub delivers it again',
           {
@@ -438,14 +458,7 @@ export class GooglePubSubSettler {
           }
         )
       })
-      .finally(() => {
-        this.unconfirmed.delete(settled)
-        this.waitingForRoom.shift()?.()
-      })
-    this.unconfirmed.add(settled)
-    if (this.unconfirmed.size > MAX_UNCONFIRMED) {
-      await new Promise<void>(resolve => this.waitingForRoom.push(resolve))
-    }
+    )
   }
 
   private async acknowledge(message: GooglePubSubMessage): Promise<void> {
