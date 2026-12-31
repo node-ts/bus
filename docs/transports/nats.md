@@ -76,6 +76,8 @@ Each instance only asks for as many messages as it has free workers. It asks bot
 
 A message that isn't settled within `ackWaitMs`, such as when the process stops, is delivered again. While it's handled, the bus [renews that time](/guide/long-running-processes#how-long-a-handler-can-take), for up to 5 minutes. A handler that takes longer has its message handled a second time while it's still running. If the first run then fails, it changes nothing: the message isn't retried or dead-lettered twice. The same goes for a service that's cut off from NATS, or blocks its event loop, for longer than `ackWaitMs`. Make handlers idempotent, or use [`withOutbox()`](/guide/outbox), whose inbox skips a copy of a message that was already handled. There's no strict ordering between messages.
 
+On a cluster, a service that stops gracefully can still leave a few messages that were on their way to it. Nothing is lost: each is delivered again once its `ackWaitMs` ends.
+
 ### Messages from other systems
 
 A system that isn't on @node-ts/bus can publish a message to its subject. The `bus-attributes` header is optional, and holds its [attributes](/guide/message-attributes):
