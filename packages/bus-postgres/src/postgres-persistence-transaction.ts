@@ -9,20 +9,8 @@ import {
 } from '@node-ts/bus-core'
 import { PoolClient } from 'pg'
 import { TransactionStatus, transactionStatusOf } from './postgres-connections'
+import { InboxRecord, InboxRecordRemoval } from './postgres-inbox'
 import { hasErrorCode } from './postgres-sql'
-
-/**
- * A record in the inbox that an endpoint handled a message
- */
-export interface InboxRecord {
-  endpoint: string
-  messageId: string
-  /**
-   * When it was made, as Postgres writes it, since a `Date` has no microseconds. It tells the record apart from one that
-   * another copy of the message made.
-   */
-  processedAt: string
-}
 
 /**
  * What a transaction does on its client, other than ending it
@@ -48,9 +36,12 @@ export interface TransactionOperations extends Pick<
   removeIncomingMessage(record: InboxRecord): Promise<boolean>
 
   /**
-   * Removes a record on another connection, as the transaction's own may be lost
+   * Removes a record on another connection, as the transaction's own may be lost. It tries for a while if it fails, and
+   * doesn't reject.
    */
-  removeIncomingMessageElsewhere(record: InboxRecord): Promise<void>
+  removeIncomingMessageElsewhere(
+    record: InboxRecord
+  ): Promise<InboxRecordRemoval>
 
   /**
    * Begins another transaction on the client, after a handler ended the one before. If a record was committed with that,
@@ -249,11 +240,11 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
    * rejects.
    */
   private async forgetIncomingMessage(record: InboxRecord): Promise<void> {
-    try {
+    const { isRemoved, error } =
       await this.operations.removeIncomingMessageElsewhere(record)
-    } catch (error) {
+    if (!isRemoved) {
       this.logger?.error(
-        "A handler ended the bus' transaction, the message failed, and its inbox record could not be removed. The retry is skipped as already handled, so the message may be lost.",
+        "A handler ended the bus' transaction, the message failed, and its inbox record could not be removed. Unless this process handles the retry, it's skipped as already handled, so the message may be lost.",
         {
           messageName: this.messageName,
           messageId: record.messageId,
@@ -305,7 +296,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
           messageName: this.messageName,
           messageId: this.inboxRecord?.messageId,
           consequences:
-            "What was written until then was committed, or dropped by a rollback, on its own. If a handler fails after that, its writes stay, and the retry makes them again. If the process stops or another copy of the message arrives before its handlers finish, or the connection is lost while the statement that commits runs, the message and those it sends can be lost. If the work of bus.transaction() fails, its writes stay and its messages aren't sent.",
+            "What was written until then was committed, or dropped by a rollback, on its own. If a handler fails after that, its writes stay, and the retry makes them again. If the process stops or another copy of the message arrives before its handlers finish, or the connection is lost while the statement that commits runs, the message and those it sends can be lost. The same goes if the connection is lost later, the database is away for more than 20 seconds, and another process handles the retry. If the work of bus.transaction() fails, its writes stay and its messages aren't sent.",
           help: "Don't run begin, commit or rollback with postgresTransaction(ctx), or an ORM's own transaction() that does. From 3.0 this is an error that fails the message. See https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own"
         }
       )

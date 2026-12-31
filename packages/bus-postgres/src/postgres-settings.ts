@@ -1,4 +1,4 @@
-import { DatabaseSettingNotSupported } from './error'
+import { Logger, serializeError } from '@node-ts/bus-core'
 import { PostgresConnections } from './postgres-connections'
 import { connectWith } from './postgres-sql'
 
@@ -9,42 +9,82 @@ import { connectWith } from './postgres-sql'
 const UTF8_ENCODINGS = ['UTF8', 'UNICODE']
 const UNCONVERTED = 'SQL_ASCII'
 
+interface Encodings {
+  client_encoding: string
+  server_encoding: string
+}
+
+const SELECT_ENCODINGS = `current_setting('client_encoding') as client_encoding,
+  current_setting('server_encoding') as server_encoding`
+
+/**
+ * Logs an error if text would be stored as other text. It isn't refused in 2.x, since a service whose connections all have
+ * the same encoding reads its text back as it was.
+ */
+const logUnsupportedEncoding = (
+  adapterName: string,
+  { client_encoding, server_encoding }: Encodings,
+  logger: Logger
+): void => {
+  if (
+    server_encoding !== UNCONVERTED &&
+    ![...UTF8_ENCODINGS, UNCONVERTED].includes(client_encoding.toUpperCase())
+  ) {
+    logger.error(
+      `The client_encoding of the connections of ${adapterName} was set to ${client_encoding}, so Postgres stores text other than ASCII as something else`,
+      {
+        setting: 'client_encoding',
+        consequences:
+          "pg always sends UTF-8. Connections with this same setting read the text back as it was. Any other, such as another service's or psql's, reads it garbled, and finds no workflow by it.",
+        help: "Don't only remove \"set client_encoding\": the bus would no longer find what's stored. Stop the services that use the schema and repair its rows first, then remove it from all of them. From 3.0, the bus won't start with it. See https://node-ts.github.io/bus/persistence/postgres#client-encoding"
+      }
+    )
+  }
+}
+
 /**
  * Looks for the schema of an adapter, as the first statement that it runs, and checks the session's settings with it, so
  * that takes no other
  * @param adapterName the adapter's class
  * @returns whether the schema exists
- * @throws DatabaseSettingNotSupported if text would be stored as other text
  * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
  */
 export const findSchema = async (
   adapterName: string,
   connections: PostgresConnections,
-  schemaName: string
+  schemaName: string,
+  logger: Logger
 ): Promise<boolean> => {
   const { rows } = await connectWith(adapterName, connections.pool, async () =>
-    connections.query<{
-      schema_exists: boolean
-      client_encoding: string
-      server_encoding: string
-    }>(
+    connections.query<Encodings & { schema_exists: boolean }>(
       `select exists (select 1 from pg_namespace where nspname = $1) as schema_exists,
-        current_setting('client_encoding') as client_encoding,
-        current_setting('server_encoding') as server_encoding;`,
+        ${SELECT_ENCODINGS};`,
       [schemaName]
     )
   )
-  const [{ schema_exists, client_encoding, server_encoding }] = rows
-  if (
-    server_encoding !== UNCONVERTED &&
-    ![...UTF8_ENCODINGS, UNCONVERTED].includes(client_encoding.toUpperCase())
-  ) {
-    throw new DatabaseSettingNotSupported(
-      adapterName,
-      'client_encoding',
-      `with ${client_encoding}, Postgres stores text other than ASCII as something else, since pg always sends UTF-8`,
-      "Don't run \"set client_encoding\" on the connections of the pool, or set it to 'UTF8'. Text that was stored with it is still wrong after that: see https://node-ts.github.io/bus/persistence/postgres#session-settings"
-    )
-  }
+  const [{ schema_exists, ...encodings }] = rows
+  logUnsupportedEncoding(adapterName, encodings, logger)
   return schema_exists
+}
+
+/**
+ * Checks the session's settings for an adapter that doesn't verify its resources. That isn't waited for, since a bus can
+ * then start while its database is away.
+ * @param adapterName the adapter's class
+ */
+export const logSettingsLater = (
+  adapterName: string,
+  connections: PostgresConnections,
+  logger: Logger
+): void => {
+  void connections
+    .query<Encodings>(`select ${SELECT_ENCODINGS};`)
+    .then(({ rows: [encodings] }) =>
+      logUnsupportedEncoding(adapterName, encodings, logger)
+    )
+    .catch((error: unknown) =>
+      logger.debug('Could not check the settings of a Postgres connection', {
+        error: serializeError(error)
+      })
+    )
 }

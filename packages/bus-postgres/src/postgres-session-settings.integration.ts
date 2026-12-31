@@ -5,6 +5,7 @@ import {
   Logger,
   LoggerFactory,
   OutgoingMessage,
+  ParkedOutgoingMessage,
   WorkflowStatus
 } from '@node-ts/bus-core'
 import {
@@ -15,10 +16,16 @@ import {
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
-import { ClientBase, escapeIdentifier, Pool, PoolConfig, types } from 'pg'
+import {
+  ClientBase,
+  escapeIdentifier,
+  Pool,
+  PoolConfig,
+  QueryConfig,
+  types
+} from 'pg'
 import { Mock } from 'typemoq'
 import { messageTypes, TestCommand, TestWorkflowState } from '../test'
-import { DatabaseSettingNotSupported } from './error'
 import { PostgresPersistence } from './postgres-persistence'
 import { postgresTransaction } from './postgres-transaction'
 import { PostgresTransport } from './postgres-transport'
@@ -39,6 +46,8 @@ const suiteSchemaNames = {
   scheduled: 'session_scheduled_tests',
   outbox: 'session_outbox_tests',
   inbox: 'session_inbox_tests',
+  endedEarly: 'session_ended_early',
+  ignoredParsers: 'session_ignored_parsers',
   // Named after the stores of workflowKeyTests
   keys: 'session_keys',
   keysOutbox: 'session_keys_outbox'
@@ -95,13 +104,16 @@ const createPersistence = (
   return sut
 }
 
-const createTransport = (pool?: Pool): PostgresTransport => {
+const createTransport = (
+  pool?: Pool,
+  loggerFactory: LoggerFactory = () => Mock.ofType<Logger>().object
+): PostgresTransport => {
   const sut = new PostgresTransport(
     { connection: { connectionString }, schemaName, queueName, listen: false },
     pool
   )
   sut.prepare({
-    loggerFactory: () => Mock.ofType<Logger>().object,
+    loggerFactory,
     messageSerializer: new DefaultMessageSerializer(
       new JsonSerializer(),
       new DefaultHandlerRegistry(),
@@ -208,7 +220,8 @@ describe('Postgres session settings', () => {
     let received: unknown
 
     beforeAll(async () => {
-      pool = createPool([], { max: 1 })
+      // Without anything else running, it always hands out the connection that was last released
+      pool = createPool([], { max: 2 })
       sut = createPersistence(schemaName, pool, loggerFactory)
       transport = createTransport(pool)
       other = createPersistence(schemaName)
@@ -273,39 +286,191 @@ describe('Postgres session settings', () => {
     })
   })
 
-  describe('when the text of its connections would be stored as other text', () => {
-    let errors: unknown[]
+  describe.each<[string, () => { application: Pool; shared: Pool }]>([
+    [
+      'has one connection',
+      () => {
+        const pool = createPool([], { max: 1 })
+        return { application: pool, shared: pool }
+      }
+    ],
+    [
+      "doesn't say how many connections it has",
+      () => {
+        const application = createPool([])
+        const shared = {
+          connect: application.connect.bind(application),
+          end: application.end.bind(application)
+        } as unknown as Pool
+        return { application, shared }
+      }
+    ]
+  ])(
+    'when the application runs a transaction with a pool that %s',
+    (_, createPools) => {
+      const writesTable = `"${schemaName}".writes`
+      const { loggerFactory, holding } = recordLogs()
+      let sut: PostgresPersistence
+      let kept: Record<'commit' | 'rollback', number[]>
+
+      beforeAll(async () => {
+        await postgres.query(
+          `create table if not exists ${writesTable} (value text)`
+        )
+        const { application, shared } = createPools()
+        sut = createPersistence(schemaName, shared, loggerFactory)
+        const other = createPersistence(schemaName)
+        const runTransaction = async (end: string): Promise<number[]> => {
+          const value = randomUUID()
+          await application.query('begin')
+          await application.query(`insert into ${writesTable} values ($1)`, [
+            value
+          ])
+          await sut.saveWorkflowState(createState(value))
+          const foundInside = await countRunning(sut, value)
+          await application.query(end)
+          const { rows } = await postgres.query(
+            `select 1 from ${writesTable} where value = $1`,
+            [value]
+          )
+          return [foundInside, rows.length, await countRunning(other, value)]
+        }
+        kept = {
+          commit: await runTransaction('commit'),
+          // As a test does to undo what it wrote
+          rollback: await runTransaction('rollback')
+        }
+        await other.dispose()
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should keep what both wrote if it is committed', () => {
+        expect(kept.commit).toEqual([1, 1, 1])
+      })
+
+      it('should keep nothing if it is rolled back', () => {
+        expect(kept.rollback).toEqual([1, 0, 0])
+      })
+
+      it('should warn once', () => {
+        expect(holding('left a transaction open')).toHaveLength(1)
+      })
+    }
+  )
+
+  describe.each([
+    ['verifies its resources', true],
+    ["doesn't, such as when it has just provisioned them", false]
+  ])(
+    'when the text of its connections is stored as other text, and the bus %s',
+    (_, verifyResources) => {
+      const { loggerFactory, holding } = recordLogs()
+      let numLogged: number
+
+      beforeAll(async () => {
+        const createLatin1Pool = () =>
+          createPool(["set client_encoding = 'LATIN1'"])
+        const persistence = createPersistence(
+          schemaName,
+          createLatin1Pool(),
+          loggerFactory
+        )
+        await persistence.initialize({ workflows, verifyResources })
+        const pool = createLatin1Pool()
+        const transport = createTransport(pool, loggerFactory)
+        await transport.initialize({ ...initialization, verifyResources })
+        // Each waits for the statements that are still running
+        await persistence.dispose()
+        await transport.dispose()
+        await pool.end()
+        numLogged = holding('client_encoding').length
+      })
+
+      it.each(['PostgresPersistence', 'PostgresTransport'])(
+        'should start %s, and log an error that names the setting',
+        adapterName => {
+          const logs = holding(`connections of ${adapterName}`)
+          expect(logs).toHaveLength(1)
+          expect(logs[0]).toMatch(/^error .*client_encoding.*LATIN1/)
+        }
+      )
+
+      it('should log it once for each', () => {
+        expect(numLogged).toEqual(2)
+      })
+
+      it('should say that removing the setting is not enough', () => {
+        expect(holding("Don't only remove")).toHaveLength(2)
+      })
+    }
+  )
+
+  describe("when the database can't be reached, and the bus doesn't verify its resources", () => {
+    const { loggerFactory, holding } = recordLogs()
 
     beforeAll(async () => {
-      errors = []
-      const pool = createPool(["set client_encoding = 'LATIN1'"])
-      const persistence = createPersistence(schemaName, pool)
-      const transport = createTransport(pool)
-      for (const start of [
-        async () =>
-          persistence.initialize({ workflows, verifyResources: true }),
-        async () => transport.initialize(initialization)
-      ]) {
-        errors.push(await start().catch((e: unknown) => e))
-      }
+      const pool = new Pool({ host: '127.0.0.1', port: 1 })
+      const persistence = createPersistence(schemaName, pool, loggerFactory)
+      await persistence.initialize({ workflows, verifyResources: false })
+      const transport = createTransport(pool, loggerFactory)
+      await transport.initialize({ ...initialization, verifyResources: false })
       await persistence.dispose()
+      await transport.dispose()
     })
 
-    it.each([
-      ['persistence', 0, 'PostgresPersistence'],
-      ['transport', 1, 'PostgresTransport']
-    ])(
-      'should refuse to start the %s, naming the setting',
-      (_, index, adapterName) => {
-        expect(errors[index]).toBeInstanceOf(DatabaseSettingNotSupported)
-        expect(errors[index]).toMatchObject({
-          adapterName,
-          setting: 'client_encoding',
-          message: expect.stringContaining('client_encoding'),
-          help: expect.stringContaining('client_encoding')
+    it('should start without a warning', () => {
+      expect([...holding('warn '), ...holding('error ')]).toEqual([])
+    })
+  })
+
+  describe("when its pool ignores a statement's own type parsers, as with pg-native", () => {
+    const message = createMessage()
+    const parked = createMessage()
+    let claimed: OutgoingMessage[]
+    let listed: ParkedOutgoingMessage[]
+
+    beforeAll(async () => {
+      const pool = createPool([])
+      pool.on('connect', client => {
+        const query = client.query.bind(client) as (
+          ...args: unknown[]
+        ) => unknown
+        Object.assign(client, {
+          query: (statement: string | QueryConfig, ...args: unknown[]) =>
+            typeof statement === 'string'
+              ? query(statement, ...args)
+              : query({ text: statement.text, values: statement.values })
         })
-      }
-    )
+      })
+      const sut = createPersistence(suiteSchemaNames.ignoredParsers, pool)
+      await sut.provision({ workflows: [], dryRun: false, parking: true })
+      const claim = async () =>
+        sut.claimDueOutgoingMessages({
+          limit: 10,
+          leaseMs: 1_000,
+          maxLeaseMs: 1_000,
+          replies: false
+        })
+      await sut.storeOutgoingMessages([parked])
+      const [{ id, attempts }] = await claim()
+      await sut.recordRefusedOutgoingMessages(
+        [{ id, attempts: attempts!, error: { name: 'Refused', message: '' } }],
+        1
+      )
+      listed = await sut.listParkedOutgoingMessages({ limit: 10 })
+      await sut.storeOutgoingMessages([message])
+      claimed = await claim()
+      await sut.dispose()
+    })
+
+    it('should still read when a message is due', () => {
+      expect(claimed).toMatchObject([{ id: message.id, dueAt: message.dueAt }])
+    })
+
+    it('should still read when a parked message was due', () => {
+      expect(listed).toMatchObject([{ id: parked.id, dueAt: parked.dueAt }])
+    })
   })
 
   describe.each<[string, string[], PoolConfig]>([
@@ -435,6 +600,31 @@ describe('Postgres session settings', () => {
     inboxTests(createUnusualSut(suiteSchemaNames.inbox))
 
     workflowKeyTests(store => createUnusualSut(`session_${store}`))
+
+    describe('and a handler commits early, then fails', () => {
+      const messageId = randomUUID()
+      let isRecordedAgain: boolean
+
+      beforeAll(async () => {
+        const sut = createUnusualSut(suiteSchemaNames.endedEarly)
+        await sut.provision({ workflows: [], dryRun: false })
+        const transaction = await sut.beginTransaction()
+        await transaction.recordIncomingMessage!('endpoint', messageId)
+        await postgresTransaction({ transaction }).query('commit')
+        await transaction.rollback()
+        const retry = await sut.beginTransaction()
+        isRecordedAgain = await retry.recordIncomingMessage!(
+          'endpoint',
+          messageId
+        )
+        await retry.rollback()
+        await sut.dispose()
+      })
+
+      it('should not keep that the message was handled', () => {
+        expect(isRecordedAgain).toEqual(true)
+      })
+    })
 
     describe('and a transport uses it', () => {
       let received: Awaited<ReturnType<typeof receive>>

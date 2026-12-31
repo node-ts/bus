@@ -33,7 +33,7 @@ export const postgresTestTransaction = (client: {
         processedAt: ''
       }),
       removeIncomingMessage: async () => false,
-      removeIncomingMessageElsewhere: async () => undefined,
+      removeIncomingMessageElsewhere: async () => ({ isRemoved: true }),
       beginAgain: async () => undefined
     }
   )

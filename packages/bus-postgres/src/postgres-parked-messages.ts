@@ -23,9 +23,9 @@ interface ParkedRow {
   message_name: string
   kind: ParkedOutgoingMessage['kind']
   /**
-   * In milliseconds since 1970
+   * In milliseconds since 1970. It's text with `pg-native`, which ignores the parsers of a statement.
    */
-  due_at: number
+  due_at: number | string
   attempts: number
   failure: {
     refusals: number
@@ -117,7 +117,7 @@ export const selectParkedMessages = async (
     id: row.id,
     messageName: row.message_name,
     kind: row.kind,
-    dueAt: new Date(row.due_at),
+    dueAt: new Date(Number(row.due_at)),
     parkedAt: new Date(row.failure.parkedAt),
     refusals: row.failure.refusals,
     attempts: row.attempts,

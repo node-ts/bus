@@ -8,9 +8,10 @@ import {
   Logger,
   retry
 } from '@node-ts/bus-core'
+import { UnreliableServer } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { Pool, PoolClient } from 'pg'
+import { Pool, PoolClient, QueryConfig } from 'pg'
 import { IMock, It, Mock, Times } from 'typemoq'
 import {
   messageTypes,
@@ -23,7 +24,7 @@ import {
 import { PostgresPersistence } from './postgres-persistence'
 import { postgresTransaction } from './postgres-transaction'
 
-jest.setTimeout(20_000)
+jest.setTimeout(30_000)
 
 const schemaName = 'outbox_ended_early'
 const connection = {
@@ -82,6 +83,33 @@ describe('PostgresPersistence', () => {
       [value]
     )
     return rows[0].count
+  }
+
+  const createSut = (persistencePool?: Pool): PostgresPersistence => {
+    const sut = new PostgresPersistence(
+      { connection, schemaName },
+      persistencePool
+    )
+    sut.prepare({ loggerFactory: () => Mock.ofType<Logger>().object })
+    return sut
+  }
+
+  /**
+   * Begins handling a message, and ends it
+   * @returns whether it hadn't been handled yet
+   */
+  const recordOnce = async (
+    sut: PostgresPersistence,
+    messageId: string,
+    end: 'commit' | 'rollback' = 'commit'
+  ): Promise<boolean> => {
+    const transaction = await sut.beginTransaction()
+    const isRecorded = await transaction.recordIncomingMessage!(
+      'endpoint',
+      messageId
+    )
+    await transaction[end]()
+    return isRecorded
   }
 
   /**
@@ -520,6 +548,137 @@ describe('PostgresPersistence', () => {
         [value]
       )
       expect(rows).toEqual([])
+    })
+  })
+
+  describe('when a handler commits the transaction, and the server then restarts', () => {
+    const { hostname, port } = new URL(connection.connectionString)
+    const server = new UnreliableServer({
+      host: hostname,
+      port: Number(port || 5432)
+    })
+    const messageId = randomUUID()
+    let sut: PostgresPersistence
+    let rollbackError: unknown
+    let isRecordedByOther: boolean
+
+    beforeAll(async () => {
+      const address = await server.listen()
+      const url = new URL(connection.connectionString)
+      url.hostname = address.host
+      url.port = String(address.port)
+      sut = createSut(new Pool({ connectionString: url.toString() }))
+      await sut.provision({ workflows: [], dryRun: false })
+      const transaction = await sut.beginTransaction()
+      await transaction.recordIncomingMessage!('endpoint', messageId)
+      await postgresTransaction({ transaction }).query('commit')
+      server.mode = 'down'
+      server.drop()
+      setTimeout(() => {
+        server.mode = 'up'
+      }, 2_000)
+      rollbackError = await transaction.rollback().catch((e: unknown) => e)
+      // The bus only gives the message back after this, so another process gets it now at the earliest
+      const other = createSut()
+      isRecordedByOther = await recordOnce(other, messageId)
+      await other.dispose()
+    })
+
+    afterAll(async () => {
+      await sut.dispose()
+      await server.close()
+    })
+
+    it('should reject the rollback with the error of the connection', () => {
+      expect(rollbackError).toBeInstanceOf(Error)
+    })
+
+    it('should not keep that the message was handled', () => {
+      expect(isRecordedByOther).toEqual(true)
+    })
+  })
+
+  describe("when a handler commits the transaction, its connection is lost, and the inbox record can't be removed", () => {
+    const retried = randomUUID()
+    const handledElsewhere = randomUUID()
+    let sut: PostgresPersistence
+    let recorded: Record<'failedRetry' | 'retry' | 'copy' | 'other', boolean>
+    let isRecordedAfterOther: boolean
+
+    beforeAll(async () => {
+      const failingPool = new Pool(connection)
+      failingPool.on('error', () => undefined)
+      failingPool.on('connect', client => {
+        const query = client.query.bind(client) as (
+          ...args: unknown[]
+        ) => Promise<unknown>
+        Object.assign(client, {
+          query: async (...args: unknown[]) => {
+            // Only what removes a record outside of a transaction sets this
+            if (
+              /delete from.*lock_timeout/s.test(
+                (args[0] as QueryConfig).text ?? ''
+              )
+            ) {
+              throw new Error('Not removed')
+            }
+            return query(...args)
+          }
+        })
+      })
+      sut = createSut(failingPool)
+      const other = createSut()
+      await sut.provision({ workflows: [], dryRun: false })
+      // They only settle once the pool ends
+      const rollbacks: Promise<void>[] = []
+      const leave = (messageId: string) =>
+        new Promise<void>(resolve => {
+          rollbacks.push(
+            (async () => {
+              const transaction = await sut.beginTransaction()
+              await transaction.recordIncomingMessage!('endpoint', messageId)
+              await postgresTransaction({ transaction }).query('commit')
+              await postgresTransaction({ transaction })
+                .query(LOSE_CONNECTION)
+                .catch(() => undefined)
+              const rollback = transaction.rollback()
+              resolve()
+              await rollback
+            })()
+          )
+        })
+      await leave(retried)
+      recorded = {
+        failedRetry: await recordOnce(sut, retried, 'rollback'),
+        retry: await recordOnce(sut, retried),
+        copy: await recordOnce(sut, retried),
+        other: await recordOnce(other, retried)
+      }
+      await leave(handledElsewhere)
+      // As if the record had been removed after all
+      await pool.query(
+        `delete from "${schemaName}".inbox where message_id = $1`,
+        [handledElsewhere]
+      )
+      await recordOnce(other, handledElsewhere)
+      isRecordedAfterOther = await recordOnce(sut, handledElsewhere)
+      const settled = Promise.allSettled(rollbacks)
+      await sut.dispose()
+      await settled
+      await other.dispose()
+    })
+
+    it('should let each retry in the same process handle the message, until one succeeds', () => {
+      expect(recorded).toEqual({
+        failedRetry: true,
+        retry: true,
+        copy: false,
+        other: false
+      })
+    })
+
+    it('should not let a retry handle it once another process has', () => {
+      expect(isRecordedAfterOther).toEqual(false)
     })
   })
 

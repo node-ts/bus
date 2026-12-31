@@ -111,6 +111,8 @@ const checkOut = (
  * The pool of an adapter, which it either made or was given. The application can use one it gave for its own queries.
  */
 export class PostgresConnections implements Queryable {
+  private hasWarnedOfUse = false
+
   /**
    * @param pool the pool
    * @param logger returns the adapter's logger, which it doesn't have until it's prepared
@@ -158,8 +160,12 @@ export class PostgresConnections implements Queryable {
   }
 
   /**
-   * Checks a client out that has no transaction open. In one that something else left open, statements would read old rows,
-   * and what they write would be lost, without an error. `pg` knows it from the last answer, so it costs nothing to ask.
+   * Checks a client out, and rolls back a transaction that something else left open on it. In that, statements would read old
+   * rows, and what they write would be lost, without an error. `pg` knows it from the last answer, so it costs nothing to
+   * ask.
+   *
+   * With a single connection, a transaction that the application runs with `pool.query()` works, as do tests that run in one,
+   * so it's left as it is.
    */
   private async checkOutClean(
     onError: (error: Error) => void
@@ -171,10 +177,15 @@ export class PostgresConnections implements Queryable {
       status === TransactionStatus.Open ||
       status === TransactionStatus.Failed
     ) {
+      if (!this.hasMoreConnections()) {
+        this.warnOfUse()
+        return checkedOut
+      }
+      // It may still be ending, if its client was released before that was awaited
       this.logger()?.warn(
-        'Something that shares the pool of the bus left a transaction open on a connection, so it was rolled back.',
+        'Something that shares the pool of the bus may have left a transaction open on a connection, so the bus rolled it back.',
         {
-          help: 'Commit or roll back every transaction before you release its client, also when it fails. Never begin one with pool.query().'
+          help: 'Commit or roll back every transaction, and await that, before you release its client, also when it fails. Never begin one with pool.query().'
         }
       )
       try {
@@ -186,5 +197,27 @@ export class PostgresConnections implements Queryable {
       }
     }
     return checkedOut
+  }
+
+  /**
+   * Whether the pool is known to have more than one connection. One that isn't of `pg` may not say.
+   */
+  private hasMoreConnections(): boolean {
+    return Number((this.pool as Partial<Pool>).options?.max) > 1
+  }
+
+  /**
+   * Warns once, since a test that runs in a transaction would give a warning for each statement
+   */
+  private warnOfUse(): void {
+    if (!this.hasWarnedOfUse) {
+      this.hasWarnedOfUse = true
+      this.logger()?.warn(
+        "Something that shares the pool of the bus may have left a transaction open, so what the bus writes is only kept if that's committed. The bus doesn't roll it back, as the pool isn't known to have more than one connection. This is only logged once.",
+        {
+          help: 'You can ignore this for a test that runs in a transaction. Otherwise commit or roll back every transaction, and await that, before you release its client, also when it fails.'
+        }
+      )
+    }
   }
 }

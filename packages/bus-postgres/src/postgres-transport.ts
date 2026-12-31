@@ -37,7 +37,7 @@ import { InvalidTransportDuration } from './error'
 import { PendingReads } from './pending-reads'
 import { PostgresConnections } from './postgres-connections'
 import { PostgresDeadLetters } from './postgres-dead-letters'
-import { findSchema } from './postgres-settings'
+import { findSchema, logSettingsLater } from './postgres-settings'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
@@ -308,10 +308,11 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
    * Checks, unless `verifyResources` is off, that the schema, the transport's tables and the index messages are
    * received by exist, and unless the bus only sends, that its queue and a subscription for each message it handles
    * have been provisioned. It creates nothing.
+   *
+   * It logs an error if `client_encoding` was set on the pool's connections, so that text is stored as other text.
    * @param options the messages the bus handles, and whether to check its resources
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist
-   * @throws DatabaseSettingNotSupported if the pool's connections have a setting that would change the text that's stored
    * @throws the error of pg or Node.js if it can't connect, with what to check in its message and `help`
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
@@ -326,6 +327,8 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
       if (missing.length) {
         throw new ResourcesNotProvisioned('PostgresTransport', missing)
       }
+    } else {
+      logSettingsLater('PostgresTransport', this.postgres, this.logger)
     }
     this.logger.info('Postgres transport initialized')
   }
@@ -1074,7 +1077,14 @@ export class PostgresTransport implements Transport<PostgresTransportMessage> {
     sendOnly: boolean
   ): Promise<string[]> {
     const { schemaName, queueName } = this.configuration
-    if (!(await findSchema('PostgresTransport', this.postgres, schemaName))) {
+    if (
+      !(await findSchema(
+        'PostgresTransport',
+        this.postgres,
+        schemaName,
+        this.logger
+      ))
+    ) {
       return [`Postgres schema ${escapeIdentifier(schemaName)}`]
     }
     const relations = [
