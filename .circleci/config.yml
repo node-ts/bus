@@ -204,7 +204,7 @@ jobs:
         default: ''
       build:
         type: string
-        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' --filter '@node-ts/ddd...' run build
+        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' --filter '@node-ts/ddd...' --filter '@node-ts/bus-nestjs...' run build
       packages:
         type: string
         default: bus-postgres|bus-mongodb|ddd
