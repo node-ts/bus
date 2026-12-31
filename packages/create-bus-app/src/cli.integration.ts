@@ -334,7 +334,7 @@ describe('runCli', () => {
         const exitCode = await runCli([], terminal, cwd)
         expect(exitCode).toEqual(0)
         expect(terminal.output).toContain('"My Hotel" can\'t be the name')
-        expect(terminal.output).toContain('Type a number from 1 to 4.')
+        expect(terminal.output).toContain('Type a number from 1 to 5.')
         expect(terminal.output).toContain(
           'Created hotel, on NestJS, with RabbitMQ as its transport and MongoDB as its persistence.'
         )
