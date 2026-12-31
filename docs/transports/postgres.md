@@ -53,6 +53,8 @@ Configure a `PostgresTransport` and pass it to the bus configuration:
 
 To share a pool with the rest of your application, pass your `Pool` as the second constructor argument. The transport doesn't end a pool it's given, and listens on a connection made with the pool's settings. Give the pool more connections than the bus' concurrency, so that one is left to renew messages with while handlers hold the others. Also give it an `error` listener, such as `pool.on('error', error => logger.warn(error.message))`: `pg` emits `error` when an idle connection is lost, as in a restart or failover, and without a listener that ends the process. The transport logs a warning when an idle connection of a pool it made is lost, and the pool connects again when a connection is needed. `visibilityTimeoutMs` and `pollIntervalMs` must be above 0, or the constructor throws `InvalidTransportDuration`.
 
+The transport treats the [settings of a shared pool](/persistence/postgres#session-settings) as the persistence does: it rolls back a transaction that your application left open on a connection, and doesn't start if `set client_encoding` would change the text it stores.
+
 ## Sending and receiving
 
 Each service's queue is registered when it's provisioned, along with a subscription for each message it handles. Sending a command or publishing an event inserts one row for each queue subscribed to the message's `$name`, in one statement, so every service that handles it gets a copy. A message no queue is subscribed to is dropped, with a warning: provision the service that handles it first.

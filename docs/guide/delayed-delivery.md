@@ -230,7 +230,7 @@ Scheduled messages are only as durable as the persistence they're stored in. The
 
 | Persistence                             | Stores scheduled messages in                                                  |
 | --------------------------------------- | ----------------------------------------------------------------------------- |
-| [Postgres](/persistence/postgres)       | an `outgoing_messages` table in the configured schema (Postgres 9.5 or later) |
+| [Postgres](/persistence/postgres)       | an `outgoing_messages` table in the configured schema (Postgres 9.6 or later) |
 | [MySQL and MariaDB](/persistence/mysql) | a `bus_outgoing_messages` table in the configured database                    |
 | [MongoDB](/persistence/mongodb)         | an `outgoingmessages` collection in the configured database                   |
 | `InMemoryPersistence`                   | memory, until the process stops                                               |

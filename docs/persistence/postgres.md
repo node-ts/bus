@@ -45,9 +45,29 @@ To share a pool with the rest of your application, pass your `Pool` as the secon
 
 `bus.dispose()` closes the pool, so dispose the bus after everything else that uses it. The bus disposes itself on `SIGINT` and `SIGTERM`, unless [your application listens for them](/getting-started/shutting-down#shutting-down-yourself).
 
+### Settings of a shared pool {#session-settings}
+
+The bus' own statements work the same whatever type parsers your application sets on `pg` or its pool.
+
+If your application releases a connection with a transaction open, the bus rolls that back before it uses the connection, and logs a warning. Otherwise what the bus writes would be lost with that transaction. It needs `pg` 8.21 or later, which knows whether one is open without asking the database.
+
+The bus doesn't start on a connection whose `client_encoding` was changed with `set client_encoding`, other than to `UTF8` or `SQL_ASCII`. It throws `DatabaseSettingNotSupported`, since `pg` always sends UTF-8, and Postgres would store anything but ASCII as other text. The `client_encoding` option of `pg` does nothing, so it's harmless. Take the `set` out of your application. If it was there before, text that isn't ASCII is stored wrong, although connections with the same setting read it back as it was. So first stop every service that uses the schema, and repair the rows of each workflow table, for `LATIN1` with:
+
+```sql
+UPDATE "workflows"."my-appstorefulfilment-workflow-state"
+SET data = convert_from(convert_to(data::text, 'LATIN1'), 'UTF8')::jsonb
+WHERE data::text ~ '[^[:ascii:]]';
+```
+
+Do the same for `message`, `attributes` and `headers` of `outgoing_messages`. It fails, and changes nothing, if a row has text that was stored right.
+
+The bus checks one connection as it starts, and with [`withResourceVerification(false)`](/guide/provisioning) none, so don't change the setting later either.
+
 ## Lost connections
 
 When an idle connection of the pool that the persistence makes is lost, it logs a warning, and the pool connects again when a connection is needed. If the connection of a [transaction](#transactions) is lost, the persistence logs a warning on any pool, and the message being handled fails and is retried.
+
+A server can also be read-only after a failover, such as when a proxy or an old DNS entry still leads to the previous primary. A write then fails with Postgres' `25006`, and the persistence closes that connection, so the pool makes a new one, which can reach the new primary. The message is retried. Behind a pooler such as PgBouncer, the pooler decides which server that is.
 
 ### When the database stops answering
 
@@ -136,7 +156,7 @@ GRANT SELECT, INSERT, UPDATE ON "workflows"."my-appstorefulfilment-workflow-stat
 
 The outbox's transactions run the same statements, so they need nothing more. Tables your handlers write to with `postgresTransaction(ctx)` are yours, so grant those yourself.
 
-At `initialize()` the persistence checks the schema, the outgoing messages and inbox tables and their indexes, and each workflow's table and indexes exist, by looking up their names in `pg_namespace` and with `to_regclass`, which needs no privileges beyond `USAGE` on the schema. It throws `ResourcesNotProvisioned` naming any that are missing.
+At `initialize()` the persistence checks the schema, the outgoing messages and inbox tables and their indexes, and each workflow's table and indexes exist, by looking up their names in `pg_namespace` and with `to_regclass`, which needs no privileges beyond `USAGE` on the schema. It throws `ResourcesNotProvisioned` naming any that are missing. With the same query, it checks the connection's [`client_encoding`](#session-settings).
 
 ## Running Postgres locally
 
@@ -149,4 +169,4 @@ docker run -d -e POSTGRES_PASSWORD=password -p 5432:5432 postgres
 - [Provisioning](/guide/provisioning)
 - [Workflows](/guide/workflows)
 - [Transactional outbox](/guide/outbox)
-- [`PostgresConfiguration`](/api/bus-postgres/interfaces/PostgresConfiguration), [`OutgoingMessagesTableLocked`](/api/bus-postgres/classes/OutgoingMessagesTableLocked), [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction) and [`postgresTestTransaction`](/api/bus-postgres/functions/postgresTestTransaction) in the API reference
+- [`PostgresConfiguration`](/api/bus-postgres/interfaces/PostgresConfiguration), [`DatabaseSettingNotSupported`](/api/bus-postgres/classes/DatabaseSettingNotSupported), [`OutgoingMessagesTableLocked`](/api/bus-postgres/classes/OutgoingMessagesTableLocked), [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction) and [`postgresTestTransaction`](/api/bus-postgres/functions/postgresTestTransaction) in the API reference
