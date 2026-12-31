@@ -37,7 +37,7 @@ To handle more messages, run more instances of a service. They share its queue, 
 
 A process that only sends messages, such as a web server, needs no queue. That's a **send-only** bus, built with `asSendOnly()` and never started.
 
-The queues and topics belong to a message broker, such as RabbitMQ or Amazon SQS with SNS, or are kept in Postgres or Redis. The bus calls this the **transport**, and your handlers are the same on all of them. More in [Transports](/transports).
+The queues and topics belong to a message broker, such as RabbitMQ or Amazon SQS with SNS, or are kept in Postgres, Redis or NATS. The bus calls this the **transport**, and your handlers are the same on all of them. More in [Transports](/transports).
 
 ## At-least-once delivery
 

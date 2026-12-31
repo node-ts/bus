@@ -8,6 +8,7 @@ const {
   RABBITMQ_URL = 'amqp://guest:guest@localhost',
   POSTGRES_URL = 'postgres://postgres:password@localhost:6432/postgres',
   MONGODB_URL = 'mongodb://localhost:27017/workflows?directConnection=true',
+  NATS_URL = 'nats://localhost:4222',
   REDIS_URL = 'redis://localhost:6380',
   VALKEY_URL = 'redis://localhost:6381'
 } = process.env
@@ -20,6 +21,7 @@ export const ADDRESSES = {
   postgres: POSTGRES_URL,
   redis: REDIS_URL,
   valkey: VALKEY_URL,
+  nats: NATS_URL,
   sqs: LOCALSTACK_ENDPOINT,
   mongodb: MONGODB_URL
 }
@@ -106,6 +108,28 @@ export const TRANSPORTS = {
   redis: createRedis.bind(undefined, REDIS_URL),
 
   valkey: createRedis.bind(undefined, VALKEY_URL),
+
+  nats: (load, id) => ({
+    transport: new (load('@node-ts/bus-nats').NatsTransport)({
+      queueName: id,
+      prefix: id,
+      connection: { servers: NATS_URL }
+    }),
+    remove: async plans => {
+      const loadDriver = createRequire(
+        load.resolve('@node-ts/bus-nats/package.json')
+      )
+      const connection = await loadDriver('@nats-io/transport-node').connect({
+        servers: NATS_URL
+      })
+      const { streams } =
+        await loadDriver('@nats-io/jetstream').jetstreamManager(connection)
+      for (const stream of new Set(namesOf(plans, 'nats-stream'))) {
+        await streams.delete(stream)
+      }
+      await connection.close()
+    }
+  }),
 
   sqs: (load, id) => {
     const { SQSClient, DeleteQueueCommand } = load('@aws-sdk/client-sqs')

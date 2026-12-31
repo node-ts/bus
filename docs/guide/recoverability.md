@@ -104,7 +104,7 @@ A [custom handler](/guide/messages/system-messages) without a `topicIdentifier` 
 For other buses, `bus prune --apply` [removes subscriptions made by hand](/guide/pruning) to topics or exchanges the bus doesn't handle, so name each one to keep with `--keep`.
 :::
 
-Once no running version of the service handles the message, remove the subscription. On Amazon SQS and RabbitMQ, `bus prune --apply` does it. To do it by hand:
+Once no running version of the service handles the message, remove the subscription. On Amazon SQS, RabbitMQ and NATS, `bus prune --apply` does it. To do it by hand:
 
 | Transport                                          | How to remove it                                                                                                                                                                                                              |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -113,6 +113,7 @@ Once no running version of the service handles the message, remove the subscript
 | [Azure Service Bus](/transports/azure-service-bus) | Delete the subscription named after the queue from the message's topic, in the Azure portal or with `az servicebus topic subscription delete`                                                                                 |
 | [Postgres](/transports/postgres)                   | `delete from "<schema>".transport_subscriptions where queue = '<queue>' and message_name = '<$name>'`                                                                                                                         |
 | [Redis](/transports/redis)                         | `SREM 'bus:subscriptions:<$name>' <queue>`                                                                                                                                                                                    |
+| [NATS](/transports/nats#pruning)                   | `nats consumer edit bus-messages <queue>`, with a `--filter` for each subject to keep. That deletes the message's unread copies for this service                                                                              |
 
 Messages already in the queue are still retried and dead-lettered.
 
@@ -147,12 +148,12 @@ The bus can't tell why a process stopped. If a service crashes over and over for
 
 What counts as a delivery that didn't finish depends on the transport:
 
-| Transport                                                                 | Counted when                                                                                                                  | Who dead-letters it                                                                        |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| [RabbitMQ](/transports/rabbitmq#messages-that-never-finish)               | The process stopped, the connection was lost, or the broker's `consumer_timeout` passed. Stopping the bus counts once at most | The bus, after 10                                                                          |
-| [Postgres](/transports/postgres) and [Redis](/transports/redis)           | The message wasn't settled or renewed within `visibilityTimeoutMs`                                                            | The bus, after 10                                                                          |
-| [Amazon SQS](/transports/amazon-sqs) and [Lambda](/transports/sqs-lambda) | It can't be told from a failed attempt                                                                                        | SQS, after [`maxReceiveCount`](#the-sqs-redrive-policy) receives, without failure metadata |
-| [Azure Service Bus](/transports/azure-service-bus)                        | It can't be told from a delivery that was throttled                                                                           | Service Bus, after `maxDeliveryCount` deliveries, without failure metadata                 |
+| Transport                                                                                 | Counted when                                                                                                                  | Who dead-letters it                                                                        |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [RabbitMQ](/transports/rabbitmq#messages-that-never-finish)                               | The process stopped, the connection was lost, or the broker's `consumer_timeout` passed. Stopping the bus counts once at most | The bus, after 10                                                                          |
+| [Postgres](/transports/postgres), [Redis](/transports/redis) and [NATS](/transports/nats) | The message wasn't settled or renewed within `visibilityTimeoutMs`, or `ackWaitMs` on NATS                                    | The bus, after 10                                                                          |
+| [Amazon SQS](/transports/amazon-sqs) and [Lambda](/transports/sqs-lambda)                 | It can't be told from a failed attempt                                                                                        | SQS, after [`maxReceiveCount`](#the-sqs-redrive-policy) receives, without failure metadata |
+| [Azure Service Bus](/transports/azure-service-bus)                                        | It can't be told from a delivery that was throttled                                                                           | Service Bus, after `maxDeliveryCount` deliveries, without failure metadata                 |
 
 A slow handler doesn't count, since the bus [renews its message](/guide/long-running-processes#how-long-a-handler-can-take) for up to 5 minutes. One that never finishes counts each time that has passed, so its message is dead-lettered after about 55 minutes, or 80 on Amazon SQS. Give the calls it makes a timeout, or lower `withMaxLeaseRenewal()`, to have it tried again sooner.
 
@@ -180,6 +181,7 @@ A message that was failed with `failMessage()` without anything throwing has a `
 | [Amazon SQS](/transports/amazon-sqs)               | an SQS message attribute on the dead-lettered message. The SNS envelope in its body, with the message's attributes, is kept               |
 | [Azure Service Bus](/transports/azure-service-bus) | an application property on the dead-lettered message, which the service queue forwards to the dead letter queue with its other properties |
 | [Redis](/transports/redis)                         | a `bus-failure` field of the entry in the queue's dead letter stream                                                                      |
+| [NATS](/transports/nats)                           | a header of the message in the dead letter stream                                                                                         |
 | In-memory queue                                    | the dead-lettered message's `raw.headers`                                                                                                 |
 
 Transports also add it to messages they dead-letter themselves because they can't be read. The exception is an unreadable record in a [Lambda batch](/transports/sqs-lambda#records-that-can-t-be-read), which SQS moves itself. Azure Service Bus [shortens it or leaves it out](/transports/azure-service-bus#size) for a message with almost 64 KB of properties. `bus-failure` is reserved, so outgoing middleware can't set it.

@@ -187,6 +187,13 @@ export const TRANSPORTS: Choices<Option> = {
     peerDependencies: ['redis'],
     service: 'redis',
     env: { REDIS_URL: 'redis://localhost:6379' }
+  },
+  nats: {
+    label: 'NATS',
+    description: 'JetStream streams on a NATS server',
+    package: '@node-ts/bus-nats',
+    service: 'nats',
+    env: { NATS_URL: 'nats://localhost:4222' }
   }
 }
 
