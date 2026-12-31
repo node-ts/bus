@@ -79,6 +79,23 @@ describe('NatsNames', () => {
     })
   })
 
+  describe('when a prefix is as long as the dead letter stream allows', () => {
+    it('should accept it', () => {
+      expect(
+        new NatsNames('orders', 'x'.repeat(242)).deadLetterStream
+      ).toHaveLength(255)
+    })
+
+    it.each(['x'.repeat(243), 'x'.repeat(247), `${'x'.repeat(240)}.`])(
+      'should refuse one that is longer: %j',
+      prefix => {
+        expect(() => new NatsNames('orders', prefix)).toThrow(
+          expect.objectContaining({ kind: 'prefix', maxLength: 242 })
+        )
+      }
+    )
+  })
+
   describe('when working out the subject of a message', () => {
     const sut = new NatsNames('orders', 'bus')
 

@@ -9,6 +9,11 @@ export const DEFAULT_PREFIX = 'bus'
 const MAX_NAME_LENGTH = 255
 
 /**
+ * The most characters a prefix can have once encoded, which leaves room for the longest name that's made of it alone
+ */
+const MAX_PREFIX_LENGTH = MAX_NAME_LENGTH - '-dead-letters'.length
+
+/**
  * Encodes each character as the `=XX` of its UTF-8 bytes, unless it's printable ASCII and allowed. It isn't `%XX`, since NATS
  * 2.12 can't deliver or ack the messages of a consumer with a `%` in its name.
  */
@@ -107,13 +112,14 @@ export class NatsNames {
   constructor(queueName: string, prefix: string) {
     this.queue = encodeName(queueName)
     this.prefix = encodeName(prefix)
-    if (!prefix || !prefix.isWellFormed()) {
-      throw new InvalidNatsName('prefix', prefix, MAX_NAME_LENGTH)
+    if (
+      !prefix ||
+      !prefix.isWellFormed() ||
+      this.prefix.length > MAX_PREFIX_LENGTH
+    ) {
+      throw new InvalidNatsName('prefix', prefix, MAX_PREFIX_LENGTH)
     }
     const room = MAX_NAME_LENGTH - `${this.prefix}-queue${SEPARATOR}`.length
-    if (room <= 0) {
-      throw new InvalidNatsName('prefix', prefix, MAX_NAME_LENGTH)
-    }
     if (!queueName || !queueName.isWellFormed() || this.queue.length > room) {
       throw new InvalidNatsName('queueName', queueName, room)
     }

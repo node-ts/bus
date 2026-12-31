@@ -15,7 +15,7 @@ const describeProblem = (
 
 /**
  * Thrown when a name can't be used in the names of streams, consumers and subjects, because it's empty, has half of a
- * surrogate pair, or is longer than the 255 characters that NATS allows once it's encoded
+ * surrogate pair, or is too long once it's encoded for the 255 characters that NATS allows in a name
  */
 export class InvalidNatsName extends Error {
   readonly help: string
