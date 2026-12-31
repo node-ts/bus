@@ -24,9 +24,7 @@ export const postgresTestTransaction = (client: {
     // Nothing else, as a real client that has no transaction open would look like one whose transaction has ended
     {
       query: client.query.bind(client),
-      on: () => undefined,
-      // So that it's never asked for its status
-      readyForQuery: true
+      on: () => undefined
     } as unknown as PoolClient,
     undefined,
     {

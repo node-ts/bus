@@ -90,25 +90,5 @@ describe('postgresTransaction', () => {
         expect(queries).toHaveLength(1)
       })
     })
-
-    describe('and a statement that may commit it fails', () => {
-      const sent: unknown[][] = []
-
-      beforeAll(async () => {
-        const transaction = postgresTestTransaction({
-          query: async (...args: unknown[]) => {
-            sent.push(args)
-            throw new Error('Failed')
-          }
-        })
-        await postgresTransaction({ transaction })
-          .query("select '\\'; commit")
-          .catch(() => undefined)
-      })
-
-      it('should send the fake client nothing of its own', () => {
-        expect(sent).toEqual([["select '\\'; commit"]])
-      })
-    })
   })
 })

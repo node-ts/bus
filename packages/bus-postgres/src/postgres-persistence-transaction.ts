@@ -409,7 +409,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     if ((error as { severity?: unknown } | undefined)?.severity) {
       // The server's answer, which the status follows at once
       await this.waitForStatus()
-    } else if (client.readyForQuery !== true) {
+    } else if (client.readyForQuery === false) {
       // Such as with `query_timeout`: the server may still be running the statement, which the handler shouldn't wait for.
       // If that ends the transaction, what comes next runs in another. If not, this `begin` does nothing.
       const options = { query_timeout: MAX_TIMEOUT_MS }
