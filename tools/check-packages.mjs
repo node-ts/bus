@@ -115,6 +115,7 @@ const checkExactOptional = () => {
     '@aws-sdk/client-sns',
     '@aws-sdk/client-sqs',
     '@azure/service-bus',
+    '@google-cloud/pubsub',
     'mongodb',
     'mysql2',
     'pg'

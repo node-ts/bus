@@ -131,7 +131,7 @@ jobs:
           # tests run here until it's given one. They share nothing, so two
           # files run at a time. More would keep every CPU busy, which makes
           # the tests that measure time fail.
-          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/(ddd|bus-(azure-service-bus|mongodb|mysql|nats|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda))/).*(src/.+\.|/)integration\.ts$'
+          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/(ddd|bus-(azure-service-bus|google-pubsub|mongodb|mysql|nats|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda))/).*(src/.+\.|/)integration\.ts$'
       - mark-passed
 
   test-rabbitmq:
@@ -193,6 +193,34 @@ jobs:
             curl -sf http://127.0.0.1:4566/_localstack/health
       - integration-test:
           packages: bus-sqs|bus-sqs-lambda|bus-opentelemetry
+      - mark-passed
+
+  test-google-pubsub:
+    # On the emulator only. The tests on Google Cloud need a project and a key, which CI doesn't have.
+    working_directory: ~/repo
+    docker:
+      - image: node:24.11.1
+        environment:
+          PUBSUB_EMULATOR_HOST: 127.0.0.1:8085
+      - image: gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.2-emulators
+        command:
+          [
+            'gcloud',
+            'beta',
+            'emulators',
+            'pubsub',
+            'start',
+            '--project=bus-test',
+            '--host-port=0.0.0.0:8085'
+          ]
+    resource_class: medium
+    steps:
+      - setup:
+          build: --filter '@node-ts/bus-google-pubsub...' run build
+      - wait-for-ports:
+          ports: '8085'
+      - integration-test:
+          packages: bus-google-pubsub
       - mark-passed
 
   test-databases:
@@ -567,6 +595,7 @@ workflows:
           name: test-rabbitmq-3
           image: rabbitmq:3.13-management
       - test-sqs
+      - test-google-pubsub
       - test-databases:
           name: test-databases
       - test-databases:
@@ -614,13 +643,14 @@ workflows:
       - examples
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-mysql test-mysql-latest test-mariadb test-mariadb-latest test-redis test-valkey test-nats test-nats-oldest azure-service-bus created-apps created-apps-2 examples
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-google-pubsub test-databases test-mongodb-7 test-mysql test-mysql-latest test-mariadb test-mariadb-latest test-redis test-valkey test-nats test-nats-oldest azure-service-bus created-apps created-apps-2 examples
           requires:
             - checks: terminal
             - test: terminal
             - test-rabbitmq: terminal
             - test-rabbitmq-3: terminal
             - test-sqs: terminal
+            - test-google-pubsub: terminal
             - test-databases: terminal
             - test-mongodb-7: terminal
             - test-mysql: terminal

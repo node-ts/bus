@@ -112,6 +112,28 @@ services:
       timeout: 10s
       retries: 30
 
+  # Google's Pub/Sub emulator, for bus-google-pubsub. Everything in it is lost
+  # when it stops.
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.2-emulators
+    command:
+      [
+        'gcloud',
+        'beta',
+        'emulators',
+        'pubsub',
+        'start',
+        '--project=bus-test',
+        '--host-port=0.0.0.0:8085'
+      ]
+    ports:
+      - '8085:8085'
+    healthcheck:
+      test: ['CMD', 'curl', '-sf', 'http://localhost:8085']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   # Microsoft's Service Bus emulator, for bus-azure-service-bus. It needs SQL
   # Server and about 2 GB of RAM, so it only starts with its profile:
   #   docker compose --profile azure-service-bus up -d

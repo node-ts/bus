@@ -10,6 +10,7 @@
     "../packages/bus-sqs-lambda",
     "../packages/bus-rabbitmq",
     "../packages/bus-azure-service-bus",
+    "../packages/bus-google-pubsub",
     "../packages/bus-postgres",
     "../packages/bus-redis",
     "../packages/bus-mysql",

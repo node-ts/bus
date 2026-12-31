@@ -26,6 +26,13 @@ export interface TransportConnectionTestOptions {
    */
   countsAbandonedDeliveries?: boolean | undefined
   /**
+   * Whether the broker's client waits for a broker that stopped answering to close the connection too, on a socket that
+   * doesn't keep the process running. The suite then only checks that `dispose()` settles, so test in the transport's
+   * package that a process ends.
+   * @default false
+   */
+  leavesFrozenConnections?: boolean | undefined
+  /**
    * Whether `connectionHealth()` reports within a minute that the broker stopped answering
    * @default false
    */
@@ -63,6 +70,7 @@ export const transportConnectionTests = (
   {
     keepsConnecting = false,
     countsAbandonedDeliveries = false,
+    leavesFrozenConnections = false,
     noticesFrozenBroker = false,
     confidential = []
   }: TransportConnectionTestOptions = {}
@@ -132,7 +140,7 @@ export const transportConnectionTests = (
       await finished
       await disposeOutOfTime()
       await stopping
-      await server.allClosed()
+      await allClosedWhenFrozen()
       // As when the process ends, so the broker sees that the connection is gone
       await server.close()
 
@@ -141,6 +149,15 @@ export const transportConnectionTests = (
       bus = build(await server.listen())
       await bus.initialize()
       return value
+    }
+
+    /**
+     * Resolves once the transport has closed every connection to a broker that stopped answering
+     */
+    const allClosedWhenFrozen = async () => {
+      if (!leavesFrozenConnections) {
+        await server.allClosed()
+      }
     }
 
     const isReceiving = async () => {
@@ -226,14 +243,14 @@ export const transportConnectionTests = (
       await server.connected()
       await disposeOutOfTime()
       await initializing
-      await server.allClosed()
+      await allClosedWhenFrozen()
     })
 
     it('should close when the broker stops answering before it starts', async () => {
       await bus.initialize()
       server.mode = 'frozen'
       await disposeOutOfTime()
-      await server.allClosed()
+      await allClosedWhenFrozen()
     })
 
     it('should close when the broker stops answering while it waits for a message', async () => {
@@ -244,7 +261,7 @@ export const transportConnectionTests = (
       const stopping = bus.stop()
       await disposeOutOfTime()
       await stopping
-      await server.allClosed()
+      await allClosedWhenFrozen()
     })
 
     it('should close as soon as the time is up when the broker stops answering after the bus has stopped', async () => {
@@ -259,7 +276,7 @@ export const transportConnectionTests = (
       const startedAt = Date.now()
       outOfTime.abort()
       await closing
-      await server.allClosed()
+      await allClosedWhenFrozen()
       expect(Date.now() - startedAt).toBeLessThan(1_000)
     })
 

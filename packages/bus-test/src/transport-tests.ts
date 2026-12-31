@@ -1094,7 +1094,8 @@ export const transportTests = (
         expect(deadMessages.map(({ failure }) => failure?.error.name)).toEqual([
           'TestUnrecoverableError',
           'FailMessageRequested',
-          'EndpointNotFound',
+          // A transport whose addresses have a form of their own refuses this one before it looks for the queue
+          expect.stringMatching(/^(EndpointNotFound|ReturnAddressInvalid)$/),
           'FailMessageRequested',
           ...(parsesMessages ? ['SyntaxError'] : [])
         ])

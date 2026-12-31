@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "@node-ts/bus",
-  "description": "A service bus for Node.js and TypeScript: reliable events, sagas and a transactional outbox on RabbitMQ, Amazon SQS, Azure Service Bus, Redis, NATS, Postgres, MySQL or MongoDB",
+  "description": "A service bus for Node.js and TypeScript: reliable events, sagas and a transactional outbox on RabbitMQ, Amazon SQS, Azure Service Bus, Google Cloud Pub/Sub, Redis, NATS, Postgres, MySQL or MongoDB",
   "folders": ["docs"],
   "excludeFolders": ["docs/.vitepress", "docs/README.md", "docs/upgrading"],
   "excludeFiles": ["message-types.generated.ts"],

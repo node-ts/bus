@@ -2,7 +2,7 @@
 
 > A service bus, or message bus, for Node.js and TypeScript: reliable events, sagas and a transactional outbox between services, on the broker and database you already run.
 
-It's a library that runs inside your services, so there's no server to operate. Handlers are plain functions. Failed messages are retried, then dead-lettered. Workflows, also called sagas or process managers, keep their state in a database between steps. It runs on RabbitMQ, Amazon SQS, Azure Service Bus, Redis, Valkey, NATS or Postgres, and stores state in Postgres, MySQL, MariaDB or MongoDB.
+It's a library that runs inside your services, so there's no server to operate. Handlers are plain functions. Failed messages are retried, then dead-lettered. Workflows, also called sagas or process managers, keep their state in a database between steps. It runs on RabbitMQ, Amazon SQS, Azure Service Bus, Google Cloud Pub/Sub, Redis, Valkey, NATS or Postgres, and stores state in Postgres, MySQL, MariaDB or MongoDB.
 
 ## When to choose it
 
