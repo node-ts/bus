@@ -67,7 +67,7 @@ const RESERVED_NAMES = new Set<string>([
 
 const isReserved = (name: string): boolean =>
   RESERVED_NAMES.has(name) ||
-  name.startsWith('goog') ||
+  /^goog/i.test(name) ||
   name.startsWith(DEAD_LETTER_PREFIX) ||
   PART_NAME.test(name)
 

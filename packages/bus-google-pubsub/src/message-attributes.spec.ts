@@ -35,6 +35,7 @@ describe('toNativeAttributes', () => {
     'bus-failure',
     'bus-due-at',
     'googclient_x',
+    'Google-Trace',
     'CloudPubSubDeadLetterSourceTopicPublishTime',
     'traceparent.part1'
   ])('should refuse a header named %s', name => {

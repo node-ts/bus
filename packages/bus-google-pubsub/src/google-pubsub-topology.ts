@@ -24,8 +24,8 @@ const DEAD_LETTER_ACK_DEADLINE_SECONDS = 60
 export const MAX_RETENTION_SECONDS = 2_678_400
 
 /**
- * Google's own account in the project, which counts deliveries, and moves messages to the dead letter queue. Its number
- * isn't known here.
+ * Google's own account in the project, which moves messages to the dead letter queue. Without its roles, Pub/Sub counts
+ * deliveries but goes on delivering. The number of the project isn't known here.
  */
 const PUBSUB_SERVICE_ACCOUNT =
   'serviceAccount:service-PROJECT_NUMBER@gcp-sa-pubsub.iam.gserviceaccount.com'

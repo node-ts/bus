@@ -31,9 +31,9 @@ const POLL_MS: Milliseconds = 90_000
 const QUEUE_POLL_MS: Milliseconds = 25_000
 
 /**
- * How long a poll that doesn't wait for a message may take
+ * How long a poll that doesn't wait for a message may take. Google takes 2 to 4 seconds to say that there's none.
  */
-const QUICK_POLL_MS: Milliseconds = 5_000
+const QUICK_POLL_MS: Milliseconds = 15_000
 
 /**
  * The most messages Pub/Sub returns to one poll
@@ -502,10 +502,10 @@ export class GooglePubSubReceiver {
     }
     this.hasLoggedMissingCount = true
     this.logger.error(
-      "Pub/Sub doesn't count how often it delivers messages, so one that stops the process each time isn't dead-lettered. Google's own account in the project needs two roles.",
+      "Pub/Sub doesn't count how often it delivers messages, so one that stops the process each time isn't dead-lettered",
       {
         subscription,
-        help: "Give service-PROJECT_NUMBER@gcp-sa-pubsub.iam.gserviceaccount.com roles/pubsub.subscriber on each of the service's subscriptions, and roles/pubsub.publisher on the topic of its dead letter queue. `bus provision --permissions` prints both."
+        help: "Provision the service again, so that its subscriptions have a dead letter policy. Then check that Google's own account in the project, service-PROJECT_NUMBER@gcp-sa-pubsub.iam.gserviceaccount.com, has the two roles that `bus provision --permissions` prints for it."
       }
     )
   }
