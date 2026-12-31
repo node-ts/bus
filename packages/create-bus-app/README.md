@@ -26,12 +26,12 @@ Add `--framework nestjs` for a [NestJS](https://node-ts.github.io/bus/guide/nest
 
 ## Configuration
 
-| Option                     | Choices                                        | Description                                          |
-| -------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
-| `[directory]`              |                                                | Where to create the service, which is named after it |
-| `-f, --framework <name>`   | `none` (default), `nestjs`                     | What it's built on                                   |
-| `-t, --transport <name>`   | `postgres`, `rabbitmq`, `sqs`, `redis`, `nats` | What it sends and receives messages with             |
-| `-p, --persistence <name>` | `postgres`, `mysql`, `mongodb`                 | Where it keeps workflows and messages to send later  |
+| Option                     | Choices                                                         | Description                                          |
+| -------------------------- | --------------------------------------------------------------- | ---------------------------------------------------- |
+| `[directory]`              |                                                                 | Where to create the service, which is named after it |
+| `-f, --framework <name>`   | `none` (default), `nestjs`                                      | What it's built on                                   |
+| `-t, --transport <name>`   | `postgres`, `rabbitmq`, `sqs`, `redis`, `nats`, `google-pubsub` | What it sends and receives messages with             |
+| `-p, --persistence <name>` | `postgres`, `mysql`, `mongodb`                                  | Where it keeps workflows and messages to send later  |
 
 Without a terminal to ask in, all but `--framework` are required. It never overwrites a file.
 

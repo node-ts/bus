@@ -14,6 +14,7 @@
       "transports/sqs",
       "transports/redis",
       "transports/nats",
+      "transports/google-pubsub",
       "persistences/postgres",
       "persistences/mysql",
       "persistences/mongodb"

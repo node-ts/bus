@@ -18,7 +18,7 @@ const describeOptions = (options: Choices): string =>
   Object.entries(options)
     .map(
       ([name, { label, description }]) =>
-        `  ${name.padEnd(10)} ${label}: ${description}`
+        `  ${name.padEnd(13)} ${label}: ${description}`
     )
     .join('\n')
 

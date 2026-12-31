@@ -194,6 +194,16 @@ export const buildApp = (app: App): Map<string, string> => {
     persistence: persistence.label,
     services: servicesOf(app).join(' ')
   }
+  // A paragraph of its own, which most options don't have
+  files.set(
+    'README.md',
+    files.get('README.md')!.replace(
+      '{{deploy}}\n\n',
+      optionsOf(app)
+        .flatMap(({ deploy }) => (deploy ? [`${deploy}\n\n`] : []))
+        .join('')
+    )
+  )
   for (const [path, content] of files) {
     files.set(
       path,
