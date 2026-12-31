@@ -306,6 +306,9 @@ importers:
       '@node-ts/bus-test':
         specifier: workspace:^
         version: link:../packages/bus-test
+      '@node-ts/ddd':
+        specifier: workspace:^
+        version: link:../packages/ddd
       '@opentelemetry/api':
         specifier: ^1.9.1
         version: 1.9.1
@@ -348,6 +351,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@opentelemetry/api@1.9.1)(@prisma/client@7.10.1(typescript@6.0.3))(@types/pg@8.23.1)(knex@3.3.0(pg@8.23.0)(supports-color@8.1.1))(kysely@0.29.10)(pg@8.23.0)
+      inversify:
+        specifier: ^8.3.1
+        version: 8.3.1(reflect-metadata@0.2.2)
       jest:
         specifier: ^30.5.2
         version: 30.5.2(@types/node@24.19.0)(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3))
@@ -950,6 +956,33 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.0)(vite@8.4.6(@types/node@24.19.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/ddd:
+    devDependencies:
+      '@node-ts/bus-core':
+        specifier: workspace:^
+        version: link:../bus-core
+      '@node-ts/bus-messages':
+        specifier: workspace:^
+        version: link:../bus-messages
+      '@node-ts/bus-postgres':
+        specifier: workspace:^
+        version: link:../bus-postgres
+      '@node-ts/bus-test':
+        specifier: workspace:^
+        version: link:../bus-test
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg:
+        specifier: ^8.23.0
+        version: 8.23.1
+      typemoq:
+        specifier: ^2.1.0
+        version: 2.1.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
 
 packages:
 
@@ -2096,6 +2129,28 @@ packages:
     peerDependenciesMeta:
       '@types/node':
         optional: true
+
+  '@inversifyjs/common@2.0.3':
+    resolution: {integrity: sha512-3epgNbpj4orh/c4I+4dtM1MYnUpeO/Bx9TAtsVxvejt1o38nszkinkY1N3/a3z39CQ5Uzew4sChNqtFGiPpCqw==}
+
+  '@inversifyjs/container@3.2.1':
+    resolution: {integrity: sha512-jKJR06tNwv8jmUkktF/KCuzwK8Cm1uIjBA2fKK9evUIeLdL274B4ACBE0SCFNqvnaa8IpW2gWe7MLtP/vbpj1g==}
+    peerDependencies:
+      reflect-metadata: ~0.2.2
+
+  '@inversifyjs/core@15.1.1':
+    resolution: {integrity: sha512-Whr43dsVystWxTWZfX5xB3Wecr6Dy1nUrzr3gT+9EsNf7OOT2y59FnK/WHHtalwTouktFxUAb5E9ipmoEnGf/g==}
+
+  '@inversifyjs/plugin@0.3.3':
+    resolution: {integrity: sha512-J/BsFLXyWg3k4M9kK9YmTFhKlymAB5BT1SUM8xuGMEQTscaIG3R43yLL8ajCAiXUpqwNfRSNNCkH8nkJ3TInmg==}
+
+  '@inversifyjs/prototype-utils@0.2.3':
+    resolution: {integrity: sha512-00ni5i3AaBXKGir08ucNz7IgE3hLISkjyCMtK25Q2twmE2May05DXfAgXc43VbgFexqeubDuTnJ179on6gpeew==}
+
+  '@inversifyjs/reflect-metadata-utils@1.5.2':
+    resolution: {integrity: sha512-mfgrGQWG5yOzrZnn6wNz6VAYl5zEivJDYy1kOylSpfflOjYEAX4SqFbZ7r31cpHO5f8RsQDBhndVp/fFl8ehQw==}
+    peerDependencies:
+      reflect-metadata: ~0.2.2
 
   '@isaacs/cliui@8.0.2':
     resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==}
@@ -4675,6 +4730,9 @@ packages:
   interpret@2.2.0:
     resolution: {integrity: sha512-Ju0Bz/cEia55xDwUWEa8+olFpCiQoypjnQySseKtmjNrnps3P+xfpUmGr90T7yjlVJmOtybRvPXhKMbHr+fWnw==}
     engines: {node: '>= 0.10'}
+
+  inversify@8.3.1:
+    resolution: {integrity: sha512-qGKr0N7R3PH5X4DUS3HR/Rr0ItBi8p1QKe7r3X4wDm1BHlT3kfj10c3LI1HspDojbfainT0+DYMKu0qp4oAZ8Q==}
 
   ipaddr.js@1.9.1:
     resolution: {integrity: sha512-0KI/607xoxSToH7GjN1FfSbLoU0+btTicjsQSWQlh/hZykN8KpmMf7uYwPW3R+akZ6R/w18ZlXSHBYXiYUPO3g==}
@@ -8185,6 +8243,34 @@ snapshots:
     optionalDependencies:
       '@types/node': 24.19.0
 
+  '@inversifyjs/common@2.0.3': {}
+
+  '@inversifyjs/container@3.2.1(reflect-metadata@0.2.2)':
+    dependencies:
+      '@inversifyjs/common': 2.0.3
+      '@inversifyjs/core': 15.1.1(reflect-metadata@0.2.2)
+      '@inversifyjs/plugin': 0.3.3
+      '@inversifyjs/reflect-metadata-utils': 1.5.2(reflect-metadata@0.2.2)
+      reflect-metadata: 0.2.2
+
+  '@inversifyjs/core@15.1.1(reflect-metadata@0.2.2)':
+    dependencies:
+      '@inversifyjs/common': 2.0.3
+      '@inversifyjs/prototype-utils': 0.2.3
+      '@inversifyjs/reflect-metadata-utils': 1.5.2(reflect-metadata@0.2.2)
+    transitivePeerDependencies:
+      - reflect-metadata
+
+  '@inversifyjs/plugin@0.3.3': {}
+
+  '@inversifyjs/prototype-utils@0.2.3':
+    dependencies:
+      '@inversifyjs/common': 2.0.3
+
+  '@inversifyjs/reflect-metadata-utils@1.5.2(reflect-metadata@0.2.2)':
+    dependencies:
+      reflect-metadata: 0.2.2
+
   '@isaacs/cliui@8.0.2':
     dependencies:
       string-width: 5.1.2
@@ -10667,6 +10753,14 @@ snapshots:
   inherits@2.0.4: {}
 
   interpret@2.2.0: {}
+
+  inversify@8.3.1(reflect-metadata@0.2.2):
+    dependencies:
+      '@inversifyjs/common': 2.0.3
+      '@inversifyjs/container': 3.2.1(reflect-metadata@0.2.2)
+      '@inversifyjs/core': 15.1.1(reflect-metadata@0.2.2)
+    transitivePeerDependencies:
+      - reflect-metadata
 
   ipaddr.js@1.9.1: {}
 
