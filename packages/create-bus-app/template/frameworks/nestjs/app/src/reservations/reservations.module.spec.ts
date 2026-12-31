@@ -40,6 +40,8 @@ describe('ReservationsModule', () => {
 
     // Waits until every message is handled
     await queue.idle()
-    expect(events).toEqual([new RoomReserved('room-1', body.bookingId)])
+    expect(events).toEqual([
+      RoomReserved({ roomId: 'room-1', bookingId: body.bookingId })
+    ])
   })
 })

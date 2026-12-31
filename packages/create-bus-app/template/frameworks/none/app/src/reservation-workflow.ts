@@ -24,7 +24,7 @@ export class ReservationState extends WorkflowState {
 export const reservationWorkflow = defineWorkflow(ReservationState)
   .startedBy(RoomReserved, async ({ roomId, bookingId }, _state, ctx) => {
     // The timeout, which comes back to this reservation only
-    await ctx.send(new HoldExpired(), { deliverAfter: HOLD_MS })
+    await ctx.send(HoldExpired(), { deliverAfter: HOLD_MS })
     return { roomId, bookingId, status: 'held' as const }
   })
   .when(HoldExpired, (_timeout, { roomId, bookingId, status }, ctx) => {

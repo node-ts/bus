@@ -11,7 +11,7 @@ describe('reservationWorkflow', () => {
     const reservation = testWorkflow(reservationWorkflow)
 
     const reserved = await reservation.when(
-      new RoomReserved('room-1', 'booking-1')
+      RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' })
     )
     expect(reserved.state?.status).toBe('held')
 
