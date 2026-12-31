@@ -7,7 +7,7 @@ description: What to do when a message is in the dead letter queue. List dead le
 
 A message in a dead letter queue failed every attempt, and waits there for someone to replay or remove it. Other messages are still handled. This page is for when you've found one.
 
-On RabbitMQ, Amazon SQS, Redis, NATS and Postgres, [`bus failed`](https://www.npmjs.com/package/@node-ts/bus-cli) from `@node-ts/bus-cli` does it, with the bus configuration that a module exports, as [`bus provision`](/guide/provisioning#exporting-the-bus-configuration) does:
+On RabbitMQ, Amazon SQS, Google Cloud Pub/Sub, Redis, NATS and Postgres, [`bus failed`](https://www.npmjs.com/package/@node-ts/bus-cli) from `@node-ts/bus-cli` does it, with the bus configuration that a module exports, as [`bus provision`](/guide/provisioning#exporting-the-bus-configuration) does:
 
 ```sh
 npx bus failed list dist/bus-configuration.js --source dead-letters
@@ -111,13 +111,14 @@ The same is on the bus:
 
 It connects as the service does, but a service doesn't need to read its dead letters, so [`bus provision --permissions`](/guide/provisioning) leaves these out. Give them to whoever runs the command:
 
-| Broker     | What it needs, besides what the service has                                                                                                                                                                                                                                  |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| RabbitMQ   | Nothing over AMQP. If you set [`managementUrl`](#rabbitmq), a user that can use the management API                                                                                                                                                                           |
-| Amazon SQS | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey` |
-| Redis      | The commands `XRANGE` and `XREVRANGE`, for the ACL user                                                                                                                                                                                                                      |
-| NATS       | To publish to `$JS.API.STREAM.INFO.bus-dead-letters`, `$JS.API.STREAM.MSG.GET.bus-dead-letters` and `$JS.API.STREAM.MSG.DELETE.bus-dead-letters`                                                                                                                             |
-| Postgres   | `SELECT` and `DELETE` on `transport_dead_letters`                                                                                                                                                                                                                            |
+| Broker               | What it needs, besides what the service has                                                                                                                                                                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RabbitMQ             | Nothing over AMQP. If you set [`managementUrl`](#rabbitmq), a user that can use the management API                                                                                                                                                                           |
+| Amazon SQS           | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey` |
+| Google Cloud Pub/Sub | The roles `roles/pubsub.subscriber` on the dead letter queue's subscription, `roles/pubsub.viewer` on that and the service queue's, and `roles/pubsub.publisher` on the service queue's topic                                                                                |
+| Redis                | The commands `XRANGE` and `XREVRANGE`, for the ACL user                                                                                                                                                                                                                      |
+| NATS                 | To publish to `$JS.API.STREAM.INFO.bus-dead-letters`, `$JS.API.STREAM.MSG.GET.bus-dead-letters` and `$JS.API.STREAM.MSG.DELETE.bus-dead-letters`                                                                                                                             |
+| Postgres             | `SELECT` and `DELETE` on `transport_dead_letters`                                                                                                                                                                                                                            |
 
 ## Whose message is it? {#shared-queues}
 

@@ -75,7 +75,7 @@ A message that no service subscribes to is dropped by its topic. Messages are de
 Two names never share a topic or a queue by accident:
 
 - **A message** named like a package, `@acme/orders/order-placed`, has its `/` replaced with `.`. A name of only letters, digits, `_` and `-` stays as it is. In any other, what's left out or replaced with `-` is made up for by a hash at the end.
-- **A queue** with only letters, digits, `_` and `-` in its name, and that starts with a letter, keeps it. Any other name gets a hash, so `orders.eu` and `orders-eu` are two queues.
+- **A queue** with only letters, digits, `_` and `-` in its name, that starts with a letter and has at least 3 characters, keeps it. Any other name gets a hash, so `orders.eu` and `orders-eu` are two queues.
 - **A name that's too long** is shortened, and gets a hash too.
 
 If your `resolveTopicName` gives several messages the same topic, a service that handles one of them receives them all. The transport logs a warning that lists them.
@@ -83,6 +83,8 @@ If your `resolveTopicName` gives several messages the same topic, a service that
 ## Throughput
 
 Google takes about a second to answer a request for messages, and 50 ms to confirm that one is settled. So once a message has a backlog, the transport **reads ahead** with several requests at a time: about as many messages as the workers handle in 2 seconds, up to 1,500, or 32 MB. It takes them from the subscriptions in turn, so a message with a backlog doesn't keep the others waiting.
+
+The 32 MB leave out the next message of each subscription, which is always read. A service with a backlog of 9 MB messages in 50 subscriptions can hold 450 MB of them, and use over 1 GB of memory, even with a concurrency of 1.
 
 This is what one subscription gave with a backlog, a handler that takes 5 ms, and a client about 50 ms from Google:
 
@@ -97,13 +99,13 @@ The first requests on a new subscription take Google 3 to 4 seconds, which is pa
 
 What an instance has read ahead, others can't have. It puts a message back once that has waited 10 seconds for a worker, so an instance that hangs doesn't keep them.
 
-**Workers don't wait for Google to confirm that a message is gone.** When a process is killed, up to 200 messages that it had just handled are handled again, so make handlers [idempotent](/guide/outbox).
+**Workers don't wait for Google to confirm that a message is gone.** When a process is killed, up to 50 messages that it had just handled are handled again, and one more for each it can handle at a time, so make handlers [idempotent](/guide/outbox).
 
 ## Retries and dead-lettering
 
-To retry a message, the transport publishes a copy to `billing.queue`, with one more failed attempt, and then acknowledges the original. If the process stops between the two, the message is handled twice rather than lost.
+To retry a message, the transport publishes a copy to `billing.queue`, with one more failed attempt, and then acknowledges the original. If the process stops between the two, the message is handled twice rather than lost. That can happen to up to 200 messages that failed just before it was killed, and one more for each it can handle at a time.
 
-**An original is only acknowledged once its copy is safe.** Pub/Sub accepts a message for a topic without subscriptions and drops it, so the transport looks at the queue's subscription before and after it publishes a copy. If the subscription is missing, the original stays where it is, `ResourcesNotProvisioned` names the subscription in the logs, and [`bus.health()`](/guide/health-checks) is `down` until `bus provision` has created it again. The same goes for the dead letter queue.
+**An original is only acknowledged once its copy is safe.** Pub/Sub accepts a message for a topic without subscriptions and drops it, so the transport looks at the queue's subscription before and after it publishes a copy. If the subscription is missing, the original stays where it is, `ResourcesNotProvisioned` names the subscription in the logs, and [`bus.health()`](/guide/health-checks) is `down` until `bus provision` has created it again. The same goes for the dead letter queue. Google can take over a minute to deliver from a subscription that was deleted and created again. Retries published meanwhile arrive once it does.
 
 Pub/Sub can't publish a message for later. The copy says when it's due, and the service that receives it has Pub/Sub hide it until then. Pub/Sub does that for 10 minutes at the most, so a longer delay takes several copies. A delay can be up to 366 days.
 
@@ -197,7 +199,7 @@ Another sender can use all 100. If such a message fails, it can't be retried and
 [Google's quotas](https://docs.cloud.google.com/pubsub/quotas) are for a whole project, and these are the ones to watch:
 
 - **10,000 subscriptions.** A service has one for each message it handles, and one or two more, so 200 services that handle 50 messages each reach it.
-- **6,000 administrator requests a minute.** Each instance makes one for each subscription when it starts, so about 115 instances that handle 50 messages can start in the same minute. One that keeps retrying makes up to 120 a minute to check the queue, and the same for the dead letter queue.
+- **6,000 administrator requests a minute.** Each instance makes one for each subscription when it starts, so about 115 instances that handle 50 messages can start in the same minute. One that keeps retrying makes up to 120 a minute to check the queue, and the same for the dead letter queue, so 50 instances that do use up the quota. For 10 seconds after a message that was abandoned arrives, it can be 600 a minute. Without quota left, messages aren't lost, but they can be handled twice. If you run that many, ask Google to raise the quota.
 
 ## Message attributes
 
