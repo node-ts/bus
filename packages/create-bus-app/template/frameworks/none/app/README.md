@@ -22,7 +22,7 @@ npm run send
 It reserves the room, and releases it 10 seconds later, since nobody paid. Press Ctrl+C once to stop it. It finishes what it's doing first, which can take 10 seconds.
 
 - **After you change the code**, run `npm run dev` again.
-- **After you add a message, handler or workflow**, run `npm run provision` first. It creates the queues and tables, and the service itself never does.
+- **After you add a message, handler or workflow**, run `npm run provision` first. It creates the queues and tables, and the service itself never does.{{develop}}
 - **To see what the bus does**, run `DEBUG='@node-ts/*' npm run dev`.
 - **If a port is taken**, change it in both `compose.yaml` and `.env`.
 
@@ -52,5 +52,7 @@ With pnpm or yarn, change the `Dockerfile` to copy its lockfile instead of `pack
 ## Deploy it
 
 Build the `Dockerfile`, and set the variables that `transport.ts` and `persistence.ts` read. `.env` isn't in the image. Give the container 30 seconds to stop, as `compose.yaml` does. If your platform probes its containers, [add a health check](https://node-ts.github.io/bus/guide/health-checks).
+
+{{deploy}}
 
 Before each new version starts, [provision](https://node-ts.github.io/bus/guide/provisioning) with credentials that can create queues and tables. `docker build --target build .` makes an image that can, with the `command` of `provision` in `compose.yaml`.

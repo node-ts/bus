@@ -156,6 +156,46 @@ describe('runCli', () => {
       }
     )
 
+    describe.each(['none', 'nestjs'])(
+      'with Google Cloud Pub/Sub as the transport and %s as the framework',
+      framework => {
+        beforeEach(() => {
+          run('hotel', '-f', framework, '-t', 'google-pubsub', '-p', 'postgres')
+        })
+
+        it('should use the emulator, on the machine and in containers', () => {
+          expect(read('hotel/.env')).toContain(
+            'PUBSUB_EMULATOR_HOST=localhost:8085\nGOOGLE_CLOUD_PROJECT=local-project\n'
+          )
+          expect(read('hotel/compose.yaml')).toContain(
+            "PUBSUB_EMULATOR_HOST: 'pubsub:8085'\n      GOOGLE_CLOUD_PROJECT: '${GOOGLE_CLOUD_PROJECT}'\n"
+          )
+        })
+
+        it('should let pnpm install it, without running a script it does not need', () => {
+          expect(read('hotel/pnpm-workspace.yaml')).toContain(
+            'allowBuilds:\n  protobufjs: false\n'
+          )
+        })
+
+        it('should say that the emulator has to be provisioned again', () => {
+          expect(read('hotel/README.md')).toContain(
+            'The emulator forgets its topics'
+          )
+        })
+
+        it('should say how to use a real project', () => {
+          expect(read('hotel/README.md')).toContain(
+            'gcloud auth application-default login'
+          )
+        })
+
+        it('should leave no placeholders', () => {
+          expectNoPlaceholders('hotel')
+        })
+      }
+    )
+
     describe('with NestJS as the framework', () => {
       let result: ReturnType<typeof run>
 
@@ -277,7 +317,7 @@ describe('runCli', () => {
         const { status, stderr } = run('hotel', '-t', 'kafka', '-p', 'mongodb')
         expect(status).toEqual(2)
         expect(stderr).toContain(
-          'There\'s no transport "kafka". Choose one of: postgres, rabbitmq, sqs, redis, nats.'
+          'There\'s no transport "kafka". Choose one of: postgres, rabbitmq, sqs, redis, nats, google-pubsub.'
         )
       })
     })
@@ -334,7 +374,7 @@ describe('runCli', () => {
         const exitCode = await runCli([], terminal, cwd)
         expect(exitCode).toEqual(0)
         expect(terminal.output).toContain('"My Hotel" can\'t be the name')
-        expect(terminal.output).toContain('Type a number from 1 to 5.')
+        expect(terminal.output).toContain('Type a number from 1 to 6.')
         expect(terminal.output).toContain(
           'Created hotel, on NestJS, with RabbitMQ as its transport and MySQL as its persistence.'
         )

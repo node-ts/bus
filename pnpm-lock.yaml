@@ -1010,6 +1010,9 @@ importers:
       '@node-ts/bus-core':
         specifier: workspace:^
         version: link:../bus-core
+      '@node-ts/bus-google-pubsub':
+        specifier: workspace:^
+        version: link:../bus-google-pubsub
       '@node-ts/bus-messages':
         specifier: workspace:^
         version: link:../bus-messages

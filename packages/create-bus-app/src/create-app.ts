@@ -100,6 +100,15 @@ const buildPackageJson = (app: App, template: string): string => {
   return `${JSON.stringify(manifest, null, 2)}\n`
 }
 
+const buildPnpmWorkspace = (ignoredBuilds: string[]): string =>
+  [
+    "# pnpm doesn't install until it's told whether these may run their install scripts. The service doesn't need them to.",
+    '# npm and yarn ignore this file.',
+    'allowBuilds:',
+    ...ignoredBuilds.map(name => `  ${name}: false`),
+    ''
+  ].join('\n')
+
 const buildEnvFile = (app: App): string => {
   const variables = Object.assign(
     {},
@@ -187,13 +196,33 @@ export const buildApp = (app: App): Map<string, string> => {
     readTemplate(`${code}/persistences/${app.persistence}/persistence.ts`)
   )
 
+  const ignoredBuilds = optionsOf(app).flatMap(
+    option => option.ignoredBuilds ?? []
+  )
+  if (ignoredBuilds.length) {
+    files.set('pnpm-workspace.yaml', buildPnpmWorkspace(ignoredBuilds))
+  }
+
   const [transport, persistence] = optionsOf(app)
   const placeholders = {
     ...FRAMEWORKS[app.framework].shared,
     transport: transport.label,
     persistence: persistence.label,
-    services: servicesOf(app).join(' ')
+    services: servicesOf(app).join(' '),
+    develop: optionsOf(app)
+      .flatMap(({ develop }) => (develop ? [` ${develop}`] : []))
+      .join('')
   }
+  // A paragraph of its own, which most options don't have
+  files.set(
+    'README.md',
+    files.get('README.md')!.replace(
+      '{{deploy}}\n\n',
+      optionsOf(app)
+        .flatMap(({ deploy }) => (deploy ? [`${deploy}\n\n`] : []))
+        .join('')
+    )
+  )
   for (const [path, content] of files) {
     files.set(
       path,

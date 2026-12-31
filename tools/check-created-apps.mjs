@@ -26,6 +26,7 @@ import { spawn } from 'node:child_process'
 import {
   accessSync,
   appendFileSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -287,12 +288,35 @@ const create = async (combination, env) => {
 }
 
 /**
+ * pnpm fails an install over a dependency's install script, unless the app says whether it may run. npm, which these
+ * apps are installed with, runs it and says nothing, so its lockfile is what shows that there is one.
+ */
+const expectInstallScriptsDecided = ({ cwd }) => {
+  const { packages } = JSON.parse(
+    readFileSync(join(cwd, 'package-lock.json'), 'utf8')
+  )
+  const workspace = join(cwd, 'pnpm-workspace.yaml')
+  const decided = existsSync(workspace) ? readFileSync(workspace, 'utf8') : ''
+  const undecided = Object.entries(packages)
+    // Not those for other platforms, which aren't installed
+    .filter(([, { hasInstallScript, os }]) => hasInstallScript && !os)
+    .map(([path]) => path.split('node_modules/').at(-1))
+    .filter(name => !decided.includes(`\n  ${name}: `))
+  if (undecided.length) {
+    throw new Error(
+      `pnpm can't install the app: add ${undecided.join(', ')} to ignoredBuilds in create-bus-app's options.ts, if the app runs without its install script`
+    )
+  }
+}
+
+/**
  * Installs, compiles and tests an app, and runs it if it was given
  */
 const check = async (combination, options) => {
   const name = nameOf(combination)
   const startedAt = Date.now()
   await run('npm', ['install'], options)
+  expectInstallScriptsDecided(options)
   // The app's own AGENTS.md leads to it
   accessSync(
     join(options.cwd, 'node_modules', '@node-ts', 'bus-core', 'AGENTS.md')

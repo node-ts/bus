@@ -87,7 +87,7 @@ npx bus provision dist/bus-configuration.js --export busConfiguration
 
 ## Pruning
 
-Provisioning only adds. Once a new version of a service has rolled out, `bus prune` finds the subscriptions and bindings of its queue to the topics or exchanges of messages it no longer handles, on Amazon SQS and RabbitMQ. It only reports them unless it's given `--apply`, prints them before removing them, removes only what it printed, and never deletes topics, exchanges or queues, or touches other services' queues:
+Provisioning only adds. Once a new version of a service has rolled out, `bus prune` finds the subscriptions and bindings of its queue to the topics or exchanges of messages it no longer handles, on Amazon SQS, RabbitMQ, Google Cloud Pub/Sub and NATS. It only reports them unless it's given `--apply`, prints them before removing them, removes only what it printed, and never deletes topics, exchanges or queues, or touches other services' queues:
 
 ```sh
 npx bus prune dist/bus-configuration.js --export busConfiguration --apply

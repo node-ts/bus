@@ -28,7 +28,12 @@ yarn add @node-ts/bus-google-pubsub @node-ts/bus-core
 
 :::
 
-Google's client depends on `protobufjs`, whose install script only prints a warning. If your package manager asks whether it may run, such as pnpm with `allowBuilds`, you can refuse it.
+Google's client depends on `protobufjs`, whose install script only prints a warning, so it doesn't have to run. pnpm fails the install with `ERR_PNPM_IGNORED_BUILDS` until you've said whether it may. Refuse it in `pnpm-workspace.yaml`, and install again:
+
+```yaml
+allowBuilds:
+  protobufjs: false
+```
 
 Configure a `GooglePubSubTransport` and pass it to the bus configuration:
 
