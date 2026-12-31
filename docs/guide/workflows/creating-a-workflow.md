@@ -90,7 +90,7 @@ Register the workflow on a bus with [`withOutbox()`](/guide/outbox):
 <<< @/snippets/workflows/starting-by-key.ts#register
 
 ::: warning Use the outbox
-Without `withOutbox()`, there's still one instance for each key, but the state is saved before the messages that the handler sent. If the broker then refuses one, or the process stops in between, the message is retried and finds the instance: with `ignore`, what it sent is lost. If you can't use the outbox, use `continue`, send the messages again when the instance is running, and have their handlers skip copies.
+Without `withOutbox()`, there's still one instance for each key, but the state is saved before the messages that the handler sent. If the broker then refuses one, or the process stops or loses the database in between, the message is retried and finds the instance: with `ignore`, what it sent is lost. If you can't use the outbox, use `continue`, send the messages again when the instance is running, and have their handlers skip copies.
 :::
 
 ### While another message holds the key
@@ -99,6 +99,8 @@ With the outbox, a start holds its key until all handlers of its message have fi
 
 - **Each try runs the message's other handlers again**, and takes a worker and a connection for up to a second. If hundreds of messages for one key arrive while a handler takes long, other messages slow down too. Keep handlers of a starting message short, and leave slow work to the handler of a message they send.
 - **On RabbitMQ, Redis and Postgres it doesn't count as a failed attempt.** On the other transports it does, so the message has fewer attempts left for a real failure. SQS also counts for itself, and moves a message to the dead letter queue after its [`maxReceiveCount`](/transports/amazon-sqs#configuration), 15 by default. With the default retries that takes over 41 minutes. If yours are quicker, raise it so that they last longer than your slowest handler.
+- **If another handler of the message fails too, that only counts once the key is free**, even if its error is [unrecoverable](/guide/recoverability). On Postgres, a start that's refused fails the other handlers' queries as well, so the bus can't tell which failures are real. The log has them each time.
+- **To see how long a message has waited**, look at `queueTimeMs` in its `set-aside` [wide events](/guide/wide-events#what-an-event-holds), and count those with its `messageId`. `attempt` doesn't go up.
 - **If a process hangs, its key is held until the database ends its transaction.** MongoDB does that after a minute. Postgres only does it if you set `idle_in_transaction_session_timeout`, which has to be longer than your slowest handler.
 
 ### After it completes

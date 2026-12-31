@@ -83,7 +83,7 @@ const newKey = (): string => `${KEY_PREFIX}-${randomUUID()}`
  * `insertWorkflowState`: that there's one instance for each key however many messages start it at once and whichever comes
  * first, that a start that fails leaves the key free, what completed instances do, which keys are the same, and that no log
  * or error holds one. It runs two buses that share a store, first without and then with `withOutbox()`, and checks the
- * persistence and its transactions directly.
+ * persistence and its transactions directly, so the persistence needs `beginTransaction` too.
  * @param createPersistence creates a persistence that uses a store of its own for each name it's given. It's called for each
  * bus, so give each its own connections. One that's in memory has to be the same.
  * @param options what the suite needs the adapter for

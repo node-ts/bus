@@ -220,7 +220,8 @@ export class MessageSettler<TTransportMessage> {
       handlingFailure?.error,
       HandlerNotRegistered
     )
-    // Whatever else failed. In Postgres, its other handlers' statements fail with it.
+    // Whatever else failed. In Postgres, its other handlers' statements fail with it, so there's no telling whether theirs
+    // are failures of their own. One that is comes back once the key is free, and is settled then.
     const isKeyHeld = isCausedByHeldKey(handlingFailure?.error)
     if (handlingFailure && !isUnhandled) {
       this.logger[isShuttingDown || isKeyHeld ? 'warn' : 'error'](
