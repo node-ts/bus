@@ -1,0 +1,69 @@
+---
+title: 1. An aggregate and its rules
+description: Write an aggregate in TypeScript, an order that protects its own rules and records domain events, and test it without a database.
+---
+
+# 1. An aggregate and its rules
+
+An **aggregate** is data that changes together, with the rules that protect it. Here it's an order. On this page you write one and test it, with nothing else around it.
+
+## Set up the project
+
+Add these three files to an empty folder. The tab above each is its path:
+
+::: code-group
+
+<<< @/../examples/ddd-order/package.json [package.json]
+
+<<< @/../examples/ddd-order/tsconfig.json [tsconfig.json]
+
+<<< @/../examples/ddd-order/.gitignore{sh} [.gitignore]
+
+:::
+
+Then open a terminal there:
+
+```sh
+npm install
+```
+
+## Write the order
+
+::: code-group
+
+<<< @/../examples/ddd-order/src/order.ts [src/order.ts]
+
+:::
+
+- **Each method is something the business does with an order**, and checks whether it's allowed. Nothing else changes an order, so nothing can get around the rules.
+- **`record()` says what happened and changes the state**, in one call. What it records are the order's **domain events**.
+- **The state is plain data**, which any database can store.
+- **Nothing here knows of a database or a message.** You'll add both without changing this file.
+
+`cancel()` does nothing to an order that's cancelled already. A message can arrive twice, so a second one has to be harmless.
+
+## Test the rules
+
+::: code-group
+
+<<< @/../examples/ddd-order/src/order.test.ts [src/order.test.ts]
+
+:::
+
+```sh
+npm test
+```
+
+```text
+✔ an order can be cancelled until it is paid …
+✔ a paid order stays paid …
+✔ an order needs a line …
+```
+
+## What you have
+
+The rules of an order are in one place, and their tests take milliseconds. But the order is gone when the process ends, and nobody hears about it. The [next page](/ddd/tutorial/handlers) tells the others.
+
+## See also
+
+- [Aggregates and domain events](/ddd/aggregates), for how large to make one
