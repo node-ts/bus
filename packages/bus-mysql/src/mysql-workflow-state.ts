@@ -159,25 +159,23 @@ export const selectWorkflowState = async <TWorkflowState extends WorkflowState>(
 }
 
 /**
- * What the columns of a workflow state's row are written with
- */
-export interface WorkflowStateRow {
-  version: number
-  status: string
-  lookups: string
-  data: string
-}
-
-/**
- * Turns a workflow state into its row, with the next version
+ * Inserts a new workflow state, or updates one that still has the version it was read with, storing it with the next
+ * @throws WorkflowStateVersionConflict if it was saved since it was read
  * @throws WorkflowStateTooLarge if the server wouldn't accept it
  */
-export const createRow = async (
+export const saveWorkflowState = async (
   connection: Queryable,
+  databaseName: string,
   workflowState: WorkflowState
-): Promise<WorkflowStateRow> => {
-  const { $name, $workflowId, $version, $status: status } = workflowState
-  const version = $version + 1
+): Promise<void> => {
+  const {
+    $name,
+    $workflowId,
+    $version: oldVersion,
+    $status: status
+  } = workflowState
+  const table = qualifyName(databaseName, resolveTableName($name))
+  const version = oldVersion + 1
   const saved = { ...workflowState, $version: version }
   const lookups = JSON.stringify(hashLookups(saved))
   const data = JSON.stringify(saved)
@@ -188,26 +186,6 @@ export const createRow = async (
     size,
     maxAllowedPacket =>
       new WorkflowStateTooLarge($name, $workflowId, size, maxAllowedPacket)
-  )
-  return { version, status, lookups, data }
-}
-
-/**
- * Inserts a new workflow state, or updates one that still has the version it was read with, storing it with the next. An
- * update leaves the key of a state that has one as it is.
- * @throws WorkflowStateVersionConflict if it was saved since it was read
- * @throws WorkflowStateTooLarge if the server wouldn't accept it
- */
-export const saveWorkflowState = async (
-  connection: Queryable,
-  databaseName: string,
-  workflowState: WorkflowState
-): Promise<void> => {
-  const { $name, $workflowId, $version: oldVersion } = workflowState
-  const table = qualifyName(databaseName, resolveTableName($name))
-  const { version, status, lookups, data } = await createRow(
-    connection,
-    workflowState
   )
 
   if (oldVersion === 0) {

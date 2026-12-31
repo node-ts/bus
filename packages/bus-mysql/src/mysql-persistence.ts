@@ -114,8 +114,8 @@ export class MysqlPersistence implements Persistence {
 
   /**
    * Checks that the database isn't too old, that text and rows come through the pool's connections unchanged, and, unless
-   * `verifyResources` is off, that the tables, the indexes and the columns that workflows are looked up in exist. For a
-   * workflow with a key, it also checks the column and unique index that keep it unique. It creates nothing.
+   * `verifyResources` is off, that the tables, the indexes and the columns that workflows are looked up in exist. It
+   * creates nothing.
    * @param options the workflows of the bus, and whether to check their tables exist
    * @throws InvalidDatabaseName if `databaseName` can't be the name of a database
    * @throws DatabaseVersionNotSupported if the database is too old
@@ -151,9 +151,9 @@ export class MysqlPersistence implements Persistence {
 
   /**
    * Creates the database, the `bus_outgoing_messages` and `bus_inbox` tables, and a `bus_workflow_` table for each workflow
-   * state, with an indexed virtual column for each field its messages look it up by. Only the table of a workflow whose
-   * `startedBy` has a mapping also gets a column for its key, with a unique index. Each is only created if it doesn't
-   * exist, and it's safe to run from several processes at once.
+   * state, with an indexed virtual column for each field its messages look it up by. If a `startedBy` has a mapping, it
+   * also creates a `bus_instance_keys` table, for the keys of every workflow. Each is only created if it doesn't exist, and
+   * it's safe to run from several processes at once.
    *
    * It needs permission to create tables in the database, to alter and index those of workflows, and to create the
    * database if it doesn't exist.
@@ -163,9 +163,6 @@ export class MysqlPersistence implements Persistence {
    * @throws DatabaseVersionNotSupported if the database is too old
    * @throws DatabaseSettingNotSupported if a setting of the pool or server would lose data, such as its `charset`
    * @throws TableLocked if an index has to be added to a table that exists, and transactions that use it don't end
-   * @throws ResourcesNotProvisioned if there's an index with the name of the one on a workflow's keys that isn't unique, or
-   * is on something else
-   * @throws WorkflowKeysDuplicated if that index can't be made because instances have the same key already
    * @throws the error of the driver or Node.js if it can't connect, with what to check in its message and `help`
    */
   async provision(

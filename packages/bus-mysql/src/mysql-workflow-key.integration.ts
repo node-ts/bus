@@ -10,7 +10,6 @@ import {
   TransactionRolledBack,
   WorkflowKeyConflict,
   WorkflowKeyHeld,
-  WorkflowKeysDuplicated,
   WorkflowKeysNotSupportedReason,
   WorkflowState,
   WorkflowStatus
@@ -19,9 +18,7 @@ import { defineCommand } from '@node-ts/bus-messages'
 import { workflowKeyTests } from '@node-ts/bus-test'
 import { Pool } from 'mysql2/promise'
 import { randomUUID } from 'node:crypto'
-import { inspect } from 'node:util'
 import { Mock } from 'typemoq'
-import { TableLocked } from './error'
 import { MysqlPersistence } from './mysql-persistence'
 import { MysqlTransactionClient } from './mysql-persistence-transaction'
 import { createTestPool, mysqlUrl, queryRows } from './test/mysql-url'
@@ -121,24 +118,41 @@ describe('MysqlPersistence', () => {
 
   const insert = async (
     target: Pick<Transaction, 'insertWorkflowState'>,
-    key: string
+    key: string,
+    { state = newBooking(), replaceCompleted = false } = {}
   ): Promise<unknown> =>
-    target
-      .insertWorkflowState(newBooking(), { key, replaceCompleted: false })
-      .then(
-        () => undefined,
-        (error: unknown) => error
-      )
+    target.insertWorkflowState(state, { key, replaceCompleted }).then(
+      () => undefined,
+      (error: unknown) => error
+    )
 
   const newKey = (): string =>
     `${randomUUID()}${randomUUID()}`.replaceAll('-', '')
 
+  const newCompletedBooking = (): BookingState => ({
+    ...newBooking(),
+    $status: WorkflowStatus.Complete
+  })
+
   const tableOf = (store: string) =>
     `\`${DATABASE_PREFIX}${store}\`.\`bus_workflow_booking\``
-  const columnOf = (store: string) =>
-    `MySQL column \`workflow_key\` of ${tableOf(store)}`
-  const indexOf = (store: string) =>
-    `MySQL index \`workflow_key\` (unique, on workflow_key) of ${tableOf(store)}`
+  const keysTableOf = (store: string) =>
+    `\`${DATABASE_PREFIX}${store}\`.\`bus_instance_keys\``
+
+  /**
+   * Reads which of some instances are stored
+   */
+  const findStored = async (
+    store: string,
+    states: BookingState[]
+  ): Promise<string[]> => {
+    const rows = await queryRows<{ id: string }>(
+      mysql,
+      `select id from ${tableOf(store)} where id in (?)`,
+      [states.map(({ $workflowId }) => $workflowId)]
+    )
+    return rows.map(({ id }) => id)
+  }
 
   afterAll(async () => {
     for (const persistence of persistences) {
@@ -168,11 +182,11 @@ describe('MysqlPersistence', () => {
         errorAfter = await initialize(sut)
       })
 
-      it('should fail at startup until it is provisioned, naming the column and index', () => {
+      it('should fail at startup until it is provisioned, naming the table of keys', () => {
         expect(errorWithoutKey).toBeUndefined()
         expect(errorBefore).toBeInstanceOf(ResourcesNotProvisioned)
         expect(errorBefore).toMatchObject({
-          missingResources: [columnOf(store), indexOf(store)]
+          missingResources: [`MySQL table ${keysTableOf(store)}`]
         })
       })
 
@@ -180,20 +194,22 @@ describe('MysqlPersistence', () => {
         expect(errorAfter).toBeUndefined()
       })
 
-      it('should keep the rows, without a key', async () => {
-        const rows = await queryRows(
+      it('should keep the rows, and leave their table as it was', async () => {
+        expect(await findStored(store, before)).toHaveLength(before.length)
+        const columns = await queryRows<{ name: string }>(
           mysql,
-          `select id, workflow_key from ${tableOf(store)}`
+          `select column_name as name from information_schema.columns
+            where table_schema = ? and table_name = 'bus_workflow_booking' order by ordinal_position`,
+          [`${DATABASE_PREFIX}${store}`]
         )
-        expect(rows).toHaveLength(before.length)
-        expect(rows).toEqual(
-          expect.arrayContaining(
-            before.map(({ $workflowId }) => ({
-              id: $workflowId,
-              workflow_key: null
-            }))
-          )
-        )
+        expect(columns.map(({ name }) => name)).toEqual([
+          'id',
+          'version',
+          'status',
+          'lookups',
+          'data',
+          expect.stringMatching(/^lookup_bookingId_/)
+        ])
       })
 
       it('should still save and update states without a key, as an old version does', async () => {
@@ -211,63 +227,15 @@ describe('MysqlPersistence', () => {
     })
 
     describe('and it was not provisioned again, and that is not checked', () => {
-      it('should name the column and index when a state is inserted', async () => {
+      it('should name the table when a state is inserted', async () => {
         const store = 'not_upgraded'
         const error = await insert(await createSut(store), newKey())
         expect(error).toBeInstanceOf(ResourcesNotProvisioned)
         expect(error).toMatchObject({
-          missingResources: [columnOf(store), indexOf(store)]
+          missingResources: [`MySQL table ${keysTableOf(store)}`]
         })
       })
     })
-
-    describe.each([
-      ['is not unique', 'not_unique', 'index', 'workflow_key'],
-      [
-        'has another column too',
-        'columns',
-        'unique index',
-        'workflow_key, version'
-      ],
-      ['is on another column', 'other', 'unique index', 'id'],
-      [
-        'only has the start of the key',
-        'prefix',
-        'unique index',
-        'workflow_key(8)'
-      ]
-    ])(
-      'and an index with the name that %s exists',
-      (_, suffix, kind, columns) => {
-        const store = `wrong_${suffix}`
-        let errors: unknown[]
-
-        beforeAll(async () => {
-          const sut = await createSut(store)
-          await mysql.query(
-            `alter table ${tableOf(store)} add column workflow_key char(64) character set ascii collate ascii_bin`
-          )
-          await mysql.query(
-            `alter table ${tableOf(store)} add ${kind} workflow_key (${columns})`
-          )
-          errors = [
-            await provision(sut).catch((e: unknown) => e),
-            await initialize(sut)
-          ]
-        })
-
-        it('should fail when it is provisioned and at startup, and say to drop it', () => {
-          for (const error of errors) {
-            expect(error).toBeInstanceOf(ResourcesNotProvisioned)
-            expect(error).toMatchObject({
-              missingResources: [
-                `${indexOf(store)}, whose name another index has: drop that one before you provision`
-              ]
-            })
-          }
-        })
-      }
-    )
 
     describe('and something encrypts the states that its transactions save, but not those they insert', () => {
       it('should fail at startup, rather than save them as they are', async () => {
@@ -307,103 +275,257 @@ describe('MysqlPersistence', () => {
       })
     })
 
-    describe('and instances have the same key, as after the index was dropped', () => {
-      const store = 'duplicated'
-      const key = newKey()
-      let error: unknown
-      let errorOnceSolved: unknown
-
-      beforeAll(async () => {
-        const sut = await createSut(store)
-        const states = [newBooking(), newBooking()]
-        await provision(sut)
-        await insert(sut, newKey())
-        await mysql.query(
-          `alter table ${tableOf(store)} drop index workflow_key`
-        )
-        for (const state of states) {
-          await sut.saveWorkflowState(state)
-        }
-        await mysql.query(
-          `update ${tableOf(store)} set workflow_key = ? where workflow_key is null`,
-          [key]
-        )
-        error = await provision(sut).catch((e: unknown) => e)
-        await mysql.query(
-          `update ${tableOf(store)} set workflow_key = null where id = ?`,
-          [states[0].$workflowId]
-        )
-        errorOnceSolved = await provision(sut).then(async () => initialize(sut))
-      })
-
-      it('should fail to provision, and say what to do without quoting the key', () => {
-        expect(error).toBeInstanceOf(WorkflowKeysDuplicated)
-        expect(error).toMatchObject({
-          stateLocation: tableOf(store),
-          keyField: 'workflow_key'
-        })
-        expect(inspect(error, { depth: null })).not.toContain(key)
-      })
-
-      it('should work once only one has it', () => {
-        expect(errorOnceSolved).toBeUndefined()
-      })
-    })
-
-    describe('and a transaction that uses its table is open', () => {
-      const store = 'locked'
-      let error: unknown
-      let errorAfterRetry: unknown
-
-      beforeAll(async () => {
-        const sut = await createSut(store)
-        const transaction = await begin(sut)
-        await transaction.saveWorkflowState(newBooking())
-        error = await provision(sut).catch((e: unknown) => e)
-        await transaction.commit()
-        await provision(sut)
-        errorAfterRetry = await initialize(sut)
-      })
-
-      it('should give up rather than wait, naming the table', () => {
-        expect(error).toBeInstanceOf(TableLocked)
-        expect(error).toMatchObject({
-          table: tableOf(store),
-          index: 'workflow_key',
-          help: expect.stringContaining('provision again')
-        })
-      })
-
-      it('should add it once the transaction has ended', () => {
-        expect(errorAfterRetry).toBeUndefined()
-      })
-    })
-
     describe('and it is planned', () => {
-      it('should only add a column and an index to the plan', async () => {
+      it('should only add a table to the plan, and what the service may do with it', async () => {
         const sut = await createSut('planned')
         const [unkeyed, keyed] = [
           await sut.provision({ workflows: [UNKEYED], dryRun: true }),
           await sut.provision({ workflows: [KEYED], dryRun: true })
         ]
-        const table = tableOf('planned')
-        expect(keyed).toEqual({
-          ...unkeyed,
-          resources: [
-            ...unkeyed.resources,
-            {
-              type: 'mysql-column',
-              name: `${table}.\`workflow_key\``,
-              properties: { table }
-            },
-            {
-              type: 'mysql-index',
-              name: 'workflow_key',
-              properties: { table, keys: 'workflow_key', unique: true }
+        const table = keysTableOf('planned')
+        const added = [
+          {
+            type: 'mysql-table',
+            name: table,
+            properties: {
+              stores: 'the instance that has each key of a workflow'
             }
-          ]
-        })
+          },
+          {
+            type: 'mysql-index',
+            name: 'id',
+            properties: { table, keys: 'id' }
+          }
+        ]
+        const grant = `GRANT SELECT, INSERT, UPDATE ON ${table} TO <runtime_user>;`
+        expect(keyed.resources).toEqual(expect.arrayContaining(added))
+        expect(keyed.runtimePermissions?.document).toContain(grant)
+        expect({
+          ...keyed,
+          resources: keyed.resources.filter(
+            ({ name, properties }) =>
+              name !== table && properties?.table !== table
+          ),
+          runtimePermissions: {
+            ...keyed.runtimePermissions,
+            document: (keyed.runtimePermissions?.document as string[]).filter(
+              statement => statement !== grant
+            )
+          }
+        }).toEqual(unkeyed)
       })
+    })
+
+    describe("and its state is called keys, so that its table's name is like that of the keys", () => {
+      class KeysState extends WorkflowState {
+        $name = 'instance_keys'
+        bookingId: string
+      }
+
+      it('should keep them apart', async () => {
+        const sut = await createSut('named')
+        const workflows = ['keys', 'instance_keys'].map(
+          (name): PersistedWorkflow => ({
+            workflowStateType: class extends KeysState {
+              $name = name
+            },
+            lookupFields: ['bookingId'],
+            hasKey: true
+          })
+        )
+        const { resources } = await sut.provision({ workflows, dryRun: false })
+        const tables = resources
+          .filter(({ type }) => type === 'mysql-table')
+          .map(({ name }) => name)
+        expect(new Set(tables).size).toEqual(5)
+        const state = Object.assign(newBooking(), { $name: 'keys' })
+        expect(await insert(sut, newKey(), { state })).toBeUndefined()
+      })
+    })
+  })
+
+  describe('when a state is inserted with a key that another has', () => {
+    const store = 'taken'
+    let sut: MysqlPersistence
+
+    beforeAll(async () => {
+      sut = await createSut(store)
+      await provision(sut)
+    })
+
+    describe.each([
+      ['is running', newBooking, false, false],
+      ['is running, and completed ones are replaced', newBooking, true, false],
+      ['has completed', newCompletedBooking, false, false],
+      ['has completed and is replaced', newCompletedBooking, true, true]
+    ])('and that %s', (_, createHolder, replaceCompleted, isReplaced) => {
+      const key = newKey()
+      const holder = createHolder()
+      const [state, next] = [newBooking(), newBooking()]
+      let error: unknown
+      let errorOfNext: unknown
+
+      beforeAll(async () => {
+        await insert(sut, key, { state: holder })
+        error = await insert(sut, key, { state, replaceCompleted })
+        errorOfNext = await insert(sut, key, { state: next, replaceCompleted })
+      })
+
+      it(`should ${isReplaced ? 'insert it, and keep the completed one' : 'refuse it with a conflict'}`, async () => {
+        if (isReplaced) {
+          expect(error).toBeUndefined()
+        } else {
+          expect(error).toBeInstanceOf(WorkflowKeyConflict)
+          expect(error).not.toBeInstanceOf(WorkflowKeyHeld)
+        }
+        expect((await findStored(store, [holder, state])).sort()).toEqual(
+          [holder, ...(isReplaced ? [state] : [])]
+            .map(({ $workflowId }) => $workflowId)
+            .sort()
+        )
+      })
+
+      it('should refuse the next', async () => {
+        expect(errorOfNext).toBeInstanceOf(WorkflowKeyConflict)
+        expect(await findStored(store, [next])).toEqual([])
+      })
+    })
+
+    describe('and the row of that was deleted by hand', () => {
+      it('should insert it, and then refuse others again', async () => {
+        const key = newKey()
+        const holder = newBooking()
+        await insert(sut, key, { state: holder })
+        await mysql.query(`delete from ${tableOf(store)} where id = ?`, [
+          holder.$workflowId
+        ])
+        expect(await insert(sut, key)).toBeUndefined()
+        expect(await insert(sut, key)).toBeInstanceOf(WorkflowKeyConflict)
+      })
+    })
+
+    describe('and only its key was deleted by hand', () => {
+      it('should insert it, and keep the other', async () => {
+        const key = newKey()
+        const [holder, state] = [newCompletedBooking(), newBooking()]
+        await insert(sut, key, { state: holder })
+        await mysql.query(`delete from ${keysTableOf(store)} where id = ?`, [
+          holder.$workflowId
+        ])
+        expect(await insert(sut, key, { state })).toBeUndefined()
+        expect(await findStored(store, [holder, state])).toHaveLength(2)
+      })
+    })
+
+    describe('and the transaction goes on for long after that', () => {
+      it('should leave the instance that has it free for others to update', async () => {
+        const key = newKey()
+        const holder = newBooking()
+        await insert(sut, key, { state: holder })
+        const refused = await begin(sut)
+        const error = await insert(refused, key, { replaceCompleted: true })
+        const updating = await begin(sut)
+        await updating.client.query('set session innodb_lock_wait_timeout = 1')
+        const updateError = await updating
+          .saveWorkflowState({ ...holder, $version: 1 })
+          .catch((e: unknown) => e)
+        await updating.client.query(
+          'set session innodb_lock_wait_timeout = default'
+        )
+        await updating.commit()
+        await refused.rollback()
+        expect(error).toBeInstanceOf(WorkflowKeyConflict)
+        expect(updateError).toBeUndefined()
+      })
+    })
+
+    describe('and it is replaced by a transaction that takes long', () => {
+      const others = Array.from({ length: 20 }, newBooking)
+      const completed = Array.from({ length: 20 }, () => ({
+        key: newKey(),
+        state: newCompletedBooking()
+      }))
+      let heldError: unknown
+      let errors: unknown[]
+
+      beforeAll(async () => {
+        // A store with few keys, since a lock on what's next to one would cover most others
+        const quiet = await createSut('neighbours')
+        await provision(quiet)
+        const key = newKey()
+        await insert(quiet, key, { state: newCompletedBooking() })
+        const holder = await begin(quiet)
+        await insert(holder, key, { replaceCompleted: true })
+        errors = await Promise.all(
+          others.map(async state => insert(quiet, newKey(), { state }))
+        )
+        for (const other of completed) {
+          await insert(quiet, other.key, other)
+        }
+        errors.push(
+          ...(await Promise.all(
+            completed.map(async other =>
+              insert(quiet, other.key, { replaceCompleted: true })
+            )
+          ))
+        )
+        heldError = await insert(quiet, key, { replaceCompleted: true })
+        await holder.commit()
+      })
+
+      it('should hold up those for the same key', () => {
+        expect(heldError).toBeInstanceOf(WorkflowKeyHeld)
+      })
+
+      it('should not hold up those for other keys', () => {
+        expect(errors).toEqual(Array(40).fill(undefined))
+      })
+    })
+
+    describe('and as many replace their own completed one in transactions at once', () => {
+      it('should insert them all', async () => {
+        const keys = Array.from({ length: 8 }, newKey)
+        for (const key of keys) {
+          await insert(sut, key, { state: newCompletedBooking() })
+        }
+        const transactions = await Promise.all(keys.map(async () => begin(sut)))
+        const errors = await Promise.all(
+          keys.map(async (key, i) =>
+            insert(transactions[i], key, { replaceCompleted: true })
+          )
+        )
+        await Promise.all(transactions.map(async each => each.commit()))
+        expect(errors).toEqual(Array(keys.length).fill(undefined))
+      })
+    })
+  })
+
+  describe('when the sessions of the pool check neither unique nor foreign keys', () => {
+    it('should not let the first start hold up those for other keys', async () => {
+      const sut = await createSut('unchecked')
+      await provision(sut)
+      const transactions = [await begin(sut), await begin(sut)]
+      for (const { client } of transactions) {
+        await client.query(
+          'set session unique_checks = 0, session foreign_key_checks = 0'
+        )
+      }
+      const errors: unknown[] = []
+      for (const transaction of transactions) {
+        errors.push(await insert(transaction, newKey()))
+      }
+      for (const transaction of transactions) {
+        await transaction.client.query(
+          'set session unique_checks = default, session foreign_key_checks = default'
+        )
+        await transaction.commit()
+      }
+      const rows = await queryRows(
+        mysql,
+        `select 1 from ${tableOf('unchecked')}`
+      )
+      expect(errors).toEqual([undefined, undefined])
+      expect(rows).toHaveLength(2)
     })
   })
 
@@ -480,6 +602,32 @@ describe('MysqlPersistence', () => {
       })
     })
 
+    describe('and it is committed while several wait', () => {
+      it('should refuse them with a conflict, and end none of their transactions', async () => {
+        const key = newKey()
+        const holder = await begin(sut)
+        const waiting = await Promise.all([1, 2, 3].map(async () => begin(sut)))
+        await insert(holder, key)
+        const inserting = waiting.map(async transaction => {
+          const error = await insert(transaction, key)
+          return {
+            isHeld: error instanceof WorkflowKeyHeld,
+            isConflict: error instanceof WorkflowKeyConflict,
+            commitError: await transaction.commit().catch((e: unknown) => e)
+          }
+        })
+        await sleep(300)
+        await holder.commit()
+        expect(await Promise.all(inserting)).toEqual(
+          Array(3).fill({
+            isHeld: false,
+            isConflict: true,
+            commitError: undefined
+          })
+        )
+      })
+    })
+
     describe('and it is rolled back while several wait', () => {
       const key = newKey()
       let outcomes: { error: unknown; commitError: unknown }[]
@@ -501,12 +649,7 @@ describe('MysqlPersistence', () => {
       })
 
       it('should let one have the key', async () => {
-        const rows = await queryRows(
-          mysql,
-          `select 1 from ${tableOf('held')} where workflow_key = ?`,
-          [key]
-        )
-        expect(rows).toHaveLength(1)
+        expect(await insert(sut, key)).toBeInstanceOf(WorkflowKeyConflict)
         expect(outcomes.filter(({ error }) => !error)).toEqual([
           { error: undefined, commitError: undefined }
         ])
