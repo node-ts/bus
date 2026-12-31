@@ -1,5 +1,6 @@
 import { closeAggregate } from './aggregate'
 import { AggregateState } from './aggregate-state'
+import { AggregateStore, StoredAggregate } from './aggregate-store'
 import { DomainEvent } from './domain-event'
 import {
   AggregateAlreadyExists,
@@ -7,8 +8,12 @@ import {
   AggregateIdChanged,
   AggregateNotFound,
   ChangeNotSynchronous,
+  ChangeResultInvalid,
   EventNotTranslated,
-  TransactionMissing
+  FailTransactionMissing,
+  StoreResultInvalid,
+  TransactionMissing,
+  TranslationNotAMessage
 } from './error'
 import { IntegrationEvent } from './integration-event'
 import { AnyAggregate, FunctionRepository, Repository } from './repository'
@@ -16,12 +21,26 @@ import {
   FunctionRepositoryOptions,
   RepositoryOptions
 } from './repository-options'
+import { Translate } from './translations'
 import { UnitOfWork } from './unit-of-work'
+
+/**
+ * What the implementation takes, once the compiler has checked the options against the aggregate
+ */
+interface AnyRepositoryOptions {
+  readonly name: string
+  readonly store: AggregateStore<AggregateState>
+  readonly publish: unknown
+  readonly aggregate?: new (state: AggregateState) => AnyAggregate
+}
 
 /**
  * The version a new aggregate is saved as
  */
 const FIRST_VERSION = 1
+
+const isObject = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null
 
 const isPromise = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as PromiseLike<unknown> | undefined)?.then === 'function'
@@ -30,7 +49,9 @@ const isPromise = (value: unknown): value is PromiseLike<unknown> =>
  * Defines how one kind of aggregate is saved, and which of its events other services are told about. The repository
  * saves an aggregate and publishes its events in one transaction, so that neither is kept without the other.
  *
- * It holds nothing about the aggregates, so one repository can serve every handler and route of an application.
+ * Define one for each kind of aggregate, and share it: it serves every handler and route of an application. Calls to one
+ * repository in a transaction wait for each other, but those to two repositories don't, so two for the same aggregate would
+ * be in each other's way.
  * @param options its name, its class, the queries that save it, and what to publish for each event
  * @returns a repository with `add()` and `change()`
  * @example
@@ -69,29 +90,112 @@ export function defineRepository({
   store,
   publish,
   aggregate: AggregateClass
-}: FunctionRepositoryOptions<AggregateState, DomainEvent> &
-  Partial<RepositoryOptions<AnyAggregate>>): Repository<AnyAggregate> &
+}: AnyRepositoryOptions): Repository<AnyAggregate> &
   FunctionRepository<AggregateState, DomainEvent> {
   // Not read from the object, which also has members such as `constructor`
-  const translations = new Map(Object.entries(publish))
+  const translations = new Map(
+    Object.entries(
+      publish as Record<
+        string,
+        Translate<AggregateState, DomainEvent> | 'private'
+      >
+    )
+  )
   const lastInTransaction = new WeakMap<object, Promise<unknown>>()
+
+  /**
+   * Has the message retried, or the transaction rolled back, if work fails that the caller asked for and can't do without,
+   * even if the error is caught. Errors that a caller may well expect are thrown outside it.
+   */
+  const keepOrRollBack = async <TResult>(
+    ctx: UnitOfWork,
+    work: () => Promise<TResult>
+  ): Promise<TResult> => {
+    try {
+      return await work()
+    } catch (error) {
+      try {
+        if (ctx.returnMessage) {
+          await ctx.returnMessage()
+        } else {
+          await ctx.failTransaction?.(error)
+        }
+      } catch {
+        // The error of the work says more than this one, such as that the message is no longer being handled
+      }
+      throw error
+    }
+  }
+
+  /**
+   * @returns why an aggregate can't be saved in this context, if it can't
+   */
+  const contextProblem = (ctx: UnitOfWork): Error | undefined => {
+    // The bus itself has a transaction() method, so the compiler accepts it as a context
+    if (!isObject(ctx.transaction)) {
+      return new TransactionMissing(name)
+    }
+    if (!ctx.returnMessage && !ctx.failTransaction) {
+      return new FailTransactionMissing(name)
+    }
+    return undefined
+  }
 
   /**
    * Runs work once whatever else the repository does in the transaction has ended. The handlers of a message share a
    * transaction and run at once, so two that change one aggregate would otherwise always be in each other's way.
    */
   const inTurn = async <TResult>(
-    { transaction }: UnitOfWork,
+    ctx: UnitOfWork,
     work: () => Promise<TResult>
   ): Promise<TResult> => {
-    // The bus itself has a transaction() method, so the compiler accepts it as a context
-    if (typeof transaction !== 'object' || transaction === null) {
-      throw new TransactionMissing(name)
+    const problem = contextProblem(ctx)
+    if (problem) {
+      return keepOrRollBack(ctx, async () => {
+        throw problem
+      })
     }
+    const transaction = ctx.transaction as object
     const last = lastInTransaction.get(transaction) ?? Promise.resolve()
     const turn = last.then(work, work)
     lastInTransaction.set(transaction, turn)
-    return turn
+    try {
+      return await turn
+    } catch (error) {
+      // Promise.all() rejects with the first error. If the caller catches that, the transaction is committed, so those that
+      // still wait for their turn have to end first. They can't be waiting for this error.
+      let seen: Promise<unknown> | undefined
+      while (seen !== lastInTransaction.get(transaction)) {
+        seen = lastInTransaction.get(transaction)
+        await seen?.catch(() => undefined)
+      }
+      throw error
+    }
+  }
+
+  const load = async (
+    ctx: UnitOfWork,
+    id: AggregateState['id']
+  ): Promise<StoredAggregate<AggregateState> | undefined> => {
+    const loaded = await store.load(ctx, id)
+    // With text, the next version of 1 would be 11
+    if (loaded && !Number.isSafeInteger(loaded.version)) {
+      throw new StoreResultInvalid(name, 'load')
+    }
+    return loaded
+  }
+
+  /**
+   * @param isSaved what the store returned, which can be anything if its code isn't type checked
+   */
+  const checkSaved = (
+    method: 'insert' | 'update',
+    isSaved: unknown
+  ): boolean => {
+    if (typeof isSaved !== 'boolean') {
+      throw new StoreResultInvalid(name, method)
+    }
+    return isSaved
   }
 
   const translate = ({ state, events }: AnyAggregate): IntegrationEvent[] =>
@@ -100,57 +204,61 @@ export function defineRepository({
       if (!translation) {
         throw new EventNotTranslated(name, event.type)
       }
-      return translation === 'private' ? [] : [translation(event, state)]
+      if (translation === 'private') {
+        return []
+      }
+      const message: Partial<IntegrationEvent> | undefined = translation(
+        event,
+        state
+      )
+      if (typeof message?.$name !== 'string') {
+        throw new TranslationNotAMessage(name, event.type)
+      }
+      return [message as IntegrationEvent]
     })
 
   /**
    * Saves an aggregate and publishes its events. Everything that can be wrong with the events is found before it's saved.
-   * @param save saves the state, and throws if it couldn't
+   * @param save saves the state, and returns whether it did
+   * @returns whether it was saved. If it wasn't, nothing was published.
    */
   const saveAndPublish = async (
     ctx: UnitOfWork,
     aggregate: AnyAggregate,
-    save: (state: AggregateState) => Promise<void>
-  ): Promise<void> => {
+    save: (state: AggregateState) => Promise<boolean>
+  ): Promise<boolean> => {
+    if (
+      !isObject(aggregate) ||
+      !isObject(aggregate.state) ||
+      !Array.isArray(aggregate.events)
+    ) {
+      throw new ChangeResultInvalid(name)
+    }
     closeAggregate(aggregate)
     const { state } = aggregate
     const messages = translate(aggregate)
-    await save(state)
+    if (!(await save(state))) {
+      return false
+    }
     for (const message of messages) {
       await ctx.publish(message)
     }
-  }
-
-  /**
-   * Has the message retried if a change that the aggregate allowed can't be kept, even if the handler catches the error
-   */
-  const keepOrReturnMessage = async <TResult>(
-    ctx: UnitOfWork,
-    work: () => Promise<TResult>
-  ): Promise<TResult> => {
-    try {
-      return await work()
-    } catch (error) {
-      // Someone who creates an aggregate twice may well expect this, and lose nothing
-      if (!(error instanceof AggregateAlreadyExists)) {
-        // The error says more than why the message couldn't be returned, such as because it's no longer being handled
-        await ctx.returnMessage?.().catch(() => undefined)
-      }
-      throw error
-    }
+    return true
   }
 
   return {
     add: async (ctx: UnitOfWork, created: AnyAggregate) =>
-      inTurn(ctx, async () =>
-        keepOrReturnMessage(ctx, async () =>
-          saveAndPublish(ctx, created, async state => {
-            if (!(await store.insert(ctx, state, FIRST_VERSION))) {
-              throw new AggregateAlreadyExists(name, state.id)
-            }
-          })
+      inTurn(ctx, async () => {
+        const isAdded = await keepOrRollBack(ctx, async () =>
+          saveAndPublish(ctx, created, async state =>
+            checkSaved('insert', await store.insert(ctx, state, FIRST_VERSION))
+          )
         )
-      ),
+        // Someone who creates an aggregate twice may well expect this, and lose nothing
+        if (!isAdded) {
+          throw new AggregateAlreadyExists(name, created.state.id)
+        }
+      }),
 
     change: async (
       ctx: UnitOfWork,
@@ -158,7 +266,7 @@ export function defineRepository({
       change: (aggregate: any) => unknown
     ) =>
       inTurn(ctx, async () => {
-        const loaded = await store.load(ctx, id)
+        const loaded = await keepOrRollBack(ctx, async () => load(ctx, id))
         if (!loaded) {
           throw new AggregateNotFound(name, id)
         }
@@ -168,7 +276,7 @@ export function defineRepository({
         const aggregate = AggregateClass ? new AggregateClass(state) : undefined
         const result = change(aggregate ?? state)
 
-        return keepOrReturnMessage(ctx, async () => {
+        return keepOrRollBack(ctx, async () => {
           if (isPromise(result)) {
             if (aggregate) {
               closeAggregate(aggregate)
@@ -178,15 +286,23 @@ export function defineRepository({
             throw new ChangeNotSynchronous(name)
           }
           const changed = aggregate ?? (result as AnyAggregate)
-          await saveAndPublish(ctx, changed, async newState => {
-            if (newState.id !== loadedId) {
-              throw new AggregateIdChanged(name)
+          const isChanged = await saveAndPublish(
+            ctx,
+            changed,
+            async newState => {
+              if (newState.id !== loadedId) {
+                throw new AggregateIdChanged(name)
+              }
+              const versions = { from: version, to: version + 1 }
+              return checkSaved(
+                'update',
+                await store.update(ctx, newState, versions)
+              )
             }
-            const versions = { from: version, to: version + 1 }
-            if (!(await store.update(ctx, newState, versions))) {
-              throw new AggregateChangedConcurrently(name, id)
-            }
-          })
+          )
+          if (!isChanged) {
+            throw new AggregateChangedConcurrently(name, id)
+          }
           return changed.state
         })
       })

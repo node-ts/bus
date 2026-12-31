@@ -1,5 +1,9 @@
 import { Bus, BusInstance, Logger } from '@node-ts/bus-core'
-import { PostgresPersistence, postgresTransaction } from '@node-ts/bus-postgres'
+import {
+  PostgresPersistence,
+  postgresTestTransaction,
+  postgresTransaction
+} from '@node-ts/bus-postgres'
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
@@ -67,7 +71,7 @@ describe('storeChecks', () => {
   beforeAll(async () => {
     pool = new Pool(connection)
     await pool.query(
-      `drop schema if exists ${schemaName} cascade; create schema ${schemaName}; ${CREATE_ORDERS}`
+      `drop schema if exists ${schemaName} cascade; create schema ${schemaName}; ${CREATE_ORDERS}; create table keyless_orders (like orders)`
     )
     bus = Bus.configure()
       .withLogger(() => Mock.ofType<Logger>().object)
@@ -92,6 +96,21 @@ describe('storeChecks', () => {
         await expect(run()).resolves.toBeUndefined()
       }
     )
+  })
+
+  describe('when the store locks the row as it loads it', () => {
+    it('should pass every check, and not wait for good', async () => {
+      const load: typeof postgresOrderStore.load = async (ctx, id) => {
+        await postgresTransaction(ctx).query(
+          'select 1 from orders where id = $1 for update',
+          [id]
+        )
+        return postgresOrderStore.load(ctx, id)
+      }
+      expect(
+        await failedChecks({ store: { ...postgresOrderStore, load } })
+      ).toEqual([])
+    })
   })
 
   describe('when the store is in memory', () => {
@@ -229,6 +248,78 @@ describe('storeChecks', () => {
           }
         },
         fails: 'should load what was updated, and leave the others alone'
+      },
+      {
+        name: 'loads outside the transaction',
+        store: {
+          load: async (_ctx, id) =>
+            postgresOrderStore.load(
+              { transaction: postgresTestTransaction(pool) },
+              id
+            )
+        },
+        fails: 'should load what was inserted earlier in the transaction'
+      },
+      {
+        name: 'writes before it compares the version',
+        store: {
+          update: async (ctx, state, version) => {
+            await query(ctx, 'update orders set lines = $2 where id = $1', [
+              state.id,
+              JSON.stringify(state.lines)
+            ])
+            return postgresOrderStore.update(ctx, state, version)
+          }
+        },
+        fails:
+          'should return false for a version that is no longer the last, and keep what is there'
+      },
+      {
+        name: 'always saves version 2',
+        store: {
+          update: async (ctx, state, { from }) =>
+            postgresOrderStore.update(ctx, state, { from, to: 2 })
+        },
+        fails:
+          'should return false for a version that is no longer the last, and keep what is there'
+      },
+      {
+        name: 'only refuses the version it saves',
+        store: {
+          update: async (ctx, { id, status, lines, note }, { to }) =>
+            query(
+              ctx,
+              `${UPDATE}, version = $5 where id = $1 and version <> $5`,
+              [id, status, JSON.stringify(lines), note, to]
+            )
+        },
+        fails:
+          'should return false for a version that is no longer the last, and keep what is there'
+      },
+      {
+        name: 'looks for the id before it inserts, without a unique key',
+        store: {
+          insert: async (ctx, { id, status, lines, note }, version) =>
+            !(await query(ctx, 'select 1 from keyless_orders where id = $1', [
+              id
+            ])) &&
+            query(
+              ctx,
+              `insert into keyless_orders (id, status, lines, note, version) values ($1, $2, $3, $4, $5)`,
+              [id, status, JSON.stringify(lines), note, version]
+            )
+        },
+        fails: 'should let only one of two inserts of an id at once through'
+      },
+      {
+        name: 'inserts an aggregate that it should update',
+        store: {
+          update: async (ctx, state, version) =>
+            (await postgresOrderStore.update(ctx, state, version)) ||
+            postgresOrderStore.insert(ctx, state, version.to)
+        },
+        fails:
+          "should return false when it updates an id that isn't there, and save nothing"
       }
     ]
 
@@ -244,13 +335,13 @@ describe('storeChecks', () => {
 
   describe('when the change leaves a field as it was', () => {
     it('should name it, since the store could forget it', async () => {
-      const [, , updates] = storeChecks<OrderState>({
+      const updates = storeChecks<OrderState>({
         store: postgresOrderStore,
         transaction,
         create: states.create,
         change: state => ({ ...state, status: 'paid' })
-      })
-      await expect(updates.run()).rejects.toThrow('lines, note')
+      }).find(({ name }) => name.startsWith('should load what was updated'))
+      await expect(updates!.run()).rejects.toThrow('lines, note')
     })
   })
 })

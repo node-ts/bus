@@ -10,6 +10,10 @@ export const ChangeNote = defineCommand('@node-ts/ddd/change-note')<{
   orderId: string
   note: string
 }>()
+/** Has its handler do what a test says */
+export const RunWork = defineCommand('@node-ts/ddd/run-work')<{
+  orderId: string
+}>()
 
 export const OrderPlaced = defineEvent('@node-ts/ddd/order-placed')<{
   orderId: string

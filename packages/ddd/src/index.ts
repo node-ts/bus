@@ -1,7 +1,7 @@
 export { Aggregate } from './aggregate'
+export * from './aggregate-change'
 export * from './aggregate-state'
 export * from './aggregate-store'
-export * from './changed'
 export * from './define-repository'
 export * from './domain-event'
 export * from './error'

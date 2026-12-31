@@ -37,7 +37,8 @@ export interface RepositoryOptions<
   TAggregate['events'][number]
 > {
   /**
-   * The class, which is constructed with the state that was loaded
+   * The class, which is constructed with the state that was loaded. Have it extend `Aggregate`. One that doesn't can still
+   * record an event after it's saved, which is lost without an error.
    */
   readonly aggregate: new (state: TAggregate['state']) => TAggregate
 }

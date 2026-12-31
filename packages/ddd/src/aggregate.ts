@@ -1,5 +1,5 @@
+import { AggregateChange } from './aggregate-change'
 import { AggregateState } from './aggregate-state'
-import { Changed } from './changed'
 import { DomainEvent } from './domain-event'
 import { AggregateAlreadySaved } from './error'
 
@@ -26,7 +26,7 @@ export let closeAggregate: (aggregate: object) => void
 export abstract class Aggregate<
   TState extends AggregateState,
   TEvent extends DomainEvent
-> implements Changed<TState, TEvent> {
+> implements AggregateChange<TState, TEvent> {
   #state: TState
   readonly #events: TEvent[] = []
   #isClosed = false

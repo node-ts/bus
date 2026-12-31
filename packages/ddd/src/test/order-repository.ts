@@ -14,6 +14,12 @@ export const publish: Translations<OrderState, OrderEvent> = {
 }
 
 export const orderRepository = (
-  store: AggregateStore<OrderState>
+  store: AggregateStore<OrderState>,
+  translations = publish
 ): Repository<Order> =>
-  defineRepository<Order>({ name: 'Order', aggregate: Order, store, publish })
+  defineRepository<Order>({
+    name: 'Order',
+    aggregate: Order,
+    store,
+    publish: translations
+  })

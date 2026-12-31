@@ -36,7 +36,11 @@ describe('Aggregate', () => {
   })
 
   describe('when it records an event after it was saved', () => {
-    const ctx = { transaction: {}, publish: async () => undefined }
+    const ctx = {
+      transaction: {},
+      publish: async () => undefined,
+      failTransaction: async () => undefined
+    }
     let sut: Order
 
     beforeEach(async () => {

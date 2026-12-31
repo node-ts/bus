@@ -5,6 +5,36 @@ import { StoreContext } from './store-context'
 import { isDeepStrictEqual } from './util'
 
 /**
+ * How long a transaction waits for the other to get as far, before it goes on. A store may lock what it loads, and then the
+ * other can't until this one ends.
+ */
+const MEETING_TIMEOUT_MS = 1_000
+
+/**
+ * Has two transactions wait for each other
+ * @returns what each calls to wait, and what lets both go on at once
+ */
+const meetingOfTwo = (): { arrive: () => Promise<void>; end: () => void } => {
+  let numArrived = 0
+  let end = (): void => undefined
+  const ended = new Promise<void>(resolve => {
+    end = resolve
+  })
+  return {
+    arrive: async () => {
+      numArrived++
+      if (numArrived === 2) {
+        end()
+      }
+      const timer = setTimeout(end, MEETING_TIMEOUT_MS)
+      await ended
+      clearTimeout(timer)
+    },
+    end
+  }
+}
+
+/**
  * What `storeChecks()` checks, and how
  */
 export interface StoreCheckOptions<TState extends AggregateState> {
@@ -141,8 +171,21 @@ export const storeChecks = <TState extends AggregateState>({
       async () => isSaved(await insertNew(), 1)
     ),
     check(
+      'load what was inserted earlier in the transaction',
+      'A query of load() ran outside the transaction, such as without the session on MongoDB. Two changes in one transaction would then always conflict.',
+      async () => {
+        const state = create()
+        let loaded: StoredAggregate<TState> | undefined
+        await transaction(async ctx => {
+          await store.insert(ctx, state, 1)
+          loaded = await store.load(ctx, state.id)
+        })
+        return isDeepStrictEqual(loaded, { state, version: 1 })
+      }
+    ),
+    check(
       'load what was updated, and leave the others alone',
-      'Look for a field that update() forgets, a condition on the id that is missing, and a version that is not saved as `to`.',
+      'Look for a field that update() forgets, a condition on the id that is missing, and a version that is not saved as `to`. If `change` returns a field as undefined, leave the field out instead.',
       async () => {
         const other = await insertNew()
         const state = changeEveryField(await insertNew())
@@ -165,6 +208,38 @@ export const storeChecks = <TState extends AggregateState>({
           isInserted = await store.insert(ctx, change(state), 1)
         })
         return !isInserted && (await isSaved(state, 1))
+      }
+    ),
+    check(
+      "return false when it updates an id that isn't there, and save nothing",
+      'Look for an update that inserts what it does not find, such as an upsert or the save() of an ORM.',
+      async () => {
+        const state = create()
+        let isUpdated = true
+        await transaction(async ctx => {
+          isUpdated = await store.update(ctx, state, { from: 1, to: 2 })
+        })
+        return !isUpdated && (await read(state.id)) === undefined
+      }
+    ),
+    check(
+      'return false for a version that is no longer the last, and keep what is there',
+      'Compare the version with `from`, save it as `to`, and write nothing before the version was compared, such as the rows of its lines.',
+      async () => {
+        const state = await insertNew()
+        const changed = change(state)
+        await transaction(async ctx => {
+          await store.update(ctx, changed, { from: 1, to: 2 })
+          await store.update(ctx, state, { from: 2, to: 3 })
+        })
+        let isUpdated = false
+        // It may also throw, which rolls back what it wrote
+        await transaction(async ctx => {
+          isUpdated = await store.update(ctx, changed, { from: 1, to: 2 })
+        }).catch(() => {
+          isUpdated = false
+        })
+        return !isUpdated && (await isSaved(state, 3))
       }
     ),
     check(
@@ -193,37 +268,53 @@ export const storeChecks = <TState extends AggregateState>({
       'Compare the version in the update itself, as in `where id = $1 and version = $2`, and not in a query before it.',
       async () => {
         const state = await insertNew()
-        let numLoaded = 0
-        let bothLoaded = (): void => undefined
-        const areLoaded = new Promise<void>(resolve => {
-          bothLoaded = resolve
-        })
-        const attempt = async (): Promise<boolean> => {
-          let isSavedByThis = false
+        const meeting = meetingOfTwo()
+        const versions: number[] = []
+        const attempt = async (): Promise<void> => {
+          let from = 0
+          let isUpdated = false
           await transaction(async ctx => {
             const loaded = await store.load(ctx, state.id)
-            numLoaded++
-            if (numLoaded === 2) {
-              bothLoaded()
-            }
-            await areLoaded
-            const from = loaded?.version ?? 0
-            isSavedByThis = await store.update(ctx, change(state), {
+            await meeting.arrive()
+            from = loaded?.version ?? 0
+            isUpdated = await store.update(ctx, change(state), {
               from,
               to: from + 1
             })
           })
-          return isSavedByThis
+          if (isUpdated) {
+            versions.push(from)
+          }
         }
         // The database may refuse the second with an error, as MongoDB does. One that fails early can't hold up the other.
-        const results = await Promise.allSettled(
-          [attempt(), attempt()].map(async ended => ended.finally(bothLoaded))
+        await Promise.allSettled(
+          [attempt(), attempt()].map(async ended => ended.finally(meeting.end))
         )
-        return (
-          results.filter(
-            result => result.status === 'fulfilled' && result.value
-          ).length === 1
+        // A store that locks the row as it loads it lets both through, the second from the version that the first saved
+        return versions.length > 0 && new Set(versions).size === versions.length
+      }
+    ),
+    check(
+      'let only one of two inserts of an id at once through',
+      'Have the database keep ids unique, with a primary key or a unique index. A query that looks for the id first does not see what another transaction is saving.',
+      async () => {
+        const state = create()
+        const meeting = meetingOfTwo()
+        let numInserted = 0
+        const attempt = async (): Promise<void> => {
+          let isInserted = false
+          await transaction(async ctx => {
+            isInserted = await store.insert(ctx, state, 1)
+            await meeting.arrive()
+          })
+          if (isInserted) {
+            numInserted++
+          }
+        }
+        await Promise.allSettled(
+          [attempt(), attempt()].map(async ended => ended.finally(meeting.end))
         )
+        return numInserted === 1
       }
     )
   ]
