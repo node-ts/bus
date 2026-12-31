@@ -12,15 +12,15 @@ With the [transactional outbox](/guide/outbox) on Postgres, a handler's writes a
 
 All of these do. Each example on this page is run against Postgres by this library's own tests, on the version shown or a later one that's compatible with it, in a handler, a workflow handler and `bus.transaction()`. Mongoose isn't among them.
 
-| Library               | Version | How it joins                     | Its own `transaction()` in a handler                   |
-| --------------------- | ------- | -------------------------------- | ------------------------------------------------------ |
-| [Drizzle](#drizzle)   | 0.45    | Takes the bus' client            | [Ends the bus' transaction](#a-transaction-of-its-own) |
-| [Kysely](#kysely)     | 0.29    | Takes a pool made of that client | [Ends the bus' transaction](#a-transaction-of-its-own) |
-| [Knex](#knex)         | 3       | `.connection()` on each query    | Throws a `TypeError`                                   |
-| [TypeORM](#typeorm)   | 1       | A query runner on that client    | Becomes a savepoint                                    |
-| [MikroORM](#mikroorm) | 7       | A fork of the entity manager     | `em.transactional()` throws a `TypeError`              |
-| [Prisma 7](#prisma-7) | 7       | A driver adapter on that client  | `$transaction()` becomes a savepoint                   |
-| [Prisma 8](#prisma-8) | 8       | Takes a stand-in for a client    | `transaction()` becomes a savepoint                    |
+| Library               | Version | How it joins                     | Its own `transaction()` in a handler      |
+| --------------------- | ------- | -------------------------------- | ----------------------------------------- |
+| [Drizzle](#drizzle)   | 0.45    | Takes the bus' client            | [Is refused](#a-transaction-of-its-own)   |
+| [Kysely](#kysely)     | 0.29    | Takes a pool made of that client | [Is refused](#a-transaction-of-its-own)   |
+| [Knex](#knex)         | 3       | `.connection()` on each query    | Throws a `TypeError`                      |
+| [TypeORM](#typeorm)   | 1       | A query runner on that client    | Becomes a savepoint                       |
+| [MikroORM](#mikroorm) | 7       | A fork of the entity manager     | `em.transactional()` throws a `TypeError` |
+| [Prisma 7](#prisma-7) | 7       | A driver adapter on that client  | `$transaction()` becomes a savepoint      |
+| [Prisma 8](#prisma-8) | 8       | Takes a stand-in for a client    | `transaction()` becomes a savepoint       |
 
 The examples need [`withOutbox()`](/guide/outbox#turning-it-on), and work the same in workflow handlers and [`bus.transaction()`](#in-bus-transaction).
 
@@ -75,7 +75,7 @@ Prisma 8 takes a `pg` client, so give it one whose queries run on the bus' conne
 
 <<< @/snippets/orms/prisma-8.ts
 
-This depends on the exact statements that Prisma sends, which it doesn't document, so test a rollback when you upgrade it. The example refuses any other that would begin or end a transaction, such as one with an isolation level.
+This depends on the exact statements that Prisma sends, which it doesn't document, so test a rollback when you upgrade it. The bus [refuses](#a-transaction-of-its-own) any other that would begin or end a transaction, such as one with an isolation level.
 
 ## In bus.transaction()
 
@@ -87,9 +87,10 @@ The same function takes the context of `bus.transaction()`, such as in an HTTP A
 
 | What you see                                                                                          | Why, and what to do                                                                                                                                                                            |
 | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The bus logs `The bus' transaction was ended before the bus did so`                                   | The library began or committed a transaction. See [A transaction of its own](#a-transaction-of-its-own)                                                                                        |
+| `TransactionStatementRefused`                                                                         | The library began or ended a transaction. See [A transaction of its own](#a-transaction-of-its-own)                                                                                            |
+| `TransactionEndedEarly`                                                                               | A `commit` or `rollback` that the bus couldn't refuse. See [the same section](#a-transaction-of-its-own)                                                                                       |
 | Writes are missing, although each was reported as saved                                               | Two of the library's own transactions ran at once. See [Transactions at the same time](#transactions-at-the-same-time)                                                                         |
-| A row is kept although the handler failed, or is saved twice after a retry                            | The query ran on the library's own pool. Look for one that doesn't use the function above. If the bus logged the error in the first row, it's that instead                                     |
+| A row is kept although the handler failed, or is saved twice after a retry                            | The query ran on the library's own pool. Look for one that doesn't use the function above                                                                                                      |
 | A handler doesn't find a row it has just written, or waits for a lock for ever                        | The same: one query ran in the transaction and another outside it                                                                                                                              |
 | `TransactionNotActive`                                                                                | A query ran after the handler finished. Await every query, and don't keep the library's client for the next message                                                                            |
 | `TransactionRolledBack`, although the handler caught the error                                        | A failed statement ends the whole transaction in Postgres. Avoid the failure, such as with `on conflict do nothing`                                                                            |
@@ -101,20 +102,21 @@ To check a setup, throw an error at the end of a handler, and look for what it w
 
 ### A transaction of its own
 
-You don't need one in a handler: everything it writes is in the bus' transaction already. These end that transaction, by sending a `begin` and `commit` or `rollback` of their own on its connection:
+You don't need one in a handler: everything it writes is in the bus' transaction already. These send a `begin` and `commit` or `rollback` of their own, which would end that transaction:
 
 - `transaction()` in Drizzle and Kysely,
 - TypeORM's `transaction()`, `save()` and `remove()`, and Prisma's `$transaction()` and nested writes, unless they're set up as above, and
 - `begin`, `commit` and `rollback` that you run yourself.
 
-What was written until then is committed on its own, before the handler's messages are stored. If nothing fails after that, everything is kept and sent. Otherwise:
+**The bus refuses them before they run**, with `TransactionStatementRefused`. The message then fails, even if the handler catches the error, and nothing it wrote is kept or sent. Take the library's transaction out, and run its queries straight on the function above. Savepoints are allowed, which is what the examples for TypeORM and Prisma use instead.
 
-- if a handler of the message fails, the message is retried as usual, but the writes of the failed attempt stay, so they're made twice. A workflow that the message starts can be started twice too,
-- if the process stops or another copy of the message arrives before its handlers finish, or the connection is lost while the `commit` itself runs, the message can be lost, with those it sends, since the [inbox](/guide/outbox#the-inbox) already has it as handled,
-- if the connection is lost after the `commit`, the bus removes the message from the inbox on another connection, which it tries for up to 20 seconds, such as while the database restarts. If the database is away for longer, the message can only be lost if another process handles the retry, or this one has stopped by then, and
-- if the work of `bus.transaction()` fails, its writes stay and its messages aren't sent.
+The bus never refuses a query that only contains such a word, so it lets a few through that it can't be sure of, such as a `commit` after a string with a backslash in the same query, or one sent by an object with a `submit` of its own. Postgres' answer then shows that the transaction has ended. The message fails with `TransactionEndedEarly` and is retried, and nothing more runs in it, except for queries that were already sent, such as in the same `Promise.all`. What was committed stays, so the retry writes it again, and the bus logs an error that names the message.
 
-The bus logs an error each time, which names the message. **From 3.0, it will fail the message instead**, so take the library's transaction out. With a `pg` before 8.21 or a `pg-native` before 3.8, the bus can't see that the transaction ended. It then only logs the error when a handler fails, and a lost connection at any time after the `commit` can lose the message.
+The answer doesn't show it in two cases: when the same query begins another transaction, as `commit and chain` does, and with a `pg` before 8.21 or a `pg-native` before 3.8 in a pool of your own. If the handler then succeeds, so does the message, without an error: what it wrote was committed in two parts, or with the older `pg`, each later write by itself. If the handler fails, the message is retried as above.
+
+**A message can be lost after such a `commit`**, since that also keeps its record in the [inbox](/guide/outbox#the-inbox), and the retry is then skipped as already handled. The bus removes the record, but can't if the process stops or the database goes away first, even for a moment, if the connection is lost while Postgres is still running the query, or if the bus' own `commit` then fails. Unless the process stops, it logs an error with the message's id.
+
+A procedure or `do` block can't end the transaction: Postgres refuses a `commit` in one with `invalid transaction termination`, and rolls everything back.
 
 ### Transactions at the same time
 

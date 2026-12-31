@@ -2,6 +2,7 @@ import {
   TransactionNotActive,
   TransactionNotActiveReason
 } from '@node-ts/bus-core'
+import { TransactionStatementRefused } from './error'
 import { postgresTestTransaction } from './postgres-test-transaction'
 import { postgresTransaction } from './postgres-transaction'
 
@@ -69,6 +70,25 @@ describe('postgresTransaction', () => {
 
     it('should return what the fake client returns', () => {
       expect(result).toEqual({ rows: [{ id: 1 }] })
+    })
+
+    describe('and a handler commits it', () => {
+      let error: unknown
+
+      beforeAll(async () => {
+        const transaction = postgresTestTransaction({
+          query: async (...args: unknown[]) => queries.push(args)
+        })
+        error = await postgresTransaction({ transaction })
+          .query('commit')
+          .catch((e: unknown) => e)
+      })
+
+      it('should refuse it, as the bus does', () => {
+        expect(error).toBeInstanceOf(TransactionStatementRefused)
+        expect(error).toMatchObject({ statement: 'commit' })
+        expect(queries).toHaveLength(1)
+      })
     })
   })
 })

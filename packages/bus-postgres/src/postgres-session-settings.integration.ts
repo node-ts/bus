@@ -610,7 +610,12 @@ describe('Postgres session settings', () => {
         await sut.provision({ workflows: [], dryRun: false })
         const transaction = await sut.beginTransaction()
         await transaction.recordIncomingMessage!('endpoint', messageId)
-        await postgresTransaction({ transaction }).query('commit')
+        // Not refused, as the bus doesn't read on after the body of a function
+        await postgresTransaction({ transaction })
+          .query(
+            'create or replace function pg_temp.one() returns int begin atomic select 1; end; commit'
+          )
+          .catch(() => undefined)
         await transaction.rollback()
         const retry = await sut.beginTransaction()
         isRecordedAgain = await retry.recordIncomingMessage!(

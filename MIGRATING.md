@@ -589,6 +589,14 @@ Nothing that's stored or sent has changed, so instances of 2.4 and 2.5 can run s
 
 It throws `UnrecoverableErrorTypeInvalid` when something in the list isn't a class of error, such as the `undefined` left by a removed export or a circular import. Before, a service started and could dead-letter each failed message without a retry. Remove or fix the entry that the error names.
 
+#### Handlers can't end the bus' Postgres transaction
+
+`begin`, `commit`, `rollback` and the like throw `TransactionStatementRefused` when they're run with `postgresTransaction(ctx)`, instead of ending the [outbox](https://node-ts.github.io/bus/guide/outbox)'s transaction and logging an error. So does an ORM's own `transaction()`, such as Drizzle's or Kysely's. The message then fails, even if the handler catches the error, and is retried until it's dead-lettered. You can replay it once the handler is fixed. Before you upgrade, search your logs for `The bus' transaction was ended before the bus did so`, and take that transaction out of the handler, since everything it writes is in the bus' transaction already. Savepoints still work. See [A transaction of its own](https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own).
+
+#### Catching a refused statement on MySQL still fails the message
+
+`mysqlTransaction(ctx)` already refused `begin`, `commit` and `rollback` with `TransactionStatementRefused`. A handler that caught that went on, and what it wrote was committed, even after a `rollback`. The message now fails with the error, as on Postgres. Take such a statement out of the handler, and throw an error to roll back.
+
 ## @node-ts/ddd
 
 This package has versions of its own. 1.0 is a rewrite, which publishes with version 2 of the bus or works without it: see [upgrading from 0.2](https://node-ts.github.io/bus/ddd/upgrading).

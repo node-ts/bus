@@ -37,7 +37,7 @@ import {
   hasFailureColumn,
   withFailureColumn
 } from './postgres-failure-column'
-import { PostgresInbox } from './postgres-inbox'
+import { deleteIncomingMessage, insertIncomingMessage } from './postgres-inbox'
 import {
   deleteParkedMessages,
   recordRefusals,
@@ -344,7 +344,6 @@ export class PostgresPersistence implements Persistence {
   readonly durable = true
   private logger: Logger
   private readonly postgres: PostgresConnections
-  private readonly inbox: PostgresInbox
   private readonly sockets = new PostgresSockets()
 
   /**
@@ -362,7 +361,6 @@ export class PostgresPersistence implements Persistence {
       logIdleConnectionErrors(pool, () => this.logger)
     }
     this.postgres = new PostgresConnections(pool, () => this.logger)
-    this.inbox = new PostgresInbox(this.postgres, () => this.inboxTable())
   }
 
   prepare(dependencies: PersistenceDependencies): void {
@@ -752,14 +750,15 @@ export class PostgresPersistence implements Persistence {
       await this.postgres.checkOutForTransaction()
     // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
     // and then skips it, where a stricter level fails it with a serialization error
-    const begin = `begin isolation level read committed${
-      options?.timeoutMs === undefined
-        ? ''
-        : // Only for this transaction. Handlers with withOutbox() may wait for something else for longer.
-          `; set local idle_in_transaction_session_timeout = ${Math.ceil(options.timeoutMs)}`
-    }`
     try {
-      await client.query(begin)
+      await client.query(
+        `begin isolation level read committed${
+          options?.timeoutMs === undefined
+            ? ''
+            : // Only for this transaction. Handlers with withOutbox() may wait for something else for longer.
+              `; set local idle_in_transaction_session_timeout = ${Math.ceil(options.timeoutMs)}`
+        }`
+      )
     } catch (error) {
       // Destroys the client rather than returning a broken connection to the pool
       stopListening()
@@ -781,18 +780,13 @@ export class PostgresPersistence implements Persistence {
           outgoingMessages
         ),
       recordIncomingMessage: async (endpoint, messageId) =>
-        this.inbox.record(postgres, endpoint, messageId),
-      removeIncomingMessage: async record =>
-        this.inbox.remove(postgres, record),
-      removeIncomingMessageElsewhere: async record =>
-        this.inbox.removeElsewhere(record),
-      beginAgain: async record => {
-        await client.query(begin)
-        // A delete and an insert, since the runtime role may not update the inbox
-        if (record && (await this.inbox.remove(postgres, record))) {
-          await this.inbox.record(postgres, record.endpoint, record.messageId)
-        }
-      }
+        insertIncomingMessage(postgres, this.inboxTable(), endpoint, messageId),
+      removeIncomingMessage: async (record, hasReleasedClient) =>
+        deleteIncomingMessage(
+          hasReleasedClient ? this.postgres : postgres,
+          this.inboxTable(),
+          record
+        )
     }
     return new PostgresPersistenceTransaction(
       client,
