@@ -73,7 +73,7 @@ pnpm changeset
 Pick the packages you changed and the bump type for each, then write a sentence or two for the changelog. This adds a markdown file to `.changeset/`. Commit it with the PR. You can edit it by hand afterwards.
 
 - **patch**: bug fixes.
-- **minor**: new features, and API changes that don't break anyone's code.
+- **minor**: new features, and API changes that don't break anyone's code. Until 14 January 2027, also breaking changes to APIs, types and defaults.
 - **major**: breaking changes (see [Versioning and support](#versioning-and-support)). One merged `major` changeset makes the next release a major, so agree on it in the issue first.
 
 Write the summary for someone upgrading: what changed, what they need to do, and the PR or issue number. Start a breaking change with `**Breaking:**` and add its upgrade steps to [MIGRATING.md](./MIGRATING.md).
@@ -208,6 +208,6 @@ Set this in the CircleCI project settings (Project Settings → Environment Vari
 
 ## Versioning and support
 
-- **From 2.0, breaking changes only ship in a major version.** That includes the public API and its types, defaults, what's stored in a database or broker, and what a running service of the previous version can read. Each one is called out with `**Breaking:**` in the changelog, with upgrade steps in [MIGRATING.md](./MIGRATING.md). Exports marked `@internal` aren't part of the public API.
-- The supported Node.js versions are those in each package's `engines.node`, currently Node.js 24 or later. Raising the minimum is a breaking change, so it needs a major version.
+- **From 14 January 2027, breaking changes only ship in a major version.** Until then, 2.x may still change APIs, types and defaults in a minor version, but never in a way that loses messages, workflows or stored data. A breaking change is one to the public API and its types, defaults, what's stored in a database or broker, or what a running service of the previous version can read. Each one is called out with `**Breaking:**` in the changelog, with upgrade steps in [MIGRATING.md](./MIGRATING.md). Exports marked `@internal` aren't part of the public API.
+- The supported Node.js versions are those in each package's `engines.node`, currently Node.js 24 or later. Raising the minimum needs a major version.
 - Adapters declare `@node-ts/bus-core` as a peer dependency (`^2.0.0`). A bus-core major raises those ranges when it's versioned, so it's released together with a major of each adapter. Minor and patch releases of bus-core leave the peer ranges alone (`onlyUpdatePeerDependentsWhenOutOfRange`).
