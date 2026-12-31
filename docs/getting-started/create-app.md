@@ -43,7 +43,7 @@ description: Create a TypeScript service on a broker and a database with npm cre
 
 </Steps>
 
-`npm run provision` creates the service's queues and tables. The service never does that itself, so run it again when you add a message, a handler or a workflow, and before each deploy. [Provisioning](/guide/provisioning) says why. When you send a new message, add it to `withSentMessages()` too. The service doesn't start if the topic or exchange of a message listed there is missing, which on SQS [needs the `sns:GetTopicAttributes` permission](/guide/provisioning#checking-the-messages-a-bus-sends) once it's deployed.
+`npm run provision` creates the service's queues and tables. The service never does that itself, so run it again when you add a message, a handler or a workflow, and before each deploy. [Provisioning](/guide/provisioning) says why. When you send a new message, add it to `withSentMessages()` too. The service doesn't start if the topic or exchange of a message listed there is missing, which on SQS [needs the `sns:GetTopicAttributes` permission](/guide/provisioning#checking-the-messages-a-bus-sends) once it's deployed, and on Google Cloud Pub/Sub [`roles/pubsub.viewer`](/transports/google-pubsub#runtime-permissions).
 
 ## With NestJS
 
@@ -76,15 +76,15 @@ npm create @node-ts/bus-app my-service -- --transport rabbitmq --persistence pos
 
 npm needs the `--` before the options. For NestJS, add `--framework nestjs`. The exit code is `0` once the service is created, `1` if it can't be, such as when the directory isn't empty, and `2` for an option that's wrong or missing. It never overwrites a file.
 
-| Option                | Choices                                                                                                                       |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `--framework`, `-f`   | `none` (the default) or `nestjs`                                                                                              |
-| `--transport`, `-t`   | `postgres`, `rabbitmq`, `sqs` (on [LocalStack](/transports/amazon-sqs#running-sqs-locally) in development), `redis` or `nats` |
-| `--persistence`, `-p` | `postgres`, `mysql` or `mongodb`                                                                                              |
+| Option                | Choices                                                                                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--framework`, `-f`   | `none` (the default) or `nestjs`                                                                                                                                                                                                |
+| `--transport`, `-t`   | `postgres`, `rabbitmq`, `sqs` (on [LocalStack](/transports/amazon-sqs#running-sqs-locally) in development), `redis`, `nats` or `google-pubsub` (on its [emulator](/transports/google-pubsub#running-it-locally) in development) |
+| `--persistence`, `-p` | `postgres`, `mysql` or `mongodb`                                                                                                                                                                                                |
 
 **Azure Service Bus isn't a choice**, because its emulator needs about 2 GB of memory, a SQL Server container and your agreement to the licences of both, and code that a real namespace doesn't. To use it, choose another transport and replace `createTransport()` in `src/transport.ts`, as [Azure Service Bus](/transports/azure-service-bus) shows.
 
-**Google Cloud Pub/Sub isn't a choice either**, because its emulator is a download of over 1 GB. Replace `createTransport()` in the same way, as [Google Cloud Pub/Sub](/transports/google-pubsub) shows.
+**Google Cloud Pub/Sub needs no account in development**, since the service runs on Google's emulator. That's a download of about 450 MB. It loses everything when it stops, so run `npm run provision` after you start it again. The service's `README.md` says how to use a real project, with [credentials](/transports/google-pubsub#credentials) that Google's client finds by itself.
 
 The service uses npm. With another package manager, change the `Dockerfile` to install with it.
 
