@@ -198,6 +198,16 @@ export const PERSISTENCES: Choices<Option> = {
     service: 'postgres',
     env: POSTGRES_ENV
   },
+  mysql: {
+    label: 'MySQL',
+    description: 'a table per workflow, on MySQL or MariaDB',
+    package: '@node-ts/bus-mysql',
+    service: 'mysql',
+    env: {
+      MYSQL_URL:
+        'mysql://root:mysql@localhost:3306?allowPublicKeyRetrieval=true'
+    }
+  },
   mongodb: {
     label: 'MongoDB',
     description: 'a collection per workflow',

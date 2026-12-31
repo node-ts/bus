@@ -12,7 +12,7 @@ description: Upgrade @node-ts/ddd from 0.2 to 1.0. What replaces AggregateRoot, 
 
 ## Before you start
 
-- It needs Node.js 24 and version 2 of the bus, with a [Postgres](/persistence/postgres) or [MongoDB](/persistence/mongodb) persistence and `withOutbox()`.
+- It needs Node.js 24 and version 2 of the bus, with a persistence [that supports `withOutbox()`](/guide/outbox#turning-it-on).
 - **0.2 ran on version 0.6 of the bus, so that's the larger step.** The [upgrade guide of the bus](/upgrading/v2) starts at 1.x, and running 0.6 next to version 2 was never tested, whatever it says about 1.x. So don't run both: let the queues empty, stop the service, and start the new one. Try it on a copy of your system first.
 - Remove `@node-ts/ddd-types`. Remove `typeorm`, `inversify`, `@node-ts/logger-core` and `reflect-metadata` too, unless your own code uses them.
 

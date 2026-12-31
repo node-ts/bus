@@ -2,7 +2,7 @@
 layout: home
 title: '@node-ts/bus'
 titleTemplate: A service bus for Node.js and TypeScript
-description: 'A TypeScript service bus for Node.js: reliable events, sagas and a transactional outbox on RabbitMQ, SQS, Azure Service Bus, Redis, Postgres or MongoDB.'
+description: 'A TypeScript service bus for Node.js: reliable events, sagas and a transactional outbox on RabbitMQ, SQS, Azure Service Bus, Redis, Postgres, MySQL or MongoDB.'
 
 hero:
   name: '@node-ts/bus'
@@ -39,7 +39,7 @@ features:
     link: /guide/dead-letters
     linkText: Handling dead letters
   - title: Transactional outbox
-    details: With withOutbox(), your data, the saga's state and the messages a handler sends are saved in one transaction in Postgres or a MongoDB replica set, or not at all.
+    details: With withOutbox(), your data, the saga's state and the messages a handler sends are saved in one transaction in Postgres, MySQL or a MongoDB replica set, or not at all.
     link: /guide/outbox
     linkText: Transactional outbox
   - title: Delayed messages
@@ -98,6 +98,7 @@ Write messages and handlers once, and pick a transport for the queues and a pers
   <Card title="AWS Lambda (SQS)" tag="@node-ts/bus-sqs-lambda" link="/transports/sqs-lambda">Handle SQS batches in AWS Lambda, with partial batch failures.</Card>
   <Card title="Postgres as a queue" tag="@node-ts/bus-postgres" link="/transports/postgres">Queues in the Postgres database you already have, with no broker to run.</Card>
   <Card title="Postgres" tag="@node-ts/bus-postgres" link="/persistence/postgres">Workflow state and the outbox in your database.</Card>
+  <Card title="MySQL and MariaDB" tag="@node-ts/bus-mysql" link="/persistence/mysql">Workflow state in a table per workflow, and the outbox in the same transaction as your data.</Card>
   <Card title="MongoDB" tag="@node-ts/bus-mongodb" link="/persistence/mongodb">Workflow state in a collection per workflow, and the outbox on a replica set.</Card>
   <Card title="Your own" link="/transports/custom">Implement the Transport or Persistence interface, and check it with the bus-test conformance suite.</Card>
 </FeatureGrid>

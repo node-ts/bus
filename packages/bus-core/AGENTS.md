@@ -192,7 +192,7 @@ To test with a bus, give it an `InMemoryQueue` as its transport and wait with `a
 - **Not listing what the bus sends.** Add each message that it sends and doesn't handle to `withSentMessages()`, or its topic isn't created.
 - **Dates and classes in messages.** Messages are JSON. A handler for one with a `Date`, `Map` or class doesn't compile until you [generate message types](https://node-ts.github.io/bus/guide/serializers/message-types.md) and pass them to `withMessageTypes()`, before the handlers. Don't cast the error away. Generate them again when a message changes.
 - **Logic in a message's constructor.** It isn't run when a message is received.
-- **Assuming a message arrives once, or in order.** Make handlers idempotent, or use `withOutbox()`, which skips copies, and saves your data in the same transaction when you write it with `postgresTransaction(ctx)` or `mongoSession(ctx)`.
+- **Assuming a message arrives once, or in order.** Make handlers idempotent, or use `withOutbox()`, which skips copies, and saves your data in the same transaction when you write it with `postgresTransaction(ctx)`, `mysqlTransaction(ctx)` or `mongoSession(ctx)`.
 - **Not awaiting `ctx.send()` or `ctx.publish()`.** What's sent after the handler has resolved is outside its outbox, and is dropped if a handler failed.
 - **Catching an error and only logging it.** The bus then takes the message as handled. Let it throw to have it retried, or call `ctx.failMessage()` if retrying can't help.
 - **Changing workflow state in place.** Return the changes instead.

@@ -28,6 +28,8 @@ Every column is yours. Only `version` is for the library:
 
 `transactionDb()`, `transactionPrisma()` and `transactionManager()` join the bus' transaction. Copy the one you need from [Using an ORM with the outbox](/guide/outbox-orms), which has other libraries too.
 
+On MySQL and MariaDB, write the same three queries with [`mysqlTransaction(ctx)`](/persistence/mysql#transactions), and [check them](#check-it).
+
 ## MongoDB
 
 MongoDB needs [a replica set](/persistence/mongodb#transactions) for its transactions:

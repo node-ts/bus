@@ -39,6 +39,7 @@ import {
   MessageTypes
 } from '@node-ts/bus-messages'
 import { MongodbPersistence } from '@node-ts/bus-mongodb'
+import { MysqlPersistence } from '@node-ts/bus-mysql'
 import {
   BusFeature,
   BusFeatureAsyncOptions,
@@ -85,6 +86,7 @@ import { SNSClient } from '@aws-sdk/client-sns'
 import { SQSClient } from '@aws-sdk/client-sqs'
 import { ServiceBusClient } from '@azure/service-bus'
 import { MongoClient } from 'mongodb'
+import { createPool } from 'mysql2/promise'
 import { Pool } from 'pg'
 
 // The optional members of T that can be left out, but not passed as undefined
@@ -147,6 +149,7 @@ takesUndefined<Rejected<StoreContext>>()
 takesUndefined<Rejected<Pick<UnitOfWork, 'transaction'>>>()
 
 const postgresConnection = { connection: {}, schemaName: 'bus' }
+const mysqlConnection = { connection: {}, databaseName: 'bus' }
 const mongodbConnection = { connection: '', databaseName: 'bus' }
 
 // Every transport and persistence is one
@@ -161,6 +164,7 @@ export const transports: Transport[] = [
 export const persistences: Persistence[] = [
   new InMemoryPersistence(),
   new PostgresPersistence(postgresConnection),
+  new MysqlPersistence(mysqlConnection),
   new MongodbPersistence(mongodbConnection)
 ]
 
@@ -202,6 +206,7 @@ export const withOwnDrivers = [
     new Pool()
   ),
   new PostgresPersistence(postgresConnection, new Pool()),
+  new MysqlPersistence(mysqlConnection, createPool({})),
   new MongodbPersistence(mongodbConnection, new MongoClient(''))
 ]
 export const azureWithOwnClient = (

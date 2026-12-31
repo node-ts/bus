@@ -2,6 +2,7 @@
 import { AzureServiceBusTransport } from '@node-ts/bus-azure-service-bus'
 import { MessageNotSendable } from '@node-ts/bus-core'
 import { MongodbPersistence } from '@node-ts/bus-mongodb'
+import { MysqlPersistence } from '@node-ts/bus-mysql'
 import { BusModule } from '@node-ts/bus-nestjs'
 import { openTelemetry } from '@node-ts/bus-opentelemetry'
 import { PostgresTransport } from '@node-ts/bus-postgres'
@@ -17,6 +18,7 @@ for (const loaded of [
   BusModule,
   BusSqsLambdaReceiver,
   MongodbPersistence,
+  MysqlPersistence,
   PostgresTransport,
   RedisTransport,
   SqsTransport,

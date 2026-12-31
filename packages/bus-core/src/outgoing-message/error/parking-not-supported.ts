@@ -13,7 +13,7 @@ export class ParkingNotSupported extends Error {
     super(
       `${persistenceName} can't park messages, which withDelayedDelivery({ parkAfterRefusals }) and the methods for parked messages need`
     )
-    this.help = `Leave parkAfterRefusals out to retry refused messages for as long as they're stored. Or configure a persistence that can park them with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres or MongodbPersistence from @node-ts/bus-mongodb, or implement recordRefusedOutgoingMessages(), listParkedOutgoingMessages(), replayParkedOutgoingMessages() and removeParkedOutgoingMessages() in ${persistenceName}. If it comes from a package, update that.`
+    this.help = `Leave parkAfterRefusals out to retry refused messages for as long as they're stored. Or configure a persistence that can park them with withPersistence(), such as PostgresPersistence from @node-ts/bus-postgres, MysqlPersistence from @node-ts/bus-mysql or MongodbPersistence from @node-ts/bus-mongodb, or implement recordRefusedOutgoingMessages(), listParkedOutgoingMessages(), replayParkedOutgoingMessages() and removeParkedOutgoingMessages() in ${persistenceName}. If it comes from a package, update that.`
 
     Object.setPrototypeOf(this, new.target.prototype)
   }
