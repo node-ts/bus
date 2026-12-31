@@ -1,25 +1,16 @@
 import {
   Logger,
   PersistenceTransaction,
+  serializeError,
   TransactionNotActive,
   TransactionNotActiveReason,
   TransactionRollbackReason,
   TransactionRolledBack
 } from '@node-ts/bus-core'
 import { PoolClient } from 'pg'
-
-/**
- * A record in the inbox that an endpoint handled a message
- */
-export interface InboxRecord {
-  endpoint: string
-  messageId: string
-  /**
-   * When it was made, as Postgres writes it, since a `Date` has no microseconds. It tells the record apart from one that
-   * another copy of the message made.
-   */
-  processedAt: string
-}
+import { TransactionStatus, transactionStatusOf } from './postgres-connections'
+import { InboxRecord, InboxRecordRemoval } from './postgres-inbox'
+import { hasErrorCode } from './postgres-sql'
 
 /**
  * What a transaction does on its client, other than ending it
@@ -43,6 +34,20 @@ export interface TransactionOperations extends Pick<
    * @returns whether the record was there
    */
   removeIncomingMessage(record: InboxRecord): Promise<boolean>
+
+  /**
+   * Removes a record on another connection, as the transaction's own may be lost. It tries for a while if it fails, and
+   * doesn't reject.
+   */
+  removeIncomingMessageElsewhere(
+    record: InboxRecord
+  ): Promise<InboxRecordRemoval>
+
+  /**
+   * Begins another transaction on the client, after a handler ended the one before. If a record was committed with that,
+   * it's replaced by one of the new transaction.
+   */
+  beginAgain(record: InboxRecord | undefined): Promise<void>
 }
 
 /**
@@ -57,16 +62,12 @@ export type PostgresTransactionClient = Pick<PoolClient, 'query'>
 export const POSTGRES_PERSISTENCE_NAME = 'PostgresPersistence'
 
 /**
- * Whether a client is known to have no transaction open. An older `pg` than 8.21 has no `getTransactionStatus`, and with
- * `pg-native` it throws if that has none, so then it isn't known.
+ * Postgres' read_only_sql_transaction error code
  */
-const hasNoOpenTransaction = (client: Partial<PoolClient>): boolean => {
-  try {
-    return client.getTransactionStatus?.() === 'I'
-  } catch {
-    return false
-  }
-}
+const READ_ONLY = '25006'
+
+const isPromise = (value: unknown): value is Promise<unknown> =>
+  typeof (value as Partial<Promise<unknown>> | undefined)?.then === 'function'
 
 /**
  * A transaction of `PostgresPersistence`, on a client checked out of its pool. Handlers query it through
@@ -75,6 +76,11 @@ const hasNoOpenTransaction = (client: Partial<PoolClient>): boolean => {
 export class PostgresPersistenceTransaction implements PersistenceTransaction {
   private isActive = true
   private wasEndedEarly = false
+  private hasBegunAgain = false
+  /**
+   * Why the connection can't be used by others, if it can't
+   */
+  private connectionError: Error | undefined
   private inboxRecord: InboxRecord | undefined
   private readonly transactionQueryClient: PostgresTransactionClient
 
@@ -97,9 +103,11 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
       this.assertActive('postgresTransaction(ctx).query')
       // Before each query too, since a handler that ended the transaction could have begun another by the end
       this.noteEndedEarly()
-      return (
+      const result = (
         this.transactionClient.query as (...queryArgs: unknown[]) => unknown
       ).apply(this.transactionClient, args)
+      // What the handler gets rejects too, so a query that it doesn't await is still reported as unhandled
+      return isPromise(result) ? this.noteFailure(result) : result
     }
     this.transactionQueryClient = Object.freeze({
       query: query as PoolClient['query']
@@ -126,7 +134,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     ...args: Parameters<PersistenceTransaction['saveWorkflowState']>
   ): Promise<void> {
     this.assertActive('saveWorkflowState')
-    return this.operations.saveWorkflowState(...args)
+    return this.noteFailure(this.operations.saveWorkflowState(...args))
   }
 
   async insertWorkflowState(
@@ -135,21 +143,34 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     >
   ): Promise<void> {
     this.assertActive('insertWorkflowState')
-    return this.operations.insertWorkflowState(...args)
+    return this.noteFailure(this.operations.insertWorkflowState(...args))
   }
 
+  /**
+   * Stores messages, which the bus does once its handlers are done. If one of them ended the transaction, that's in another,
+   * or the messages would be sent even if the message then fails.
+   */
   async storeOutgoingMessages(
     ...args: Parameters<PersistenceTransaction['storeOutgoingMessages']>
   ): Promise<string[]> {
     this.assertActive('storeOutgoingMessages')
-    return this.operations.storeOutgoingMessages(...args)
+    this.noteEndedEarly()
+    if (
+      transactionStatusOf(this.transactionClient) === TransactionStatus.None
+    ) {
+      this.hasBegunAgain = true
+      await this.operations.beginAgain(this.inboxRecord)
+    }
+    return this.noteFailure(this.operations.storeOutgoingMessages(...args))
   }
 
   async recordIncomingMessage(
     ...args: Parameters<PersistenceTransaction['recordIncomingMessage']>
   ): Promise<boolean> {
     this.assertActive('recordIncomingMessage')
-    this.inboxRecord = await this.operations.recordIncomingMessage(...args)
+    this.inboxRecord = await this.noteFailure(
+      this.operations.recordIncomingMessage(...args)
+    )
     return this.inboxRecord !== undefined
   }
 
@@ -186,7 +207,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     this.assertActive(statement)
     this.noteEndedEarly()
     this.isActive = false
-    let command: string
+    let command: string | undefined
     try {
       command = (await this.transactionClient.query(statement)).command
       // Asked after every rollback, as it also finds an early commit that the client's status didn't show
@@ -198,19 +219,73 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
         this.wasEndedEarly = true
       }
     } catch (error) {
-      this.beforeRelease?.()
-      this.transactionClient.release(error as Error)
+      this.release(error as Error)
+      // Without an answer to a commit, everything that a handler didn't commit itself may have been kept as well. If that
+      // was in a transaction begun again, the record it replaced is only there if it wasn't kept.
+      const isAllKept =
+        statement === 'commit' && command === undefined && !this.hasBegunAgain
+      if (this.wasEndedEarly && this.inboxRecord && !isAllKept) {
+        await this.forgetIncomingMessage(this.inboxRecord)
+      }
       throw error
     } finally {
       this.logIfEndedEarly()
     }
-    this.beforeRelease?.()
-    this.transactionClient.release()
+    this.release(this.connectionError)
     return command
   }
 
+  /**
+   * Removes the inbox record that a handler committed, when that can't be done on the transaction's own connection. It never
+   * rejects.
+   */
+  private async forgetIncomingMessage(record: InboxRecord): Promise<void> {
+    const { isRemoved, error } =
+      await this.operations.removeIncomingMessageElsewhere(record)
+    if (!isRemoved) {
+      this.logger?.error(
+        "A handler ended the bus' transaction, the message failed, and its inbox record could not be removed. Unless this process handles the retry, it's skipped as already handled, so the message may be lost.",
+        {
+          messageName: this.messageName,
+          messageId: record.messageId,
+          error: serializeError(error)
+        }
+      )
+    }
+  }
+
+  /**
+   * @param error why the client is destroyed, if it is
+   */
+  private release(error?: Error): void {
+    this.beforeRelease?.()
+    if (error) {
+      this.transactionClient.release(error)
+    } else {
+      this.transactionClient.release()
+    }
+  }
+
+  /**
+   * Notes that the server is read-only if a statement fails with that. A server that was the primary before a failover may
+   * take connections again, so this one has to be closed for the pool to find the new primary.
+   */
+  private async noteFailure<TResult>(
+    result: Promise<TResult>
+  ): Promise<TResult> {
+    try {
+      return await result
+    } catch (error) {
+      if (hasErrorCode(error, READ_ONLY)) {
+        this.connectionError ??= error as Error
+      }
+      throw error
+    }
+  }
+
   private noteEndedEarly(): void {
-    this.wasEndedEarly ||= hasNoOpenTransaction(this.transactionClient)
+    this.wasEndedEarly ||=
+      transactionStatusOf(this.transactionClient) === TransactionStatus.None
   }
 
   private logIfEndedEarly(): void {
@@ -221,7 +296,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
           messageName: this.messageName,
           messageId: this.inboxRecord?.messageId,
           consequences:
-            "What was written until then was committed, or dropped by a rollback, on its own. If a handler fails after that, its writes stay, and the retry makes them again. If the process stops, the connection is lost or another copy of the message arrives before its handlers finish, the message and those it sends can be lost. If the work of bus.transaction() fails, its writes stay and its messages aren't sent.",
+            "What was written until then was committed, or dropped by a rollback, on its own. If a handler fails after that, its writes stay, and the retry makes them again. If the process stops or another copy of the message arrives before its handlers finish, or the connection is lost while the statement that commits runs, the message and those it sends can be lost. The same goes if the connection is lost later, the database is away for more than 20 seconds, and another process handles the retry. If the work of bus.transaction() fails, its writes stay and its messages aren't sent.",
           help: "Don't run begin, commit or rollback with postgresTransaction(ctx), or an ORM's own transaction() that does. From 3.0 this is an error that fails the message. See https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own"
         }
       )

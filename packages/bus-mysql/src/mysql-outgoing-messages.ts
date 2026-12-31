@@ -14,6 +14,7 @@ import {
   hasErrorNumber,
   hashList,
   hashOf,
+  INSERT,
   MYSQL_PERSISTENCE_NAME,
   NOW,
   Queryable,
@@ -151,7 +152,7 @@ const insertRows = async (
 ): Promise<void> => {
   await run(
     connection,
-    `insert into ${table} (${COLUMNS}) values ${rows.map(() => ROW).join(', ')}`,
+    `${INSERT} into ${table} (${COLUMNS}) values ${rows.map(() => ROW).join(', ')}`,
     rows.flatMap(({ values }) => values)
   )
 }

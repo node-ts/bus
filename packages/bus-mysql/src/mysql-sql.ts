@@ -157,6 +157,13 @@ export const begin = async (connection: Queryable): Promise<void> => {
   await run(connection, 'start transaction')
 }
 
+/**
+ * Begins an insert. With `unique_checks` and `foreign_key_checks` both off, as an application can set on its pool, MariaDB
+ * locks the whole table for the first insert into one that's empty, until the transaction ends, and undoes that insert too
+ * if a later one fails. So it's told to check for this statement. MySQL doesn't do that, and reads it as a comment.
+ */
+export const INSERT = '/*M! set statement unique_checks = 1 for */ insert'
+
 const SERVER_STATUS_IN_TRANSACTION = 1
 
 /**

@@ -187,8 +187,8 @@ export class MongodbPersistence implements Persistence {
    * outbox
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a collection the bus uses itself
    * @throws ReplicaSetRequired if the bus is configured with `withOutbox()` or `withSchedule()` and the server is standalone
-   * @throws ResourcesNotProvisioned if a collection or an index doesn't exist, or the index on a workflow's keys is still
-   * being built
+   * @throws ResourcesNotProvisioned if a collection or an index doesn't exist, or a unique index that the bus relies on is
+   * still being built: the one on a workflow's keys, or with an outbox, the inbox's
    */
   async initialize(options: PersistenceInitializationOptions): Promise<void> {
     this.logger.info('Initializing mongodb persistence...')
@@ -201,7 +201,10 @@ export class MongodbPersistence implements Persistence {
       await this.assertTransactionsSupported()
     }
     if (options.verifyResources) {
-      const missingResources = await this.findMissingResources(collections)
+      const missingResources = await this.findMissingResources(
+        collections,
+        options.outbox ?? false
+      )
       if (missingResources.length) {
         throw new ResourcesNotProvisioned(
           'MongodbPersistence',
@@ -899,11 +902,13 @@ export class MongodbPersistence implements Persistence {
   }
 
   /**
-   * Finds the collections and indexes that don't exist
+   * Finds the collections and indexes that don't exist, and the unique indexes that are still being built
+   * @param usesInbox whether the bus records the messages it handles, or else it can start while that index is built
    * @returns a description of each one that's missing
    */
   private async findMissingResources(
-    collections: MongodbCollection[]
+    collections: MongodbCollection[],
+    usesInbox: boolean
   ): Promise<string[]> {
     const { databaseName } = this.configuration
     const existingCollections = new Set(
@@ -928,11 +933,12 @@ export class MongodbPersistence implements Persistence {
         if (!hasIndexOptions(existing, index)) {
           missing.push(description)
         } else if (
-          KEY_FIELD_NAME in index.keys &&
-          !(await this.isIndexUsable(name, existing!))
+          index.options?.unique &&
+          (name !== INBOX_COLLECTION_NAME || usesInbox) &&
+          !(await this.isIndexUsable(name, index, existing!))
         ) {
           missing.push(
-            `${description}, which is still being built, and keeps no key unique until it's done. Wait for that, or run provisioning again, which waits for it and says if it fails`
+            `${description}, which is still being built, and refuses no duplicates until it's done. Wait for that, or run provisioning again, which waits for it and says if it fails`
           )
         }
       }
@@ -942,20 +948,25 @@ export class MongodbPersistence implements Persistence {
 
   /**
    * Whether an index has been built. `listIndexes` gives one that's being built too, and only a replica set can say which
-   * those are. A query can't use one, so this asks for a key that no document has with the index as its hint, which takes
-   * no other permission than reading. One that an administrator hid from queries still keeps keys unique.
+   * those are. A query can't use one, so this asks for values that no document has with the index as its hint, which takes
+   * no other permission than reading. One that an administrator hid from queries still refuses duplicates.
    */
   private async isIndexUsable(
     collectionName: string,
+    { keys }: MongodbIndex,
     { name, hidden }: Document
   ): Promise<boolean> {
     if (hidden) {
       return true
     }
     try {
-      await this.database
-        .collection(collectionName)
-        .findOne({ [KEY_FIELD_NAME]: { $eq: '' } }, { hint: name as string })
+      await this.database.collection(collectionName).findOne(
+        Object.fromEntries(
+          Object.keys(keys).map(field => [field, { $eq: '' }])
+        ),
+        // A secondary can still be building one that the primary has built
+        { hint: name as string, readPreference: 'primaryPreferred' }
+      )
       return true
     } catch (error) {
       if (hasDriverErrorCode(error, BAD_VALUE_CODE)) {

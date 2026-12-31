@@ -5,6 +5,7 @@ import {
   ErrorNumber,
   hasErrorNumber,
   hashOf,
+  INSERT,
   NOW,
   Queryable,
   run,
@@ -47,7 +48,7 @@ export const insertIncomingMessage = async (
     // update" returns depends on the settings of the connection.
     await run(
       connection,
-      `insert into ${table} (id_hash, endpoint, message_id, token, processed_at)
+      `${INSERT} into ${table} (id_hash, endpoint, message_id, token, processed_at)
         values (unhex(?), ?, ?, ?, ${NOW})`,
       [record.idHash, endpoint, messageId, record.token]
     )

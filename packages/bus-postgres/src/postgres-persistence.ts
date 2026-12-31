@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto'
 import { escapeIdentifier, escapeLiteral, Pool, QueryResult } from 'pg'
 import { assertStorable, isStorable } from './assert-storable'
 import { PostgresConfiguration } from './postgres-configuration'
+import { PostgresConnections, queryableOf } from './postgres-connections'
 import {
   describeFailureColumn,
   ensureFailureColumnExists,
@@ -36,6 +37,7 @@ import {
   hasFailureColumn,
   withFailureColumn
 } from './postgres-failure-column'
+import { PostgresInbox } from './postgres-inbox'
 import {
   deleteParkedMessages,
   recordRefusals,
@@ -43,14 +45,13 @@ import {
   selectParkedMessages
 } from './postgres-parked-messages'
 import {
-  InboxRecord,
   PostgresPersistenceTransaction,
   TransactionOperations
 } from './postgres-persistence-transaction'
+import { findSchema, logSettingsLater } from './postgres-settings'
 import { PostgresSockets } from './postgres-sockets'
 import {
   assertValidSchemaName,
-  checkOutTransactionClient,
   connectWith,
   createIfMissing,
   isUndefinedTableError,
@@ -58,7 +59,8 @@ import {
   Queryable,
   queryStoredData,
   relationNames,
-  RUNTIME_ROLE
+  RUNTIME_ROLE,
+  selectTime
 } from './postgres-sql'
 import { TRANSPORT_RELATION_NAMES } from './postgres-transport-tables'
 import {
@@ -140,7 +142,7 @@ const RESERVED_NAMES = new Map([
 ])
 
 /**
- * A row of the outgoing messages table, as `pg` parses it
+ * A row of the outgoing messages table, as a claim reads it
  */
 interface OutgoingMessageRow {
   id: string
@@ -149,7 +151,10 @@ interface OutgoingMessageRow {
   message: object
   attributes: OutgoingMessage['attributes']
   headers: OutgoingMessage['headers']
-  due_at: Date
+  /**
+   * In milliseconds since 1970. It's text with `pg-native`, which ignores the parsers of a statement.
+   */
+  due_at: number | string
   attempts: number
 }
 
@@ -266,7 +271,7 @@ const claimOutgoingMessages = async (
     from claimable
     where outgoing.id = claimable.id
     returning outgoing.id, outgoing.kind, outgoing.destination, outgoing.message, outgoing.attributes,
-      outgoing.headers, outgoing.due_at, outgoing.attempts;`,
+      outgoing.headers, ${selectTime('outgoing.due_at')} as due_at, outgoing.attempts;`,
     [now ?? null, limit, leaseMs, maxLeaseMs]
   )
   return (result.rows as OutgoingMessageRow[]).map((row): OutgoingMessage => ({
@@ -276,52 +281,9 @@ const claimOutgoingMessages = async (
     message: row.message,
     attributes: row.attributes,
     headers: row.headers,
-    dueAt: row.due_at,
+    dueAt: new Date(Number(row.due_at)),
     attempts: row.attempts
   }))
-}
-
-/**
- * Records that an endpoint handled a message. While another transaction that hasn't ended has recorded it, the insert
- * waits on the primary key until that transaction ends, then does nothing if it was committed.
- * @returns the record, or `undefined` if the endpoint had already handled the message
- */
-const insertIncomingMessage = async (
-  postgres: Queryable,
-  table: string,
-  endpoint: string,
-  messageId: string
-): Promise<InboxRecord | undefined> => {
-  // on conflict do nothing, since a unique violation would fail the statement and roll back the transaction
-  const { rows } = await postgres.query<{ processed_at: string }>(
-    `
-    insert into ${table} (endpoint, message_id, processed_at)
-    values ($1, $2, clock_timestamp())
-    on conflict (endpoint, message_id) do nothing
-    returning processed_at::text;`,
-    [endpoint, messageId]
-  )
-  return rows.length === 1
-    ? { endpoint, messageId, processedAt: rows[0].processed_at }
-    : undefined
-}
-
-/**
- * Removes one record of a handled message, unless another copy of the message has made its own since
- * @returns whether it was there
- */
-const deleteIncomingMessage = async (
-  postgres: Queryable,
-  table: string,
-  { endpoint, messageId, processedAt }: InboxRecord
-): Promise<boolean> => {
-  const result = await postgres.query(
-    `
-    delete from ${table}
-    where endpoint = $1 and message_id = $2 and processed_at = $3::timestamptz;`,
-    [endpoint, messageId, processedAt]
-  )
-  return result.rowCount === 1
 }
 
 /**
@@ -366,7 +328,7 @@ interface WorkflowTable {
 
 /**
  * Stores workflow state, and messages sent with `deliverAfter` or `deliverAt`, in Postgres. Delayed delivery needs
- * Postgres 9.5 or later.
+ * Postgres 9.6 or later.
  *
  * It supports `withOutbox()`: each message is handled in a transaction on a client checked out of the pool, which
  * handlers can write their own data in with `postgresTransaction(ctx)`. The client is held until the transaction is
@@ -381,7 +343,8 @@ export class PostgresPersistence implements Persistence {
    */
   readonly durable = true
   private logger: Logger
-  private readonly postgres: Pool
+  private readonly postgres: PostgresConnections
+  private readonly inbox: PostgresInbox
   private readonly sockets = new PostgresSockets()
 
   /**
@@ -392,12 +355,14 @@ export class PostgresPersistence implements Persistence {
     private readonly configuration: PostgresConfiguration,
     postgres?: Pool
   ) {
-    this.postgres =
+    const pool =
       postgres ?? new Pool(this.sockets.track(configuration.connection))
     if (!postgres) {
       // Added with the pool, so it never has a connection without it, and kept while dispose() closes them
-      logIdleConnectionErrors(this.postgres, () => this.logger)
+      logIdleConnectionErrors(pool, () => this.logger)
     }
+    this.postgres = new PostgresConnections(pool, () => this.logger)
+    this.inbox = new PostgresInbox(this.postgres, () => this.inboxTable())
   }
 
   prepare(dependencies: PersistenceDependencies): void {
@@ -411,6 +376,8 @@ export class PostgresPersistence implements Persistence {
    * indexes, and the table and indexes of each workflow exist, by looking their names up with `to_regclass`. When the
    * bus parks messages, it also checks the column that takes, and for a workflow with a key, the column and unique index
    * that keep it unique. It creates nothing.
+   *
+   * It logs an error if `client_encoding` was set on the pool's connections, so that text is stored as other text.
    * @param options the workflows of the bus, and whether to check their tables exist
    * @throws InvalidSchemaName if `schemaName` is empty
    * @throws WorkflowStateNameReserved if a workflow state would be stored in a table the bus uses itself
@@ -432,6 +399,8 @@ export class PostgresPersistence implements Persistence {
           missingResources
         )
       }
+    } else {
+      logSettingsLater('PostgresPersistence', this.postgres, this.logger)
     }
     this.logger.info('Postgres persistence initialized')
   }
@@ -571,7 +540,7 @@ export class PostgresPersistence implements Persistence {
     this.logger.info('Provisioning postgres persistence', {
       resources: plan.resources.length
     })
-    await connectWith('PostgresPersistence', this.postgres, async () =>
+    await connectWith('PostgresPersistence', this.postgres.pool, async () =>
       this.ensureSchemaExists(schemaName)
     )
     await this.ensureOutgoingMessagesTableExists()
@@ -608,7 +577,7 @@ export class PostgresPersistence implements Persistence {
     this.logger.info('Disposing postgres persistence...')
     await closeOrDestroy(
       async () => {
-        await this.postgres.end()
+        await this.postgres.pool.end()
         await this.sockets.closed()
       },
       () => this.sockets.destroy(),
@@ -779,51 +748,58 @@ export class PostgresPersistence implements Persistence {
   async beginTransaction(
     options?: BeginTransactionOptions
   ): Promise<PersistenceTransaction> {
-    const { client, stopLoggingErrors } = await checkOutTransactionClient(
-      this.postgres,
-      this.logger
-    )
+    const { client, stopListening } =
+      await this.postgres.checkOutForTransaction()
+    // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
+    // and then skips it, where a stricter level fails it with a serialization error
+    const begin = `begin isolation level read committed${
+      options?.timeoutMs === undefined
+        ? ''
+        : // Only for this transaction. Handlers with withOutbox() may wait for something else for longer.
+          `; set local idle_in_transaction_session_timeout = ${Math.ceil(options.timeoutMs)}`
+    }`
     try {
-      // Read committed, whatever the database's default, so the inbox's insert waits for another copy's transaction
-      // and then skips it, where a stricter level fails it with a serialization error
-      await client.query(
-        `begin isolation level read committed${
-          options?.timeoutMs === undefined
-            ? ''
-            : // Only for this transaction. Handlers with withOutbox() may wait for something else for longer.
-              `; set local idle_in_transaction_session_timeout = ${Math.ceil(options.timeoutMs)}`
-        }`
-      )
+      await client.query(begin)
     } catch (error) {
       // Destroys the client rather than returning a broken connection to the pool
-      stopLoggingErrors()
+      stopListening()
       client.release(error as Error)
       throw error
     }
     this.logger.debug('Began transaction')
+    const postgres = queryableOf(client)
     const operations: TransactionOperations = {
-      getWorkflowState: async query => this.queryWorkflowState(client, query),
+      getWorkflowState: async query => this.queryWorkflowState(postgres, query),
       saveWorkflowState: async workflowState =>
-        this.writeWorkflowState(client, workflowState),
+        this.writeWorkflowState(postgres, workflowState),
       insertWorkflowState: async (workflowState, insertOptions) =>
-        this.writeNewWorkflowState(client, workflowState, insertOptions),
+        this.writeNewWorkflowState(postgres, workflowState, insertOptions),
       storeOutgoingMessages: async outgoingMessages =>
         insertOutgoingMessages(
-          client,
+          postgres,
           this.outgoingMessagesTable(),
           outgoingMessages
         ),
       recordIncomingMessage: async (endpoint, messageId) =>
-        insertIncomingMessage(client, this.inboxTable(), endpoint, messageId),
+        this.inbox.record(postgres, endpoint, messageId),
       removeIncomingMessage: async record =>
-        deleteIncomingMessage(client, this.inboxTable(), record)
+        this.inbox.remove(postgres, record),
+      removeIncomingMessageElsewhere: async record =>
+        this.inbox.removeElsewhere(record),
+      beginAgain: async record => {
+        await client.query(begin)
+        // A delete and an insert, since the runtime role may not update the inbox
+        if (record && (await this.inbox.remove(postgres, record))) {
+          await this.inbox.record(postgres, record.endpoint, record.messageId)
+        }
+      }
     }
     return new PostgresPersistenceTransaction(
       client,
       this.logger,
       operations,
       options?.messageName,
-      stopLoggingErrors
+      stopListening
     )
   }
 
@@ -952,7 +928,7 @@ export class PostgresPersistence implements Persistence {
     assertValidSchemaName(this.configuration.schemaName)
     const table = this.outgoingMessagesTable()
     return withFailureColumn(table, async () =>
-      connectWith('PostgresPersistence', this.postgres, async () =>
+      connectWith('PostgresPersistence', this.postgres.pool, async () =>
         statement(table)
       )
     )
@@ -1062,15 +1038,14 @@ export class PostgresPersistence implements Persistence {
     parking
   }: PersistenceInitializationOptions): Promise<string[]> {
     const { schemaName } = this.configuration
-    const schema = await connectWith(
-      'PostgresPersistence',
-      this.postgres,
-      async () =>
-        this.postgres.query('select 1 from pg_namespace where nspname = $1;', [
-          schemaName
-        ])
-    )
-    if (schema.rowCount === 0) {
+    if (
+      !(await findSchema(
+        'PostgresPersistence',
+        this.postgres,
+        schemaName,
+        this.logger
+      ))
+    ) {
       return [`Postgres schema ${escapeIdentifier(schemaName)}`]
     }
 

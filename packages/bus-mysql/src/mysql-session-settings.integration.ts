@@ -1,4 +1,10 @@
-import { Logger, OutgoingMessage, WorkflowStatus } from '@node-ts/bus-core'
+import {
+  Logger,
+  OutgoingMessage,
+  PersistenceTransaction,
+  sleep,
+  WorkflowStatus
+} from '@node-ts/bus-core'
 import {
   inboxTests,
   outboxTests,
@@ -22,6 +28,7 @@ const suiteDatabaseNames = {
   scheduled: 'bus_session_scheduled_tests',
   outbox: 'bus_session_outbox_tests',
   inbox: 'bus_session_inbox_tests',
+  unchecked: 'bus_session_unchecked_tests',
   // Named after the stores of workflowKeyTests
   keys: 'bus_session_keys',
   keysOutbox: 'bus_session_keys_outbox'
@@ -229,6 +236,49 @@ describe('MysqlPersistence', () => {
       })
     }
   )
+
+  describe('when the sessions of its pool check neither unique nor foreign keys', () => {
+    // An empty table is what MariaDB locks for its first insert
+    const emptyDatabaseName = suiteDatabaseNames.unchecked
+    const kinds = ['recording messages', 'storing messages', 'saving state']
+    const waited = new Map<string, boolean>()
+
+    beforeAll(async () => {
+      const { sut } = createSut(emptyDatabaseName, [
+        'set session unique_checks = 0',
+        'set session foreign_key_checks = 0'
+      ])
+      await sut.provision({ workflows, dryRun: false })
+      const writes: ((transaction: PersistenceTransaction) => unknown)[] = [
+        async t => t.recordIncomingMessage!('endpoint', randomUUID()),
+        async t => t.storeOutgoingMessages([createMessage()]),
+        async t => t.saveWorkflowState(createState(randomUUID()))
+      ]
+      for (const [i, write] of writes.entries()) {
+        const first = await sut.beginTransaction()
+        const second = await sut.beginTransaction()
+        await write(first)
+        let isWaiting = true
+        const written = Promise.resolve(write(second)).finally(() => {
+          isWaiting = false
+        })
+        await Promise.race([written, sleep(1_000)])
+        waited.set(kinds[i], isWaiting)
+        // Without the lock of the first, the second goes on
+        await first.rollback()
+        await written
+        await second.rollback()
+      }
+      await sut.dispose()
+    })
+
+    it.each(kinds)(
+      'should not have one transaction wait for another when %s',
+      kind => {
+        expect(waited.get(kind)).toEqual(false)
+      }
+    )
+  })
 
   describe('when the binary log has statements rather than rows', () => {
     let hasBinaryLog: boolean
