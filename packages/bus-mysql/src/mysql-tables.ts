@@ -6,7 +6,7 @@ import {
   sleep
 } from '@node-ts/bus-core'
 import { RowDataPacket } from 'mysql2/promise'
-import { DatabaseVersionNotSupported, WorkflowTableLocked } from './error'
+import { DatabaseVersionNotSupported, TableLocked } from './error'
 import { MysqlConnections } from './mysql-connections'
 import { OUTGOING_MESSAGES_INDEX } from './mysql-outgoing-messages'
 import {
@@ -275,7 +275,7 @@ export const findMissingResources = async (
 }
 
 /**
- * Creates the database and tables that don't exist, and adds the columns and indexes of lookups to tables that lack them.
+ * Creates the database and tables that don't exist, and adds indexes, and the columns of lookups, to tables that lack them.
  * It looks before it changes anything, since even a statement that has nothing to do can wait for every transaction that
  * uses the table. Several processes can do it at once.
  */
@@ -307,17 +307,29 @@ export const createMissingResources = async (
     }
     // Another process may have created a table meanwhile, for a version with other lookups
     const created = await findExisting(connection, databaseName, tables)
-    for (const { name, lookups } of tables) {
+    for (const { name, indexes, lookups } of tables) {
+      const table = qualifyName(databaseName, name)
+      const addIndex = async (index: string, definition: string) => {
+        if (!created.names.has(`${name}.index.${index}`)) {
+          await alter(connection, logger, table, index, `add ${definition}`)
+        }
+      }
+      for (const [index, keys] of Object.entries(indexes)) {
+        await addIndex(index, `index ${quoteName(index)} (${keys})`)
+      }
       for (const lookup of lookups) {
-        const table = qualifyName(databaseName, name)
         const [column, index] = toLookupDefinitions(lookup)
         // One at a time, as MySQL would rebuild the table for both at once
         if (!created.names.has(`${name}.${lookup.name}`)) {
-          await alter(connection, logger, table, lookup, `add column ${column}`)
+          await alter(
+            connection,
+            logger,
+            table,
+            lookup.name,
+            `add column ${column}`
+          )
         }
-        if (!created.names.has(`${name}.index.${lookup.name}`)) {
-          await alter(connection, logger, table, lookup, `add ${index}`)
-        }
+        await addIndex(lookup.name, index)
       }
     }
   } finally {
@@ -330,7 +342,7 @@ const alter = async (
   connection: Queryable,
   logger: Logger,
   table: string,
-  { field }: LookupColumn,
+  index: string,
   change: string
 ): Promise<void> => {
   for (let tries = 1; tries <= TRIES; tries++) {
@@ -361,12 +373,12 @@ const alter = async (
         throw error
       }
       logger.warn(
-        'Other transactions kept the table of a workflow locked, so a field of it is not indexed yet',
-        { table, field, attempt: tries, tries: TRIES }
+        'Other transactions kept a table locked, so an index is not added to it yet',
+        { table, index, attempt: tries, tries: TRIES }
       )
     }
   }
-  throw new WorkflowTableLocked(table, field, TRIES)
+  throw new TableLocked(table, index, TRIES)
 }
 
 /**

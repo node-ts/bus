@@ -27,8 +27,8 @@ import {
 } from '../test'
 import {
   InvalidDatabaseName,
-  WorkflowStateTooLarge,
-  WorkflowTableLocked
+  TableLocked,
+  WorkflowStateTooLarge
 } from './error'
 import { MysqlPersistence } from './mysql-persistence'
 import { createTestPool, mysqlUrl, queryRows } from './test/mysql-url'
@@ -561,6 +561,43 @@ describe('MysqlPersistence', () => {
     })
   })
 
+  describe('when a table lacks an index that is not of a lookup', () => {
+    const name = 'bus_missing_index_tests'
+    const sut = withDatabase(name)
+    let missing: unknown
+    let afterProvisioning: unknown
+
+    beforeAll(async () => {
+      const provisioning = { workflows: [], dryRun: false }
+      const initializing = { workflows: [], verifyResources: true }
+      await sut().provision(provisioning)
+      await mysql.query(
+        `alter table ${name}.bus_outgoing_messages drop index available_at`
+      )
+      await mysql.query(`alter table ${name}.bus_inbox drop index processed_at`)
+      missing = await sut()
+        .initialize(initializing)
+        .catch((e: unknown) => e)
+      await sut().provision(provisioning)
+      afterProvisioning = await sut()
+        .initialize(initializing)
+        .catch((e: unknown) => e)
+    })
+
+    it('should name them at startup', () => {
+      expect(missing).toMatchObject({
+        missingResources: [
+          expect.stringContaining('`available_at`'),
+          expect.stringContaining('`processed_at`')
+        ]
+      })
+    })
+
+    it('should create them when it is provisioned', () => {
+      expect(afterProvisioning).toBeUndefined()
+    })
+  })
+
   describe('when a transaction keeps the table of a workflow locked', () => {
     const sut = withDatabase('bus_locked_tests')
     let error: unknown
@@ -575,9 +612,11 @@ describe('MysqlPersistence', () => {
       await transaction.rollback()
     })
 
-    it('should give up, naming the field', () => {
-      expect(error).toBeInstanceOf(WorkflowTableLocked)
-      expect(error).toMatchObject({ field: 'property1' })
+    it('should give up, naming the index, which has the field in it', () => {
+      expect(error).toBeInstanceOf(TableLocked)
+      expect(error).toMatchObject({
+        index: expect.stringMatching(/^lookup_property1_/)
+      })
     })
   })
 

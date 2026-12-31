@@ -141,7 +141,8 @@ export class MysqlPersistence implements Persistence {
    * @returns the database, tables and indexes, and the grants the persistence needs at runtime
    * @throws InvalidDatabaseName if `databaseName` can't be the name of a database
    * @throws DatabaseVersionNotSupported if the database is too old
-   * @throws WorkflowTableLocked if a field has to be indexed in a table that exists, and transactions that use it don't end
+   * @throws DatabaseSettingNotSupported if a setting of the pool or server would lose data, such as its `charset`
+   * @throws TableLocked if an index has to be added to a table that exists, and transactions that use it don't end
    * @throws the error of the driver or Node.js if it can't connect, with what to check in its message and `help`
    */
   async provision(
