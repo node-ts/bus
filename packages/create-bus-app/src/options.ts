@@ -86,6 +86,15 @@ export interface Option extends Choice {
    */
   env: Record<string, string>
   /**
+   * The dependencies of the package whose install script the app doesn't need. pnpm fails the install until the app
+   * says whether each may run, in a `pnpm-workspace.yaml`, which npm and yarn don't read.
+   */
+  ignoredBuilds?: string[]
+  /**
+   * What the README adds to what it says about provisioning while developing
+   */
+  develop?: string
+  /**
    * What the README says about deploying with it, if setting other values for `env` isn't enough
    */
   deploy?: string
@@ -208,8 +217,12 @@ export const TRANSPORTS: Choices<Option> = {
       PUBSUB_EMULATOR_HOST: 'localhost:8085',
       GOOGLE_CLOUD_PROJECT: 'local-project'
     },
+    // Its script only warns about how a dependent has declared it
+    ignoredBuilds: ['protobufjs'],
+    develop:
+      'The emulator forgets its topics when it stops, so run it again after you start the emulator again.',
     deploy:
-      "On Google Cloud, set `GOOGLE_CLOUD_PROJECT` to your project, and leave out `PUBSUB_EMULATOR_HOST`, which is for the emulator. Google's client finds the credentials of the service account that the service runs as. To use a real project from your machine, run `gcloud auth application-default login`, then put your `GOOGLE_CLOUD_PROJECT` and an empty `PUBSUB_EMULATOR_HOST=` in `.env.local`. The docs have [other credentials](https://node-ts.github.io/bus/transports/google-pubsub#credentials) and [the roles it needs](https://node-ts.github.io/bus/transports/google-pubsub#runtime-permissions)."
+      "On Google Cloud, set `GOOGLE_CLOUD_PROJECT` to your project, and leave out `PUBSUB_EMULATOR_HOST`, which is for the emulator. Google's client finds the credentials of the service account that the service runs as. To use a real project from your machine, run `gcloud auth application-default login`, then put your `GOOGLE_CLOUD_PROJECT` and an empty `PUBSUB_EMULATOR_HOST=` in `.env.local`. The docs have [other credentials](https://node-ts.github.io/bus/transports/google-pubsub#credentials), and the roles that [provisioning](https://node-ts.github.io/bus/transports/google-pubsub#provisioning) and [the service](https://node-ts.github.io/bus/transports/google-pubsub#runtime-permissions) need. If the `Dockerfile` installs with pnpm, copy `pnpm-workspace.yaml` in with the lockfile."
   }
 }
 

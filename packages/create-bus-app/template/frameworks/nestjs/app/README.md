@@ -22,7 +22,7 @@ curl -X POST http://localhost:3000/rooms/room-1/reservations
 It logs that it reserved the room, and releases it 10 seconds later, since nobody paid. Press Ctrl+C once to stop it. It finishes what it's doing first, which can take 10 seconds.
 
 - **After you change the code**, it restarts by itself, once it has finished what it's doing.
-- **After you add a message, handler or workflow**, it stops with `ResourcesNotProvisioned`. Run `npm run provision`, then type `rs` and Enter where it runs, to restart it. That creates the queues and tables, and the service itself never does.
+- **After you add a message, handler or workflow**, it stops with `ResourcesNotProvisioned`. Run `npm run provision`, then type `rs` and Enter where it runs, to restart it. That creates the queues and tables, and the service itself never does.{{develop}}
 - **To see what the bus does**, add `'debug'` to the `logger` levels in `main.ts`.
 - **If a port is taken**, change it in both `compose.yaml` and `.env`. In `compose.yaml`, that's the first of its two port numbers. The service's own, 3000, is `PORT` in `.env`.
 

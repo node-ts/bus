@@ -22,7 +22,7 @@ npm run send
 It reserves the room, and releases it 10 seconds later, since nobody paid. Press Ctrl+C once to stop it. It finishes what it's doing first, which can take 10 seconds.
 
 - **After you change the code**, run `npm run dev` again.
-- **After you add a message, handler or workflow**, run `npm run provision` first. It creates the queues and tables, and the service itself never does.
+- **After you add a message, handler or workflow**, run `npm run provision` first. It creates the queues and tables, and the service itself never does.{{develop}}
 - **To see what the bus does**, run `DEBUG='@node-ts/*' npm run dev`.
 - **If a port is taken**, change it in both `compose.yaml` and `.env`.
 

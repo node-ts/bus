@@ -172,6 +172,18 @@ describe('runCli', () => {
           )
         })
 
+        it('should let pnpm install it, without running a script it does not need', () => {
+          expect(read('hotel/pnpm-workspace.yaml')).toContain(
+            'allowBuilds:\n  protobufjs: false\n'
+          )
+        })
+
+        it('should say that the emulator has to be provisioned again', () => {
+          expect(read('hotel/README.md')).toContain(
+            'The emulator forgets its topics'
+          )
+        })
+
         it('should say how to use a real project', () => {
           expect(read('hotel/README.md')).toContain(
             'gcloud auth application-default login'
