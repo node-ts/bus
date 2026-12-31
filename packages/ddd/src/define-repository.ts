@@ -66,7 +66,8 @@ const isPool = (value: unknown): boolean => {
 }
 
 /**
- * Defines how one kind of aggregate is saved that's changed by plain functions, rather than by the methods of a class
+ * Defines how one kind of aggregate is saved. This is for one that's changed by plain functions, rather than by the methods of
+ * a class.
  * @param options its name, the queries that save it, and what to publish for each event
  * @returns a repository with `add()` and `change()`, which takes a function that returns the new state and the events
  * @example
