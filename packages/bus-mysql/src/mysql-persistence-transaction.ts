@@ -7,21 +7,22 @@ import {
   TransactionRollbackReason,
   TransactionRolledBack
 } from '@node-ts/bus-core'
-import { PoolConnection, ResultSetHeader } from 'mysql2/promise'
+import { PoolConnection } from 'mysql2/promise'
 import { TransactionEndedEarly, TransactionStatementRefused } from './error'
 import { InboxRecord } from './mysql-inbox'
 import {
   begin,
+  COMMIT,
   ErrorNumber,
   hasErrorNumber,
-  isInTransaction,
   MYSQL_PERSISTENCE_NAME,
   Queryable,
+  ROLLBACK,
   run
 } from './mysql-sql'
 
 /**
- * What a transaction does on its connection, other than ending it
+ * What a transaction does, other than ending it. All but `removeIncomingMessage` do it on its connection.
  */
 export interface TransactionOperations extends Pick<
   PersistenceTransaction,
@@ -36,6 +37,7 @@ export interface TransactionOperations extends Pick<
   ): Promise<InboxRecord | undefined>
 
   /**
+   * Removes the record on another connection, in a transaction of its own
    * @returns whether the record was there
    */
   removeIncomingMessage(record: InboxRecord): Promise<boolean>
@@ -45,6 +47,17 @@ export interface TransactionOperations extends Pick<
    * @throws the error of the driver if the connection is lost
    */
   isOpen(): Promise<boolean>
+
+  /**
+   * Sets a savepoint, which the server forgets when the transaction ends
+   */
+  setSavepoint(): Promise<void>
+
+  /**
+   * @returns whether the savepoint was still there, so it's still the same transaction
+   * @throws the error of the driver if the connection is lost
+   */
+  releaseSavepoint(): Promise<boolean>
 }
 
 /**
@@ -60,11 +73,28 @@ export type TransactionConnection = Queryable &
   Pick<PoolConnection, 'release' | 'destroy'>
 
 /**
+ * What can come before a statement: spaces and comments, such as those that tracing adds. The server runs what's in one
+ * that starts with an exclamation mark.
+ */
+const COMMENTS = String.raw`^(?:\s|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|(?:--(?=\s)|#)[^\n]*\n)*`
+
+/**
  * Finds a statement that begins or ends a transaction. MySQL commits the open one when another begins. Going back to a
  * savepoint doesn't end it.
  */
-const TRANSACTION_STATEMENT =
-  /^\s*(begin|start\s+transaction|commit|rollback(?!\s+(?:work\s+)?to\b))\b/i
+const TRANSACTION_STATEMENT = new RegExp(
+  String.raw`${COMMENTS}(begin|start\s+transaction|commit|rollback(?!\s+(?:work\s+)?to\b))\b`,
+  'i'
+)
+
+/**
+ * Finds a single statement that never ends the transaction. Any other might, such as `create table`, or `call` for a
+ * procedure that commits. Those on savepoints have to be here, since the bus' own would get in their way.
+ */
+const NEVER_ENDS_TRANSACTION = new RegExp(
+  String.raw`${COMMENTS}(?:select|insert|update|delete|replace|with|savepoint|release|rollback)\b[^;]*(?:;\s*)?$`,
+  'i'
+)
 
 /**
  * The errors with which the server rolls the whole transaction back, or may, depending on its settings
@@ -72,23 +102,14 @@ const TRANSACTION_STATEMENT =
 const ROLLBACK_ERRORS = [ErrorNumber.Deadlock, ErrorNumber.LockWaitTimeout]
 
 /**
- * Whether something in the result of a statement says that no transaction is open. Rows say nothing, and a procedure or
- * several statements return a list.
- */
-const saysEnded = (result: unknown): boolean =>
-  (Array.isArray(result) ? result : [result]).some(
-    (header: Partial<ResultSetHeader> | undefined) =>
-      typeof header?.serverStatus === 'number' &&
-      typeof header.affectedRows === 'number' &&
-      !isInTransaction(header as ResultSetHeader)
-  )
-
-/**
  * A transaction of `MysqlPersistence`, on a connection taken out of its pool. Handlers query it through
  * `mysqlTransaction(ctx)`. Internal: it isn't exported from the package.
  *
  * After a deadlock, the server has rolled the transaction back, and the connection runs whatever comes next by itself,
  * committing each statement. So statements run one at a time, and none runs once the transaction isn't open any more.
+ *
+ * Some statements commit it, and what they return doesn't always show it: `analyze table` returns only rows, and after a
+ * procedure that commits and begins another, a transaction is open. So a savepoint is set before any that might.
  */
 export class MysqlPersistenceTransaction implements PersistenceTransaction {
   private isActive = true
@@ -97,6 +118,10 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
    * Why the transaction isn't open any more, although the bus hasn't ended it
    */
   private endedBy: Error | undefined
+  /**
+   * Whether a statement ran that can commit, and the transaction isn't known to have survived it
+   */
+  private mayBeCommitted = false
   /**
    * Settles with the last statement, and never rejects
    */
@@ -117,7 +142,7 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
     private readonly logger: Logger | undefined,
     private readonly operations: TransactionOperations,
     private readonly messageName?: string,
-    private readonly isDisposable = false
+    private isDisposable = false
   ) {
     this.transactionClient = Object.freeze({
       query: this.runForHandler('query') as Queryable['query'],
@@ -188,7 +213,7 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
           'Waited for another copy of the message and was interrupted by the database, so its transaction begins again',
           { messageName: this.messageName, messageId }
         )
-        await run(this.connection, 'rollback')
+        await run(this.connection, ROLLBACK)
         await begin(this.connection)
       }
     })
@@ -202,20 +227,20 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
   async commit(): Promise<void> {
     await this.beginEnd('commit')
     if (this.endedBy) {
-      await this.end('rollback').catch((error: unknown) =>
+      await this.undo().catch((error: unknown) =>
         this.logger?.debug('Failed to roll back a transaction that has ended', {
           error: serializeError(error)
         })
       )
       throw this.endedBy
     }
-    await this.end('commit')
+    await this.end(COMMIT)
     this.logger?.debug('Committed transaction')
   }
 
   async rollback(): Promise<void> {
     await this.beginEnd('rollback')
-    await this.end('rollback')
+    await this.undo()
     this.logger?.debug('Rolled back transaction')
   }
 
@@ -228,12 +253,9 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
   /**
    * Ends the transaction and gives its connection back to the pool, or closes the connection if ending it failed
    */
-  private async end(statement: 'commit' | 'rollback'): Promise<void> {
+  private async end(statement: string): Promise<void> {
     try {
       await run(this.connection, statement)
-      if (statement === 'rollback') {
-        await this.forgetIncomingMessage()
-      }
     } catch (error) {
       this.connection.destroy()
       throw error
@@ -246,20 +268,40 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
   }
 
   /**
-   * Removes the message's inbox record if it's still there after a rollback, or the retry would be skipped as already
-   * handled, and the message lost
+   * Rolls the transaction back, and removes what a statement of a handler may have committed that would stop the retry
    */
-  private async forgetIncomingMessage(): Promise<void> {
-    if (
-      this.inboxRecord &&
-      (await this.operations.removeIncomingMessage(this.inboxRecord))
-    ) {
+  private async undo(): Promise<void> {
+    try {
+      await this.end(ROLLBACK)
+    } finally {
+      if (this.mayBeCommitted && this.inboxRecord) {
+        await this.forgetIncomingMessage(this.inboxRecord)
+      }
+    }
+  }
+
+  /**
+   * Removes the message's inbox record if it's still there after a rollback, or the retry would be skipped as already
+   * handled, and the message lost. It never rejects.
+   */
+  private async forgetIncomingMessage(record: InboxRecord): Promise<void> {
+    const context = {
+      messageName: this.messageName,
+      messageId: record.messageId,
+      help: "Don't run statements with mysqlTransaction(ctx) that begin or end a transaction, or that MySQL commits before, such as create table."
+    }
+    try {
+      // On another connection, since this one may be lost, or have tables locked
+      if (await this.operations.removeIncomingMessage(record)) {
+        this.logger?.error(
+          "A handler ended the bus' transaction, so what was written until then was kept although the message failed. The retry writes it again.",
+          context
+        )
+      }
+    } catch (error) {
       this.logger?.error(
-        "A handler ended the bus' transaction, so what was written until then was kept although the message failed. The retry writes it again.",
-        {
-          messageName: this.messageName,
-          help: "Don't run statements with mysqlTransaction(ctx) that begin or end a transaction, or that MySQL commits before, such as create table."
-        }
+        'A handler ran a statement that can commit the transaction of the bus, the message failed, and its inbox record could not be removed. If it was committed, the retry is skipped as already handled, and the message is lost.',
+        { ...context, error: serializeError(error) }
       )
     }
   }
@@ -276,13 +318,10 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
       if (refused) {
         throw new TransactionStatementRefused(refused[1])
       }
-      return this.inTurn(async () => {
-        let result: unknown
+      const runStatement = async () => {
         try {
-          result = await (
-            this.connection[method] as (
-              ...args: unknown[]
-            ) => Promise<unknown[]>
+          return await (
+            this.connection[method] as (...args: unknown[]) => Promise<unknown>
           )(...args)
         } catch (error) {
           // The driver adds the statement with the values in it, which can be those of the message
@@ -291,11 +330,57 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
           }
           throw error
         }
-        if (Array.isArray(result) && saysEnded(result[0])) {
-          throw this.noteEnded(new TransactionEndedEarly(this.messageName))
-        }
-        return result
-      })
+      }
+      return this.inTurn(async () =>
+        NEVER_ENDS_TRANSACTION.test(sql)
+          ? runStatement()
+          : this.runWithSavepoint(runStatement)
+      )
+    }
+  }
+
+  /**
+   * Runs a statement that could end the transaction, and finds out whether it did, even if it failed
+   */
+  private async runWithSavepoint(
+    runStatement: () => Promise<unknown>
+  ): Promise<unknown> {
+    await this.operations.setSavepoint()
+    this.mayBeCommitted = true
+    let result: unknown
+    try {
+      result = await runStatement()
+    } catch (error) {
+      await this.checkSavepoint(error)
+      throw error
+    }
+    await this.checkSavepoint()
+    if (this.endedBy) {
+      throw this.endedBy
+    }
+    return result
+  }
+
+  /**
+   * @param error what the statement failed with, if it did
+   */
+  private async checkSavepoint(error?: unknown): Promise<void> {
+    let isThere: boolean
+    try {
+      isThere = await this.operations.releaseSavepoint()
+    } catch (lostConnection) {
+      this.noteRolledBack(error ?? lostConnection)
+      return
+    }
+    if (isThere) {
+      this.mayBeCommitted = false
+    } else if (hasErrorNumber(error, ...ROLLBACK_ERRORS)) {
+      this.noteRolledBack(error)
+    } else {
+      // Even if it failed, such as "create table" for one that exists, which commits before it fails
+      this.endedBy = new TransactionEndedEarly(this.messageName)
+      // It can have changed the session, such as by locking tables
+      this.isDisposable = true
     }
   }
 
@@ -329,36 +414,21 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
     if (this.endedBy) {
       return
     }
-    try {
-      if (await this.operations.isOpen()) {
-        return
-      }
-    } catch {
+    const isOpen = await this.operations
+      .isOpen()
       // The connection is lost, so the database rolls back
+      .catch(() => false)
+    if (!isOpen) {
       this.noteRolledBack(error)
-      return
-    }
-    if (hasErrorNumber(error, ...ROLLBACK_ERRORS)) {
-      this.noteRolledBack(error)
-    } else {
-      // Such as "create table" for one that exists, which commits before it fails
-      this.noteEnded(new TransactionEndedEarly(this.messageName))
     }
   }
 
   private noteRolledBack(error: unknown): void {
-    this.noteEnded(
-      new TransactionRolledBack(
-        TransactionRollbackReason.AbortedByDatabase,
-        MYSQL_PERSISTENCE_NAME,
-        error
-      )
+    this.endedBy = new TransactionRolledBack(
+      TransactionRollbackReason.AbortedByDatabase,
+      MYSQL_PERSISTENCE_NAME,
+      error
     )
-  }
-
-  private noteEnded(error: Error): Error {
-    this.endedBy = error
-    return error
   }
 
   private assertActive(operation: string): void {

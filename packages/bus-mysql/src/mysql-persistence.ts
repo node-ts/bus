@@ -62,6 +62,11 @@ import {
 import { saveWorkflowState, selectWorkflowState } from './mysql-workflow-state'
 
 /**
+ * The savepoint that shows whether a statement of a handler ended the transaction
+ */
+const SAVEPOINT = 'bus_before_statement'
+
+/**
  * Stores workflow state, and messages sent with `deliverAfter` or `deliverAt`, in MySQL 8.4 or MariaDB 10.11, or a later
  * version of either.
  *
@@ -362,8 +367,24 @@ export class MysqlPersistence implements Persistence {
         recordIncomingMessage: async (endpoint, messageId) =>
           insertIncomingMessage(connection, inboxTable, endpoint, messageId),
         removeIncomingMessage: async record =>
-          deleteIncomingMessage(connection, inboxTable, record),
-        isOpen: async () => isInTransaction(await run(connection, 'do 0'))
+          this.connections.inTransaction(async other =>
+            deleteIncomingMessage(other, inboxTable, record)
+          ),
+        isOpen: async () => isInTransaction(await run(connection, 'do 0')),
+        setSavepoint: async () => {
+          await run(connection, `savepoint ${SAVEPOINT}`)
+        },
+        releaseSavepoint: async () => {
+          try {
+            await run(connection, `release savepoint ${SAVEPOINT}`)
+            return true
+          } catch (error) {
+            if (hasErrorNumber(error, ErrorNumber.UnknownSavepoint)) {
+              return false
+            }
+            throw error
+          }
+        }
       },
       options?.messageName,
       hasTimeout

@@ -23,6 +23,7 @@ import { MysqlConfiguration } from './mysql-configuration'
 import { MysqlPersistence } from './mysql-persistence'
 import { mysqlTransaction } from './mysql-transaction'
 import { createTestPool, mysqlUrl, queryRows } from './test/mysql-url'
+import { recordLogs } from './test/record-logs'
 
 jest.setTimeout(60_000)
 
@@ -57,6 +58,12 @@ describe('MysqlPersistence', () => {
     )
     await mysql.query(
       `insert into ${stockTable} values (1, 0), (2, 0), (3, 0), (4, 0)`
+    )
+    await mysql.query(
+      `create procedure ${databaseName}.commit_and_begin() begin commit; start transaction; end`
+    )
+    await mysql.query(
+      `create procedure ${databaseName}.read_stock() begin select * from ${stockTable}; end`
     )
   })
 
@@ -251,6 +258,8 @@ describe('MysqlPersistence', () => {
     describe.each([
       'commit',
       ' COMMIT and chain',
+      '/* traced */ commit',
+      '-- traced\n# twice\n begin',
       'rollback',
       'begin',
       'start transaction'
@@ -274,6 +283,59 @@ describe('MysqlPersistence', () => {
       })
 
       itShouldBeHandledOnce(() => value)
+    })
+
+    describe('and a handler runs statements that could commit it, but do not', () => {
+      let value: string
+
+      beforeAll(async () => {
+        value = await harness.run(async ctx => {
+          const client = mysqlTransaction(ctx)
+          await client.query('savepoint before_all')
+          await client.query('set @total = 1')
+          await client.query(`call ${databaseName}.read_stock()`)
+          await client.query(
+            `create temporary table ${databaseName}.totals (id int)`
+          )
+          await client.query(`drop temporary table ${databaseName}.totals`)
+          await client.query('rollback to savepoint before_all')
+          await client.query('release savepoint before_all')
+        })
+      })
+
+      it('should go on with the transaction', () => {
+        expect(harness.attempts.get(value)).toEqual(1)
+      })
+
+      itShouldBeHandledOnce(() => value)
+    })
+
+    describe('and work that ran a statement that commits and returns rows fails', () => {
+      const value = randomUUID()
+      let error: unknown
+
+      beforeAll(async () => {
+        error = await harness.bus
+          .transaction(async ctx => {
+            await ctx.publish(new TaskRan(value))
+            await mysqlTransaction(ctx)
+              .query(`analyze table ${stockTable}`)
+              .catch(() => undefined)
+          })
+          .catch((e: unknown) => e)
+        await harness.queue.idle()
+      })
+
+      it('should not store or send its messages', async () => {
+        expect(error).toBeInstanceOf(TransactionEndedEarly)
+        expect(harness.timesPublished(value)).toEqual(0)
+        const stored = await queryRows(
+          mysql,
+          `select 1 from ${databaseName}.bus_outgoing_messages where message like ?`,
+          [`%${value}%`]
+        )
+        expect(stored).toEqual([])
+      })
     })
 
     describe('and a handler goes back to a savepoint', () => {
@@ -311,6 +373,37 @@ describe('MysqlPersistence', () => {
           mysqlTransaction(ctx)
             .query(`create table ${stockTable} (id int)`)
             .catch(() => undefined)
+      ],
+      [
+        'runs a statement that commits it and returns rows',
+        async ctx => mysqlTransaction(ctx).query(`analyze table ${stockTable}`)
+      ],
+      [
+        'commits it in a comment that the server runs',
+        async ctx => mysqlTransaction(ctx).query('/*! commit */')
+      ],
+      [
+        'locks tables, which leaves the connection unable to use others',
+        async ctx =>
+          mysqlTransaction(ctx).query(`lock tables ${stockTable} write`)
+      ],
+      [
+        'calls a procedure that commits it and begins another',
+        async ctx =>
+          mysqlTransaction(ctx).query(`call ${databaseName}.commit_and_begin()`)
+      ],
+      [
+        'creates a table, and its connection is then killed',
+        async ctx => {
+          const client = mysqlTransaction(ctx)
+          const [rows] = await client.query('select connection_id() as id')
+          await client
+            .query(
+              `create table if not exists ${databaseName}.side_effect (id int)`
+            )
+            .catch(() => undefined)
+          await mysql.query(`kill ${(rows as { id: number }[])[0].id}`)
+        }
       ]
     ])('and a handler %s', (_, endTransaction) => {
       const later = randomUUID()
@@ -671,6 +764,49 @@ describe('MysqlPersistence', () => {
         expect(await countOrders(value)).toEqual(1)
         expect(harness.timesPublished(value)).toBeGreaterThanOrEqual(1)
       }
+    })
+  })
+
+  describe('when the database is lost after a statement committed the transaction', () => {
+    const messageId = randomUUID()
+    const logs = recordLogs()
+    let error: unknown
+
+    beforeAll(async () => {
+      const { hostname, port } = new URL(mysqlUrl)
+      const server = new UnreliableServer({
+        host: hostname,
+        port: Number(port || 3306)
+      })
+      const address = await server.listen()
+      const url = new URL(mysqlUrl)
+      url.hostname = address.host
+      url.port = String(address.port)
+      const sut = new MysqlPersistence({
+        connection: { uri: url.href },
+        databaseName
+      })
+      sut.prepare({ loggerFactory: logs.loggerFactory })
+      const transaction = await sut.beginTransaction({
+        messageName: RunTask.NAME
+      })
+      await transaction.recordIncomingMessage('orders', messageId)
+      await mysqlTransaction({ transaction })
+        .query(`analyze table ${stockTable}`)
+        .catch(() => undefined)
+      server.mode = 'down'
+      server.drop()
+      error = await transaction.commit().catch((e: unknown) => e)
+      await sut.dispose()
+      await server.close()
+    })
+
+    it('should fail, and log which message may be lost', () => {
+      expect(error).toBeInstanceOf(TransactionEndedEarly)
+      const [log, ...others] = logs.holding(messageId)
+      expect(others).toEqual([])
+      expect(log).toMatch(/^error .* the message is lost/)
+      expect(log).toContain(RunTask.NAME)
     })
   })
 

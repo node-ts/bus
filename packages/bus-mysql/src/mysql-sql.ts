@@ -24,6 +24,7 @@ export enum ErrorNumber {
   NoSuchTable = 1146,
   LockWaitTimeout = 1205,
   Deadlock = 1213,
+  UnknownSavepoint = 1305,
   TransactionInProgress = 1568,
   ImpossibleConversion = 3988
 }

@@ -2,7 +2,6 @@ import { ResultSetHeader, RowDataPacket } from 'mysql2/promise'
 import { randomUUID } from 'node:crypto'
 import { MysqlConnections } from './mysql-connections'
 import {
-  begin,
   ErrorNumber,
   hasErrorNumber,
   hashOf,
@@ -16,6 +15,7 @@ import {
  * A record in the inbox that an endpoint handled a message
  */
 export interface InboxRecord {
+  messageId: string
   /**
    * The hash of the endpoint and message id
    */
@@ -37,7 +37,11 @@ export const insertIncomingMessage = async (
   endpoint: string,
   messageId: string
 ): Promise<InboxRecord | undefined> => {
-  const record = { idHash: hashOf(endpoint, messageId), token: randomUUID() }
+  const record = {
+    messageId,
+    idHash: hashOf(endpoint, messageId),
+    token: randomUUID()
+  }
   try {
     // Not "insert ignore", which would store what it can of a record with some other error. What "on duplicate key
     // update" returns depends on the settings of the connection.
@@ -59,7 +63,7 @@ export const insertIncomingMessage = async (
 
 /**
  * Removes one record of a handled message that was kept although its transaction was rolled back, which is only possible
- * if a handler had committed it. It leaves one that another copy of the message has made since.
+ * if a handler had committed it. It leaves one that another copy of the message has made since. Call it in a transaction.
  * @returns whether it was there
  */
 export const deleteIncomingMessage = async (
@@ -76,13 +80,11 @@ export const deleteIncomingMessage = async (
   if (kept.length === 0) {
     return false
   }
-  await begin(connection)
   await run(
     connection,
     `delete from ${table} where id_hash = unhex(?) and token = ?`,
     [idHash, token]
   )
-  await run(connection, 'commit')
   return true
 }
 
