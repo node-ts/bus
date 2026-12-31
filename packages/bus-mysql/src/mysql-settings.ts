@@ -26,8 +26,8 @@ export const assertSettingsSupported = async (
   // Sends and reads text, rather than only look at the character sets, since the driver has one of its own too
   const [{ writtenHex, read, hasNoLimit }] = await run<
     ({
-      writtenHex: string
-      read: string
+      writtenHex: string | Buffer
+      read: string | Buffer
       hasNoLimit: number
     } & RowDataPacket)[]
   >(
@@ -40,7 +40,12 @@ export const assertSettingsSupported = async (
       ? createCharsetError()
       : error
   })
-  if (writtenHex.toLowerCase() !== TEXT_HEX || read !== TEXT) {
+  // With a character set of `binary`, the driver returns bytes rather than text
+  if (
+    typeof writtenHex !== 'string' ||
+    writtenHex.toLowerCase() !== TEXT_HEX ||
+    read !== TEXT
+  ) {
     throw createCharsetError()
   }
   if (!hasNoLimit) {

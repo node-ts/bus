@@ -189,6 +189,8 @@ describe('MysqlPersistence', () => {
     ['charset', ['set names latin1'], {}],
     ['charset', ["set session character_set_results = 'latin1'"], {}],
     ['charset', ["set session character_set_connection = 'latin1'"], {}],
+    ['charset', ['set session character_set_results = binary'], {}],
+    ['charset', ['set session character_set_connection = binary'], {}],
     ['sql_select_limit', ['set session sql_select_limit = 1'], {}]
   ])(
     'when the %s of its connections would lose data (%j, %j)',
