@@ -255,30 +255,29 @@ describe('NatsTransport settling', () => {
   })
 
   describe('when buses are stopped while messages keep arriving', () => {
-    const LEASE_MS = 3_000
+    // Longer than everything below takes, so that whatever arrives after it has waited for the end of a lease. How often NATS
+    // says it delivered a message doesn't tell: newer servers count a delivery to a request that had ended, which they
+    // repeat at once.
+    const LEASE_MS = 30_000
     const RESTARTS = 40
-    const abandoned: unknown[] = []
     const handled = new Set<string>()
+    const late: string[] = []
     let sent = 0
 
     beforeAll(async () => {
       const create = () =>
         configure('restarts', { ackWaitMs: LEASE_MS })
           .withConcurrency(10)
-          .withMiddleware({
-            incoming: async ({ transportMessage }, next) => {
-              if (transportMessage.abandonedDeliveries) {
-                abandoned.push(transportMessage.id)
-              }
-              await next()
-            }
-          })
           .withHandler(
             handlerFor(Ping, ({ value }) => {
               handled.add(value)
+              if (performance.now() - startedAt >= LEASE_MS) {
+                late.push(value)
+              }
             })
           )
       const sender = await start(create())
+      const startedAt = performance.now()
       let isSending = true
       const sending = (async () => {
         while (isSending) {
@@ -312,7 +311,7 @@ describe('NatsTransport settling', () => {
     it('should leave none to wait for the end of its lease', () => {
       // In a cluster, another server can still deliver a few before it hears that nothing receives them
       if (!server.nc.info?.cluster) {
-        expect(abandoned).toEqual([])
+        expect(late).toEqual([])
       }
     })
   })
