@@ -237,7 +237,7 @@ jobs:
           steps:
             - run:
                 name: Run what the docs show for each ORM on Postgres
-                command: pnpm run docs:test
+                command: pnpm run docs:test orms
             - run:
                 # Only that it works and loses no message. Times on CI mean nothing.
                 name: Run each benchmark once on Postgres
@@ -278,6 +278,9 @@ jobs:
           ports: '3306'
       - integration-test:
           packages: bus-mysql
+      - run:
+          name: Run what the docs show on MySQL
+          command: pnpm run docs:test mysql
       - mark-passed
 
   test-redis:
