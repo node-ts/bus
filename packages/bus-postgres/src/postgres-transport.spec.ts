@@ -11,11 +11,12 @@ import {
   TransportOutgoingMessage
 } from '@node-ts/bus-core'
 import { Command } from '@node-ts/bus-messages'
-import { Pool, QueryResult } from 'pg'
+import { Pool } from 'pg'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { InvalidSchemaName, InvalidTransportDuration } from './error'
 import { PostgresTransport } from './postgres-transport'
 import { PostgresTransportMessage } from './postgres-transport-message'
+import { createFakePool, FakeStatement } from './test/fake-pool'
 
 class TestTransportCommand extends Command {
   static NAME = '@node-ts/bus-postgres/test-transport-command'
@@ -38,22 +39,9 @@ const outgoing: TransportOutgoingMessage = {
   headers: {}
 }
 
-/**
- * A pool whose queries all return `rowCount` rows and no data
- */
-const poolReturning = (rowCount: number): IMock<Pool> => {
-  const pool = Mock.ofType<Pool>()
-  pool
-    .setup(p => p.query(It.isAnyString(), It.isAny()))
-    .returns(
-      async () => ({ rowCount, rows: [] }) as unknown as QueryResult as never
-    )
-  return pool
-}
-
 describe('PostgresTransport', () => {
   let sut: PostgresTransport
-  let pool: IMock<Pool>
+  let statements: FakeStatement[]
   let logger: IMock<Logger>
 
   const prepare = () => {
@@ -72,8 +60,9 @@ describe('PostgresTransport', () => {
     let plan: ProvisioningPlan
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      sut = new PostgresTransport(configuration, pool.object)
+      const fake = createFakePool()
+      statements = fake.statements
+      sut = new PostgresTransport(configuration, fake.pool)
       prepare()
       plan = await sut.provision({
         handledMessageNames: [],
@@ -86,7 +75,7 @@ describe('PostgresTransport', () => {
     })
 
     it('should not query postgres', () => {
-      pool.verify(p => p.query(It.isAny()), Times.never())
+      expect(statements).toEqual([])
     })
 
     it('should plan the schema, tables and index, without a queue or subscriptions', () => {
@@ -194,7 +183,7 @@ describe('PostgresTransport', () => {
     let error: unknown
 
     beforeAll(async () => {
-      sut = new PostgresTransport(configuration, poolReturning(0).object)
+      sut = new PostgresTransport(configuration, createFakePool().pool)
       prepare()
       try {
         await sut.sendToAddress('missing', new TestTransportCommand())
@@ -211,7 +200,7 @@ describe('PostgresTransport', () => {
 
   describe('when publishing a message no queue is subscribed to', () => {
     beforeAll(async () => {
-      sut = new PostgresTransport(configuration, poolReturning(0).object)
+      sut = new PostgresTransport(configuration, createFakePool().pool)
       prepare()
       await sut.publish(new TestTransportCommand())
     })
@@ -230,8 +219,9 @@ describe('PostgresTransport', () => {
 
   describe('when deleting a message whose visibility timeout ended', () => {
     beforeAll(async () => {
-      pool = poolReturning(0)
-      sut = new PostgresTransport(configuration, pool.object)
+      const fake = createFakePool()
+      statements = fake.statements
+      sut = new PostgresTransport(configuration, fake.pool)
       prepare()
       await sut.deleteMessage({
         raw: {
@@ -243,14 +233,12 @@ describe('PostgresTransport', () => {
     })
 
     it('should only delete it while it holds its lease', () => {
-      pool.verify(
-        p =>
-          p.query(
-            It.is<string>(sql => sql.includes('lease_token = $2')),
-            It.isValue(['message-id', 'lease-token'])
-          ),
-        Times.once()
-      )
+      expect(statements).toEqual([
+        {
+          text: expect.stringContaining('lease_token = $2'),
+          values: ['message-id', 'lease-token']
+        }
+      ])
     })
 
     it('should warn that it may be handled again', () => {
@@ -270,19 +258,19 @@ describe('PostgresTransport', () => {
     const polledAt: number[] = []
 
     beforeAll(async () => {
-      jest.useFakeTimers()
+      // The pool hands its clients over in the next tick
+      jest.useFakeTimers({ doNotFake: ['nextTick'] })
       // The shortest wait, the longest, then one in the middle
       const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
       random.mockReturnValueOnce(0).mockReturnValueOnce(1)
       const startedAt = Date.now()
-      pool = Mock.ofType<Pool>()
-      pool
-        .setup(p => p.query(It.isAnyString(), It.isAny()))
-        .callback(() => polledAt.push(Date.now() - startedAt))
-        .returns(async () => ({ rowCount: 0, rows: [] }) as unknown as never)
+      const { pool } = createFakePool(() => {
+        polledAt.push(Date.now() - startedAt)
+        return {}
+      })
       sut = new PostgresTransport(
         { ...configuration, listen: false, pollIntervalMs: POLL_INTERVAL_MS },
-        pool.object
+        pool
       )
       prepare()
       await sut.start()

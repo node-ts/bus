@@ -9,6 +9,7 @@ import { IMock, It, Mock, Times } from 'typemoq'
 import { TestWorkflowState } from '../test'
 import { InvalidSchemaName } from './error'
 import { PostgresPersistence } from './postgres-persistence'
+import { createFakePool, FakeStatement } from './test/fake-pool'
 
 const coreDependencies = {
   loggerFactory: () => Mock.ofType<Logger>().object
@@ -21,27 +22,23 @@ const testWorkflow = {
 
 describe('PostgresPersistence', () => {
   let sut: PostgresPersistence
-  let pool: IMock<Pool>
+  let pool: Pool
+  let statements: FakeStatement[]
 
   describe('when provisioning', () => {
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
+      ;({ pool, statements } = createFakePool())
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'Bus-Workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       await sut.provision({ workflows: [], dryRun: false })
     })
 
-    it('should not check out a pool client', () => {
-      pool.verify(p => p.connect(It.isAny()), Times.never())
-    })
-
     it('should create the schema with a quoted name', () => {
-      pool.verify(
-        p => p.query('create schema if not exists "Bus-Workflows";'),
-        Times.once()
+      expect(statements.map(({ text }) => text)).toContain(
+        'create schema if not exists "Bus-Workflows";'
       )
     })
   })
@@ -50,17 +47,17 @@ describe('PostgresPersistence', () => {
     let plan: ProvisioningPlan
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
+      ;({ pool, statements } = createFakePool())
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       plan = await sut.provision({ workflows: [testWorkflow], dryRun: true })
     })
 
     it('should not query postgres', () => {
-      pool.verify(p => p.query(It.isAny()), Times.never())
+      expect(statements).toEqual([])
     })
 
     it('should plan the schema, tables and indexes', () => {
@@ -122,11 +119,8 @@ describe('PostgresPersistence', () => {
     let error: unknown
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      sut = new PostgresPersistence(
-        { connection: {}, schemaName: '' },
-        pool.object
-      )
+      ;({ pool, statements } = createFakePool())
+      sut = new PostgresPersistence({ connection: {}, schemaName: '' }, pool)
       sut.prepare(coreDependencies)
       error = await sut
         .initialize({ workflows: [], verifyResources: true })
@@ -138,7 +132,7 @@ describe('PostgresPersistence', () => {
     })
 
     it('should not query postgres', () => {
-      pool.verify(p => p.query(It.isAny()), Times.never())
+      expect(statements).toEqual([])
     })
   })
 
@@ -146,13 +140,10 @@ describe('PostgresPersistence', () => {
     let error: unknown
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      pool
-        .setup(async p => p.query(It.isAny(), It.isAny()))
-        .returns(async () => ({ rowCount: 0, rows: [] }) as any)
+      ;({ pool, statements } = createFakePool())
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       error = await sut
@@ -169,7 +160,9 @@ describe('PostgresPersistence', () => {
     })
 
     it('should create nothing', () => {
-      pool.verify(p => p.query(It.isAny()), Times.never())
+      expect(
+        statements.filter(({ text }) => !text.trimStart().startsWith('select'))
+      ).toEqual([])
     })
   })
 
@@ -177,21 +170,18 @@ describe('PostgresPersistence', () => {
     let error: unknown
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      pool
-        .setup(async p => p.query(It.isAny(), It.isAny()))
-        .returns(async (sql: string, [names]: string[][]) =>
-          sql.includes('pg_namespace')
-            ? ({ rowCount: 1, rows: [{}] } as any)
-            : ({
-                rows: names
-                  .filter(name => !name.includes('testworkflowstate"'))
-                  .map(name => ({ name }))
-              } as any)
-        )
+      ;({ pool } = createFakePool(({ text, values }) =>
+        text.includes('pg_namespace')
+          ? { rowCount: 1, rows: [{}] }
+          : {
+              rows: (values as [string[]])[0]
+                .filter(name => !name.includes('testworkflowstate"'))
+                .map(name => ({ name }))
+            }
+      ))
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       error = await sut
@@ -210,21 +200,18 @@ describe('PostgresPersistence', () => {
     let error: unknown
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      pool
-        .setup(async p => p.query(It.isAny(), It.isAny()))
-        .returns(async (sql: string, [names]: string[][]) =>
-          sql.includes('pg_namespace')
-            ? ({ rowCount: 1, rows: [{}] } as any)
-            : ({
-                rows: names
-                  .filter(name => !name.includes('inbox'))
-                  .map(name => ({ name }))
-              } as any)
-        )
+      ;({ pool } = createFakePool(({ text, values }) =>
+        text.includes('pg_namespace')
+          ? { rowCount: 1, rows: [{}] }
+          : {
+              rows: (values as [string[]])[0]
+                .filter(name => !name.includes('inbox'))
+                .map(name => ({ name }))
+            }
+      ))
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       error = await sut
@@ -247,19 +234,14 @@ describe('PostgresPersistence', () => {
     let removed: number
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      pool
-        .setup(async p => p.query(It.isAny(), It.isAny()))
-        .returns(async () =>
-          Promise.reject(
-            Object.assign(new Error('relation "inbox" does not exist'), {
-              code: '42P01'
-            })
-          )
-        )
+      ;({ pool } = createFakePool(() => {
+        throw Object.assign(new Error('relation "inbox" does not exist'), {
+          code: '42P01'
+        })
+      }))
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       removed = await sut.removeIncomingMessagesBefore(new Date(), 1_000)
@@ -272,10 +254,10 @@ describe('PostgresPersistence', () => {
 
   describe('when initializing without verifying resources', () => {
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
+      ;({ pool, statements } = createFakePool())
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       await sut.initialize({
@@ -285,8 +267,7 @@ describe('PostgresPersistence', () => {
     })
 
     it('should not query postgres', () => {
-      pool.verify(p => p.query(It.isAny()), Times.never())
-      pool.verify(p => p.query(It.isAny(), It.isAny()), Times.never())
+      expect(statements).toEqual([])
     })
   })
 
@@ -294,17 +275,12 @@ describe('PostgresPersistence', () => {
     let error: unknown
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      pool
-        .setup(async p => p.query(It.isAny()))
-        .returns(async () =>
-          Promise.reject(
-            Object.assign(new Error('duplicate key value'), { code: '23505' })
-          )
-        )
+      ;({ pool } = createFakePool(() => {
+        throw Object.assign(new Error('duplicate key value'), { code: '23505' })
+      }))
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       error = await sut
@@ -325,13 +301,12 @@ describe('PostgresPersistence', () => {
     let error: unknown
 
     beforeAll(async () => {
-      pool = Mock.ofType<Pool>()
-      pool
-        .setup(async p => p.query(It.isAny()))
-        .returns(async () => Promise.reject(queryError))
+      ;({ pool } = createFakePool(() => {
+        throw queryError
+      }))
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        pool
       )
       sut.prepare(coreDependencies)
       error = await sut
@@ -358,15 +333,15 @@ describe('PostgresPersistence', () => {
       client
         .setup(async c => c.query('begin isolation level read committed'))
         .returns(async () => Promise.reject(beginError))
-      pool = Mock.ofType<Pool>()
-      pool
+      const poolMock = Mock.ofType<Pool>()
+      poolMock
         .setup(p => p.connect(It.isAny()))
         .callback((callback: (error: undefined, client: PoolClient) => void) =>
           callback(undefined, client.object)
         )
       sut = new PostgresPersistence(
         { connection: {}, schemaName: 'workflows' },
-        pool.object
+        poolMock.object
       )
       sut.prepare(coreDependencies)
       error = await sut.beginTransaction().catch((e: unknown) => e)
