@@ -59,7 +59,7 @@ export class NatsDeadLetters implements TransportDeadLetters {
       if (!message || message.seq > state.last_seq) {
         return
       }
-      const headers = readHeaders(message.header)
+      const headers = readStoredHeaders(message)
       yield {
         id: String(message.seq),
         movedFrom: this.names.queueNameOf(message.subject),
@@ -79,7 +79,7 @@ export class NatsDeadLetters implements TransportDeadLetters {
         return false
       }
       const headers = toRetryHeaders(
-        readHeaders(raw.header),
+        readStoredHeaders(raw),
         raw.data,
         undefined,
         this.connection.maxPayload
@@ -149,6 +149,18 @@ export class NatsDeadLetters implements TransportDeadLetters {
       manager.streams.getMessage(this.names.deadLetterStream, { seq })
     )
     return message?.timestamp === timestamp
+  }
+}
+
+/**
+ * Reads the headers of a dead letter, or none if the client can't, so that one doesn't hide the others. The transport can read
+ * those it wrote, but anyone who may publish to the stream can add some.
+ */
+const readStoredHeaders = (message: StoredMsg): Map<string, string[]> => {
+  try {
+    return readHeaders(message.header)
+  } catch {
+    return new Map()
   }
 }
 

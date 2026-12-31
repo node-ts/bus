@@ -109,7 +109,7 @@ export class NatsTransport implements Transport<NatsTransportMessage> {
     this.names = new NatsNames(queueName, prefix)
     this.connection = new NatsTransportConnection(
       connection,
-      `_INBOX.${this.names.queue}`,
+      this.names.inboxPrefix,
       this.names.anyQueueSubject,
       getLogger
     )
@@ -352,7 +352,8 @@ export class NatsTransport implements Transport<NatsTransportMessage> {
   }
 
   /**
-   * Has NATS deliver a message again after `delay`, with one more failed attempt
+   * Has NATS deliver a message again after `delay`, with one more failed attempt. It does nothing if NATS may have delivered it
+   * again already.
    * @param message the message to return
    * @param delay how long until it can be received again, in milliseconds
    * @throws MessageNotSendable if NATS wouldn't take the copy to retry it with, or the queue was deleted
@@ -390,19 +391,19 @@ export class NatsTransport implements Transport<NatsTransportMessage> {
   }
 
   /**
-   * Leaves a message that's being handled with this process for another `leaseMs`. NATS confirms that for a message it has
-   * delivered again too, so it can't tell that a message is lost.
+   * Leaves a message that's being handled with this process for another `leaseMs`
    * @param message the message to renew
-   * @returns `true`
-   * @throws any error if the server didn't confirm it
+   * @returns whether that was confirmed while NATS certainly hadn't delivered it again. Once it may have, it isn't renewed any
+   * more.
+   * @throws any error if the server didn't confirm it, but may still have left it with this process
    */
   async renewLease({ raw }: TransportMessage<unknown>): Promise<boolean> {
-    await this.settler.renew(raw as NatsTransportMessage)
-    return true
+    return this.settler.renew(raw as NatsTransportMessage)
   }
 
   /**
-   * Moves a message to the dead letters, with its failure in a `bus-failure` header
+   * Moves a message to the dead letters, with its failure in a `bus-failure` header. It does nothing if NATS may have
+   * delivered it again already.
    * @param transportMessage the message to dead-letter
    * @param failure why and where it failed
    * @throws MessageNotSendable if the message leaves no room for that. Only a message that no bus sent can.

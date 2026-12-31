@@ -11,7 +11,9 @@ import {
 } from '@nats-io/jetstream'
 import {
   connect,
+  createInbox,
   errors,
+  Msg,
   NatsConnection,
   NodeConnectionOptions
 } from '@nats-io/transport-node'
@@ -29,6 +31,7 @@ import {
   NatsServerTooOld,
   NatsTransportNotConnected
 } from './error'
+import { NatsPullRequest } from './nats-pull-request'
 import { settleWithin } from './settle-within'
 
 /**
@@ -332,6 +335,28 @@ export class NatsTransportConnection {
   }
 
   /**
+   * Asks a consumer for messages
+   * @param onMessage called with each as it arrives
+   * @throws NatsTransportNotConnected if it isn't connected yet, or was closed
+   */
+  pull(
+    stream: string,
+    consumer: string,
+    count: number,
+    onMessage: (message: Msg) => void
+  ): NatsPullRequest {
+    this.assertOpen()
+    return new NatsPullRequest(
+      this.nc!,
+      createInbox(this.inboxPrefix),
+      stream,
+      consumer,
+      count,
+      onMessage
+    )
+  }
+
+  /**
    * Makes a request to the JetStream API, again if no server answers it, for a while
    * @param call makes the request
    * @throws NatsJetStreamNotAvailable if none does
@@ -356,9 +381,7 @@ export class NatsTransportConnection {
           throw this.explain(error)
         }
         if (performance.now() >= deadline) {
-          throw isNotAnswered(error)
-            ? new NatsJetStreamNotAvailable(error)
-            : error
+          throw new NatsJetStreamNotAvailable(error)
         }
         await sleep(RETRY_INTERVAL_MS)
       }

@@ -1,10 +1,5 @@
-import {
-  Consumer,
-  ConsumerInfo,
-  ConsumerMessages,
-  JetStreamError,
-  JsMsg
-} from '@nats-io/jetstream'
+import { ConsumerInfo } from '@nats-io/jetstream'
+import { Msg } from '@nats-io/transport-node'
 import {
   Logger,
   Milliseconds,
@@ -12,23 +7,25 @@ import {
   serializeError,
   sleep
 } from '@node-ts/bus-core'
-import { NatsTransportNotConnected } from './error'
+import { NatsReceiveFailed, NatsTransportNotConnected } from './error'
 import {
   isNotFound,
   mayPass,
   NatsTransportConnection,
   RETRY_INTERVAL_MS
 } from './nats-connection'
-
-/**
- * How long one request for messages waits on the server for them
- */
-const FETCH_EXPIRES_MS: Milliseconds = 30_000
+import { NatsPullRequest } from './nats-pull-request'
 
 /**
  * How many requests in a row may fail before the reads are told, which is after about two seconds
  */
 const FAILURES_BEFORE_ERROR = 8
+
+/**
+ * How often the settings of a consumer are read again while it's received from, since an operator can pause it, and
+ * provisioning can change its lease
+ */
+const CHECK_INTERVAL_MS: Milliseconds = 60_000
 
 const NANOS_PER_MS = 1_000_000
 
@@ -45,13 +42,18 @@ export const describeConsumer = (stream: string, consumer: string): string =>
   `NATS consumer ${consumer} on stream ${stream}`
 
 /**
+ * Why a consumer can't be received from
+ */
+export type NatsConsumerProblem = 'unanswered' | 'missing' | 'paused'
+
+/**
  * Who a subscription tells what it receives
  */
 export interface NatsSubscriptionReceiver {
   /**
-   * Called with each message as it arrives
+   * Called with each message as it arrives. It mustn't throw.
    */
-  onMessage(message: JsMsg): void
+  onMessage(message: Msg): void
   /**
    * Called when a request for messages has ended, so there may be reads to ask again for
    */
@@ -60,6 +62,10 @@ export interface NatsSubscriptionReceiver {
    * Called when it can't receive
    */
   onError(error: unknown): void
+  /**
+   * Called with how long the consumer leaves messages with their receiver, whenever that has been read
+   */
+  onLease(leaseMs: Milliseconds): void
 }
 
 /**
@@ -68,18 +74,22 @@ export interface NatsSubscriptionReceiver {
  */
 export class NatsSubscription {
   /**
-   * When it stopped receiving, and whether that's because its consumer is missing. It's set until the server has answered.
+   * Since when it can't receive, and why. It's set until the server has answered.
    */
-  problem: { since: Date; isMissing: boolean } | undefined = {
+  problem: { since: Date; why: NatsConsumerProblem } | undefined = {
     since: new Date(),
-    isMissing: false
+    why: 'unanswered'
   }
   /**
    * When the server last answered for the consumer
    */
   answeredAt: Date | undefined
-  private consumer: Consumer | undefined
-  private checking: Promise<Consumer> | undefined
+  /**
+   * When the consumer was last found to exist, on the clock of `performance.now()`. It's `undefined` if it has to be asked
+   * for again first.
+   */
+  private checkedAt: number | undefined
+  private checking: Promise<void> | undefined
   private isStopped = false
   /**
    * How many messages were asked for and haven't arrived
@@ -89,7 +99,7 @@ export class NatsSubscription {
    * How many requests failed since the last one that didn't
    */
   private failures = 0
-  private readonly fetches = new Set<ConsumerMessages>()
+  private readonly requests = new Set<NatsPullRequest>()
   private readonly running = new Set<Promise<void>>()
 
   /**
@@ -116,11 +126,11 @@ export class NatsSubscription {
       return
     }
     this.asked += count
-    const fetching = this.fetch(count).finally(() => {
-      this.running.delete(fetching)
+    const requesting = this.request(count).finally(() => {
+      this.running.delete(requesting)
       this.receiver.onEnded()
     })
-    this.running.add(fetching)
+    this.running.add(requesting)
   }
 
   /**
@@ -128,7 +138,7 @@ export class NatsSubscription {
    */
   async check(): Promise<void> {
     try {
-      await this.getConsumer()
+      await this.findConsumer()
     } catch {
       // The next read reports it
     }
@@ -138,46 +148,63 @@ export class NatsSubscription {
    * Ends what it has asked for. The client can't tell when the server lost a request, such as with its connection.
    */
   close(): void {
-    this.fetches.forEach(messages => void messages.close())
+    this.requests.forEach(request => request.close())
   }
 
   /**
-   * Stops receiving, and waits for what has arrived
+   * Stops receiving, and waits for the messages that are on their way
    */
   async stop(): Promise<void> {
     this.isStopped = true
-    this.close()
+    this.requests.forEach(request => {
+      // It never rejects
+      void request.drain()
+    })
     await Promise.all(this.running)
   }
 
-  private async fetch(count: number): Promise<void> {
-    let left = count
+  private async request(count: number): Promise<void> {
+    let request: NatsPullRequest | undefined
     try {
-      const consumer = await this.getConsumer()
+      if (this.checkedAt === undefined) {
+        await this.findConsumer()
+      }
       if (this.isStopped || !this.connection.isUsable) {
         return
       }
-      const messages = await consumer.fetch({
-        max_messages: count,
-        expires: FETCH_EXPIRES_MS
-      })
-      this.fetches.add(messages)
-      try {
-        for await (const message of messages) {
-          left--
-          this.asked--
-          this.answeredAt = new Date()
-          this.receiver.onMessage(message)
-        }
+      request = this.connection.pull(this.stream, this.name, count, message => {
+        this.asked--
         this.answeredAt = new Date()
-        this.failures = 0
-      } finally {
-        this.fetches.delete(messages)
+        this.receiver.onMessage(message)
+      })
+      this.requests.add(request)
+      const error = await request.ended
+      if (error) {
+        throw error
       }
+      this.answeredAt = new Date()
+      this.failures = 0
+      this.checkAgain()
     } catch (error) {
       await this.handleError(error)
     } finally {
-      this.asked -= left
+      this.asked -= request ? request.left : count
+      if (request) {
+        this.requests.delete(request)
+      }
+    }
+  }
+
+  /**
+   * Reads the consumer's settings again once in a while, and as long as it's paused. Nothing waits for it.
+   */
+  private checkAgain(): void {
+    const isDue =
+      this.problem !== undefined ||
+      performance.now() - (this.checkedAt ?? 0) >= CHECK_INTERVAL_MS
+    if (isDue && !this.isStopped && this.connection.isUsable) {
+      // It handles its own errors
+      void this.check()
     }
   }
 
@@ -190,8 +217,8 @@ export class NatsSubscription {
       return
     }
     // The next request checks it again. If it's missing, that ends up here with its own error.
-    this.consumer = undefined
-    const isPassing = error instanceof JetStreamError || mayPass(error)
+    this.checkedAt = undefined
+    const isPassing = error instanceof NatsReceiveFailed || mayPass(error)
     if (isPassing && ++this.failures < FAILURES_BEFORE_ERROR) {
       this.logger.debug('A request for messages failed. Asking again.', {
         stream: this.stream,
@@ -211,37 +238,46 @@ export class NatsSubscription {
   }
 
   /**
-   * Gets the consumer, once the server has said that it exists
+   * Asks the server for the consumer, once for all that wait for it
    */
-  private async getConsumer(): Promise<Consumer> {
-    if (this.consumer) {
-      return this.consumer
-    }
-    this.checking ??= this.findConsumer().finally(() => {
+  private async findConsumer(): Promise<void> {
+    this.checking ??= this.readConsumer().finally(() => {
       this.checking = undefined
     })
-    return this.checking
+    await this.checking
   }
 
-  private async findConsumer(): Promise<Consumer> {
+  private async readConsumer(): Promise<void> {
     try {
       const info = await this.connection.manager.consumers.info(
         this.stream,
         this.name
       )
-      this.consumer = this.connection.client.consumers.getConsumerFromInfo(info)
-      this.problem = undefined
+      this.checkedAt = performance.now()
       this.answeredAt = new Date()
-      return this.consumer
+      if (info.paused) {
+        this.setProblem('paused')
+      } else {
+        this.problem = undefined
+      }
+      this.receiver.onLease(ackWaitOf(info))
     } catch (error) {
-      if (!(error instanceof NatsTransportNotConnected)) {
-        const isMissing = isNotFound(error)
-        this.problem = {
-          since: this.problem?.since ?? new Date(),
-          isMissing: isMissing || !!this.problem?.isMissing
-        }
+      // One that's being received from is only known to have a problem if the server says so
+      const isKnown = isNotFound(error) || this.checkedAt === undefined
+      if (isKnown && !(error instanceof NatsTransportNotConnected)) {
+        this.checkedAt = undefined
+        // Until it's found, one that was missing still is
+        this.setProblem(
+          isNotFound(error) || this.problem?.why === 'missing'
+            ? 'missing'
+            : 'unanswered'
+        )
       }
       throw error
     }
+  }
+
+  private setProblem(why: NatsConsumerProblem): void {
+    this.problem = { since: this.problem?.since ?? new Date(), why }
   }
 }

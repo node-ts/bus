@@ -1,11 +1,13 @@
 import { Milliseconds } from '@node-ts/bus-core'
 
 /**
- * Thrown when NATS didn't confirm a stored message in time. It's still stored, and the bus sends it again later.
+ * Thrown when NATS didn't confirm a message in time: one that the bus has stored, a reply, or a copy of a received message to
+ * retry or dead-letter it with. Nothing is lost: the bus sends a stored message again, and the message that a reply or copy
+ * is for is retried or delivered again.
  */
 export class NatsSendTimedOut extends Error {
   readonly help =
-    'The message is still stored, and the bus sends it again. Check that the NATS server can be reached, and in a cluster, that most of the servers that hold the stream are running.'
+    'It may have been stored all the same. The bus tries again later. Check that the NATS server can be reached, and in a cluster, that most of the servers that hold the stream are running.'
 
   /**
    * @param messageName the `$name` of the message

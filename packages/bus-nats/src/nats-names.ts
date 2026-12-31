@@ -28,9 +28,16 @@ const encode = (name: string, reserved: string): string =>
 const encodeToken = (name: string): string => encode(name, '.*>%=')
 
 /**
+ * Stands between a prefix and a queue in the names of streams and consumers. Neither can have it once it's encoded, so no
+ * two combinations of them get the same name, as `a-b` with `c` and `a` with `b-c` would with a `-`.
+ */
+const SEPARATOR = '~'
+
+/**
  * Encodes a queue's name, or the prefix, so that it can be part of the name of a stream or consumer too
  */
-const encodeName = (name: string): string => encode(name, '.*>%=/\\')
+const encodeName = (name: string): string =>
+  encode(name, `.*>%=/\\${SEPARATOR}`)
 
 /**
  * Whether a subject with wildcards matches every subject that another one does
@@ -88,26 +95,31 @@ export class NatsNames {
   readonly topicConsumer: string
 
   /**
+   * What the subjects that the queue's connections get answers on start with
+   */
+  readonly inboxPrefix: string
+
+  /**
    * @param queueName the name of the queue
    * @param prefix what every name starts with
-   * @throws InvalidNatsName if either is empty, or both are too long together
+   * @throws InvalidNatsName if either is empty or has half of a surrogate pair, or both are too long together
    */
   constructor(queueName: string, prefix: string) {
     this.queue = encodeName(queueName)
     this.prefix = encodeName(prefix)
-    if (!prefix) {
+    if (!prefix || !prefix.isWellFormed()) {
       throw new InvalidNatsName('prefix', prefix, MAX_NAME_LENGTH)
     }
-    const room = MAX_NAME_LENGTH - `${this.prefix}-queue-`.length
+    const room = MAX_NAME_LENGTH - `${this.prefix}-queue${SEPARATOR}`.length
     if (room <= 0) {
       throw new InvalidNatsName('prefix', prefix, MAX_NAME_LENGTH)
     }
-    if (!queueName || this.queue.length > room) {
+    if (!queueName || !queueName.isWellFormed() || this.queue.length > room) {
       throw new InvalidNatsName('queueName', queueName, room)
     }
     this.messagesStream = `${this.prefix}-messages`
     this.anyMessageSubject = `${this.prefix}.message.*`
-    this.queueStream = `${this.prefix}-queue-${this.queue}`
+    this.queueStream = this.streamOf(this.queue)
     this.queueSubject = `${this.prefix}.queue.${this.queue}`
     this.anyQueueSubject = `${this.prefix}.queue.*`
     this.anyRetrySubject = `${this.prefix}.retry.${this.queue}.*`
@@ -115,16 +127,21 @@ export class NatsNames {
     this.deadLetterSubject = `${this.prefix}.dead-letter.${this.queue}`
     this.anyDeadLetterSubject = `${this.prefix}.dead-letter.*`
     this.consumer = this.queue
-    this.topicConsumer = `${this.prefix}-${this.queue}`
+    this.topicConsumer = `${this.prefix}${SEPARATOR}${this.queue}`
+    this.inboxPrefix = `_INBOX.${this.prefix}.${this.queue}`
   }
 
   /**
    * The subject that a type of message is published to
-   * @throws InvalidNatsName if the name is empty or too long
+   * @throws InvalidNatsName if the name is empty, too long, or has half of a surrogate pair
    */
   messageSubject(messageName: string): string {
     const token = encodeToken(messageName)
-    if (!token || token.length > MAX_NAME_LENGTH) {
+    if (
+      !token ||
+      !messageName.isWellFormed() ||
+      token.length > MAX_NAME_LENGTH
+    ) {
       throw new InvalidNatsName('message name', messageName, MAX_NAME_LENGTH)
     }
     return `${this.prefix}.message.${token}`
@@ -135,7 +152,9 @@ export class NatsNames {
    */
   addressSubject(address: string): string | undefined {
     const queue = encodeName(address)
-    return queue && `${this.prefix}-queue-${queue}`.length <= MAX_NAME_LENGTH
+    return queue &&
+      address.isWellFormed() &&
+      this.streamOf(queue).length <= MAX_NAME_LENGTH
       ? `${this.prefix}.queue.${queue}`
       : undefined
   }
@@ -146,6 +165,15 @@ export class NatsNames {
    */
   retrySubject(id: string): string {
     return `${this.prefix}.retry.${this.queue}.${id}`
+  }
+
+  /**
+   * Identifies the dead letter of a message. Several services can dead-letter the same event, and NATS drops a message with
+   * the id of another in the stream, so it has the queue. That can't have a `/` once it's encoded.
+   * @param id identifies the message
+   */
+  deadLetterId(id: string): string {
+    return `${this.queue}/${id}`
   }
 
   /**
@@ -161,5 +189,9 @@ export class NatsNames {
       // Someone else published it there
       return encoded
     }
+  }
+
+  private streamOf(queue: string): string {
+    return `${this.prefix}-queue${SEPARATOR}${queue}`
   }
 }

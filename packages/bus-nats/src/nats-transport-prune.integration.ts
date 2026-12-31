@@ -10,6 +10,8 @@ import {
   PruningPlan
 } from '@node-ts/bus-core'
 import { defineEvent, Message } from '@node-ts/bus-messages'
+import { silentLogger } from '@node-ts/bus-test'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { Mock } from 'typemoq'
@@ -140,6 +142,51 @@ describe('NatsTransport', () => {
 
     it('should find nothing after that', () => {
       expect(foundAgain.resources).toEqual([])
+    })
+  })
+
+  describe('when a message arrives just before its subscription is removed', () => {
+    const queueName = `late-${randomUUID()}`
+    let error: PruneIncomplete
+    let filters: string[] | undefined
+
+    beforeAll(async () => {
+      await provisionBoth(queueName)
+      const publishScript = `
+        const { connect } = require('@nats-io/transport-node')
+        const { jetstream } = require('@nats-io/jetstream')
+        connect({ servers: '${NATS_URL}' }).then(async connection => {
+          await jetstream(connection).publish('${droppedSubject}', '{}')
+          await connection.close()
+        })`
+      const logger: Logger = {
+        ...silentLogger,
+        // It has been checked for unread messages by then
+        info: message => {
+          if (message === 'Removing a subscription') {
+            // A logger isn't awaited, so another process has to do it
+            execFileSync(process.execPath, ['-e', publishScript], {
+              cwd: __dirname
+            })
+          }
+        }
+      }
+      error = (await errorOf(
+        prune(
+          configure(queueName)
+            .withLogger(() => logger)
+            .withHandler(keptHandler),
+          { apply: true }
+        )
+      )) as PruneIncomplete
+      filters = await filtersOf(queueName)
+      // It would keep the message, which the next tests would count
+      await server.jsm.consumers.delete(messagesStream, queueName)
+    })
+
+    it('should leave it as it is', () => {
+      expect(error).toBeInstanceOf(PruneIncomplete)
+      expect(filters).toContain(droppedSubject)
     })
   })
 
@@ -321,13 +368,13 @@ describe('NatsTransport', () => {
         apply: true
       })
       consumer = await errorOf(
-        server.jsm.consumers.info(stream, `${prefix}-${queueName}`)
+        server.jsm.consumers.info(stream, `${prefix}~${queueName}`)
       )
     })
 
     it('should remove its subscription in the stream of others', () => {
       expect(plan.removed.map(({ name }) => name)).toEqual([
-        `${subject} -> ${prefix}-${queueName}`
+        `${subject} -> ${prefix}~${queueName}`
       ])
       expect(consumer).toMatchObject({ code: 10014 })
     })

@@ -14,6 +14,7 @@ import { FAILURE_HEADER, fromFailureHeader, sleep } from '@node-ts/bus-core'
 import { Message, MessageAttributes } from '@node-ts/bus-messages'
 import { DeadLetteredMessageWithHeaders } from '@node-ts/bus-test'
 import { randomUUID } from 'node:crypto'
+import { connect as connectSocket } from 'node:net'
 
 export const NATS_URL = process.env.NATS_URL || 'nats://localhost:4222'
 
@@ -58,6 +59,30 @@ export class TestServer {
       headers.set('bus-attributes', JSON.stringify(attributes))
     }
     await this.js.publish(subject, body, { headers })
+  }
+
+  /**
+   * Publishes a message with headers that the client wouldn't write, but other clients do
+   * @param headers all the lines, from `NATS/1.0` to the empty one
+   */
+  async publishRaw(
+    subject: string,
+    headers: string,
+    body: string
+  ): Promise<void> {
+    const { hostname, port } = new URL(NATS_URL)
+    const headerSize = Buffer.byteLength(headers)
+    const size = headerSize + Buffer.byteLength(body)
+    const socket = connectSocket(Number(port || 4222), hostname)
+    socket.write(
+      `CONNECT {"headers":true,"verbose":false}\r\nHPUB ${subject} ${headerSize} ${size}\r\n${headers}${body}\r\nPING\r\n`
+    )
+    for await (const data of socket) {
+      if (String(data).includes('PONG')) {
+        break
+      }
+    }
+    // Leaving the loop closed it
   }
 
   /**

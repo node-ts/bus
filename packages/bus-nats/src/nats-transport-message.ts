@@ -30,7 +30,8 @@ export interface NatsTransportMessage {
   data: Uint8Array
 
   /**
-   * Its native headers, including those of the transport and of NATS. Each can have several values.
+   * Its native headers, including those of the transport and of NATS. Each can have several values. There are none if they
+   * can't be read.
    */
   headers: ReadonlyMap<string, readonly string[]>
 
@@ -53,4 +54,10 @@ export interface NatsTransportMessage {
    * The subject that settles it
    */
   ackSubject: string
+
+  /**
+   * Until when NATS certainly leaves it with this process, on the clock of `performance.now()`. It changes when the message is
+   * renewed. After that, NATS may have delivered it again, so it isn't put back or dead-lettered.
+   */
+  heldUntil: number
 }

@@ -1,4 +1,4 @@
-import { JsMsg } from '@nats-io/jetstream'
+import { Msg } from '@nats-io/transport-node'
 import {
   ConnectionHealth,
   createMessageFailure,
@@ -11,7 +11,9 @@ import {
 } from '@node-ts/bus-core'
 import { Message } from '@node-ts/bus-messages'
 import { NatsTransportNotConnected } from './error'
+import { LoopClock } from './loop-clock'
 import { NatsTransportConnection } from './nats-connection'
+import { readDelivery } from './nats-delivery'
 import {
   ABANDONED_DELIVERIES_HEADER,
   FAILED_ATTEMPTS_HEADER,
@@ -19,8 +21,8 @@ import {
   readCount,
   readHeaders
 } from './nats-message-format'
-import { NatsSettler } from './nats-settler'
-import { NatsSubscription } from './nats-subscription'
+import { isHeld, NatsSettler } from './nats-settler'
+import { NatsConsumerProblem, NatsSubscription } from './nats-subscription'
 import { NatsTransportMessage } from './nats-transport-message'
 import { settleWithin } from './settle-within'
 
@@ -28,6 +30,11 @@ import { settleWithin } from './settle-within'
  * The longest `stop()` waits to give back the messages that weren't read
  */
 const STOP_TIMEOUT_MS: Milliseconds = 3_000
+
+/**
+ * The most time between two looks at how busy the process is
+ */
+const MAX_CLOCK_INTERVAL_MS: Milliseconds = 1_000
 
 /**
  * The name and stream of a consumer to receive from
@@ -38,11 +45,14 @@ export interface NatsConsumerName {
 }
 
 /**
- * The subject to settle a message on. The client has methods for that, but an ack that got no answer can't be tried again with
- * them. Its public type leaves out the subject.
+ * What `bus.health()` says of a consumer that can't be received from
  */
-const replyOf = (message: JsMsg): string =>
-  (message as JsMsg & { reply: string }).reply
+const PROBLEM_REASONS: Record<NatsConsumerProblem, string> = {
+  missing: 'A NATS consumer that the bus receives through does not exist',
+  paused: 'A NATS consumer that the bus receives through is paused',
+  unanswered:
+    'NATS has not answered for a consumer that the bus receives through'
+}
 
 /**
  * A read waiting for a message
@@ -76,6 +86,7 @@ export class NatsReceiver {
    * Messages that couldn't be parsed, on their way to the dead letters
    */
   private readonly unreadable = new Set<Promise<void>>()
+  private readonly clock = new LoopClock()
   private isStarted = false
   private isAsking = false
 
@@ -120,6 +131,8 @@ export class NatsReceiver {
       return
     }
     this.isStarted = true
+    this.clock.start(Math.min(this.settler.leaseMs / 20, MAX_CLOCK_INTERVAL_MS))
+    const leases = new Map<string, Milliseconds>()
     this.subscriptions = consumers.map(
       ({ stream, consumer }) =>
         new NatsSubscription(
@@ -129,7 +142,11 @@ export class NatsReceiver {
           {
             onMessage: message => this.receive(message),
             onEnded: () => this.ask(),
-            onError: error => this.rejectWaiters(error)
+            onError: error => this.rejectWaiters(error),
+            onLease: leaseMs => {
+              leases.set(stream, leaseMs)
+              this.settler.leaseMs = Math.min(...leases.values())
+            }
           },
           this.getLogger()
         )
@@ -160,6 +177,7 @@ export class NatsReceiver {
       ])
     })
     await settleWithin(stopping, STOP_TIMEOUT_MS)
+    this.clock.stop()
   }
 
   /**
@@ -169,10 +187,12 @@ export class NatsReceiver {
     if (!this.isStarted) {
       return undefined
     }
-    const [held] = this.held
-    if (held) {
+    for (const held of this.held) {
       this.letGo(held)
-      return held.message
+      // Otherwise NATS delivers it again
+      if (isHeld(held.message.raw)) {
+        return held.message
+      }
     }
     return new Promise((resolve, reject) => {
       this.waiters.push({ resolve, reject })
@@ -192,15 +212,13 @@ export class NatsReceiver {
     const problems = subscriptions
       .flatMap(({ problem }) => problem ?? [])
       .sort((a, b) => Number(a.since) - Number(b.since))
-    const problem = problems.find(({ isMissing }) => isMissing) ?? problems[0]
+    const problem = problems.find(({ why }) => why === 'missing') ?? problems[0]
     return problem
       ? {
           status: 'down',
           since: problem.since,
           answeredAt,
-          reason: problem.isMissing
-            ? 'A NATS consumer that the bus receives through does not exist'
-            : 'NATS has not answered for a consumer that the bus receives through'
+          reason: PROBLEM_REASONS[problem.why]
         }
       : { status: 'up', answeredAt }
   }
@@ -231,9 +249,26 @@ export class NatsReceiver {
     waiters.forEach(({ reject }) => reject(error))
   }
 
-  private receive(jsMessage: JsMsg): void {
-    const message = this.toTransportMessage(jsMessage)
-    if (!message) {
+  /**
+   * Takes a message that has arrived. Whatever is wrong with it, it's settled by itself: anyone who may publish to the
+   * stream can put anything there, and others wait behind it.
+   */
+  private receive(received: Msg): void {
+    const raw = this.toRaw(received)
+    if (!raw) {
+      return
+    }
+    let message: TransportMessage<NatsTransportMessage>
+    try {
+      message = this.parse(raw, received)
+    } catch (error) {
+      // Parsing fails the same way every time, so retrying can't help. It handles its own errors.
+      const moving = this.deadLetterUnreadable(raw, error).finally(() =>
+        this.unreadable.delete(moving)
+      )
+      this.unreadable.add(moving)
+      // Its place goes to another message
+      this.ask()
       return
     }
     const waiter = this.waiters.shift()
@@ -245,45 +280,55 @@ export class NatsReceiver {
   }
 
   /**
-   * Converts a message for the bus, or dead-letters it if it can't be parsed
+   * Reads what's needed to settle a message, which never fails for one that a consumer delivered
    */
-  private toTransportMessage(
-    jsMessage: JsMsg
-  ): TransportMessage<NatsTransportMessage> | undefined {
-    const { stream, consumer, streamSequence, deliveryCount } = jsMessage.info
-    const headers = readHeaders(jsMessage.headers)
-    const attributes = readAttributes(headers)
-    const raw: NatsTransportMessage = {
-      id: `${stream}:${streamSequence}:${jsMessage.timestampNanos}`,
+  private toRaw(received: Msg): NatsTransportMessage | undefined {
+    const delivery = readDelivery(received.reply)
+    if (!delivery) {
+      this.getLogger().warn(
+        'Ignored a message that was sent straight to the connection of the transport, and not by a NATS consumer'
+      )
+      return undefined
+    }
+    const { stream, consumer, sequence, storedAt } = delivery
+    return {
+      id: `${stream}:${sequence}:${storedAt}`,
       stream,
       consumer,
-      subject: jsMessage.subject,
-      data: jsMessage.data,
-      headers,
-      attributes,
-      failedAttempts: readCount(headers, FAILED_ATTEMPTS_HEADER),
-      abandonedDeliveries:
-        readCount(headers, ABANDONED_DELIVERIES_HEADER) + deliveryCount - 1,
-      ackSubject: replyOf(jsMessage)
+      subject: received.subject,
+      data: received.data,
+      headers: new Map(),
+      attributes: { attributes: {}, stickyAttributes: {} },
+      failedAttempts: 0,
+      abandonedDeliveries: delivery.deliveryCount - 1,
+      ackSubject: received.reply!,
+      heldUntil: this.clock.earliestArrival + this.settler.leaseMs
     }
-    try {
-      return {
-        id: raw.id,
-        domainMessage: this.deserialize(jsMessage.string()),
-        raw,
-        attributes,
-        failedAttempts: raw.failedAttempts,
-        abandonedDeliveries: raw.abandonedDeliveries
-      }
-    } catch (error) {
-      // Parsing fails the same way every time, so retrying can't help
-      const moving = this.deadLetterUnreadable(raw, error).finally(() =>
-        this.unreadable.delete(moving)
-      )
-      this.unreadable.add(moving)
-      // Its place goes to another message
-      this.ask()
-      return undefined
+  }
+
+  /**
+   * Reads the headers and body of a message for the bus
+   * @throws any error if it can't
+   */
+  private parse(
+    raw: NatsTransportMessage,
+    received: Msg
+  ): TransportMessage<NatsTransportMessage> {
+    // The client only parses them now, and throws if a name has a space, for example, which the server doesn't mind
+    raw.headers = readHeaders(received.headers)
+    raw.attributes = readAttributes(raw.headers)
+    raw.failedAttempts = readCount(raw.headers, FAILED_ATTEMPTS_HEADER)
+    raw.abandonedDeliveries += readCount(
+      raw.headers,
+      ABANDONED_DELIVERIES_HEADER
+    )
+    return {
+      id: raw.id,
+      domainMessage: this.deserialize(received.string()),
+      raw,
+      attributes: raw.attributes,
+      failedAttempts: raw.failedAttempts,
+      abandonedDeliveries: raw.abandonedDeliveries
     }
   }
 
@@ -292,18 +337,18 @@ export class NatsReceiver {
     error: unknown
   ): Promise<void> {
     const logger = this.getLogger()
-    logger.warn(
-      "A message can't be parsed, so it's moved to the dead letters",
-      { id: raw.id, error: serializeError(error) }
-    )
-    const failure = createMessageFailure(error, {
-      failedAttempts: raw.failedAttempts + 1,
-      endpoint: this.endpointName,
-      messageId: raw.attributes.messageId
-    })
-    const deadLettered = this.settler.deadLetter(raw, failure)
-    this.reportUnreadableMessage?.(failure, deadLettered)
     try {
+      logger.warn(
+        "A message can't be parsed, so it's moved to the dead letters",
+        { id: raw.id, error: serializeError(error) }
+      )
+      const failure = createMessageFailure(error, {
+        failedAttempts: raw.failedAttempts + 1,
+        endpoint: this.endpointName,
+        messageId: raw.attributes.messageId
+      })
+      const deadLettered = this.settler.deadLetter(raw, failure)
+      this.reportUnreadableMessage?.(failure, deadLettered)
       await deadLettered
     } catch (deadLetterError) {
       logger.error(
@@ -325,6 +370,11 @@ export class NatsReceiver {
     }
     const leaseMs = this.settler.leaseMs
     held.timer = setInterval(() => {
+      if (!isHeld(message.raw)) {
+        // NATS delivers it again
+        this.letGo(held)
+        return
+      }
       if (performance.now() - held.receivedAt >= leaseMs) {
         // It handles its own errors
         void this.giveBack(held)

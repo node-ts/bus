@@ -18,7 +18,11 @@ describe('NatsTransport', () => {
     new NatsTransport({
       queueName: 'connection-test',
       prefix,
-      connection: { servers: `${host}:${proxyPort}` },
+      connection: {
+        servers: `${host}:${proxyPort}`,
+        // Those of a cluster would lead around the proxy
+        ignoreClusterUpdates: true
+      },
       ackWaitMs: 3_000
     })
 

@@ -20,7 +20,7 @@ import {
   toRetryHeaders
 } from './nats-message-format'
 import { NatsNames } from './nats-names'
-import { NatsPublisher } from './nats-publisher'
+import { NatsPublisher, NatsWrite } from './nats-publisher'
 import { NatsTransportMessage } from './nats-transport-message'
 
 /**
@@ -42,8 +42,18 @@ const IN_PROGRESS = '+WPI'
 const RECEIVED_MESSAGE = 'a received message'
 
 /**
+ * Whether NATS certainly hasn't delivered a message again
+ */
+export const isHeld = ({ heldUntil }: NatsTransportMessage): boolean =>
+  performance.now() < heldUntil
+
+/**
  * Settles received messages. A retry or dead letter is a copy, and the message is only acked once NATS has confirmed that,
  * so a crash in between repeats the message but never loses it.
+ *
+ * NATS takes a copy from whoever sends it, also from a receiver whose message it has delivered to another since. Each of
+ * them could add one, and each of those could do the same. So a message is only copied while it's certainly held, which this
+ * works out from when it arrived and was renewed. NATS can't be asked: it confirms anything about any delivery.
  */
 export class NatsSettler {
   /**
@@ -106,13 +116,17 @@ export class NatsSettler {
   }
 
   /**
-   * Leaves a message with its receiver for another lease. NATS confirms this for a message that it has delivered again too,
-   * so nobody can tell that it's lost. One that arrives late changes nothing.
+   * Leaves a message with its receiver for another lease, unless NATS may have delivered it again by then
+   * @returns whether it's certainly held. Once it isn't, it never is again: renewing it then would hold up whoever got it.
    */
-  async renew(raw: NatsTransportMessage): Promise<void> {
+  async renew(raw: NatsTransportMessage): Promise<boolean> {
+    if (!isHeld(raw)) {
+      return false
+    }
     if (!this.connection.isUsable) {
       throw new NatsTransportNotConnected()
     }
+    const askedAt = performance.now()
     try {
       await this.connection.request(
         raw.ackSubject,
@@ -122,6 +136,12 @@ export class NatsSettler {
     } catch (error) {
       throw this.connection.explain(error)
     }
+    if (!isHeld(raw)) {
+      // It may have reached the server too late
+      return false
+    }
+    raw.heldUntil = Math.max(raw.heldUntil, askedAt + this.leaseMs)
+    return true
   }
 
   /**
@@ -178,15 +198,12 @@ export class NatsSettler {
         { id: raw.id, headers: copy.dropped }
       )
     }
-    await this.publisher.write({
-      messageName: RECEIVED_MESSAGE,
+    await this.replaceWith(raw, {
       subject: this.names.deadLetterSubject,
-      body: raw.data,
       headers: copy.headers,
-      id: raw.id,
+      id: this.names.deadLetterId(raw.id),
       target: { stream: this.names.deadLetterStream }
     })
-    await this.ack(raw)
   }
 
   /**
@@ -213,19 +230,59 @@ export class NatsSettler {
     }
     const { queueStream: stream, queueSubject } = this.names
     const isScheduled = delay >= SHORTEST_SCHEDULE_MS
-    await this.publisher.write({
-      messageName: RECEIVED_MESSAGE,
+    await this.replaceWith(raw, {
       subject: isScheduled ? this.names.retrySubject(raw.id) : queueSubject,
-      body: raw.data,
       headers,
-      // So that NATS drops the copy of a message that's delivered again because it wasn't acked
+      // Only this service writes to the stream, so another copy with this id is of the same message
       id: raw.id,
       schedule: isScheduled
         ? { at: new Date(Date.now() + delay), target: queueSubject }
         : undefined,
       target: { stream }
     })
-    await this.ack(raw)
+  }
+
+  /**
+   * Writes a copy of a message, then acks it, if it's certainly held for as long as that takes. Otherwise NATS delivers it
+   * again, or has.
+   *
+   * The id of the copy is the same each time for the same message, so that NATS drops one that's written again because the
+   * message wasn't acked. It only remembers ids for a while, so that's not enough by itself.
+   */
+  private async replaceWith(
+    raw: NatsTransportMessage,
+    copy: Pick<NatsWrite, 'subject' | 'headers' | 'id' | 'schedule' | 'target'>
+  ): Promise<void> {
+    const renew = async () => {
+      try {
+        await this.renew(raw)
+      } catch {
+        // It's still held until its lease ends
+      }
+    }
+    if (raw.heldUntil - performance.now() < this.leaseMs / 2) {
+      await renew()
+    }
+    if (!isHeld(raw)) {
+      this.getLogger().warn(
+        "A message wasn't put back or dead-lettered, because its lease ended while it was being handled, so NATS delivers it again. If its handler takes long, have it stop on ctx.signal, or raise the limit of withMaxLeaseRenewal().",
+        { id: raw.id, messageId: raw.attributes.messageId }
+      )
+      return
+    }
+    // It handles its own errors
+    const renewing = setInterval(() => void renew(), this.leaseMs / 3)
+    try {
+      await this.publisher.write({
+        ...copy,
+        messageName: RECEIVED_MESSAGE,
+        body: raw.data,
+        until: () => raw.heldUntil
+      })
+      await this.ack(raw)
+    } finally {
+      clearInterval(renewing)
+    }
   }
 
   private async isConsumerGone({

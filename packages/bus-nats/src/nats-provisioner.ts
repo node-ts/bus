@@ -8,7 +8,11 @@ import {
   TransportInitializationOptions,
   TransportProvisionOptions
 } from '@node-ts/bus-core'
-import { NatsReplicasNotAvailable, NatsStreamNotUsable } from './error'
+import {
+  NatsConsumerNotUsable,
+  NatsReplicasNotAvailable,
+  NatsStreamNotUsable
+} from './error'
 import {
   isApiError,
   isNotFound,
@@ -55,6 +59,20 @@ const RECHECK_AFTER_MS: Milliseconds = 200
 const MAX_CHANGES = 20
 
 const NANOS_PER_MS = 1_000_000
+
+/**
+ * The settings of a consumer that would lose messages, or stop them from arriving, if they were others. `provision()` sets
+ * these on one that exists, such as one that was made by hand.
+ */
+const CONSUMER_SETTINGS = {
+  // The bus decides when a message has been tried often enough. NATS would only stop delivering it.
+  max_deliver: -1,
+  // Otherwise messages that are held up would stop others from being delivered
+  max_ack_pending: -1,
+  // Otherwise NATS deletes a consumer that nothing has read for this long, with what it has yet to receive
+  inactive_threshold: 0,
+  headers_only: false
+}
 
 /**
  * The subjects a consumer receives, or `undefined` for one that receives all of its stream
@@ -166,6 +184,12 @@ export class NatsProvisioner {
       if (!info) {
         missing.push(describeConsumer(stream, consumer))
         continue
+      }
+      const problem =
+        findFixedProblem(info) ??
+        findOther(info, ['max_deliver', 'inactive_threshold', 'headers_only'])
+      if (problem) {
+        missing.push(`${describeConsumer(stream, consumer)} with ${problem}`)
       }
       leases.push(ackWaitOf(info))
       const received = subjectsOf(info)
@@ -343,7 +367,16 @@ export class NatsProvisioner {
             subject => !received.some(own => covers(own, subject))
           )
         : []
-      if (info && !missing.length && info.config.ack_wait === ackWait) {
+      const problem = info && findFixedProblem(info)
+      if (problem) {
+        throw new NatsConsumerNotUsable(consumer, stream, `it needs ${problem}`)
+      }
+      if (
+        info &&
+        !missing.length &&
+        info.config.ack_wait === ackWait &&
+        !findOther(info, settingNames)
+      ) {
         return
       }
       await this.connection
@@ -351,6 +384,7 @@ export class NatsProvisioner {
           info
             ? manager.consumers.update(stream, consumer, {
                 ack_wait: ackWait,
+                ...CONSUMER_SETTINGS,
                 ...(received &&
                   missing.length && {
                     filter_subjects: withoutCovered([...received, ...missing])
@@ -360,10 +394,7 @@ export class NatsProvisioner {
                 durable_name: consumer,
                 ack_policy: 'explicit',
                 ack_wait: ackWait,
-                // The bus decides when a message has been tried often enough. NATS would only stop delivering it.
-                max_deliver: -1,
-                // Otherwise messages that are held up would stop others from being delivered
-                max_ack_pending: -1,
+                ...CONSUMER_SETTINGS,
                 max_waiting: MAX_WAITING,
                 // A work queue only allows all
                 deliver_policy:
@@ -397,6 +428,40 @@ const withoutCovered = (subjects: string[]): string[] => {
     subject =>
       !unique.some(other => other !== subject && covers(other, subject))
   )
+}
+
+type ConsumerSetting = keyof typeof CONSUMER_SETTINGS
+
+const settingNames = Object.keys(CONSUMER_SETTINGS) as ConsumerSetting[]
+
+/**
+ * Finds a setting that `provision()` would change. The server leaves out those that are 0 or false.
+ * @returns the setting a consumer should have, and the one it has
+ */
+const findOther = (
+  { config }: ConsumerInfo,
+  settings: ConsumerSetting[]
+): string | undefined => {
+  const setting = settings.find(
+    name => (config[name] || 0) !== (CONSUMER_SETTINGS[name] || 0)
+  )
+  return (
+    setting &&
+    `${setting} ${CONSUMER_SETTINGS[setting]}, which is ${config[setting]}`
+  )
+}
+
+/**
+ * Finds a setting that would lose messages, or stop them from arriving, and that NATS can't change
+ * @returns the setting a consumer should have, and the one it has
+ */
+const findFixedProblem = ({ config }: ConsumerInfo): string | undefined => {
+  if (config.ack_policy !== 'explicit') {
+    return `ack_policy explicit, which is ${config.ack_policy}`
+  }
+  return config.deliver_subject
+    ? `no deliver_subject, which is ${config.deliver_subject}`
+    : undefined
 }
 
 /**

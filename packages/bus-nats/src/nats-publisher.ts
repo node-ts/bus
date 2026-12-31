@@ -11,12 +11,12 @@ import {
 import { NatsSendTimedOut, NatsTransportNotConnected } from './error'
 import {
   isApiError,
-  isNotAnswered,
   mayPass,
   NatsTransportConnection,
   REQUEST_TIMEOUT_MS,
   RETRY_INTERVAL_MS
 } from './nats-connection'
+import { settleWithin } from './settle-within'
 
 /**
  * The error of a server that is still storing another message with the same id
@@ -34,6 +34,18 @@ const TOO_LARGE = [10054, 10097]
 const WARN_AFTER_MS: Milliseconds = 5_000
 
 /**
+ * How long the first try of a reply waits for its answer. The sender of the request chose where it goes, and can listen
+ * there without a stream, so it's found out soon whether there is one.
+ */
+const FIRST_REPLY_TIMEOUT_MS: Milliseconds = 1_000
+
+/**
+ * How long a reply is tried for, unless it's stored. The queue it goes to can have a problem of its own, which mustn't hold a
+ * worker of this service for good. The request is then retried or dead-lettered.
+ */
+const REPLY_TIMEOUT_MS: Milliseconds = 30_000
+
+/**
  * A message to write to a stream
  */
 export interface NatsWrite {
@@ -45,7 +57,8 @@ export interface NatsWrite {
   body: Payload
   headers: MsgHdrs
   /**
-   * Identifies this write. NATS drops another one with the same id within two minutes, so it can be tried again.
+   * Identifies this write, so that it can be tried again: for two minutes, NATS drops another one with the same id in the
+   * same stream. So it must never be that of a write that isn't a repeat.
    */
   id: string
   /**
@@ -53,9 +66,13 @@ export interface NatsWrite {
    */
   schedule?: { at: Date; target: string } | undefined
   /**
-   * How long to try for. Without it, for as long as it takes.
+   * How long to try for. Without it, that's as long as it takes, or 30 seconds for a reply.
    */
   timeoutMs?: Milliseconds | undefined
+  /**
+   * Until when it may be tried, on the clock of `performance.now()`, if that can change meanwhile
+   */
+  until?: (() => number) | undefined
   /**
    * What's missing when no stream has the subject, or `address` if that was chosen by the sender of the message being replied
    * to
@@ -84,22 +101,30 @@ export class NatsPublisher {
    * @throws NatsSendTimedOut if the time is up. It isn't sent after that.
    */
   async write(message: NatsWrite): Promise<void> {
-    const { messageName, timeoutMs = Infinity } = message
+    const { messageName, target } = message
     const startedAt = performance.now()
-    const left = () => timeoutMs - (performance.now() - startedAt)
+    const isReply = target === 'address'
+    const { timeoutMs = isReply ? REPLY_TIMEOUT_MS : Infinity } = message
+    const until = message.until ?? (() => startedAt + timeoutMs)
+    const left = () => until() - performance.now()
     let isWarned = false
+    let answerWithinMs = isReply ? FIRST_REPLY_TIMEOUT_MS : REQUEST_TIMEOUT_MS
     while (true) {
       const isUsable = await this.connection.untilUsable(
-        timeoutMs === Infinity ? undefined : Math.max(0, left())
+        left() === Infinity ? undefined : Math.max(0, left())
       )
       if (!isUsable || left() <= 0) {
-        throw new NatsSendTimedOut(messageName, timeoutMs)
+        throw new NatsSendTimedOut(
+          messageName,
+          Math.round(performance.now() - startedAt)
+        )
       }
       try {
-        await this.publish(message, Math.min(left(), REQUEST_TIMEOUT_MS))
+        await this.publish(message, Math.min(left(), answerWithinMs))
         return
       } catch (error) {
-        await this.assertCanTryAgain(message, error)
+        answerWithinMs = REQUEST_TIMEOUT_MS
+        await this.assertCanTryAgain(message, error, left())
         if (!isWarned && performance.now() - startedAt >= WARN_AFTER_MS) {
           isWarned = true
           this.getLogger().warn(
@@ -133,10 +158,12 @@ export class NatsPublisher {
 
   /**
    * Throws unless a message that wasn't confirmed can be tried again
+   * @param leftMs how long there is to find out
    */
   private async assertCanTryAgain(
     { messageName, subject, target }: NatsWrite,
-    error: unknown
+    error: unknown,
+    leftMs: Milliseconds
   ): Promise<void> {
     if (this.connection.isClosed) {
       throw new NatsTransportNotConnected()
@@ -154,8 +181,9 @@ export class NatsPublisher {
     if (!mayPass(error)) {
       throw this.connection.explain(error)
     }
-    // No server answers for a subject without a stream, but also while a cluster elects a leader
-    if (isNotAnswered(error) && (await this.isMissing(subject))) {
+    // That it got no answer doesn't tell why. The server only says so at once if nobody has the subject, and not if someone
+    // who doesn't store messages listens on it, such as a monitoring tool. A cluster that elects a leader doesn't answer either.
+    if (await this.isMissing(subject, leftMs)) {
       throw target === 'address'
         ? new EndpointNotFound('NatsTransport')
         : new ResourcesNotProvisioned('NatsTransport', [
@@ -164,7 +192,31 @@ export class NatsPublisher {
     }
   }
 
-  private async isMissing(subject: string): Promise<boolean> {
+  /**
+   * Whether the server says that no stream has a subject
+   */
+  private async isMissing(
+    subject: string,
+    leftMs: Milliseconds
+  ): Promise<boolean> {
+    if (!this.connection.isUsable || leftMs <= 0) {
+      return false
+    }
+    const asking = this.askIfMissing(subject)
+    if (leftMs === Infinity) {
+      return asking
+    }
+    let isMissing = false
+    await settleWithin(
+      asking.then(answer => {
+        isMissing = answer
+      }),
+      leftMs
+    )
+    return isMissing
+  }
+
+  private async askIfMissing(subject: string): Promise<boolean> {
     try {
       const streams = await this.connection.manager.streams
         .names(subject)

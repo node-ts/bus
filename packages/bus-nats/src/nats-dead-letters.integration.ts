@@ -21,7 +21,7 @@ describe('NatsTransport dead letters', () => {
     {
       isShared: true,
       deleteQueue: async queueName => {
-        await server.jsm.streams.delete(`${prefix}-queue-${queueName}`)
+        await server.jsm.streams.delete(`${prefix}-queue~${queueName}`)
       },
       readHeaders: ({ raw }) =>
         Object.fromEntries(

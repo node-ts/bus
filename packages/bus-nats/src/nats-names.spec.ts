@@ -7,13 +7,13 @@ describe('NatsNames', () => {
       expect(new NatsNames('orders', 'bus')).toMatchObject({
         messagesStream: 'bus-messages',
         anyMessageSubject: 'bus.message.*',
-        queueStream: 'bus-queue-orders',
+        queueStream: 'bus-queue~orders',
         queueSubject: 'bus.queue.orders',
         anyRetrySubject: 'bus.retry.orders.*',
         deadLetterStream: 'bus-dead-letters',
         deadLetterSubject: 'bus.dead-letter.orders',
         consumer: 'orders',
-        topicConsumer: 'bus-orders'
+        topicConsumer: 'bus~orders'
       })
     })
 
@@ -38,6 +38,37 @@ describe('NatsNames', () => {
     })
 
     it.each([
+      ['staging', 'eu-orders', 'staging-eu', 'orders'],
+      ['a', 'b-queue-c', 'a-queue-b', 'c'],
+      ['a', 'z-messages', 'a-queue-z', 'q'],
+      ['a', 'b~c', 'a~b', 'c'],
+      ['a', '~b', 'a~', 'b'],
+      ['a', '=7Eb', 'a~', 'b'],
+      ['a.b', 'c', 'a', 'b.c']
+    ])(
+      'should give nothing of %j with %j the name of anything of %j with %j',
+      (prefix, queue, otherPrefix, otherQueue) => {
+        // Its queue and consumer alone are only used in streams of the prefix
+        const namesOf = ({
+          queue: _queue,
+          consumer: _consumer,
+          ...names
+        }: NatsNames) => Object.values(names)
+        const names = namesOf(new NatsNames(queue, prefix))
+        const others = namesOf(new NatsNames(otherQueue, otherPrefix))
+        expect(names.filter(name => others.includes(name))).toEqual([])
+      }
+    )
+
+    it('should not name a consumer in a stream of others as one that another queue has in its own', () => {
+      expect(new NatsNames('orders', 'staging').topicConsumer).not.toEqual(
+        new NatsNames('staging~orders', 'bus').consumer
+      )
+    })
+
+    it.each([
+      ['a queue with half of a surrogate pair', '\ud800', 'bus'],
+      ['a prefix with half of a surrogate pair', 'orders', '\udc00'],
       ['an empty queue', '', 'bus'],
       ['an empty prefix', 'orders', ''],
       ['a queue that is too long', 'x'.repeat(250), 'bus'],

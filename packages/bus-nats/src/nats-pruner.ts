@@ -123,25 +123,27 @@ export class NatsPruner {
       )
     }
     for (const { info, subject } of approved) {
-      const unreadMessages = await this.countUnread(info, subject)
       const resource = toSubscription(subject, info.name, info.stream_name)
-      if (unreadMessages) {
+      const findUnread = async () => {
+        const unreadMessages = await this.countUnread(info, subject)
+        if (!unreadMessages) {
+          return undefined
+        }
         resource.properties = { ...resource.properties, unreadMessages }
-      }
-      plan.resources.push(resource)
-      const blocked = unreadMessages
-        ? new NatsMessagesUnread(
-            subject,
-            info.stream_name,
-            info.name,
-            unreadMessages,
-            (subjectsOf(info) ?? []).filter(
-              other =>
-                other !== subject &&
-                !plan.removed.some(removed => isSame(removed, info, other))
-            )
+        return new NatsMessagesUnread(
+          subject,
+          info.stream_name,
+          info.name,
+          unreadMessages,
+          (subjectsOf(info) ?? []).filter(
+            other =>
+              other !== subject &&
+              !plan.removed.some(removed => isSame(removed, info, other))
           )
-        : undefined
+        )
+      }
+      const blocked = await findUnread()
+      plan.resources.push(resource)
       if (!apply) {
         if (blocked) {
           this.getLogger().warn(`${blocked.message} ${blocked.help}`)
@@ -152,7 +154,7 @@ export class NatsPruner {
         if (blocked) {
           throw blocked
         }
-        await this.remove(info.stream_name, info.name, subject)
+        await this.remove(info.stream_name, info.name, subject, findUnread)
         plan.removed.push(resource)
       } catch (error) {
         this.getLogger().error('A subscription was not removed', {
@@ -230,11 +232,14 @@ export class NatsPruner {
 
   /**
    * Removes a subject from a consumer, or the consumer if it was the last: one without subjects receives the whole stream.
+   * @param findUnread looks for unread messages, as late as possible. One that's sent between that and the removal is still
+   * deleted, since NATS can't do both at once.
    */
   private async remove(
     stream: string,
     consumer: string,
-    subject: string
+    subject: string,
+    findUnread: () => Promise<Error | undefined>
   ): Promise<void> {
     this.getLogger().info('Removing a subscription', {
       stream,
@@ -247,6 +252,10 @@ export class NatsPruner {
       return
     }
     const left = subjects.filter(other => other !== subject)
+    const blocked = await findUnread()
+    if (blocked) {
+      throw blocked
+    }
     try {
       await this.connection.callApi<unknown>(async manager =>
         left.length

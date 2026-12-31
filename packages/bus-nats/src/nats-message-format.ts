@@ -355,6 +355,7 @@ export const readCount = (
 
 /**
  * Reads all the values of all headers
+ * @throws any error if the headers that they come from can't be parsed
  */
 export const readHeaders = (
   headers: MsgHdrs | undefined

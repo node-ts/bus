@@ -3,7 +3,7 @@
  */
 export class NatsAuthenticationFailed extends Error {
   readonly help =
-    'Check the credentials in the `connection` option of NatsTransport: `user` and `pass`, `token`, or `authenticator` with one of the authenticators of @nats-io/transport-node, such as credsAuthenticator() for a .creds file. The log of the NATS server says why it refused them.'
+    'Check the credentials in the `connection` option of NatsTransport: `user` and `pass`, `token`, or `authenticator` with one of the authenticators of @nats-io/transport-node, such as credsAuthenticator() for a .creds file. A user and password in the address of `servers` are ignored. The log of the NATS server says why it refused them.'
 
   /**
    * @param cause the error of the NATS client

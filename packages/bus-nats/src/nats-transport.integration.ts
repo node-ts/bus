@@ -1,3 +1,4 @@
+import { ConsumerConfig } from '@nats-io/jetstream'
 import { NodeConnectionOptions } from '@nats-io/transport-node'
 import {
   Bus,
@@ -24,7 +25,12 @@ import {
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { AddressInfo, createServer } from 'node:net'
-import { NatsServerTooOld, NatsStreamNotUsable } from './error'
+import {
+  NatsConsumerNotUsable,
+  NatsJetStreamNotAvailable,
+  NatsServerTooOld,
+  NatsStreamNotUsable
+} from './error'
 import { covers } from './nats-names'
 import { NatsTransport } from './nats-transport'
 import { NatsTransportConfiguration } from './nats-transport-configuration'
@@ -117,7 +123,7 @@ describe('NatsTransport', () => {
       expect((error as ResourcesNotProvisioned).missingResources).toEqual([
         `NATS stream ${prefix}-unprovisioned-messages`,
         `NATS stream ${prefix}-unprovisioned-dead-letters`,
-        `NATS consumer unprovisioned on stream ${prefix}-unprovisioned-queue-unprovisioned`,
+        `NATS consumer unprovisioned on stream ${prefix}-unprovisioned-queue~unprovisioned`,
         `NATS consumer unprovisioned on stream ${prefix}-unprovisioned-messages`
       ])
     })
@@ -175,19 +181,19 @@ describe('NatsTransport', () => {
       expect(plan.resources.map(({ type, name }) => `${type} ${name}`)).toEqual(
         [
           `nats-stream ${dryPrefix}-messages`,
-          `nats-stream ${dryPrefix}-queue-dry=2Frun`,
+          `nats-stream ${dryPrefix}-queue~dry=2Frun`,
           `nats-stream ${dryPrefix}-dead-letters`,
           `nats-subscription ${dryPrefix}.queue.dry=2Frun -> dry=2Frun`,
           `nats-subscription ${dryPrefix}.message.${PING} -> dry=2Frun`,
-          `nats-subscription uploads.created -> ${dryPrefix}-dry=2Frun`
+          `nats-subscription uploads.created -> ${dryPrefix}~dry=2Frun`
         ]
       )
     })
 
     it('should list the permissions it needs at runtime, and no others', () => {
-      const queue = `${dryPrefix}-queue-dry=2Frun.dry=2Frun`
+      const queue = `${dryPrefix}-queue~dry=2Frun.dry=2Frun`
       const messages = `${dryPrefix}-messages.dry=2Frun`
-      const uploads = `*.${dryPrefix}-dry=2Frun`
+      const uploads = `*.${dryPrefix}~dry=2Frun`
       expect(plan.runtimePermissions).toEqual({
         format: 'nats-permissions',
         document: {
@@ -207,7 +213,7 @@ describe('NatsTransport', () => {
               ])
             ]
           },
-          subscribe: { allow: ['_INBOX.dry=2Frun.>'] }
+          subscribe: { allow: [`_INBOX.${dryPrefix}.dry=2Frun.>`] }
         }
       })
     })
@@ -301,6 +307,149 @@ describe('NatsTransport', () => {
           /-wrong-messages.*retention is limits.*interest/
         )
       })
+    })
+  })
+
+  describe('when two environments receive from a stream of others, and their names join to the same', () => {
+    const received: Record<string, number> = {}
+    const EVENTS = 10
+    let buses: BusInstance[]
+
+    beforeAll(async () => {
+      const subject = `${prefix}-external.joined`
+      const events = new EventEmitter()
+      const receive = async (environment: string, queueName: string) => {
+        received[environment] = 0
+        return start(
+          configure(queueName, { prefix: environment }).withCustomHandler(
+            async () => {
+              received[environment]++
+              events.emit('received')
+            },
+            { resolveWith: () => true, topicIdentifier: subject }
+          )
+        )
+      }
+      buses = [
+        await receive(`${prefix}-staging`, 'eu-orders'),
+        await receive(`${prefix}-staging-eu`, 'orders')
+      ]
+      for (let i = 0; i < EVENTS; i++) {
+        await server.publish(subject, JSON.stringify({ $name: 'joined' }))
+      }
+      const countAll = () =>
+        Object.values(received).reduce((total, count) => total + count, 0)
+      const deadline = performance.now() + 5_000
+      while (countAll() < 2 * EVENTS && performance.now() < deadline) {
+        await sleep(20)
+      }
+    })
+
+    afterAll(async () => Promise.all(buses.map(async bus => bus.dispose())))
+
+    it('should deliver every event to both', () => {
+      expect(Object.values(received)).toEqual([EVENTS, EVENTS])
+    })
+  })
+
+  describe('when a consumer was made by hand with settings that lose messages', () => {
+    const stream = `${prefix}-messages`
+    const byHand = () =>
+      configure('by-hand')
+        .withHandler(handlerFor(Ping, () => undefined))
+        .build()
+    let refused: unknown
+    let config: Partial<ConsumerConfig>
+    let notChangeable: unknown
+
+    beforeAll(async () => {
+      const add = async (settings: Partial<ConsumerConfig>) => {
+        await server.jsm.consumers.delete(stream, 'by-hand')
+        await server.jsm.consumers.add(stream, {
+          durable_name: 'by-hand',
+          filter_subject: `${prefix}.message.${PING}`,
+          ...settings
+        })
+      }
+      const run = async (step: (bus: BusInstance) => Promise<unknown>) => {
+        const bus = byHand()
+        const error = await errorOf(step(bus))
+        await bus.dispose()
+        return error
+      }
+      await run(async bus => bus.provision())
+      await add({ ack_policy: 'explicit', max_deliver: 1, max_ack_pending: 1 })
+      refused = await run(async bus => bus.initialize())
+      await run(async bus => bus.provision())
+      ;({ config } = await server.jsm.consumers.info(stream, 'by-hand'))
+      await add({ ack_policy: 'none' })
+      notChangeable = await run(async bus => bus.provision())
+    })
+
+    it('should name the setting when the bus starts', () => {
+      expect(refused).toBeInstanceOf(ResourcesNotProvisioned)
+      expect((refused as ResourcesNotProvisioned).missingResources).toEqual([
+        `NATS consumer by-hand on stream ${stream} with max_deliver -1, which is 1`
+      ])
+    })
+
+    it('should change them when it is provisioned', () => {
+      expect(config).toMatchObject({ max_deliver: -1, max_ack_pending: -1 })
+    })
+
+    it('should name one that cannot be changed', () => {
+      expect(notChangeable).toBeInstanceOf(NatsConsumerNotUsable)
+      expect(notChangeable).toMatchObject({
+        message: expect.stringMatching(/by-hand.*ack_policy explicit/)
+      })
+    })
+  })
+
+  describe('when a consumer is paused', () => {
+    const queueName = 'paused'
+    let paused: BusHealth
+    let resumed: BusHealth
+    let bus: BusInstance
+
+    beforeAll(async () => {
+      bus = configure(queueName)
+        .withHandler(handlerFor(Ping, () => undefined))
+        .build()
+      await bus.provision()
+      const { consumers } = server.jsm
+      await consumers.pause(
+        `${prefix}-messages`,
+        queueName,
+        new Date(Date.now() + 3_600_000)
+      )
+      await bus.initialize()
+      await bus.start()
+      while (bus.health().status === 'healthy' || !bus.health().ready) {
+        await sleep(20)
+      }
+      paused = bus.health()
+      await consumers.resume(`${prefix}-messages`, queueName)
+      while (bus.health().transport.status !== 'up') {
+        await sleep(50)
+      }
+      resumed = bus.health()
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should say so in its health, and stay live', () => {
+      expect(paused).toMatchObject({
+        live: true,
+        status: 'unhealthy',
+        transport: {
+          status: 'down',
+          reason: 'A NATS consumer that the bus receives through is paused'
+        }
+      })
+    })
+
+    it('should be healthy once it is resumed', () => {
+      expect(resumed.status).toEqual('healthy')
     })
   })
 
@@ -514,7 +663,7 @@ describe('NatsTransport', () => {
       ])
       while (
         !(await pendingOf(`${prefix}-messages`)) ||
-        !(await pendingOf(`${prefix}-queue-${queueName}`))
+        !(await pendingOf(`${prefix}-queue~${queueName}`))
       ) {
         await sleep(10)
       }
@@ -608,7 +757,7 @@ describe('NatsTransport', () => {
           .withRecoverability(() => retry(1_000))
           .withHandler(
             handlerFor(Ping, async () => {
-              await server.jsm.streams.delete(`${prefix}-queue-${queueName}`)
+              await server.jsm.streams.delete(`${prefix}-queue~${queueName}`)
               throw new Error('fails')
             })
           )
@@ -672,31 +821,52 @@ describe('NatsTransport', () => {
     })
   })
 
+  /**
+   * Initializes a bus on a server that accepts connections, and answers nothing else
+   * @returns what it rejects with
+   */
+  const initializeOn = async (version: string): Promise<unknown> => {
+    const fake = createServer(socket => {
+      socket.on('error', () => undefined)
+      socket.write(
+        `INFO ${JSON.stringify({ version, max_payload: 1_048_576, headers: true, proto: 1 })}\r\n`
+      )
+      socket.on('data', data => {
+        if (data.includes('PING')) {
+          socket.write('PONG\r\n')
+        }
+      })
+    })
+    await new Promise<void>(resolve => fake.listen(0, '127.0.0.1', resolve))
+    const { port } = fake.address() as AddressInfo
+    const bus = configure('fake', {
+      connection: { servers: `127.0.0.1:${port}` }
+    })
+      .withHandler(handlerFor(Ping, () => undefined))
+      .build()
+    const error = await errorOf(bus.initialize())
+    await bus.dispose()
+    await new Promise(resolve => fake.close(resolve))
+    return error
+  }
+
+  describe('when JetStream does not answer', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      error = await initializeOn('2.15.4')
+    })
+
+    it('should say so', () => {
+      expect(error).toBeInstanceOf(NatsJetStreamNotAvailable)
+    })
+  })
+
   describe('when the server is too old', () => {
     let error: unknown
 
     beforeAll(async () => {
-      const old = createServer(socket => {
-        socket.on('error', () => undefined)
-        socket.write(
-          `INFO ${JSON.stringify({ version: '2.12.3', max_payload: 1_048_576, headers: true, proto: 1 })}\r\n`
-        )
-        socket.on('data', data => {
-          if (data.includes('PING')) {
-            socket.write('PONG\r\n')
-          }
-        })
-      })
-      await new Promise<void>(resolve => old.listen(0, '127.0.0.1', resolve))
-      const { port } = old.address() as AddressInfo
-      const bus = configure('too-old', {
-        connection: { servers: `127.0.0.1:${port}` }
-      })
-        .withHandler(handlerFor(Ping, () => undefined))
-        .build()
-      error = await errorOf(bus.initialize())
-      await bus.dispose()
-      await new Promise(resolve => old.close(resolve))
+      error = await initializeOn('2.12.3')
     })
 
     it('should say which version it needs', () => {
