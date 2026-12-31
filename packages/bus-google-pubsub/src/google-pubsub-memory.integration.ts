@@ -36,13 +36,22 @@ setFlagsFromString('--expose_gc')
 const collectGarbage = runInNewContext('gc') as () => void
 
 /**
- * How many bodies of messages are in memory, about
+ * How many bodies of messages may be in memory by chance, such as those of requests that have just ended
  */
-const countBodies = async (): Promise<number> => {
-  // Requests that have just ended let go of theirs
-  await new Promise(resolve => setTimeout(resolve, 200))
-  collectGarbage()
-  return Math.round(process.memoryUsage().arrayBuffers / BODY_BYTES)
+const TOLERANCE = 5
+
+/**
+ * How many bodies of messages stay in memory, about
+ * @param expected how many are expected. While there are more, it looks again, since memory isn't always freed at once.
+ */
+const countBodies = async (expected = 0): Promise<number> => {
+  let count = Infinity
+  for (let i = 0; i < 25 && count >= expected + TOLERANCE; i++) {
+    await new Promise(resolve => setTimeout(resolve, 200))
+    collectGarbage()
+    count = Math.round(process.memoryUsage().arrayBuffers / BODY_BYTES)
+  }
+  return count
 }
 
 /**
@@ -135,13 +144,13 @@ describe('GooglePubSubTransport', () => {
         await new Promise(resolve => setTimeout(resolve, 150))
         await bus.stop()
       }
-      bodiesAfter = await countBodies()
+      bodiesAfter = await countBodies(bodiesBefore)
     })
 
     afterAll(async () => bus.dispose())
 
     it('should let go of the messages', () => {
-      expect(bodiesAfter - bodiesBefore).toBeLessThan(5)
+      expect(bodiesAfter - bodiesBefore).toBeLessThan(TOLERANCE)
     })
   })
 
@@ -155,13 +164,13 @@ describe('GooglePubSubTransport', () => {
         await sut.setAside(await readNext(sut), 60_000)
       }
       await sut.stop()
-      bodiesAfter = await countBodies()
+      bodiesAfter = await countBodies(bodiesBefore)
     })
 
     afterAll(async () => bus.dispose())
 
     it('should let go of them', () => {
-      expect(bodiesAfter - bodiesBefore).toBeLessThan(5)
+      expect(bodiesAfter - bodiesBefore).toBeLessThan(TOLERANCE)
     })
   })
 
@@ -183,7 +192,7 @@ describe('GooglePubSubTransport', () => {
         sut.fail(message, failure)
       )
       await sut.stop()
-      bodiesAfter = await countBodies()
+      bodiesAfter = await countBodies(bodiesBefore)
     })
 
     afterAll(async () => bus.dispose())
@@ -191,7 +200,7 @@ describe('GooglePubSubTransport', () => {
     it('should let go of them, for Pub/Sub to deliver again', () => {
       expect(errors).toHaveLength(MESSAGE_COUNT)
       expect(errors[0]).toBeInstanceOf(ResourcesNotProvisioned)
-      expect(bodiesAfter - bodiesBefore).toBeLessThan(5)
+      expect(bodiesAfter - bodiesBefore).toBeLessThan(TOLERANCE)
     })
   })
 
@@ -215,7 +224,7 @@ describe('GooglePubSubTransport', () => {
         sut.returnMessage(message, 0)
       )
       await sut.stop()
-      bodiesAfter = await countBodies()
+      bodiesAfter = await countBodies(bodiesBefore)
     })
 
     afterAll(async () => {
@@ -226,7 +235,7 @@ describe('GooglePubSubTransport', () => {
 
     it('should let go of them, for Pub/Sub to deliver again', () => {
       expect(errors).toHaveLength(MESSAGE_COUNT)
-      expect(bodiesAfter - bodiesBefore).toBeLessThan(5)
+      expect(bodiesAfter - bodiesBefore).toBeLessThan(TOLERANCE)
     })
   })
 })
