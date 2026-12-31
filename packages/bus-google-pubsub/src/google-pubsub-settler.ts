@@ -46,9 +46,10 @@ const CONFIRM_FOR_MS: Milliseconds = 60_000
 
 /**
  * How many acknowledgements can wait for Pub/Sub to confirm them before the workers do too. If the process is killed, that many
- * messages that were handled are handled again.
+ * messages that were handled are handled again, and one more for each worker. With 25, a backlog of quick messages was handled a
+ * third slower on Google.
  */
-const MAX_UNCONFIRMED = 200
+const MAX_UNCONFIRMED = 50
 
 /**
  * The same for retries and dead letters. They have a limit of their own, since each waits for a look at its queue, which takes
