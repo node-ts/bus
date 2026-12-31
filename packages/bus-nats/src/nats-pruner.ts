@@ -58,7 +58,10 @@ export class NatsPruner {
       failed: [],
       notFound: []
     }
-    const { needed, missingTopics } = await this.provisioner.findNeeded(options)
+    const { needed: all, missingTopics } =
+      await this.provisioner.findNeeded(options)
+    // The queue's own stream has no subscriptions
+    const needed = all.filter(({ stream }) => stream !== this.names.queueStream)
     const consumers = await this.findConsumers()
     const kept = options.keep.map(name => ({
       name,
