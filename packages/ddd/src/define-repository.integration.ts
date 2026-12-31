@@ -8,7 +8,11 @@ import {
   TransactionRolledBack
 } from '@node-ts/bus-core'
 import { Event, Message } from '@node-ts/bus-messages'
-import { PostgresPersistence } from '@node-ts/bus-postgres'
+import {
+  PostgresPersistence,
+  postgresTransaction,
+  TransactionStatementRefused
+} from '@node-ts/bus-postgres'
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
@@ -181,6 +185,32 @@ describe('defineRepository', () => {
     await bus.dispose()
     await pool.query(`drop schema if exists ${schemaName} cascade`)
     await pool.end()
+  })
+
+  describe('when bus.transaction() commits by itself after the change', () => {
+    let orderId: string
+    let error: unknown
+
+    beforeAll(async () => {
+      orderId = await givenOrder()
+      error = await bus
+        .transaction(async ctx => {
+          await sut.change(ctx, orderId, order => {
+            order.pay()
+          })
+          await postgresTransaction(ctx).query('commit')
+        })
+        .catch((e: unknown) => e)
+      await queue.idle()
+    })
+
+    it('should refuse it, and keep and publish nothing', async () => {
+      expect(error).toBeInstanceOf(TransactionStatementRefused)
+      expect(await savedOrder(orderId)).toMatchObject({
+        status: 'awaiting-payment'
+      })
+      expect(publishedFor(orderId)).toEqual([])
+    })
   })
 
   describe('when a handler fails after the change', () => {

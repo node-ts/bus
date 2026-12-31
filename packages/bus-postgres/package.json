@@ -54,6 +54,7 @@
     "@node-ts/bus-test": "workspace:^",
     "@node-ts/code-standards": "^0.0.10",
     "@types/amqplib": "^0.10.8",
+    "pg-query-stream": "^4.17.1",
     "typemoq": "^2.1.0",
     "typescript": "^6.0.3"
   },

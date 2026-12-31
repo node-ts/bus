@@ -1,4 +1,6 @@
 export * from './invalid-schema-name'
 export * from './invalid-transport-duration'
 export * from './outgoing-messages-table-locked'
+export * from './transaction-ended-early'
+export * from './transaction-statement-refused'
 export * from './workflow-table-locked'
