@@ -65,7 +65,7 @@ A workflow usually follows one thing: an order, a customer, a document. Give `st
 
 Every `startedBy` of a workflow needs a mapping if one has it, with the same `mapsTo` and `ifRunning`. Otherwise `initialize()` throws `WorkflowKeyMisconfigured`.
 
-Run [`bus provision`](/guide/provisioning) before you start a version that gives a workflow a key, since the persistence needs an index for it. Without it, `initialize()` throws `ResourcesNotProvisioned`. See [Postgres](/persistence/postgres#workflow-keys) and [MongoDB](/persistence/mongodb#workflow-keys) for what it adds to a workflow that's already in use.
+Run [`bus provision`](/guide/provisioning) before you start a version that gives a workflow a key, since the persistence needs an index for it. Without it, `initialize()` throws `ResourcesNotProvisioned`. See [Postgres](/persistence/postgres#workflow-keys), [MySQL and MariaDB](/persistence/mysql#workflow-keys) and [MongoDB](/persistence/mongodb#workflow-keys) for what it adds to a workflow that's already in use.
 
 ### When messages arrive in any order
 
@@ -99,7 +99,7 @@ With the outbox, a start holds its key until all handlers of its message have fi
 
 - **Each try runs the message's other handlers again**, and takes a worker and a connection for up to a second. If hundreds of messages for one key arrive while a handler takes long, other messages slow down too. Keep handlers of a starting message short, and leave slow work to the handler of a message they send.
 - **On RabbitMQ, Redis and Postgres it doesn't count as a failed attempt.** On the other transports it does, so the message has fewer attempts left for a real failure. SQS also counts for itself, and moves a message to the dead letter queue after its [`maxReceiveCount`](/transports/amazon-sqs#configuration), 15 by default. With the default retries that takes over 41 minutes. If yours are quicker, raise it so that they last longer than your slowest handler.
-- **If a process hangs, its key is held until the database ends its transaction.** MongoDB does that after a minute. Postgres only does it if you set `idle_in_transaction_session_timeout`, which has to be longer than your slowest handler.
+- **If a process hangs, its key is held until the database ends its transaction.** MongoDB does that after a minute. Postgres only does it if you set `idle_in_transaction_session_timeout`, and MySQL and MariaDB after their `wait_timeout`, which is 8 hours by default. Whichever you set has to be longer than your slowest handler.
 
 ### After it completes
 
@@ -109,7 +109,7 @@ To start another instance instead, such as when each customer has one running at
 
 - **A failed process you want to retry under the same key** needs `startNew`, or should stay running until it has succeeded.
 - **`startNew` doesn't fit messages that arrive in any order.** In the second round, a message that comes early only finds the completed instance. Use a key that's new each round, such as the order rather than the customer.
-- **If you blank the key's field in a completed row**, such as to remove personal data, the row still holds the key, but isn't found, so each new start fails until it's dead-lettered. Delete the row, or clear its [key column](/persistence/postgres#workflow-keys) too.
+- **If you blank the key's field in a completed row**, such as to remove personal data, the row still holds the key, but isn't found, so each new start fails until it's dead-lettered. Delete the row, or clear its key too, in the `workflow_key` column of [Postgres](/persistence/postgres#workflow-keys) and [MySQL](/persistence/mysql#workflow-keys), or the `key` field of [MongoDB](/persistence/mongodb#workflow-keys).
 
 ### What can be a key
 
@@ -125,7 +125,7 @@ The bus never logs a key, or puts it in an error.
 - **It isn't quick for a busy key.** With `continue`, many messages at once for one key conflict, and are retried one after another.
 - **It only covers instances started with a key.** One saved before the workflow had a key is found by its field, and continues. But while old and new versions of the service run side by side, an old one can still start a second instance. If an instance was saved without a value for the field, and a handler sets it later, the bus doesn't check whether another has that key.
 - **It doesn't follow a field that's renamed.** With another `mapsTo`, or another `$name` for the state, instances that are running aren't found, and a message starts a second one. Let them complete first, or change their rows with the service stopped.
-- **It doesn't tell services apart.** A key is unique for a state's `$name` in its Postgres schema or MongoDB database. If two services share both, an order that's sent to each only starts in one of them, and the other ignores it or continues that instance. Nothing can warn you of that, so give each service a schema or database of its own, or each state a `$name` of its own, such as `billing/order`. Without keys, they'd already find each other's instances with `when`.
+- **It doesn't tell services apart.** A key is unique for a state's `$name` in its Postgres schema, or its MySQL or MongoDB database. If two services share both, an order that's sent to each only starts in one of them, and the other ignores it or continues that instance. Nothing can warn you of that, so give each service a schema or database of its own, or each state a `$name` of its own, such as `billing/order`. Without keys, they'd already find each other's instances with `when`.
 
 ::: tip Sharing a mapping
 A mapping that's annotated as `MessageWorkflowMapping` can't be passed to `startedBy`, since that type lets `lookup` return `undefined`. Keep it in a `const` without an annotation, as `byOrderId` is above, and add `ifRunning` where it's used.
