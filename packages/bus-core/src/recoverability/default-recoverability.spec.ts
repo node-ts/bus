@@ -1,13 +1,21 @@
+import { runInNewContext } from 'node:vm'
 import { DelayedReplyNotSupported, ReturnAddressMissing } from '../error'
 import { HandlerDispatchRejected, MessageNameMismatch } from '../handler/error'
 import { TestCommand } from '../test'
 import { EndpointNotFound, ReturnAddressInvalid } from '../transport/error'
 import { WorkflowHandlerFailed } from '../workflow/error'
+import { ErrorType } from './caused-by'
 import { defaultRecoverability } from './default-recoverability'
+import { UnrecoverableErrorTypeInvalid } from './error'
 import { MessageHandlingFailure } from './message-handling-failure'
 import { deadLetter, retry } from './recoverability-action'
 
 class ValidationError extends Error {}
+
+const abstractErrorType = (): ErrorType => {
+  abstract class DomainError extends Error {}
+  return DomainError
+}
 
 const failure = (
   failedAttempts: number,
@@ -96,6 +104,51 @@ describe('defaultRecoverability', () => {
 
     it('should retry other errors', () => {
       expect(sut(failure(1, new Error())).action).toEqual('retry')
+    })
+  })
+
+  describe.each<[string, unknown]>([
+    ['undefined', undefined],
+    ['null', null],
+    ['a string', 'ValidationError'],
+    ['an error rather than its class', new ValidationError()],
+    ['a plain object', {}],
+    ['an arrow function', () => undefined]
+  ])('when an unrecoverable error type is %s', (_, invalid) => {
+    let error: unknown
+
+    beforeAll(() => {
+      try {
+        defaultRecoverability({
+          unrecoverable: [ValidationError, invalid as ErrorType]
+        })
+      } catch (thrown) {
+        error = thrown
+      }
+    })
+
+    it('should throw, naming its position', () => {
+      expect(error).toBeInstanceOf(UnrecoverableErrorTypeInvalid)
+      expect(error).toMatchObject({ position: 1 })
+      expect((error as Error).message).toContain('unrecoverable[1]')
+    })
+  })
+
+  describe.each<[string, unknown]>([
+    ['Error', Error],
+    ['an abstract class', abstractErrorType()],
+    ['a bound class', ValidationError.bind(null)],
+    ['a constructor function', function LegacyError() {}],
+    [
+      'an object with its own instanceof',
+      { [Symbol.hasInstance]: () => false }
+    ],
+    ['a class from another realm', runInNewContext('TypeError')]
+  ])('when an unrecoverable error type is %s', (_, errorType) => {
+    it('should accept it', () => {
+      expect(() =>
+        defaultRecoverability({ unrecoverable: [errorType as ErrorType] })
+      ).not.toThrow()
     })
   })
 

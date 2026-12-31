@@ -575,7 +575,7 @@ Nothing that's stored or sent has changed, so instances of 2.4 and 2.5 can run s
 - `sendToAddress(address, message, attributes, sendOptions)` sends a message straight to the queue at an address, for `ctx.reply()`. Throw `EndpointNotFound` if there's no queue there.
 - `assertSendable({ message, attributes, headers, destination })` throws for a message that the broker would always refuse. Otherwise such a message can be stored, and tried again for ever. The simplest way is to call the function that writes the headers for your sends. Leave it empty if there's nothing the broker refuses.
 
-[Custom transports](https://node-ts.github.io/bus/transports/custom) has an example of both. `TransportReplyNotSupported`, which `ctx.reply()` threw without `sendToAddress()`, is removed, so delete it where you import it.
+[Custom transports](https://node-ts.github.io/bus/transports/custom) has an example of both. `TransportReplyNotSupported`, which `ctx.reply()` threw without `sendToAddress()`, is removed, so delete it where you import it, and from your recoverability policies and `instanceof` checks: in JavaScript, or a build that doesn't check types, one left there is `undefined`, which throws, so a message that fails is dead-lettered without a retry.
 
 #### Handler contexts always have `signal` and `addTelemetryFields()`
 
@@ -583,7 +583,11 @@ Nothing that's stored or sent has changed, so instances of 2.4 and 2.5 can run s
 
 - Handlers and middleware can drop their checks: `ctx.addTelemetryFields({ orderId })` rather than `ctx.addTelemetryFields?.({ orderId })`, and `ctx.signal` rather than `ctx.signal ?? null`. What you leave as it is still compiles.
 - A fake context that you wrote out in a test no longer compiles without them. Use `handlerContext()`, or `workflowContext()` for a workflow, which have them already, and pass it the members you replace, such as `handlerContext({ correlationId: '1' })`.
-- For a fake `IncomingContext`, spread `handlerContext()`, and add `onSettled: () => undefined` to the members of your own.
+- For a fake `IncomingContext`, keep the recorder, `const recorder = handlerContext()`, spread it, add `onSettled: () => undefined` to the members of your own, and assert on `recorder`: `messageFailed`, `messageReturned` and `telemetryFields` on the copy stay as they were when you made it.
+
+#### `defaultRecoverability()` checks `unrecoverable`
+
+It throws `UnrecoverableErrorTypeInvalid` when something in the list isn't a class of error, such as the `undefined` left by a removed export or a circular import. Before, a service started and could dead-letter each failed message without a retry. Remove or fix the entry that the error names.
 
 ## @node-ts/ddd
 

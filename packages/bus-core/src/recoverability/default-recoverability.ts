@@ -5,6 +5,7 @@ import { EndpointNotFound, ReturnAddressInvalid } from '../transport/error'
 import { Milliseconds } from '../util'
 import { WorkflowKeyChanged } from '../workflow/error'
 import { causedBy, ErrorType } from './caused-by'
+import { UnrecoverableErrorTypeInvalid } from './error'
 import { exponentialBackoff, RetryDelay } from './exponential-backoff'
 import { deadLetter, retry } from './recoverability-action'
 import { RecoverabilityPolicy } from './recoverability-policy'
@@ -56,11 +57,36 @@ export const ALWAYS_UNRECOVERABLE: readonly ErrorType[] = [
 ]
 
 /**
+ * Whether `causedBy()` can check an error against this. A circular import, or a build that doesn't check types, can
+ * put something else in the list, which would make the policy throw for every failed message.
+ */
+const isErrorType = (candidate: unknown): candidate is ErrorType => {
+  const hasInstance = (
+    candidate as { [Symbol.hasInstance]?: unknown } | null | undefined
+  )?.[Symbol.hasInstance]
+  // An object or class with its own `instanceof` check may expect more of an error than a plain one has
+  if (
+    typeof hasInstance === 'function' &&
+    hasInstance !== Function.prototype[Symbol.hasInstance]
+  ) {
+    return true
+  }
+  try {
+    // Throws for anything that isn't a class, including functions without a prototype
+    void (new Error() instanceof (candidate as ErrorType))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * The bus' default recoverability policy. It retries a failed message after `delay` until it has been attempted
  * `maxAttempts` times, then moves it to the dead letter queue. Messages that fail with an `unrecoverable` error, or
  * one of `ALWAYS_UNRECOVERABLE`, are dead-lettered straight away.
  * @param options the attempts, delay and unrecoverable errors
  * @returns a policy for `Bus.configure().withRecoverability()`
+ * @throws UnrecoverableErrorTypeInvalid if something in `unrecoverable` isn't a class of error
  * @example
  * Bus.configure().withRecoverability(
  *   defaultRecoverability({ maxAttempts: 5, delay: 1_000, unrecoverable: [ValidationError] })
@@ -72,7 +98,19 @@ export const defaultRecoverability = ({
   unrecoverable = []
 }: DefaultRecoverabilityOptions = {}): RecoverabilityPolicy => {
   const retryDelay: RetryDelay = typeof delay === 'number' ? () => delay : delay
-  const unrecoverableErrors = [...ALWAYS_UNRECOVERABLE, ...unrecoverable]
+  const givenErrors: unknown[] = [...unrecoverable]
+  const unrecoverableErrors = [
+    ...ALWAYS_UNRECOVERABLE,
+    ...givenErrors.map((candidate, position) => {
+      if (!isErrorType(candidate)) {
+        throw new UnrecoverableErrorTypeInvalid(
+          position,
+          candidate === null ? 'null' : typeof candidate
+        )
+      }
+      return candidate
+    })
+  ]
   return ({ error, failedAttempts }) => {
     if (failedAttempts >= maxAttempts || causedBy(error, unrecoverableErrors)) {
       return deadLetter()

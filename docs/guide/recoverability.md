@@ -38,6 +38,8 @@ Pass options to change the number of attempts, the delay, and the errors that ar
 
 An unrecoverable error is found wherever it is in the error the bus caught: thrown by any of the message's handlers, inside a workflow handler's failure, or as the `cause` of another error. The errors in `ALWAYS_UNRECOVERABLE` are dead-lettered at once too, whatever `unrecoverable` is: the [reply](/guide/workflows/request-reply#the-return-address) errors `DelayedReplyNotSupported`, `ReturnAddressMissing`, `ReturnAddressInvalid` and `EndpointNotFound`, `MessageNameMismatch`, for sending a message whose static `NAME` [isn't its `$name`](/guide/messages#as-a-class), `ReceivedMessageNotSendable`, for sending a message with a schema [as it was received](/guide/messages/schemas#input-and-output), and `WorkflowKeyChanged`, for a workflow handler that [changes the workflow's key](/guide/workflows/creating-a-workflow#what-can-be-a-key). No retry can fix these.
 
+If something in `unrecoverable` isn't a class, such as the `undefined` left by importing one that no longer exists, `defaultRecoverability()` throws `UnrecoverableErrorTypeInvalid`, which names its position. Otherwise the policy would fail for every message, and each would be dead-lettered on its first failure.
+
 A handler that sends a message the broker would refuse, such as one with a [sticky attribute](/guide/message-attributes#attributes-the-broker-refuses) it can't hold, runs to its end, and then the message being handled fails with `MessageNotSendable`. That's retried by default, since an instance with another configuration may be able to send it. To dead-letter the message being handled on its first failure instead, add it to `unrecoverable`:
 
 <<< @/snippets/recoverability.ts#not-sendable
