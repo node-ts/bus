@@ -2,11 +2,13 @@ import {
   Bus,
   BusConfiguration,
   BusInstance,
+  deadLetter,
   HandlerContext,
   handlerFor,
   MessageLeaseEnded,
   MessageLeaseEndReason,
   Milliseconds,
+  retry,
   sleep,
   Transport
 } from '@node-ts/bus-core'
@@ -23,20 +25,36 @@ const VALUE = 'long'
 const SLACK_MS = 3_000
 
 /**
+ * What a transport can't be tested for
+ */
+export interface TransportLeaseTestOptions {
+  /**
+   * Whether the transport has `deadLetters`, which the suite counts them with. Set it to false for one that can't list them:
+   * the check that a handler that outlasts the lease and then fails adds no second dead letter is then shown as skipped,
+   * so test that yourself.
+   * @default true
+   */
+  listsDeadLetters?: boolean | undefined
+}
+
+/**
  * A suite of tests of a message that's handled for longer than its lease, for a transport that implements `leaseMs` and
- * `renewLease()`. Several buses and a process that's killed share its queues.
+ * `renewLease()`. Several buses and a process that's killed share its queues. It also checks that a handler that outlasts the
+ * lease and then fails adds no second dead letter, and has a message that was handled meanwhile not delivered again.
  * @param createTransport Creates a transport that reads the queue it's given
  * @param leaseMs how long the transport holds a message for. Keep it short, such as 1 or 2 seconds, since the suite waits for
  * about ten of them.
  * @param script the path of a script that calls `runCrashingService` with a transport for the queue in the `QUEUE_NAME`
  * environment variable
  * @param env other environment variables the script needs, such as its lease
+ * @param options what the transport can't be tested for
  */
 export const transportLeaseTests = (
   createTransport: (queueName: string) => Transport,
   leaseMs: Milliseconds,
   script: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  { listsDeadLetters = true }: TransportLeaseTestOptions = {}
 ): void => {
   jest.setTimeout(60_000)
 
@@ -46,12 +64,13 @@ export const transportLeaseTests = (
   const createBus = async (
     queueName: string,
     handle: (ctx: HandlerContext) => Promise<void> | void,
-    configure = (configuration: BusConfiguration) => configuration
+    configure = (configuration: BusConfiguration) => configuration,
+    transport = createTransport(queueName)
   ): Promise<BusInstance> => {
     const bus = configure(
       Bus.configure()
         .withLogger(() => silentLogger)
-        .withTransport(createTransport(queueName))
+        .withTransport(transport)
         .withHandler(
           handlerFor(CrashTestCommand, async (_message, _attributes, ctx) =>
             handle(ctx)
@@ -145,6 +164,90 @@ export const transportLeaseTests = (
     it('should deliver the message again within one lease of the last renewal', () => {
       expect(startedAt[1] - startedAt[0]).toBeGreaterThan(1.5 * leaseMs)
       expect(startedAt[1] - startedAt[0]).toBeLessThan(2 * leaseMs + SLACK_MS)
+    })
+  })
+
+  describe('when a handler outlasts its lease and then fails, once its message was delivered again', () => {
+    /**
+     * Has the first delivery fail after the second has been settled, and then waits for whatever that could leave
+     * @returns how often the message was delivered, what it was settled with, and how many dead letters there are, if the
+     * transport can list them
+     */
+    const outlast = async (
+      queueName: string,
+      settleSecond: 'deleteMessage' | 'fail',
+      configure: (configuration: BusConfiguration) => BusConfiguration
+    ) => {
+      const events = new EventEmitter()
+      const transport = createTransport(queueName)
+      for (const settle of [
+        'deleteMessage',
+        'returnMessage',
+        'fail'
+      ] as const) {
+        const original = transport[settle].bind(transport) as (
+          ...args: unknown[]
+        ) => Promise<void>
+        transport[settle] = async (...args: unknown[]) => {
+          try {
+            await original(...args)
+          } finally {
+            events.emit('settled', settle)
+          }
+        }
+      }
+      const settled: string[] = []
+      events.on('settled', settle => settled.push(settle))
+      let deliveries = 0
+      const bus = await createBus(
+        queueName,
+        async () => {
+          if (++deliveries === 1) {
+            await once(events, 'settled')
+            throw new Error('too late')
+          }
+          if (settleSecond === 'fail') {
+            throw new Error('fails')
+          }
+        },
+        configuration =>
+          configure(configuration.withConcurrency(2).withMaxLeaseRenewal(0)),
+        transport
+      )
+      await bus.start()
+      await bus.send(CrashTestCommand({ value: VALUE }))
+      while (settled.length < 2) {
+        await once(events, 'settled')
+      }
+      // Until a message that was put back would be delivered
+      await sleep(1.5 * leaseMs)
+      const numDeadLetters = listsDeadLetters
+        ? (await bus.listDeadLetters({ limit: 100 })).deadLetters.length
+        : undefined
+      await bus.dispose()
+      return { deliveries, numDeadLetters, settled }
+    }
+
+    const itIfListed = listsDeadLetters ? it : it.skip
+    itIfListed('should keep one dead letter of it', async () => {
+      const { deliveries, numDeadLetters, settled } = await outlast(
+        'bus-lease-dead-letter',
+        'fail',
+        configuration => configuration.withRecoverability(() => deadLetter())
+      )
+      expect(settled[0]).toEqual('fail')
+      expect(deliveries).toEqual(2)
+      expect(numDeadLetters).toEqual(1)
+    })
+
+    it('should not retry it, if it was handled meanwhile', async () => {
+      const { deliveries, settled } = await outlast(
+        'bus-lease-retry',
+        'deleteMessage',
+        configuration => configuration.withRecoverability(() => retry(0))
+      )
+      expect(settled[0]).toEqual('deleteMessage')
+      expect(deliveries).toEqual(2)
     })
   })
 

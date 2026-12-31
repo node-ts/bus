@@ -26,6 +26,7 @@ import {
 import {
   Bus,
   BusInstance,
+  createMessageFailure,
   DebugLogger,
   DefaultHandlerRegistry,
   DefaultMessageSerializer,
@@ -62,7 +63,7 @@ import { once } from 'node:events'
 import { createServer, Server } from 'node:http'
 import { AddressInfo, Socket } from 'node:net'
 import { IMock, It, Mock, Times } from 'typemoq'
-import { SqsTransportDisposed } from './error'
+import { SqsMessageNoLongerHeld, SqsTransportDisposed } from './error'
 import {
   fromMessageAttributeMap,
   SnsMessageAttributeMap,
@@ -796,6 +797,95 @@ describe('sqs-transport', () => {
       it('should allow for it having been received 95 minutes before', () => {
         expect(timeout).toEqual(37_470)
       })
+    })
+  })
+
+  describe('when a message fails that SQS refuses to hold for over 12 hours', () => {
+    const hours = 60 * 60 * 1_000
+    let requests: string[]
+    let time: number
+
+    /**
+     * Has a transport receive a message, renew it once every third of the lease until it fails, and dead-letter it
+     */
+    const failAfter = async (leaseMs: number, handlingTime: number) => {
+      requests = []
+      time = 5_000
+      const receivedAt = time
+      const sqs = {
+        send: async (command: { input: object }): Promise<object> => {
+          requests.push(command.constructor.name)
+          if (command instanceof GetQueueAttributesCommand) {
+            return {
+              Attributes: {
+                VisibilityTimeout: `${leaseMs / 1_000}`,
+                RedrivePolicy: '{"maxReceiveCount":15}'
+              }
+            }
+          }
+          if (command instanceof ReceiveMessageCommand) {
+            const Body = JSON.stringify({ Message: '{"$name":"test"}' })
+            return { Messages: [{ ReceiptHandle: 'receipt-handle', Body }] }
+          }
+          if (
+            command instanceof ChangeMessageVisibilityCommand &&
+            time - receivedAt + command.input.VisibilityTimeout! * 1_000 >
+              12 * hours
+          ) {
+            throw new Error('Total VisibilityTimeout is beyond the limit')
+          }
+          return {}
+        }
+      }
+      const sut = new SqsTransport(
+        {
+          queueArn: 'arn:aws:sqs:us-west-2:12345678:test'
+        } as SqsTransportConfiguration,
+        sqs as unknown as SQSClient
+      )
+      sut.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object,
+        messageSerializer
+      })
+      await sut.initialize(withoutVerifying)
+      const message = (await sut.readNextMessage())!
+      while (time + leaseMs / 3 < receivedAt + handlingTime) {
+        time += leaseMs / 3
+        await sut.renewLease(message).catch(() => undefined)
+      }
+      time = receivedAt + handlingTime
+      requests = []
+      await sut.fail(
+        message,
+        createMessageFailure(new Error('fails'), {
+          failedAttempts: 1,
+          endpoint: 'test',
+          messageId: undefined
+        })
+      )
+    }
+
+    beforeEach(() => {
+      jest.spyOn(performance, 'now').mockImplementation(() => time)
+      jest.spyOn(Date, 'now').mockImplementation(() => time)
+    })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    it.each([
+      ['a queue that hides messages for 12 hours', 12],
+      ['a queue whose last renewals were refused', 4]
+    ])('should dead-letter it just before then, on %s', async (_, lease) => {
+      await failAfter(lease * hours, 12 * hours - 60_000)
+      expect(requests).toEqual(['SendMessageCommand', 'DeleteMessageCommand'])
+    })
+
+    it('should leave it to SQS after that', async () => {
+      await expect(failAfter(4 * hours, 12 * hours)).rejects.toBeInstanceOf(
+        SqsMessageNoLongerHeld
+      )
+      expect(requests).not.toContain('SendMessageCommand')
+      expect(requests).not.toContain('DeleteMessageCommand')
     })
   })
 
