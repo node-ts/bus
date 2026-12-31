@@ -18,21 +18,22 @@ describe('NatsNames', () => {
     })
 
     it.each([
-      ['a.b', 'a%2Eb'],
-      ['a*>b', 'a%2A%3Eb'],
-      ['@scope/name', '@scope%2Fname'],
-      ['a\\b', 'a%5Cb'],
-      ['with space', 'with%20space'],
-      ['100%', '100%25'],
-      ['café', 'caf%C3%A9'],
-      ['line\nbreak', 'line%0Abreak']
+      ['a.b', 'a=2Eb'],
+      ['a*>b', 'a=2A=3Eb'],
+      ['@scope/name', '@scope=2Fname'],
+      ['a\\b', 'a=5Cb'],
+      ['with space', 'with=20space'],
+      ['100%', '100=25'],
+      ['a=b', 'a=3Db'],
+      ['café', 'caf=C3=A9'],
+      ['line\nbreak', 'line=0Abreak']
     ])('should encode what NATS reserves in %j', (name, encoded) => {
       expect(new NatsNames(name, 'bus').queue).toEqual(encoded)
     })
 
     it('should not give two queues the same name', () => {
       expect(new NatsNames('a.b', 'bus').queueStream).not.toEqual(
-        new NatsNames('a%2Eb', 'bus').queueStream
+        new NatsNames('a=2Eb', 'bus').queueStream
       )
     })
 
@@ -52,7 +53,7 @@ describe('NatsNames', () => {
 
     it('should keep the slashes of its name, and encode its dots', () => {
       expect(sut.messageSubject('@shop/orders/order.placed')).toEqual(
-        'bus.message.@shop/orders/order%2Eplaced'
+        'bus.message.@shop/orders/order=2Eplaced'
       )
     })
 
@@ -74,7 +75,7 @@ describe('NatsNames', () => {
     )
 
     it('should not let an address match other queues', () => {
-      expect(sut.addressSubject('*')).toEqual('bus.queue.%2A')
+      expect(sut.addressSubject('*')).toEqual('bus.queue.=2A')
     })
 
     it.each(['', 'x'.repeat(300)])(

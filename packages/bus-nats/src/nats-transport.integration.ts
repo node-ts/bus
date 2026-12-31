@@ -175,19 +175,19 @@ describe('NatsTransport', () => {
       expect(plan.resources.map(({ type, name }) => `${type} ${name}`)).toEqual(
         [
           `nats-stream ${dryPrefix}-messages`,
-          `nats-stream ${dryPrefix}-queue-dry%2Frun`,
+          `nats-stream ${dryPrefix}-queue-dry=2Frun`,
           `nats-stream ${dryPrefix}-dead-letters`,
-          `nats-subscription ${dryPrefix}.queue.dry%2Frun -> dry%2Frun`,
-          `nats-subscription ${dryPrefix}.message.${PING} -> dry%2Frun`,
-          `nats-subscription uploads.created -> ${dryPrefix}-dry%2Frun`
+          `nats-subscription ${dryPrefix}.queue.dry=2Frun -> dry=2Frun`,
+          `nats-subscription ${dryPrefix}.message.${PING} -> dry=2Frun`,
+          `nats-subscription uploads.created -> ${dryPrefix}-dry=2Frun`
         ]
       )
     })
 
     it('should list the permissions it needs at runtime, and no others', () => {
-      const queue = `${dryPrefix}-queue-dry%2Frun.dry%2Frun`
-      const messages = `${dryPrefix}-messages.dry%2Frun`
-      const uploads = `*.${dryPrefix}-dry%2Frun`
+      const queue = `${dryPrefix}-queue-dry=2Frun.dry=2Frun`
+      const messages = `${dryPrefix}-messages.dry=2Frun`
+      const uploads = `*.${dryPrefix}-dry=2Frun`
       expect(plan.runtimePermissions).toEqual({
         format: 'nats-permissions',
         document: {
@@ -196,8 +196,8 @@ describe('NatsTransport', () => {
               `${dryPrefix}.message.${PING}`,
               `${dryPrefix}.message.${PONG}`,
               `${dryPrefix}.queue.*`,
-              `${dryPrefix}.retry.dry%2Frun.*`,
-              `${dryPrefix}.dead-letter.dry%2Frun`,
+              `${dryPrefix}.retry.dry=2Frun.*`,
+              `${dryPrefix}.dead-letter.dry=2Frun`,
               '$JS.API.STREAM.NAMES',
               ...[queue, messages, uploads].flatMap(consumer => [
                 `$JS.API.CONSUMER.INFO.${consumer}`,
@@ -207,7 +207,7 @@ describe('NatsTransport', () => {
               ])
             ]
           },
-          subscribe: { allow: ['_INBOX.dry%2Frun.>'] }
+          subscribe: { allow: ['_INBOX.dry=2Frun.>'] }
         }
       })
     })

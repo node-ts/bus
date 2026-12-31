@@ -9,7 +9,8 @@ export const DEFAULT_PREFIX = 'bus'
 const MAX_NAME_LENGTH = 255
 
 /**
- * Encodes each character as the `%XX` of its UTF-8 bytes, unless it's printable ASCII and allowed
+ * Encodes each character as the `=XX` of its UTF-8 bytes, unless it's printable ASCII and allowed. It isn't `%XX`, since NATS
+ * 2.12 can't deliver or ack the messages of a consumer with a `%` in its name.
  */
 const encode = (name: string, reserved: string): string =>
   Array.from(name, character =>
@@ -17,19 +18,19 @@ const encode = (name: string, reserved: string): string =>
       ? character
       : Array.from(
           Buffer.from(character),
-          byte => `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+          byte => `=${byte.toString(16).toUpperCase().padStart(2, '0')}`
         ).join('')
   ).join('')
 
 /**
  * Encodes a message's name as one token of a subject
  */
-const encodeToken = (name: string): string => encode(name, '.*>%')
+const encodeToken = (name: string): string => encode(name, '.*>%=')
 
 /**
  * Encodes a queue's name, or the prefix, so that it can be part of the name of a stream or consumer too
  */
-const encodeName = (name: string): string => encode(name, '.*>%/\\')
+const encodeName = (name: string): string => encode(name, '.*>%=/\\')
 
 /**
  * Whether a subject with wildcards matches every subject that another one does
@@ -155,7 +156,7 @@ export class NatsNames {
       this.anyDeadLetterSubject.length - 1
     )
     try {
-      return decodeURIComponent(encoded)
+      return decodeURIComponent(encoded.replaceAll('=', '%'))
     } catch {
       // Someone else published it there
       return encoded

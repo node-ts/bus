@@ -81,7 +81,7 @@ export class TestServer {
   ): Promise<DeadLetteredMessageWithHeaders[]> {
     const stream = `${this.prefix}-dead-letters`
     // The names that the shared suites use only have this to encode
-    const queue = queueName.replaceAll('/', '%2F')
+    const queue = queueName.replaceAll('/', '=2F')
     const subject = `${this.prefix}.dead-letter.${queue}`
     while (!(await this.count(stream, subject))) {
       await sleep(50)
