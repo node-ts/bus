@@ -263,7 +263,7 @@ importers:
         version: 12.1.2(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/platform-express@12.7.6)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/terminus':
         specifier: ^12.2.1
-        version: 12.2.1(@mikro-orm/core@7.2.16)(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.1.2)(@prisma/client@7.10.1(typescript@6.0.3))(reflect-metadata@0.2.2)(rxjs@7.8.2)(typeorm@1.1.4(mongodb@8.0.0)(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3)))
+        version: 12.2.1(@mikro-orm/core@7.2.16)(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.1.2)(@prisma/client@7.10.1(typescript@6.0.3))(reflect-metadata@0.2.2)(rxjs@7.8.2)(typeorm@1.1.4(mongodb@8.0.0)(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3)))
       '@nestjs/testing':
         specifier: ^12.1.2
         version: 12.1.2(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.1.2)(@nestjs/platform-express@12.7.6)
@@ -347,13 +347,13 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@opentelemetry/api@1.9.1)(@prisma/client@7.10.1(typescript@6.0.3))(@types/pg@8.23.1)(knex@3.3.0(pg@8.23.0)(supports-color@8.1.1))(kysely@0.29.10)(pg@8.23.0)
+        version: 0.45.4(@opentelemetry/api@1.9.1)(@prisma/client@7.10.1(typescript@6.0.3))(@types/pg@8.23.1)(knex@3.3.0(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(supports-color@8.1.1))(kysely@0.29.10)(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)
       jest:
         specifier: ^30.5.2
         version: 30.5.2(@types/node@24.19.0)(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3))
       knex:
         specifier: ^3.3.0
-        version: 3.3.0(pg@8.23.0)(supports-color@8.1.1)
+        version: 3.3.0(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(supports-color@8.1.1)
       kysely:
         specifier: ^0.29.10
         version: 0.29.10
@@ -392,7 +392,7 @@ importers:
         version: 2.1.0
       typeorm:
         specifier: ^1.1.4
-        version: 1.1.4(mongodb@8.0.0)(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3))
+        version: 1.1.4(mongodb@8.0.0)(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3))
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -570,6 +570,37 @@ importers:
       mongodb-7:
         specifier: npm:mongodb@^7.9.1
         version: mongodb@7.10.1
+      typemoq:
+        specifier: ^2.1.0
+        version: 2.1.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
+  packages/bus-mysql:
+    dependencies:
+      '@node-ts/bus-messages':
+        specifier: workspace:^
+        version: link:../bus-messages
+      mysql2:
+        specifier: ^3.27.0
+        version: 3.27.0(@types/node@24.19.0)
+      tslib:
+        specifier: ^2.8.1
+        version: 2.9.1
+    devDependencies:
+      '@node-ts/bus-cli':
+        specifier: workspace:^
+        version: link:../bus-cli
+      '@node-ts/bus-core':
+        specifier: workspace:^
+        version: link:../bus-core
+      '@node-ts/bus-test':
+        specifier: workspace:^
+        version: link:../bus-test
+      '@node-ts/code-standards':
+        specifier: ^0.0.10
+        version: 0.0.10
       typemoq:
         specifier: ^2.1.0
         version: 2.1.0
@@ -3629,6 +3660,10 @@ packages:
     resolution: {integrity: sha512-wvUjBtSGN7+7SjNpq/9M2Tg350UZD3q62IFZLbRAR1bSMlCo1ZaeW+BJ+D090e4hIIZLBcTDWe4Mh4jvUDajzQ==}
     engines: {node: '>= 0.4'}
 
+  aws-ssl-profiles@1.1.2:
+    resolution: {integrity: sha512-NZKeq9AfyQvEeNlN0zSYAaWrmBffJh3IELMZfRpJVWgrpEbtEpnjvzqBPf+mxoI287JohRDoa+/nsfqqiZmF6g==}
+    engines: {node: '>= 6.0.0'}
+
   babel-jest@30.5.2:
     resolution: {integrity: sha512-ES8WeJ2fNWPEDunyAtUfJ12nHyaWUloCHdkfK2oW5uSoQSUmjNKdWiGaXJITJwvFEWoD/evHEg/QoCXAvLaQqQ==}
     engines: {node: ^18.14.0 || ^20.0.0 || ^22.0.0 || >=24.0.0}
@@ -4497,6 +4532,9 @@ packages:
   function-bind@1.1.2:
     resolution: {integrity: sha512-7XHNxH7qX9xG5mIwxkhumTox/MIRNcOgDrxWsMt2pAr23WHp6MrRlN7FBSFpCpr+oVO0F744iUgR82nJMfG2SA==}
 
+  generate-function@2.3.1:
+    resolution: {integrity: sha512-eeB5GfMNeevm/GRYq20ShmsaGcmI81kIX2K9XQx5miC8KdHaC6Jm0qQ8ZNeGOi7wYB8OsdxKs+Y2oVuTFuVwKQ==}
+
   generator-function@2.0.1:
     resolution: {integrity: sha512-SFdFmIJi+ybC0vjlHN0ZGVGHc3lgE0DxPAT0djjVg+kjOnSqclqmj0KQ7ykTOLP6YxoqOvuAODGdcHJn+43q3g==}
     engines: {node: '>= 0.4'}
@@ -4733,6 +4771,9 @@ packages:
 
   is-promise@4.0.0:
     resolution: {integrity: sha512-hvpoI6korhJMnej285dSg6nu1+e6uxs7zG3BYAm5byqDsgJNWwxzM6z6iZiAgQR4TJ30JmBTOwqZUw3WlyH3AQ==}
+
+  is-property@1.0.2:
+    resolution: {integrity: sha512-Ks/IoX00TtClbGQr4TWXemAnktAQvYB7HzcCxDGqEZU6oCmb2INHuOoKxbtR+HFkmYWBKv/dOZtGRiAjDhj92g==}
 
   is-regex@1.2.1:
     resolution: {integrity: sha512-MjYsKHO5O7mCsmRGxWcLWheFqN9DJ/2TmngvjKXihe6efViPqc274+Fx/4fYj/r03+ESvBdTXK0V6tA3rgez1g==}
@@ -5138,6 +5179,10 @@ packages:
   lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
 
+  lru.min@1.1.5:
+    resolution: {integrity: sha512-5J9ysMYUpYIg9RF2vJpy9SinEmSviFSe0GyPpCQ4L5QSkLAgeLXlTAOu2ZwWUU5m+0SBl6gUU1R1ZQB3aKypfA==}
+    engines: {bun: '>=1.0.0', deno: '>=1.30.0', node: '>=8.0.0'}
+
   lunr@2.3.9:
     resolution: {integrity: sha512-zTU3DaZaF3Rt9rhN3uBMGQD3dD2/vFQqnvZCDv4dl5iOzq2IZQqTxu90r4E5J+nP70J3ilqVCrbho2eWaeW8Ow==}
 
@@ -5443,6 +5488,12 @@ packages:
   mute-stream@3.0.0:
     resolution: {integrity: sha512-dkEJPVvun4FryqBmZ5KhDo0K9iDXAwn08tMLDinNdRBNPcYEDiWYysLcc6k3mjTMlbP9KyylvRpd4wFtwrT9rw==}
     engines: {node: ^20.17.0 || >=22.9.0}
+
+  mysql2@3.27.0:
+    resolution: {integrity: sha512-KpQtTHxL5zxnAgkxeTGxqD7IJozLIXleWLXw814ic07jY/+1N6r2CFjdvzdwGmN8hmKRbkFzWSPigEhpubliLw==}
+    engines: {node: '>= 8.0'}
+    peerDependencies:
+      '@types/node': '>= 8'
 
   mz@2.7.0:
     resolution: {integrity: sha512-z81GNO7nnYMEhrGh9LeymoE4+Yr0Wn5McHIZMK5cfQCl+NDX08sCZgUc9/6MHni9IWuFLm1Z3HTCXu2z9fN62Q==}
@@ -6112,6 +6163,10 @@ packages:
 
   sprintf-js@1.0.3:
     resolution: {integrity: sha512-D9cPgkvLlV3t3IzL0D0YLvGA9Ahk4PcvVwUbN0dSGr1aP0Nrt4AEnTUbuGvquEC0mA64Gqt1fzirlRs5ibXx8g==}
+
+  sql-escaper@1.10.6:
+    resolution: {integrity: sha512-ayQ91lFQje78cQMzDTJnJiFIQ3qP/VCKOhvIobRibXZ1jKdkRdi9Wvwa+iecG3dXjvB3L3Fce9SVBSTiQppYLA==}
+    engines: {bun: '>=1.0.0', deno: '>=2.0.0', node: '>=12.0.0'}
 
   sql-highlight@6.1.0:
     resolution: {integrity: sha512-ed7OK4e9ywpE7pgRMkMQmZDPKSVdm0oX5IEtZiKnFucSF0zu6c80GZBe38UqHuVhTWJ9xsKgSMjCG2bml86KvA==}
@@ -8563,7 +8618,7 @@ snapshots:
     transitivePeerDependencies:
       - chokidar
 
-  '@nestjs/terminus@12.2.1(@mikro-orm/core@7.2.16)(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.1.2)(@prisma/client@7.10.1(typescript@6.0.3))(reflect-metadata@0.2.2)(rxjs@7.8.2)(typeorm@1.1.4(mongodb@8.0.0)(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3)))':
+  '@nestjs/terminus@12.2.1(@mikro-orm/core@7.2.16)(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.1.2)(@prisma/client@7.10.1(typescript@6.0.3))(reflect-metadata@0.2.2)(rxjs@7.8.2)(typeorm@1.1.4(mongodb@8.0.0)(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3)))':
     dependencies:
       '@nestjs/common': 12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
       '@nestjs/core': 12.1.2(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/platform-express@12.7.6)(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -8572,7 +8627,7 @@ snapshots:
     optionalDependencies:
       '@mikro-orm/core': 7.2.16
       '@prisma/client': 7.10.1(typescript@6.0.3)
-      typeorm: 1.1.4(mongodb@8.0.0)(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3))
+      typeorm: 1.1.4(mongodb@8.0.0)(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3))
 
   '@nestjs/testing@12.1.2(@nestjs/common@12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@12.1.2)(@nestjs/platform-express@12.7.6)':
     dependencies:
@@ -9670,6 +9725,8 @@ snapshots:
     dependencies:
       possible-typed-array-names: 1.1.0
 
+  aws-ssl-profiles@1.1.2: {}
+
   babel-jest@30.5.2(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
       '@babel/core': 7.29.21(supports-color@8.1.1)
@@ -10085,13 +10142,14 @@ snapshots:
 
   dotenv@18.0.10: {}
 
-  drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(@prisma/client@7.10.1(typescript@6.0.3))(@types/pg@8.23.1)(knex@3.3.0(pg@8.23.0)(supports-color@8.1.1))(kysely@0.29.10)(pg@8.23.0):
+  drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(@prisma/client@7.10.1(typescript@6.0.3))(@types/pg@8.23.1)(knex@3.3.0(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(supports-color@8.1.1))(kysely@0.29.10)(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0):
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       '@prisma/client': 7.10.1(typescript@6.0.3)
       '@types/pg': 8.23.1
-      knex: 3.3.0(pg@8.23.0)(supports-color@8.1.1)
+      knex: 3.3.0(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(supports-color@8.1.1)
       kysely: 0.29.10
+      mysql2: 3.27.0(@types/node@24.19.0)
       pg: 8.23.0
 
   dunder-proto@1.0.1:
@@ -10497,6 +10555,10 @@ snapshots:
 
   function-bind@1.1.2: {}
 
+  generate-function@2.3.1:
+    dependencies:
+      is-property: 1.0.2
+
   generator-function@2.0.1: {}
 
   gensync@1.0.0-beta.2: {}
@@ -10710,6 +10772,8 @@ snapshots:
   is-plain-obj@4.1.0: {}
 
   is-promise@4.0.0: {}
+
+  is-property@1.0.2: {}
 
   is-regex@1.2.1:
     dependencies:
@@ -11125,7 +11189,7 @@ snapshots:
 
   kind-of@6.0.3: {}
 
-  knex@3.3.0(pg@8.23.0)(supports-color@8.1.1):
+  knex@3.3.0(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(supports-color@8.1.1):
     dependencies:
       colorette: 2.0.19
       commander: 10.0.1
@@ -11142,6 +11206,7 @@ snapshots:
       tarn: 3.1.2
       tildify: 2.0.0
     optionalDependencies:
+      mysql2: 3.27.0(@types/node@24.19.0)
       pg: 8.23.0
     transitivePeerDependencies:
       - supports-color
@@ -11264,6 +11329,8 @@ snapshots:
   lru-cache@5.1.1:
     dependencies:
       yallist: 3.1.1
+
+  lru.min@1.1.5: {}
 
   lunr@2.3.9: {}
 
@@ -11640,6 +11707,16 @@ snapshots:
       type-is: 1.6.18
 
   mute-stream@3.0.0: {}
+
+  mysql2@3.27.0(@types/node@24.19.0):
+    dependencies:
+      '@types/node': 24.19.0
+      aws-ssl-profiles: 1.1.2
+      generate-function: 2.3.1
+      iconv-lite: 0.7.4
+      long: 5.3.2
+      lru.min: 1.1.5
+      sql-escaper: 1.10.6
 
   mz@2.7.0:
     dependencies:
@@ -12364,6 +12441,8 @@ snapshots:
 
   sprintf-js@1.0.3: {}
 
+  sql-escaper@1.10.6: {}
+
   sql-highlight@6.1.0: {}
 
   stack-trace@0.0.10: {}
@@ -12664,7 +12743,7 @@ snapshots:
       lodash: 4.18.1
       postinstall-build: 5.0.3
 
-  typeorm@1.1.4(mongodb@8.0.0)(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3)):
+  typeorm@1.1.4(mongodb@8.0.0)(mysql2@3.27.0(@types/node@24.19.0))(pg@8.23.0)(redis@6.3.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)(ts-node@10.9.2(@types/node@24.19.0)(typescript@6.0.3)):
     dependencies:
       '@sqltools/formatter': 1.2.5
       ansis: 4.5.0
@@ -12678,6 +12757,7 @@ snapshots:
       yargs: 18.2.1
     optionalDependencies:
       mongodb: 8.0.0
+      mysql2: 3.27.0(@types/node@24.19.0)
       pg: 8.23.0
       redis: 6.3.0(@opentelemetry/api@1.9.1)
       ts-node: 10.9.2(@types/node@24.19.0)(typescript@6.0.3)

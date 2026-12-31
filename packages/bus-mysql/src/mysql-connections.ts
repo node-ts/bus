@@ -1,0 +1,312 @@
+import {
+  closeOrDestroy,
+  Logger,
+  Milliseconds,
+  serializeError,
+  sleep
+} from '@node-ts/bus-core'
+import { createPool, Pool, PoolConnection, PoolOptions } from 'mysql2/promise'
+import { connect, Socket } from 'node:net'
+import { explainError } from './explain-error'
+import {
+  begin,
+  ErrorNumber,
+  hasErrorNumber,
+  MYSQL_PERSISTENCE_NAME,
+  run
+} from './mysql-sql'
+
+/**
+ * How long a connection is silent before TCP keepalive checks that the database's host still knows it. Without a delay,
+ * it's the system's, which is two hours on most.
+ */
+const KEEP_ALIVE_DELAY_MS: Milliseconds = 10_000
+
+/**
+ * How long the database gets to close a connection that was ended. Nothing waits for an answer on it by then.
+ */
+const CLOSE_TIMEOUT_MS: Milliseconds = 1_000
+
+/**
+ * How many times a transaction of the persistence itself is tried when it keeps deadlocking
+ */
+const MAX_TRIES = 10
+
+/**
+ * The longest wait before such a transaction is tried again
+ */
+const MAX_RETRY_DELAY_MS: Milliseconds = 200
+
+/**
+ * What the driver gives a function that creates its sockets. Its types don't have it.
+ */
+interface StreamOptions {
+  config: {
+    socketPath?: string
+    host: string
+    port: number
+    enableKeepAlive: boolean
+    keepAliveInitialDelay: number
+  }
+}
+
+/**
+ * Whether a connection URI can't be read as it was meant, because of a character in the password that has to be
+ * percent-encoded. With a password such as `123/x`, the URL ends at the slash, and what's before it would be the port.
+ */
+const isMisread = (uri: string): boolean => {
+  if (!URL.canParse(uri)) {
+    return true
+  }
+  const { pathname, search, hash } = new URL(uri)
+  return `${pathname}${search}${hash}`.includes('@')
+}
+
+const HELP =
+  'Check that the database is running, and the host, port, user, password and database in the `connection` setting of MysqlPersistence, or of the pool it is given'
+
+/**
+ * The pool of the persistence, which it either makes or is given
+ */
+export class MysqlConnections {
+  private readonly pool: Pool
+  private readonly sockets = new Set<Socket>()
+  /**
+   * The connections whose errors are logged. A connection with an error that nothing listens for ends the process.
+   */
+  private readonly watched = new WeakSet<object>()
+  private isDestroyed = false
+
+  /**
+   * @param settings the settings of the pool it makes
+   * @param logger returns the persistence's logger, which it doesn't have until it's prepared
+   * @param pool a pool to use instead
+   * @throws the error of the driver if the connection URI isn't valid, with what to check in its message and `help`
+   */
+  constructor(
+    private readonly settings: PoolOptions,
+    private readonly logger: () => Logger | undefined,
+    pool?: Pool
+  ) {
+    try {
+      this.pool = pool ?? createPool(this.track(settings))
+    } catch (error) {
+      this.explain(error)
+      throw error
+    }
+    if (!pool) {
+      this.pool.on('connection', connection =>
+        // The pool gives this event the connection itself, not the one with promises that its types say
+        this.watch(connection as unknown as PoolConnection['connection'])
+      )
+    }
+  }
+
+  /**
+   * Takes a connection out of the pool, which the caller releases or destroys
+   * @throws the error of the driver or Node.js if it can't connect, with what to check in its message and `help`
+   */
+  async checkOut(): Promise<PoolConnection> {
+    let connection: PoolConnection
+    try {
+      connection = await this.pool.getConnection()
+    } catch (error) {
+      this.explain(error)
+      throw error
+    }
+    this.watch(connection.connection)
+    return connection
+  }
+
+  /**
+   * Does something on a connection of the pool
+   */
+  async use<TResult>(
+    work: (connection: PoolConnection) => Promise<TResult>
+  ): Promise<TResult> {
+    const connection = await this.checkOut()
+    try {
+      return await work(connection)
+    } finally {
+      connection.release()
+    }
+  }
+
+  /**
+   * Does something in a short transaction of its own, and does it again if the database ended that because of a deadlock,
+   * since nothing of it was kept. Even a single statement needs one, for its isolation level.
+   */
+  async inTransaction<TResult>(
+    work: (connection: PoolConnection) => Promise<TResult>
+  ): Promise<TResult> {
+    for (let tries = 1; ; tries++) {
+      const connection = await this.checkOut()
+      try {
+        await begin(connection)
+        const result = await work(connection)
+        await run(connection, 'commit')
+        connection.release()
+        return result
+      } catch (error) {
+        await this.rollBack(connection)
+        if (
+          tries === MAX_TRIES ||
+          !hasErrorNumber(error, ErrorNumber.Deadlock)
+        ) {
+          throw error
+        }
+        this.logger()?.debug('A transaction deadlocked, so it is tried again', {
+          tries
+        })
+      }
+      await sleep(Math.random() * Math.min(2 ** tries * 5, MAX_RETRY_DELAY_MS))
+    }
+  }
+
+  /**
+   * Ends the pool, including one that was passed in
+   * @param signal once it's aborted, the connections of a pool it made are destroyed. It can't destroy those of one that
+   * was passed in, so it only stops waiting for them.
+   */
+  async dispose(signal?: AbortSignal): Promise<void> {
+    await closeOrDestroy(
+      async () => {
+        await this.pool.end()
+        await this.closed()
+      },
+      () => this.destroy(),
+      signal
+    )
+  }
+
+  private async rollBack(connection: PoolConnection): Promise<void> {
+    try {
+      await run(connection, 'rollback')
+      connection.release()
+    } catch {
+      // What failed is thrown already, and closing the connection rolls back too
+      connection.destroy()
+    }
+  }
+
+  private watch(connection: PoolConnection['connection']): void {
+    if (this.watched.has(connection)) {
+      return
+    }
+    this.watched.add(connection)
+    connection.on('error', (error: Error) =>
+      this.logger()?.warn(
+        'Lost a connection to MySQL. The pool connects again when one is needed, and the database rolls back what was not committed.',
+        { error: serializeError(error) }
+      )
+    )
+  }
+
+  /**
+   * Adds what tracks the sockets to connection settings, and TCP keepalive. Ending the pool waits for the database, so a
+   * database that doesn't answer needs its sockets destroyed.
+   */
+  private track(settings: PoolOptions): PoolOptions {
+    const createSocket = settings.stream as
+      ((options: StreamOptions) => Socket) | undefined
+    return {
+      ...settings,
+      keepAliveInitialDelay:
+        settings.keepAliveInitialDelay ?? KEEP_ALIVE_DELAY_MS,
+      stream: (options: StreamOptions) => {
+        const socket =
+          createSocket?.(options) ?? this.createSocket(options.config)
+        this.sockets.add(socket)
+        socket.once('close', () => this.sockets.delete(socket))
+        if (this.isDestroyed) {
+          process.nextTick(() => socket.destroy())
+        }
+        return socket
+      }
+    }
+  }
+
+  /**
+   * Creates a socket as the driver does when it isn't given one
+   */
+  private createSocket({
+    socketPath,
+    host,
+    port,
+    enableKeepAlive,
+    keepAliveInitialDelay
+  }: StreamOptions['config']): Socket {
+    if (socketPath) {
+      return connect(socketPath)
+    }
+    const socket = connect(port, host)
+    socket.setNoDelay(true)
+    if (enableKeepAlive) {
+      socket.setKeepAlive(true, keepAliveInitialDelay)
+    }
+    return socket
+  }
+
+  /**
+   * Waits for the database to close the connections that were ended, or closes them if it doesn't, since an open one keeps
+   * the process running
+   */
+  private async closed(): Promise<void> {
+    const timeout = setTimeout(() => this.destroy(), CLOSE_TIMEOUT_MS)
+    try {
+      await Promise.all(
+        [...this.sockets].map(
+          async socket =>
+            new Promise(resolve => {
+              socket.once('close', resolve)
+            })
+        )
+      )
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  /**
+   * Closes every connection at once, so whatever waits on one rejects. None can be made after it.
+   */
+  private destroy(): void {
+    this.isDestroyed = true
+    this.sockets.forEach(socket => socket.destroy())
+  }
+
+  /**
+   * Makes an error of connecting say which adapter and setting it was, without the user and password in it
+   */
+  private explain(error: unknown): void {
+    explainError(error, () => {
+      const failure = `${MYSQL_PERSISTENCE_NAME} can't connect to MySQL`
+      const { uri } = this.settings
+      if (uri && isMisread(uri)) {
+        return {
+          summary: `${failure}. Check that the \`uri\` in its \`connection\` setting is a valid URL, with characters such as # and / in the password percent-encoded`,
+          help: HELP
+        }
+      }
+      const address = this.address()
+      return {
+        summary: `${failure}${address ? ` at ${address}` : ''}. Check its \`connection\` setting`,
+        help: HELP
+      }
+    })
+  }
+
+  /**
+   * Where the pool connects to, if it can be read from it
+   */
+  private address(): string | undefined {
+    const { connectionConfig } = this.pool.pool.config as unknown as Partial<{
+      connectionConfig: StreamOptions['config']
+    }>
+    return (
+      connectionConfig &&
+      (connectionConfig.socketPath ??
+        `${connectionConfig.host}:${connectionConfig.port}`)
+    )
+  }
+}
