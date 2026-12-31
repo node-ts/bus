@@ -1,0 +1,76 @@
+{
+  "name": "@node-ts/bus-nats",
+  "version": "0.0.0",
+  "description": "Reliable events and sagas between TypeScript services on NATS: the JetStream transport for @node-ts/bus.",
+  "homepage": "https://node-ts.github.io/bus/transports/nats",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "commonjs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/node-ts/bus.git",
+    "directory": "packages/bus-nats"
+  },
+  "bugs": {
+    "url": "https://github.com/node-ts/bus/issues"
+  },
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "tsc",
+    "build:watch": "pnpm run build --incremental --watch --preserveWatchOutput"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@nats-io/jetstream": "^3.5.0",
+    "@nats-io/transport-node": "^3.5.0",
+    "@node-ts/bus-messages": "workspace:^",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@node-ts/bus-core": "workspace:^",
+    "@node-ts/bus-test": "workspace:^",
+    "typemoq": "^2.1.0",
+    "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "@node-ts/bus-core": "^2.0.0"
+  },
+  "keywords": [
+    "nats",
+    "jetstream",
+    "nats-jetstream",
+    "message-queue",
+    "pub-sub",
+    "event-driven",
+    "events",
+    "messaging",
+    "message-bus",
+    "retry",
+    "dead-letter-queue",
+    "microservices",
+    "typescript"
+  ]
+}
