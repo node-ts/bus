@@ -26,26 +26,26 @@ Every column is yours. Only `version` is for the library:
 
 :::
 
-`transactionDb()`, `transactionPrisma()` and `transactionManager()` join the bus' transaction. Copy the one you need from [Using an ORM with the outbox](/guide/outbox-orms), which has other libraries too.
+The first argument of each method is what you gave [`change()`](/ddd/repositories#change-one). Its type is the second one of `AggregateStore`, so the compiler knows your transaction. With another library or database, write the same three queries, and [check them](#check-it).
 
-On MySQL and MariaDB, write the same three queries with [`mysqlTransaction(ctx)`](/persistence/mysql#transactions), and [check them](#check-it).
+On the bus, the same store does: [`contextStore()`](/ddd/integration-events#putting-it-together) has it use the bus' transaction.
 
 ## MongoDB
 
-MongoDB needs [a replica set](/persistence/mongodb#transactions) for its transactions:
+MongoDB needs a replica set for its transactions, which can have a single server. Pass the session of `session.withTransaction()`:
 
 <<< @/snippets/ddd/mongodb-order-store.ts#store
 
 ## The rules for a store
 
-- **Run every query in the transaction of `ctx`.** One on a connection of your own is kept even if the message fails.
+- **Run every query in the transaction you're given.** One on another connection, such as the pool's, is kept even if the rest is rolled back.
 - **`load()` returns the state as it was saved**, with `undefined` if there's none. Look out for `null` where the state has no field, and for dates that come back as text.
 - **`insert()` returns `false` if the id is taken**, and doesn't throw.
 - **`update()` compares the version in the same statement that saves.** It returns `false` if the version is no longer `from`, and has written nothing then. Reading it first and saving after leaves a gap.
 - **The database keeps ids unique**, with a primary key or a unique index. Looking for the id before you insert leaves a gap too.
 - **The version is a number.** `pg` returns a `bigint` column as text, so use an `integer`.
 
-If many messages change one order, `load()` can lock its row with `for update`. The others then wait for their turn, and don't fail and try again.
+If many people change one order at once, `load()` can lock its row with `for update`. The others then wait for their turn, and don't fail and try again.
 
 ## Check it
 
@@ -53,7 +53,7 @@ Some of these mistakes only show when two things happen at once. `storeChecks()`
 
 <<< @/snippets/ddd/order-testing.ts#store
 
-Fill in every optional field in `create`, and change every field in `change`, so that a column you forget is noticed. `bus` is one with your persistence and `withOutbox()`. The orders it makes stay in the database, so use one for tests.
+Fill in every optional field in `create`, and change every field in `change`, so that a column you forget is noticed. `transaction` runs its work in a transaction of its own, such as `work => db.transaction(work)` with Drizzle. The orders it makes stay in the database, so use one for tests.
 
 ## See also
 

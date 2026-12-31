@@ -562,4 +562,4 @@ It stores dates as 2.0 does, as ISO strings, so they need [generated message typ
 
 ## @node-ts/ddd
 
-This package has versions of its own. 1.0 is a rewrite that needs version 2 of the bus: see [upgrading from 0.2](https://node-ts.github.io/bus/ddd/upgrading).
+This package has versions of its own. 1.0 is a rewrite, which publishes with version 2 of the bus or works without it: see [upgrading from 0.2](https://node-ts.github.io/bus/ddd/upgrading).

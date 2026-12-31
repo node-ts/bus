@@ -6,9 +6,13 @@ description: Change one DDD aggregate per transaction, let the others follow wit
 
 # Several aggregates and workflows
 
+::: info This page needs the bus
+The messages and workflows here are those of [@node-ts/bus](/guide/concepts).
+:::
+
 **Change one aggregate in each transaction.** If an order is paid for and the customer earns points, publish that the order is paid, and add the points in a handler of that message. The points are right a moment later, and neither has to wait for the other.
 
-It's a guideline that the library doesn't enforce. Two aggregates that one handler changes are kept or dropped together, if you [await one call before the next](/ddd/repositories#change-one-in-a-handler).
+It's a guideline that the library doesn't enforce. Two aggregates that one handler changes are kept or dropped together, if you [await one call before the next](/ddd/repositories#change-one).
 
 ## A process with several steps
 
@@ -30,4 +34,4 @@ And start it once for each order. The bus skips a copy of the same message, but 
 ## See also
 
 - [Workflows (sagas)](/guide/workflows)
-- [Testing a workflow](/ddd/testing#a-workflow)
+- [Testing a workflow](/ddd/testing#on-the-bus)

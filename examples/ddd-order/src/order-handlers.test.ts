@@ -9,7 +9,10 @@ import { orderRepository } from './order-repository.js'
 import { Order } from './order.js'
 
 const newOrder = () =>
-  Order.place('order-1', [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }])
+  Order.place({
+    id: 'order-1',
+    lines: [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }]
+  })
 
 /** Has the handler cancel an order, and returns what it publishes */
 const cancel = async (order: Order) => {

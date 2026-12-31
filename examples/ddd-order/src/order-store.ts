@@ -1,10 +1,13 @@
-import { postgresTransaction } from '@node-ts/bus-postgres'
 import type { AggregateStore } from '@node-ts/ddd'
+import type { PoolClient } from 'pg'
 import type { OrderState } from './order.js'
 
-export const orderStore: AggregateStore<OrderState> = {
-  async load(ctx, id) {
-    const { rows } = await postgresTransaction(ctx).query(
+/** All that the store needs of a transaction */
+export type Client = Pick<PoolClient, 'query'>
+
+export const orderStore: AggregateStore<OrderState, Client> = {
+  async load(client, id) {
+    const { rows } = await client.query(
       'select id, lines, status, version from orders where id = $1',
       [id]
     )
@@ -15,8 +18,8 @@ export const orderStore: AggregateStore<OrderState> = {
     return { state, version }
   },
 
-  async insert(ctx, { id, lines, status }, version) {
-    const { rowCount } = await postgresTransaction(ctx).query(
+  async insert(client, { id, lines, status }, version) {
+    const { rowCount } = await client.query(
       `insert into orders (id, lines, status, version) values ($1, $2, $3, $4)
        on conflict do nothing`,
       [id, JSON.stringify(lines), status, version]
@@ -24,8 +27,8 @@ export const orderStore: AggregateStore<OrderState> = {
     return rowCount === 1
   },
 
-  async update(ctx, { id, lines, status }, { from, to }) {
-    const { rowCount } = await postgresTransaction(ctx).query(
+  async update(client, { id, lines, status }, { from, to }) {
+    const { rowCount } = await client.query(
       `update orders set lines = $2, status = $3, version = $4
        where id = $1 and version = $5`,
       [id, JSON.stringify(lines), status, to, from]

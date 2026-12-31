@@ -1,12 +1,12 @@
 ---
-title: 3. In Postgres
+title: 2. In Postgres
 titleTemplate: 'DDD tutorial: save an aggregate in Postgres | @node-ts/ddd'
-description: Save a DDD aggregate in Postgres with plain SQL, in the same transaction as its events, and check that two changes at once can't overwrite each other.
+description: Save a DDD aggregate in Postgres with plain SQL, in your own transaction, and check that two changes at once can't overwrite each other.
 ---
 
-# 3. In Postgres
+# 2. In Postgres
 
-An order that's saved while its event is lost is never emailed about. An event about an order that wasn't saved is worse. On this page both are saved in one database transaction, and then two messages change one order at the same moment. The order, the repository and the handlers stay as they are.
+On this page the order is saved in a database, and then two people change it at the same moment. The order itself stays as it is.
 
 ## Start Postgres
 
@@ -26,7 +26,7 @@ The first time, this downloads Postgres and creates the table. If it says that p
 
 ## Write the store
 
-The repository needs three queries from you: to load an order, to insert a new one, and to update one.
+The library needs three queries from you: to load an order, to insert a new one, and to update one.
 
 ::: code-group
 
@@ -36,8 +36,8 @@ The repository needs three queries from you: to load an order, to insert a new o
 
 :::
 
-- **`postgresTransaction(ctx)`** runs a query in the transaction that the bus opened for the message. A query on a connection of your own would be saved even if the message fails.
-- **`version` counts how often the order was saved.** `update()` only changes the row if the version is still the one that was loaded. So if two messages change one order at once, the second doesn't overwrite the first.
+- **The queries run on the client they're given**, which has your transaction open. `inTransaction()` in `postgres.ts` opens one. With Drizzle or Prisma, you'd use theirs.
+- **`version` counts how often the order was saved.** `update()` only changes the row if the version is still the one that was loaded. So if two people change one order at once, the second doesn't overwrite the first.
 
 ## Check it
 
@@ -46,14 +46,6 @@ Such mistakes only show when two things happen at once, so `storeChecks()` tries
 ::: code-group
 
 <<< @/../examples/ddd-order/src/order-store.test.ts [src/order-store.test.ts]
-
-:::
-
-Tell the bus to use Postgres. The highlighted lines are the ones that changed:
-
-::: code-group
-
-<<< @/../examples/ddd-order/src/bus.ts{4,11,13,16-19,22-23} [src/bus.ts]
 
 :::
 
@@ -76,27 +68,29 @@ npm test
 
 To see what they find, change `version = $5` in the update to `$5 = $5::integer`, so that any version will do. The checks about a version that's no longer the last and about two changes at once then fail, and say what to look for. Change it back before you go on.
 
-## Run it
+## Save an order
+
+The **repository** puts the order and its queries together. `index.ts` places an order and cancels it, as a web shop would:
 
 ::: code-group
 
-```sh [Shop]
+<<< @/ddd/tutorial/steps/postgres/src/order-repository.ts [src/order-repository.ts]
+
+<<< @/ddd/tutorial/steps/postgres/src/index.ts [src/index.ts]
+
+:::
+
+```sh
 npm run dev
 ```
 
-:::
-
-::: code-group
-
-```text [Shop]
-Waiting for messages. Press Ctrl+C to stop.
-Email: thanks for order …, that's 9000 cents
-Email: order … is cancelled
+```text
+The order is cancelled [ OrderCancelled { type: 'OrderCancelled', reason: 'Too expensive' } ]
 ```
 
-:::
+`change()` loads the order, calls your function and saves the order. It returns the new state, and the events that the order recorded, which you could log or save in a table.
 
-It looks the same, but now the order is in the database. It was saved twice, when it was placed and when it was cancelled:
+The order was saved twice, when it was placed and when it was cancelled:
 
 ```sh
 docker compose exec postgres psql -U postgres -c "select status, version from orders where status = 'cancelled'"
@@ -106,66 +100,36 @@ docker compose exec postgres psql -U postgres -c "select status, version from or
 … cancelled | 2
 ```
 
-Press Ctrl+C in the Shop terminal to stop it.
-
 ## Two changes at once
 
-A customer cancels an order at the very moment that their payment arrives. Both handlers load an order that nobody has paid for yet, so both changes look fine. That takes bad luck, so this script helps it along:
+A customer cancels an order at the very moment that their payment arrives. That takes bad luck, so this script helps it along:
 
 ::: code-group
 
-<<< @/../examples/ddd-order/src/two-at-once.ts [src/two-at-once.ts]
+<<< @/ddd/tutorial/steps/postgres/src/two-at-once.ts [src/two-at-once.ts]
 
 :::
 
-::: code-group
-
-```sh [Shop]
+```sh
 npm run build && node dist/two-at-once.js
 ```
 
-:::
-
-::: code-group
-
-```text [Shop]
-Waiting for messages. Press Ctrl+C to stop.
-Email: thanks for order …, that's 9000 cents
-@node-ts/bus-core:service-bus Message was unsuccessfully handled {
-  messageName: 'sales/cancel-order',
-  failedAttempts: 1,
-…Order was saved by someone else since it was loaded…
-Email: order … is paid for, so it goes ahead
-```
-
-:::
-
-The payment was saved first. When the cancellation was to be saved, the order had another version than the one it had loaded. So nothing of it was saved, and the bus handled the message again a moment later. By then the order was paid for, and it refused. **You wrote no code for that**, other than the rule in `order.ts`.
-
-The order was saved three times: when it was placed, when it was paid for, and when it refused.
-
-```sh
-docker compose exec postgres psql -U postgres -c "select status, version from orders where status = 'paid' and version > 2"
-```
-
 ```text
-… paid | 3
+Not cancelled: Order was saved by someone else since it was loaded
+The order is paid [ CancellationRefused { type: 'CancellationRefused' } ]
 ```
 
-Press Ctrl+C in the Shop terminal, and remove the database:
-
-```sh
-docker compose down --volumes
-```
+The cancellation loaded an order that nobody had paid for, so it looked fine. But when it was to be saved, the order had another version, so nothing of it was. The second time, the order was paid for, and it refused. **The rule in `order.ts` decided**, although the two came at once.
 
 ## What you have
 
-- **The rules are in one file**, which knows nothing of messages or databases.
-- **An order and its events are saved together.** If the process stops halfway, the message is handled again. If it stops after the order was saved, the events were saved with it, and are sent when a service starts again.
-- **Two changes at once can't overwrite each other.** The bus handles the second again, with the order as it is by then.
+- **The rules are in one file**, which knows nothing of databases.
+- **Two changes at once can't overwrite each other.** You run the second again, with the order as it is by then.
+
+If that's all you need, you're done: `docker compose down --volumes` removes the database. If other services have to hear what happened to an order, leave it running for the [next page](/ddd/tutorial/handlers).
 
 ## See also
 
-- [Several aggregates and workflows](/ddd/workflows), for what to do when nobody pays
+- [Saving an aggregate](/ddd/repositories), with other drivers and in a route
 - [Concurrent changes and duplicates](/ddd/concurrency)
 - [Stores for Drizzle, Prisma, TypeORM and MongoDB](/ddd/stores)

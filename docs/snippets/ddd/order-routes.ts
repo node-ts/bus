@@ -1,22 +1,23 @@
-import { BusInstance } from '@node-ts/bus-core'
-import { AggregateAlreadyExists, Repository } from '@node-ts/ddd'
+import { AggregateAlreadyExists } from '@node-ts/ddd'
+import { Pool } from 'pg'
+import { inTransaction } from './in-transaction.js'
+import { orders } from './order-repository.js'
 import { Order, OrderInvalid, OrderLine } from './order.js'
 
 // #region route
 /** PUT /orders/:orderId, where the client makes up the id */
 export const putOrder = async (
-  bus: BusInstance,
-  orders: Repository<Order>,
+  pool: Pool,
   orderId: string,
   lines: OrderLine[]
 ): Promise<Response> => {
   try {
-    await bus.transaction(async ctx =>
-      orders.add(ctx, Order.place(orderId, lines))
+    await inTransaction(pool, client =>
+      orders.add(client, Order.place({ id: orderId, lines }))
     )
     return new Response(null, { status: 201 })
   } catch (error) {
-    // Nothing was saved or published
+    // Nothing was saved
     if (error instanceof OrderInvalid) {
       return new Response(error.message, { status: 422 })
     }

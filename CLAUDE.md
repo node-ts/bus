@@ -47,7 +47,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-mongodb`: a persistence.
 - `bus-opentelemetry`: tracing and metrics middleware.
 - `bus-nestjs`: `BusModule` for NestJS.
-- `ddd`: aggregates saved with their domain events, for domain-driven design. The bus and its docs never need it, and it has versions of its own.
+- `ddd`: aggregates saved in a transaction of the application's own, or with their events published on the bus, for domain-driven design. Neither needs the other, and it has versions of its own.
 - `bus-cli`: `bus provision`, `bus prune`, `bus failed` and `bus generate-message-types`.
 - `create-bus-app`: `npm create @node-ts/bus-app`, which creates a service from its template.
 - `examples/` holds projects that run with the packages from npm. They aren't in the pnpm workspace.

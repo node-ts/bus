@@ -1,8 +1,8 @@
 import { AggregateStore } from '@node-ts/ddd'
 import { and, eq } from 'drizzle-orm'
+import { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { integer, jsonb, pgTable, text } from 'drizzle-orm/pg-core'
 import { OrderLine, OrderState } from '../../ddd/order.js'
-import { transactionDb } from '../drizzle.js'
 
 export const orders = pgTable('orders', {
   id: text().primaryKey(),
@@ -12,12 +12,9 @@ export const orders = pgTable('orders', {
   version: integer().notNull()
 })
 
-export const orderStore: AggregateStore<OrderState> = {
-  async load(ctx, id) {
-    const [row] = await transactionDb(ctx)
-      .select()
-      .from(orders)
-      .where(eq(orders.id, id))
+export const orderStore: AggregateStore<OrderState, NodePgDatabase> = {
+  async load(tx, id) {
+    const [row] = await tx.select().from(orders).where(eq(orders.id, id))
     if (!row) {
       return undefined
     }
@@ -25,16 +22,16 @@ export const orderStore: AggregateStore<OrderState> = {
     return { state: note === null ? order : { ...order, note }, version }
   },
 
-  async insert(ctx, state, version) {
-    const { rowCount } = await transactionDb(ctx)
+  async insert(tx, state, version) {
+    const { rowCount } = await tx
       .insert(orders)
       .values({ ...state, version })
       .onConflictDoNothing()
     return rowCount === 1
   },
 
-  async update(ctx, { id, ...order }, { from, to }) {
-    const { rowCount } = await transactionDb(ctx)
+  async update(tx, { id, ...order }, { from, to }) {
+    const { rowCount } = await tx
       .update(orders)
       // Drizzle leaves out what's undefined, so clear the note with null
       .set({ ...order, note: order.note ?? null, version: to })

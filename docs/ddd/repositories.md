@@ -1,74 +1,92 @@
 ---
-title: Saving an aggregate with its events
-titleTemplate: 'Repository pattern with a transactional outbox in TypeScript | @node-ts/ddd'
-description: The DDD repository pattern in TypeScript. Save an aggregate and publish its domain events in one transaction, so that neither is ever lost.
+title: Saving an aggregate
+titleTemplate: 'Repository pattern in TypeScript, on your own ORM or SQL | @node-ts/ddd'
+description: The DDD repository pattern in TypeScript. Load, change and save an aggregate in your own database transaction, without overwriting what someone else changed.
 ---
 
-# Saving an aggregate with its events
+# Saving an aggregate
 
-If an order is saved and its event is lost, it's never shipped. If the event is sent and the order isn't saved, that's worse. A repository keeps both in one database transaction, or neither.
+A repository loads an aggregate, has you change it, and saves it. It does so in a transaction that you opened, with your own ORM or driver. This page needs no bus. [Publishing events](/ddd/integration-events) adds it.
 
 ## Define the repository
 
-Define one for each kind of aggregate, and share it between your handlers and routes:
+Define one for each kind of aggregate, and share it in your application:
 
 <<< @/snippets/ddd/order-repository.ts#repository
 
-- `store` has the [queries](/ddd/stores) that load and save an order.
-- `publish` says what to tell other services about each domain event, or `'private'` for nothing. If one is missing, it doesn't compile. [Domain and integration events](/ddd/integration-events) says why the two are separate.
+`store` has the [queries](/ddd/stores) that load and save an order.
 
-The bus' [outbox](/guide/outbox) stores the messages in your database, in the same transaction as the order, and sends them once that's committed. The repository needs it, so turn it on:
+## Change one
 
-<<< @/snippets/ddd/order-bus.ts#configure
+Open a transaction as you always do, and pass it on:
 
-## Change one in a handler
+<<< @/snippets/ddd/order-repository.ts#change
 
-<<< @/snippets/ddd/order-handlers.ts#handlers
+`change()` loads the order, calls your function, and saves the order if nobody else did in the meantime. What you pass goes to your store as it is, so it's whatever your library runs the queries of a transaction on:
 
-`change()` loads the order, calls your function, saves the order and publishes its events. If anything throws, nothing is kept, and the message is [tried again](/guide/recoverability).
+| With          | Pass                                                         |
+| ------------- | ------------------------------------------------------------ |
+| `pg`          | The client, after `begin`                                    |
+| Drizzle, Knex | The `tx` or `trx` that `transaction()` gives your function   |
+| Prisma        | The `tx` that `$transaction()` gives your function           |
+| TypeORM       | The `EntityManager` that `transaction()` gives your function |
+| MongoDB       | The session                                                  |
 
-**The function can't be async**, so that nothing slow happens between loading and saving. Fetch what it needs first, and pass it in.
+`pg` has no function for a transaction, so `inTransaction()` is a small one of our own:
 
-An order that's paid for can't be cancelled, but that's [no reason to fail](/ddd/aggregates#when-the-answer-is-no): the order records that it refused, and the message is done.
+<<< @/snippets/ddd/in-transaction.ts
 
-**Await one call before you make the next.** With `Promise.all()`, one that's refused rejects at once. If you catch that, the calls to other repositories may not have ended when the transaction is committed, and their changes can be lost.
+**The function you give `change()` can't be async**, so that nothing slow happens between loading and saving. Fetch what it needs first, and pass it in.
 
-## Add one in a route
+**Await one call before you make the next.** Calls to one repository wait for each other, but those to two don't. If one fails and you catch the error of a `Promise.all()`, the others may still be running when you commit.
 
-Outside a handler, `bus.transaction()` gives the context:
+## Add one
+
+`add()` saves a new one. In a route, that looks like this:
 
 <<< @/snippets/ddd/order-routes.ts#route
 
-Nothing tries a request again, so answer with the error. **Let errors out of `bus.transaction()`**, as here. If you catch one of the order's own inside it, the rest of the work is committed.
-
 The client makes up the order's id. If it loses the connection, it can send the same request again, and doesn't get two orders. The answer is then 409, which means that the first one worked, if it's the same order.
+
+## What happened
+
+`change()` and `add()` return the events that the order recorded, with its state. To keep a history, save them in the same transaction:
+
+<<< @/snippets/ddd/order-repository.ts#audit
+
+**Anything outside the database has to wait for the commit**, such as an email. Before that, the order can still be rolled back. After it, your process can stop before it's done, and then nobody hears of the event. If that's a problem, [use the bus](/ddd/integration-events), which saves what has to be sent with the order.
 
 ## What it refuses
 
-With each of these errors, that change isn't saved and its events aren't published:
+With each of these errors, that change isn't saved:
 
-| Error                          | When                                                                                                    |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `AggregateNotFound`            | `change()` finds none with that id                                                                      |
-| `AggregateAlreadyExists`       | `add()` finds one with that id                                                                          |
-| `AggregateChangedConcurrently` | Someone else [saved it](/ddd/concurrency) since it was loaded                                           |
-| `AggregateAlreadySaved`        | A method was called after the aggregate was saved. What was saved before stays, and this change is lost |
-| `AggregateIdChanged`           | The function changed the `id`                                                                           |
-| `ChangeNotSynchronous`         | The function you gave `change()` returned a promise                                                     |
-| `TransactionMissing`           | The context has no transaction. Add `withOutbox()`                                                      |
-| `FailTransactionMissing`       | `@node-ts/bus-core` is too old for `bus.transaction()` with a repository. Upgrade it                    |
+| Error                          | When                                                                                                                                     |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `AggregateNotFound`            | `change()` finds none with that id                                                                                                       |
+| `AggregateAlreadyExists`       | `add()` finds one with that id                                                                                                           |
+| `AggregateChangedConcurrently` | Someone else [saved it](/ddd/concurrency) since it was loaded                                                                            |
+| `AggregateAlreadySaved`        | A method was called after the aggregate was saved. What was saved before stays, and this change is lost                                  |
+| `AggregateIdChanged`           | A change has another `id`                                                                                                                |
+| `ChangeNotSynchronous`         | The function you gave `change()` returned a promise                                                                                      |
+| `TransactionMissing`           | You passed no transaction. With `publish`, the bus needs `withOutbox()`                                                                  |
+| `PublishMissing`               | You passed the context of the bus to a repository without `publish`, whose events would be lost. [Add it](/ddd/integration-events)       |
+| `FailTransactionMissing`       | The repository has `publish`, and the context can't roll back. Upgrade `@node-ts/bus-core`, or leave out `publish` to save without a bus |
 
-Code that isn't type checked can also get `EventNotTranslated`, `TranslationNotAMessage`, `ChangeResultInvalid` or `StoreResultInvalid`, when your `publish` map, function or store returns something else than it should.
-
-**Let the error out**, and the whole transaction is rolled back. If you catch it, it depends:
-
-- **Ones you may well expect:** after `AggregateNotFound`, `AggregateAlreadyExists` or an error that your aggregate threw, the rest of the work is kept.
-- **Any other that `add()` or `change()` throws:** nothing is kept, even if you catch it. In a handler, the message is tried again. `bus.transaction()` rejects with `TransactionRolledBack`.
+Code that isn't type checked can also get `ChangeResultInvalid`, `StoreResultInvalid`, `EventNotTranslated` or `TranslationNotAMessage`, when your function, store or `publish` map returns something else than it should.
 
 The text of an error has no id in it, since an id can be personal data and errors are logged. `error.aggregateId` has it.
+
+## Let errors out
+
+**Let every error out of your transaction, so that it's rolled back**, and catch it around that, as the route above does. The library can't roll back a transaction that's yours. If you catch an error inside and commit, the rest of the work is saved without that change:
+
+- After `AggregateNotFound`, `AggregateAlreadyExists`, `AggregateChangedConcurrently` or an error of the aggregate's own, that's all. Nothing of the change was written, so it's safe if it's what you want.
+- After an error of your store or database, part of the change may have been written. Never commit after one.
+
+[On the bus](/ddd/integration-events#when-something-fails), that's done for you.
 
 ## See also
 
 - [Stores for Postgres, MongoDB and ORMs](/ddd/stores)
-- [Transactional outbox](/guide/outbox)
+- [Concurrent changes](/ddd/concurrency)
 - [`defineRepository`](/api/ddd/functions/defineRepository) in the API reference

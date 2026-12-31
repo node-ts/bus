@@ -14,7 +14,7 @@ Add these three files to an empty folder. The tab above each is its path:
 
 ::: code-group
 
-<<< @/../examples/ddd-order/package.json [package.json]
+<<< @/ddd/tutorial/steps/aggregate/package.json [package.json]
 
 <<< @/../examples/ddd-order/tsconfig.json [tsconfig.json]
 
@@ -37,11 +37,12 @@ npm install
 :::
 
 - **Each method is something the business does with an order**, and checks whether it's allowed. Nothing else changes an order, so nothing can get around the rules.
-- **`record()` says what happened and changes the state**, in one call. What it records are the order's **domain events**.
+- **`record()` says what happened and what that changes**, in one call. It keeps the other fields as they are.
+- **What it records are the order's domain events.** `DomainEvent()` makes a class of each, from its type and its fields.
 - **The state is plain data**, which any database can store.
-- **Nothing here knows of a database or a message.** You'll add both without changing this file.
+- **Nothing here knows of a database.** You'll add one without changing this file.
 
-`cancel()` does nothing to an order that's cancelled already. A message can arrive twice, so a second one has to be harmless.
+`cancel()` does nothing to an order that's cancelled already. A customer may click twice, so the second time has to be harmless.
 
 An order that's paid for can't be cancelled any more. That's ordinary business, so it isn't an error: the order records `CancellationRefused`, and the customer can be told. An order without lines makes no sense, so there `place()` [throws](/ddd/aggregates#when-the-answer-is-no).
 
@@ -66,7 +67,7 @@ npm test
 
 ## What you have
 
-The rules of an order are in one place, and their tests take milliseconds. But the order is gone when the process ends, and nobody hears about it. The [next page](/ddd/tutorial/handlers) tells the others.
+The rules of an order are in one place, and their tests take milliseconds. But the order is gone when the process ends. The [next page](/ddd/tutorial/postgres) saves it.
 
 ## See also
 

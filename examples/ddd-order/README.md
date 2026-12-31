@@ -1,6 +1,6 @@
 # An aggregate
 
-Domain-driven design with [@node-ts/ddd](https://node-ts.github.io/bus/ddd): an order that protects its own rules, saved in Postgres in the same transaction as the events that [@node-ts/bus](https://node-ts.github.io/bus) publishes about it. The [tutorial](https://node-ts.github.io/bus/ddd/tutorial) builds it from an empty folder.
+Domain-driven design with [@node-ts/ddd](https://node-ts.github.io/bus/ddd): an order that protects its own rules, and is saved in Postgres. Then [@node-ts/bus](https://node-ts.github.io/bus) publishes what happened to it, in the same transaction. The [tutorial](https://node-ts.github.io/bus/ddd/tutorial) builds it from an empty folder.
 
 With Node.js 24 or later, and Docker running:
 
@@ -24,13 +24,21 @@ Press Ctrl+C in the Shop terminal to stop it. `docker compose down --volumes` re
 
 ## What's in it
 
-| File in `src`           | What it does                                                            |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `order.ts`              | The order, its rules and its domain events. It imports only `Aggregate` |
-| `messages.ts`           | The messages that other services send and get                           |
-| `order-repository.ts`   | Which message to publish for each domain event                          |
-| `order-store.ts`        | The queries that load and save an order                                 |
-| `order-handlers.ts`     | Cancel an order, and mark it as paid                                    |
-| `other-services.ts`     | Stands in for the services that email the customer and take payments    |
-| `bus.ts`, `postgres.ts` | Put it together                                                         |
-| `two-at-once.ts`        | Has a payment and a cancellation change one order at the same moment    |
+These files in `src` don't need the bus:
+
+| File             | What it does                                                            |
+| ---------------- | ----------------------------------------------------------------------- |
+| `order.ts`       | The order, its rules and its domain events. It imports only the library |
+| `order-store.ts` | The queries that load and save an order                                 |
+| `postgres.ts`    | A transaction of the application's own, in which the queries are tested |
+
+And these do:
+
+| File                  | What it does                                                         |
+| --------------------- | -------------------------------------------------------------------- |
+| `messages.ts`         | The messages that other services send and get                        |
+| `order-repository.ts` | Which message to publish for each domain event                       |
+| `order-handlers.ts`   | Cancel an order, and mark it as paid                                 |
+| `other-services.ts`   | Stands in for the services that email the customer and take payments |
+| `bus.ts`              | Puts it together                                                     |
+| `two-at-once.ts`      | Has a payment and a cancellation change one order at the same moment |

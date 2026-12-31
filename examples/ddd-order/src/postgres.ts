@@ -1,13 +1,25 @@
-import { PostgresPersistence, PostgresTransport } from '@node-ts/bus-postgres'
+import { Pool, type PoolClient } from 'pg'
 
-const connection = {
+export const connection = {
   connectionString: 'postgres://postgres:postgres@localhost:5433/postgres'
 }
 
-/** Runs each message in a transaction, and keeps what it publishes in that */
-export const createPersistence = () =>
-  new PostgresPersistence({ connection, schemaName: 'bus' })
+export const pool = new Pool(connection)
 
-/** Queues the messages in Postgres too, so there's no broker to run */
-export const createTransport = () =>
-  new PostgresTransport({ connection, schemaName: 'bus', queueName: 'orders' })
+/** Commits what the work did, or rolls it back if it throws */
+export const inTransaction = async <T>(
+  work: (client: PoolClient) => Promise<T>
+): Promise<T> => {
+  const client = await pool.connect()
+  try {
+    await client.query('begin')
+    const result = await work(client)
+    await client.query('commit')
+    return result
+  } catch (error) {
+    await client.query('rollback')
+    throw error
+  } finally {
+    client.release()
+  }
+}
