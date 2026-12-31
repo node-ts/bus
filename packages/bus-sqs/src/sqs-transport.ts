@@ -57,7 +57,11 @@ import {
   isRefusedBySnsPolicy,
   isTopicMissing
 } from './aws-error'
-import { SqsTransportDisposed, SqsVisibilityTimeoutUnknown } from './error'
+import {
+  SqsMessageNoLongerHeld,
+  SqsTransportDisposed,
+  SqsVisibilityTimeoutUnknown
+} from './error'
 import { PendingReads } from './pending-reads'
 import { parseQueueAddress, QueueAddress } from './queue-address'
 import { isFifo, resolveQueueUrl } from './queue-resolvers'
@@ -156,6 +160,12 @@ const getInstant = (): Instant => ({
 
 const millisecondsSince = ({ monotonic, wall }: Instant): Milliseconds =>
   Math.max(performance.now() - monotonic, Date.now() - wall)
+
+/**
+ * Ends a request that isn't answered in time. `AbortSignal.timeout()` only takes whole numbers from 0.
+ */
+const abortAfter = (delay: Milliseconds): AbortSignal =>
+  AbortSignal.timeout(Math.max(0, Math.ceil(delay)))
 
 /**
  * What the transport keeps of a message it received
@@ -756,6 +766,8 @@ export class SqsTransport implements Transport<SQSMessage> {
    * then deletes it from the service queue
    * @param transportMessage the message to dead-letter
    * @param failure why and where it failed
+   * @throws SqsMessageNoLongerHeld if its visibility timeout has ended, so SQS delivers it again. A message this transport
+   * didn't receive, such as one from a Lambda event, is taken to be held.
    */
   async fail(
     transportMessage: TransportMessage<SQSMessage>,
@@ -779,7 +791,8 @@ export class SqsTransport implements Transport<SQSMessage> {
    * copy on every attempt, so it's sent again with less of the metadata, which still says whose the message is, and then
    * without it. The limits aren't checked here, since they've changed before and the maximum size is set on each queue.
    *
-   * If the copy can't be sent, the message is kept on the service queue.
+   * If the copy can't be sent, the message is kept on the service queue. It isn't sent once the message's visibility timeout
+   * has ended, since every receiver that had the message would add one.
    */
   private async deadLetterSqsMessage(
     sqsMessage: SQSMessage,
@@ -804,6 +817,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       error: { ...error, message: message.slice(0, SHORT_ERROR_LENGTH) }
     }
     for (const kept of [failure, shorter, undefined]) {
+      await this.assertHeld(sqsMessage, failure)
       // A replayed message still has the metadata of its earlier failure, which would give the wrong reason
       const messageAttributes = { ...copy.MessageAttributes }
       delete messageAttributes[FAILURE_HEADER]
@@ -837,6 +851,19 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
 
     await this.deleteSqsMessage(sqsMessage)
+  }
+
+  /**
+   * @throws SqsMessageNoLongerHeld if SQS may have delivered the message to another receiver
+   */
+  private async assertHeld(
+    sqsMessage: SQSMessage,
+    { messageId }: MessageFailure
+  ): Promise<void> {
+    const receipt = this.receipts.get(sqsMessage)
+    if (receipt && (await this.hasLeaseEnded(receipt))) {
+      throw new SqsMessageNoLongerHeld(sqsMessage.MessageId, messageId)
+    }
   }
 
   async readNextMessage(): Promise<TransportMessage<SQSMessage> | undefined> {
@@ -998,7 +1025,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     const renewal = this.renew(
       raw,
       receipt,
-      AbortSignal.timeout(Math.ceil(receipt.leaseMs / 3))
+      performance.now() + receipt.leaseMs / 3
     )
     receipt.renewal = renewal.catch(() => undefined)
     return renewal
@@ -1174,16 +1201,20 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
   }
 
+  /**
+   * @param answerBy when to give up, on the clock of `performance.now()`
+   */
   private async renew(
     message: SQSMessage,
     receipt: SqsReceipt,
-    abortSignal: AbortSignal
+    answerBy: Milliseconds
   ): Promise<boolean> {
-    await this.updateLease(receipt, abortSignal)
+    await this.updateLease(receipt, abortAfter(answerBy - performance.now()))
     if (await this.hasLeaseEnded(receipt)) {
       return false
     }
     const heldSince = getInstant()
+    const msLeft = receipt.leaseMs! - millisecondsSince(receipt.heldSince)
     const leaseMs = Math.max(receipt.leaseMs!, this.visibilityTimeout!.ms)
     await this.sqs.send(
       new ChangeMessageVisibilityCommand({
@@ -1191,7 +1222,12 @@ export class SqsTransport implements Transport<SQSMessage> {
         ReceiptHandle: message.ReceiptHandle!,
         VisibilityTimeout: leaseMs / MILLISECONDS_IN_SECONDS
       }),
-      { abortSignal }
+      {
+        // One that's answered after the lease may have got there once SQS had given the message to another receiver
+        abortSignal: abortAfter(
+          Math.min(answerBy - heldSince.monotonic, msLeft)
+        )
+      }
     )
     Object.assign(receipt, { heldSince, leaseMs, isRenewed: true })
     return true
@@ -1201,6 +1237,8 @@ export class SqsTransport implements Transport<SQSMessage> {
    * Whether a message's visibility timeout has ended. It's taken not to have if that timeout isn't known.
    */
   private async hasLeaseEnded(receipt: SqsReceipt): Promise<boolean> {
+    // It may only have been read since the message was received
+    receipt.leaseMs ??= this.leaseMs
     const isOver = () =>
       !!receipt.leaseMs &&
       millisecondsSince(receipt.heldSince) >= receipt.leaseMs
@@ -1208,7 +1246,9 @@ export class SqsTransport implements Transport<SQSMessage> {
       return false
     }
     // If it can't be read, what's known counts
-    await this.updateLease(receipt).catch(() => undefined)
+    await this.updateLease(receipt, abortAfter(TIMEOUT_READ_MS)).catch(
+      () => undefined
+    )
     return isOver()
   }
 
@@ -1248,7 +1288,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   private async tryReadVisibilityTimeout(): Promise<void> {
     try {
-      await this.readVisibilityTimeout(AbortSignal.timeout(TIMEOUT_READ_MS))
+      await this.readVisibilityTimeout(abortAfter(TIMEOUT_READ_MS))
     } catch (error) {
       const isDenied = isAccessDenied(error)
       if (!isDenied) {

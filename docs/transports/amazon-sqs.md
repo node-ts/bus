@@ -182,6 +182,8 @@ If the bus isn't allowed to read it, such as because its role was made for an ea
 
 SQS holds a message for at most 12 hours after it was received, however often it's renewed.
 
+If a handler fails after its message's visibility timeout has ended, the bus neither retries nor dead-letters the message, since another instance may already have it. SQS delivers it again, and that delivery decides what happens to it. A message that was to be dead-lettered has the [outcome](/guide/wide-events#what-an-event-holds) `settlement-failed`, with the error `SqsMessageNoLongerHeld`. If every delivery takes too long, the [redrive policy](/guide/recoverability#the-sqs-redrive-policy) dead-letters the message, so keep one on a queue that you create yourself.
+
 ### Encryption
 
 SQS encrypts new queues with keys of its own, which needs nothing from you. To use a KMS key instead, use a customer managed one: SNS can't deliver to a queue that's encrypted with the AWS managed key, `alias/aws/sqs`, since you can't change that key's policy.
