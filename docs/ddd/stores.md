@@ -28,7 +28,18 @@ Every column is yours. Only `version` is for the library:
 
 The first argument of each method is what you gave [`change()`](/ddd/repositories#change-one). Its type is the second one of `AggregateStore`, so the compiler knows your transaction. With another library or database, write the same three queries, and [check them](#check-it).
 
-On the bus, the same store does: [`contextStore()`](/ddd/integration-events#putting-it-together) has it use the bus' transaction.
+**Each store refuses what isn't a transaction**, since the order would be saved outside yours:
+
+| With             | How                                                                                                   |
+| ---------------- | ----------------------------------------------------------------------------------------------------- |
+| `pg`, Drizzle    | A pool, or the `db` on one, doesn't compile. The repository refuses it too, with `TransactionMissing` |
+| Prisma           | The client itself doesn't compile. Nothing tells the two apart when it runs, so don't cast it         |
+| TypeORM, MongoDB | The types are the same, so the store checks that a transaction is open                                |
+| Knex, Kysely     | Use their own types, `Knex.Transaction` and `Transaction`, in your store                              |
+
+None of them notices a `pg` client on which nobody ran `begin`.
+
+On the bus, the same store does: [`busStore()`](/ddd/integration-events#putting-it-together) has it use the bus' transaction. Don't pass that transaction to `change()` yourself, or [no events are published](/ddd/integration-events#moving-to-the-bus).
 
 ## MongoDB
 

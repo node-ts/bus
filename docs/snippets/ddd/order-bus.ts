@@ -1,6 +1,6 @@
 import { Bus, BusInstance } from '@node-ts/bus-core'
 import { PostgresPersistence, postgresTransaction } from '@node-ts/bus-postgres'
-import { BusContext, contextStore, Repository } from '@node-ts/ddd'
+import { BusContext, busStore, Repository } from '@node-ts/ddd'
 import { cancelOrderHandler, paymentReceivedHandler } from './order-handlers.js'
 import { orderRepository } from './order-publishing.js'
 import { orderStore } from './order-store.js'
@@ -9,7 +9,7 @@ import { NewOrder, Order } from './order.js'
 
 export const configureBus = (persistence: PostgresPersistence) => {
   // #region configure
-  const orders = orderRepository(contextStore(orderStore, postgresTransaction))
+  const orders = orderRepository(busStore(orderStore, postgresTransaction))
 
   const bus = Bus.configure()
     .withPersistence(persistence)

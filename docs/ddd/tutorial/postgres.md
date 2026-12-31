@@ -36,7 +36,7 @@ The library needs three queries from you: to load an order, to insert a new one,
 
 :::
 
-- **The queries run on the client they're given**, which has your transaction open. `inTransaction()` in `postgres.ts` opens one. With Drizzle or Prisma, you'd use theirs.
+- **The queries run on the client they're given**, which has your transaction open. `inTransaction()` in `postgres.ts` opens one, and sees to it that nothing is lost without an error. With Drizzle or Prisma, you'd use theirs.
 - **`version` counts how often the order was saved.** `update()` only changes the row if the version is still the one that was loaded. So if two people change one order at once, the second doesn't overwrite the first.
 
 ## Check it

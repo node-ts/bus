@@ -106,7 +106,6 @@ The order and its queries stay the same, so you can start without the bus and [a
 
 - [Publishing events](/ddd/integration-events)
 - [Several aggregates and workflows](/ddd/workflows)
-- [NestJS and other containers](/ddd/containers), for its handlers
 
 ## Where to go next
 

@@ -4,7 +4,7 @@ import {
   PostgresTransport,
   postgresTransaction
 } from '@node-ts/bus-postgres'
-import { contextStore } from '@node-ts/ddd'
+import { busStore } from '@node-ts/ddd'
 import { cancelOrderHandler, paymentReceivedHandler } from './order-handlers.js'
 import { orderRepository } from './order-repository.js'
 import { orderStore } from './order-store.js'
@@ -19,9 +19,7 @@ import { connection } from './postgres.js'
 const schemaName = 'bus'
 
 // The same queries, in the transaction that the bus opens
-export const orders = orderRepository(
-  contextStore(orderStore, postgresTransaction)
-)
+export const orders = orderRepository(busStore(orderStore, postgresTransaction))
 
 export const bus = Bus.configure()
   // Queues the messages in Postgres too, so there's no broker to run

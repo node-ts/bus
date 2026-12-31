@@ -2,8 +2,13 @@ import { AggregateStore } from '@node-ts/ddd'
 import { PoolClient } from 'pg'
 import { OrderState } from './order.js'
 
-/** All that the store needs of a transaction, so that it takes that of the bus too */
-export type Client = Pick<PoolClient, 'query'>
+/**
+ * All that the store needs of a transaction, so that it takes that of the bus too. A pool has a `totalCount`, so it's
+ * refused: each of its queries can run on another connection, outside your transaction.
+ */
+export type Client = Pick<PoolClient, 'query'> & {
+  readonly totalCount?: never
+}
 
 export const orderStore: AggregateStore<OrderState, Client> = {
   async load(client, id) {

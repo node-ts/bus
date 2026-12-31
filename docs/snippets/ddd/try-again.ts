@@ -1,18 +1,23 @@
 import { AggregateChangedConcurrently } from '@node-ts/ddd'
 
 // #region try-again
+const MAX_ATTEMPTS = 3
+
 /** Runs a transaction again if someone else saved the aggregate in the meantime */
 export const tryAgain = async <T>(
-  transaction: () => Promise<T>,
-  attempts = 3
+  transaction: () => Promise<T>
 ): Promise<T> => {
-  try {
-    return await transaction()
-  } catch (error) {
-    if (attempts > 1 && error instanceof AggregateChangedConcurrently) {
-      return tryAgain(transaction, attempts - 1)
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await transaction()
+    } catch (error) {
+      if (
+        attempt === MAX_ATTEMPTS ||
+        !(error instanceof AggregateChangedConcurrently)
+      ) {
+        throw error
+      }
     }
-    throw error
   }
 }
 // #endregion try-again

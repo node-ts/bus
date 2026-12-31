@@ -32,9 +32,15 @@ Open a transaction as you always do, and pass it on:
 | TypeORM       | The `EntityManager` that `transaction()` gives your function |
 | MongoDB       | The session                                                  |
 
-`pg` has no function for a transaction, so `inTransaction()` is a small one of our own:
+**Never pass a pool, or the ORM itself.** The order would be saved outside your transaction. [Our stores](/ddd/stores#postgres) refuse it, and so does the repository if it's a pool of `pg`.
+
+**If a change does nothing, nothing is written.** If it records no event and leaves the state as it was, the order keeps its version, so a repeated request isn't in anyone's way.
+
+`pg` has no function for a transaction, and there's more to one than `begin` and `commit`. This is the `inTransaction()` of this guide. An ORM has its own, so use that instead:
 
 <<< @/snippets/ddd/in-transaction.ts
+
+Listen to the pool as well, with `pool.on('error', …)`. If a connection is lost while nobody uses it, `pg` says so there, and without a listener the process ends.
 
 **The function you give `change()` can't be async**, so that nothing slow happens between loading and saving. Fetch what it needs first, and pass it in.
 
@@ -47,6 +53,14 @@ Open a transaction as you always do, and pass it on:
 <<< @/snippets/ddd/order-routes.ts#route
 
 The client makes up the order's id. If it loses the connection, it can send the same request again, and doesn't get two orders. The answer is then 409, which means that the first one worked, if it's the same order.
+
+## Answer a refusal
+
+If the order [refuses](/ddd/aggregates#when-the-answer-is-no), that's one of its events:
+
+<<< @/snippets/ddd/order-routes.ts#cancel
+
+[`tryAgain()`](/ddd/concurrency#two-changes-at-once) runs the transaction again if someone else changed the order at that moment.
 
 ## What happened
 
@@ -68,7 +82,7 @@ With each of these errors, that change isn't saved:
 | `AggregateAlreadySaved`        | A method was called after the aggregate was saved. What was saved before stays, and this change is lost                                  |
 | `AggregateIdChanged`           | A change has another `id`                                                                                                                |
 | `ChangeNotSynchronous`         | The function you gave `change()` returned a promise                                                                                      |
-| `TransactionMissing`           | You passed no transaction. With `publish`, the bus needs `withOutbox()`                                                                  |
+| `TransactionMissing`           | You passed no transaction, or a pool. With `publish`, the bus needs `withOutbox()`                                                       |
 | `PublishMissing`               | You passed the context of the bus to a repository without `publish`, whose events would be lost. [Add it](/ddd/integration-events)       |
 | `FailTransactionMissing`       | The repository has `publish`, and the context can't roll back. Upgrade `@node-ts/bus-core`, or leave out `publish` to save without a bus |
 
@@ -81,7 +95,7 @@ The text of an error has no id in it, since an id can be personal data and error
 **Let every error out of your transaction, so that it's rolled back**, and catch it around that, as the route above does. The library can't roll back a transaction that's yours. If you catch an error inside and commit, the rest of the work is saved without that change:
 
 - After `AggregateNotFound`, `AggregateAlreadyExists`, `AggregateChangedConcurrently` or an error of the aggregate's own, that's all. Nothing of the change was written, so it's safe if it's what you want.
-- After an error of your store or database, part of the change may have been written. Never commit after one.
+- **After an error of your store or database, don't go on.** In Postgres, one failed query undoes the whole transaction, and most libraries commit it without an error, so everything in it is lost. `inTransaction()` above throws then. Elsewhere, part of the change may have been written.
 
 [On the bus](/ddd/integration-events#when-something-fails), that's done for you.
 

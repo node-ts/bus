@@ -1,4 +1,4 @@
-import { AggregateStore } from '@node-ts/ddd'
+import { AggregateStore, TransactionMissing } from '@node-ts/ddd'
 import { ClientSession, Collection, MongoServerError } from 'mongodb'
 import { OrderState } from './order.js'
 
@@ -10,11 +10,19 @@ interface OrderDocument extends Omit<OrderState, 'id'> {
   version: number
 }
 
+/** A session has the same type before and after its transaction, and would save the order outside one */
+const checkTransaction = (session: ClientSession): void => {
+  if (!session.inTransaction()) {
+    throw new TransactionMissing('Order')
+  }
+}
+
 export const mongodbOrderStore = (
   // Of the client that starts the sessions
   orders: Collection<OrderDocument>
 ): AggregateStore<OrderState, ClientSession> => ({
   async load(session, id) {
+    checkTransaction(session)
     const document = await orders.findOne({ _id: id }, { session })
     if (!document) {
       return undefined
@@ -24,6 +32,7 @@ export const mongodbOrderStore = (
   },
 
   async insert(session, { id, ...order }, version) {
+    checkTransaction(session)
     // Not insertOne(), since a duplicate key error ends the transaction
     const { upsertedCount } = await orders.updateOne(
       { _id: id },

@@ -22,7 +22,7 @@ First, what an order consists of, and what can happen to it:
 
 - **The state is plain data**, with an `id` that never changes. Whatever your database gives back has to fit it.
 - **Events are named in the past tense**, since they've happened. Their `type` tells them apart.
-- **`DomainEvent()` makes a class from the `type` and the fields**, so that you write each once. An event is made with `new OrderCancelled({ reason })`, and has a `reason` to read. Any class or plain object with a literal `type` works just as well.
+- **`DomainEvent()` makes a class from the `type` and the fields**, so that you write each once. Give each event a `type` of its own. An event is made with `new OrderCancelled({ reason })`, and has a `reason` to read. Any class or plain object with a literal `type` works just as well.
 
 ## The aggregate
 
@@ -35,6 +35,7 @@ It has a method for each thing the business does with an order. The method check
 - A field that's an object or an array, such as `lines`, is replaced as a whole.
 - `undefined` removes an optional field, such as `note`. Other fields can't be `undefined`.
 - The `id` can't change.
+- To change a field only sometimes, write `by: by ?? this.state.by`. A spread such as `...(by ? { by } : {})` only compiles for an optional field.
 - If your state is a union type, such as `Unpaid | Paid`, a change from one to the other needs all the fields of the new one, and `undefined` for those it doesn't have.
 
 The state that was loaded stays as it is: each change makes a new one.
@@ -47,7 +48,7 @@ The state that was loaded stays as it is: each change makes a new one.
 
 ## When the answer is no
 
-A customer who cancels too late is ordinary business, and not a failure. So **a refusal is something that happened too**: `cancel()` records `CancellationRefused`, and leaves the order as it is. The caller sees it in the events that [`change()`](/ddd/repositories) returns, and can tell the customer that the order goes ahead.
+A customer who cancels too late is ordinary business, and not a failure. So **a refusal is something that happened too**: `cancel()` records `CancellationRefused`, and leaves the order as it is. The caller sees it in the events that `change()` returns, and [tells the customer](/ddd/repositories#answer-a-refusal) that the order goes ahead.
 
 On the bus, that matters more. An error would have the message [tried again](/guide/recoverability), although a paid order stays paid, and then end up in the dead letter queue. An event is published, and the service that emails the customer hears of it.
 

@@ -19,6 +19,10 @@ interface OrderState {
 
 // The rules. Nothing here knows the database.
 class Order extends Aggregate<OrderState, OrderCancelled> {
+  static place({ id }: { id: string }): Order {
+    return new Order({ id, status: 'open' })
+  }
+
   cancel({ reason }: { reason: string }): void {
     if (this.state.status === 'paid') {
       throw new Error("A paid order can't be cancelled")
@@ -27,11 +31,14 @@ class Order extends Aggregate<OrderState, OrderCancelled> {
   }
 }
 
+// What runs your queries: a client with a transaction open. A pool has a totalCount, so it's refused.
+type Client = Pick<PoolClient, 'query'> & { readonly totalCount?: never }
+
 // Your queries. An update only counts if nobody else saved the order since it was loaded.
-const store: AggregateStore<OrderState, Pick<PoolClient, 'query'>> = {
+const store: AggregateStore<OrderState, Client> = {
   async load(client, id) {
     const { rows } = await client.query(
-      'select status, version from orders where id = $1',
+      'select status, version from quick_start_orders where id = $1',
       [id]
     )
     return (
@@ -43,14 +50,14 @@ const store: AggregateStore<OrderState, Pick<PoolClient, 'query'>> = {
   },
   async insert(client, { id, status }, version) {
     const { rowCount } = await client.query(
-      'insert into orders values ($1, $2, $3) on conflict do nothing',
+      'insert into quick_start_orders values ($1, $2, $3) on conflict do nothing',
       [id, status, version]
     )
     return rowCount === 1
   },
   async update(client, { id, status }, { from, to }) {
     const { rowCount } = await client.query(
-      'update orders set status = $2, version = $3 where id = $1 and version = $4',
+      'update quick_start_orders set status = $2, version = $3 where id = $1 and version = $4',
       [id, status, to, from]
     )
     return rowCount === 1
@@ -61,7 +68,7 @@ const orders = defineRepository({ name: 'Order', aggregate: Order, store })
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 await pool.query(
-  'create table if not exists orders (id text primary key, status text not null, version integer not null)'
+  'create table if not exists quick_start_orders (id text primary key, status text not null, version integer not null)'
 )
 
 // Your own transaction
@@ -69,7 +76,7 @@ const client = await pool.connect()
 try {
   await client.query('begin')
   const id = randomUUID()
-  await orders.add(client, new Order({ id, status: 'open' }))
+  await orders.add(client, Order.place({ id }))
   // Loads the order, cancels it and saves it
   const { state, events } = await orders.change(client, id, order =>
     order.cancel({ reason: 'Too expensive' })

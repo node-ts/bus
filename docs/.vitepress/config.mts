@@ -246,6 +246,7 @@ const ddd: DefaultTheme.SidebarItem[] = [
       { text: 'Testing', link: '/ddd/testing' },
       { text: 'Common mistakes', link: '/ddd/common-mistakes' },
       { text: 'Plain functions instead of classes', link: '/ddd/functions' },
+      { text: 'NestJS and other containers', link: '/ddd/containers' },
       { text: 'Upgrading from 0.2', link: '/ddd/upgrading' }
     ]
   },
@@ -253,8 +254,7 @@ const ddd: DefaultTheme.SidebarItem[] = [
     text: 'DDD with the bus',
     items: [
       { text: 'Publishing events', link: '/ddd/integration-events' },
-      { text: 'Several aggregates and workflows', link: '/ddd/workflows' },
-      { text: 'NestJS and other containers', link: '/ddd/containers' }
+      { text: 'Several aggregates and workflows', link: '/ddd/workflows' }
     ]
   }
 ]

@@ -74,7 +74,7 @@ A handler is a function, so a test calls it. `inMemoryStore()` stands in for the
 
 :::
 
-`bus.ts` puts the parts together. `contextStore()` runs your three queries in the transaction of the bus, so the store stays as it is. The other two do the same as before, but with messages.
+`bus.ts` puts the parts together. `busStore()` runs your three queries in the transaction of the bus, so the store stays as it is. The other two do the same as before, but with messages.
 
 ```sh
 npm test

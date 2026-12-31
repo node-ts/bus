@@ -6,11 +6,15 @@ export interface Broker {
 }
 
 // #region function
-export const cancelOrder = async (
-  pool: Pool,
-  broker: Broker,
+export const cancelOrder = async ({
+  pool,
+  broker,
+  orderId
+}: {
+  pool: Pool
+  broker: Broker
   orderId: string
-) => {
+}) => {
   const { rows } = await pool.query('select status from orders where id = $1', [
     orderId
   ])

@@ -41,7 +41,7 @@ The domain's `OrderCancelled` has the reason, which may be something private tha
 
 ## Putting it together
 
-The bus' [outbox](/guide/outbox) stores the messages in your database, in the same transaction as the order, and sends them once that's committed. `contextStore()` has [your store](/ddd/stores) use that transaction too:
+The bus' [outbox](/guide/outbox) stores the messages in your database, in the same transaction as the order, and sends them once that's committed. `busStore()` has [your store](/ddd/stores) use that transaction too:
 
 <<< @/snippets/ddd/order-bus.ts#configure
 
@@ -72,11 +72,11 @@ If you catch an error inside a handler or `bus.transaction()`, it depends:
 
 An aggregate and its store stay as they are. To move a repository that saves in your own transactions:
 
-1. Add `publish`, and wrap the store in `contextStore()`.
+1. Add `publish`, and wrap the store in `busStore()`.
 2. Pass `ctx` instead of your transaction. The compiler finds each call that doesn't yet.
 3. Remove what you did with the returned events, if the bus does it now.
 
-A repository without `publish` refuses a `ctx`, with `PublishMissing`, so that no event is lost by mistake. If there's nothing to tell others yet, make each event `'private'`.
+A repository without `publish` refuses a `ctx`, with `PublishMissing`, so that no event is lost by mistake. **Don't get round that with `postgresTransaction(ctx)`**, or what your ORM has for it. It compiles, but the order is saved and nobody hears of its events. If there's nothing to tell others yet, make each event `'private'`.
 
 ## Reacting in the same service
 

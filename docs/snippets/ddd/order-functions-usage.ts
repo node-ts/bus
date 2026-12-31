@@ -4,12 +4,17 @@ import { inTransaction } from './in-transaction.js'
 import { cancelOrder, orders, placeOrder } from './order-functions.js'
 import { OrderLine } from './order.js'
 
-export const placeAndCancel = async (
-  pool: Pool,
-  orderId: string,
-  lines: OrderLine[],
+export const placeAndCancel = async ({
+  pool,
+  orderId,
+  lines,
+  reason
+}: {
+  pool: Pool
+  orderId: string
+  lines: OrderLine[]
   reason: string
-) => {
+}) => {
   // #region use
   await inTransaction(pool, async client => {
     await orders.add(client, placeOrder({ id: orderId, lines }))

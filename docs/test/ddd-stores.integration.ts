@@ -5,9 +5,12 @@ import {
   AggregateChangedConcurrently,
   AggregateStore,
   BusContext,
-  contextStore,
+  busStore,
+  defineRepository,
+  Repository,
   StoreCheck,
-  storeChecks
+  storeChecks,
+  TransactionMissing
 } from '@node-ts/ddd'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -19,7 +22,7 @@ import { inTransaction } from '../snippets/ddd/in-transaction.js'
 import { mongodbOrderStore } from '../snippets/ddd/mongodb-order-store.js'
 import { orderRepository } from '../snippets/ddd/order-publishing.js'
 import { orderStore as pgStore } from '../snippets/ddd/order-store.js'
-import { Order, OrderState } from '../snippets/ddd/order.js'
+import { Order, OrderPaid, OrderState } from '../snippets/ddd/order.js'
 import { orderStore as drizzleStore } from '../snippets/orms/ddd/drizzle.js'
 import { orderStore as prismaStore } from '../snippets/orms/ddd/prisma-7.js'
 import {
@@ -134,6 +137,115 @@ describe.each([
   })
 })
 
+/**
+ * A repository without `publish`
+ */
+const ordersIn = <TTransaction>(
+  store: AggregateStore<OrderState, TTransaction>
+): Repository<Order, TTransaction> =>
+  // Only a store on the bus needs `publish`, but nothing says that this one isn't
+  defineRepository<Order, unknown>({
+    name: 'Order',
+    aggregate: Order,
+    store: store as AggregateStore<OrderState, unknown>
+  })
+
+/**
+ * Places an order and pays for it, in a transaction of the driver's own
+ */
+const placeAndPay = async <TTransaction>(
+  store: AggregateStore<OrderState, TTransaction>,
+  transaction: TTransaction
+): Promise<unknown> => {
+  const orders = ordersIn(store)
+  const orderId = randomUUID()
+  await orders.add(transaction, Order.place({ id: orderId, lines }))
+  const { events } = await orders.change(transaction, orderId, order =>
+    order.pay()
+  )
+  return events
+}
+
+describe.each<{
+  name: string
+  inTransaction: () => Promise<unknown>
+  outside: (() => Promise<unknown>)[]
+}>([
+  {
+    name: 'pg',
+    inTransaction: async () =>
+      inTransaction(pool, async client => placeAndPay(pgStore, client)),
+    // @ts-expect-error a pool isn't a transaction
+    outside: [async () => placeAndPay(pgStore, pool)]
+  },
+  {
+    name: 'Drizzle',
+    inTransaction: async () =>
+      drizzle(pool).transaction(async tx =>
+        tx.transaction(async nested => placeAndPay(drizzleStore, nested))
+      ),
+    // @ts-expect-error `db` isn't a transaction
+    outside: [async () => placeAndPay(drizzleStore, drizzle(pool))]
+  },
+  {
+    name: 'TypeORM',
+    inTransaction: async () =>
+      dataSource.transaction(async manager =>
+        placeAndPay(typeOrmStore, manager)
+      ),
+    outside: [
+      async () => placeAndPay(typeOrmStore, dataSource.manager),
+      async () => {
+        const runner = dataSource.createQueryRunner()
+        try {
+          return await placeAndPay(typeOrmStore, runner.manager)
+        } finally {
+          await runner.release()
+        }
+      }
+    ]
+  },
+  {
+    name: 'MongoDB',
+    inTransaction: async () =>
+      mongoClient.withSession(async session =>
+        session.withTransaction(async () => placeAndPay(mongodbStore, session))
+      ),
+    outside: [
+      async () =>
+        mongoClient.withSession(async session =>
+          placeAndPay(mongodbStore, session)
+        ),
+      async () =>
+        mongoClient.withSession(async session => {
+          await session.withTransaction(async () => undefined)
+          return placeAndPay(mongodbStore, session)
+        })
+    ]
+  },
+  {
+    name: 'Prisma',
+    inTransaction: async () =>
+      prisma.$transaction(async tx => placeAndPay(prismaStore, tx)),
+    outside: []
+  }
+])('a repository on $name', ({ inTransaction: run, outside }) => {
+  it('should save in a transaction', async () => {
+    expect(await run()).toEqual([new OrderPaid()])
+  })
+
+  it('should refuse to save outside one', async () => {
+    for (const work of outside) {
+      await expect(work()).rejects.toBeInstanceOf(TransactionMissing)
+    }
+  })
+})
+
+// Only compiled, since nothing tells the two apart when it runs
+export const prismaTypes = async (): Promise<unknown> =>
+  // @ts-expect-error the client itself isn't a transaction
+  placeAndPay(prismaStore, prisma)
+
 const onBus: {
   name: string
   store: AggregateStore<OrderState, BusContext>
@@ -141,27 +253,27 @@ const onBus: {
 }[] = [
   {
     name: 'pg',
-    store: contextStore(pgStore, postgresTransaction),
+    store: busStore(pgStore, postgresTransaction),
     createPersistence: createPostgresPersistence
   },
   {
     name: 'Drizzle',
-    store: contextStore(drizzleStore, transactionDb),
+    store: busStore(drizzleStore, transactionDb),
     createPersistence: createPostgresPersistence
   },
   {
     name: 'Prisma',
-    store: contextStore(prismaStore, transactionPrisma),
+    store: busStore(prismaStore, transactionPrisma),
     createPersistence: createPostgresPersistence
   },
   {
     name: 'TypeORM',
-    store: contextStore(typeOrmStore, transactionManager),
+    store: busStore(typeOrmStore, transactionManager),
     createPersistence: createPostgresPersistence
   },
   {
     name: 'MongoDB',
-    store: contextStore(mongodbStore, mongoSession),
+    store: busStore(mongodbStore, mongoSession),
     createPersistence: createMongodbPersistence
   }
 ]

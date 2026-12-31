@@ -1,4 +1,4 @@
-import { AggregateStore } from '@node-ts/ddd'
+import { AggregateStore, TransactionMissing } from '@node-ts/ddd'
 import { EntityManager, EntitySchema } from 'typeorm'
 import { OrderState } from '../../ddd/order.js'
 
@@ -20,8 +20,16 @@ export const orderEntity = new EntitySchema<OrderRow>({
   }
 })
 
+/** `dataSource.manager` has the same type, and would save the order outside your transaction */
+const checkTransaction = (manager: EntityManager): void => {
+  if (!manager.queryRunner?.isTransactionActive) {
+    throw new TransactionMissing('Order')
+  }
+}
+
 export const orderStore: AggregateStore<OrderState, EntityManager> = {
   async load(manager, id) {
+    checkTransaction(manager)
     const row = await manager.findOneBy(orderEntity, { id })
     if (!row) {
       return undefined
@@ -31,6 +39,7 @@ export const orderStore: AggregateStore<OrderState, EntityManager> = {
   },
 
   async insert(manager, state, version) {
+    checkTransaction(manager)
     const { raw } = await manager
       .createQueryBuilder()
       .insert()

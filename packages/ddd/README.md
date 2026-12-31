@@ -42,6 +42,10 @@ interface OrderState {
 
 // The rules. Nothing here knows the database.
 class Order extends Aggregate<OrderState, OrderCancelled> {
+  static place({ id }: { id: string }): Order {
+    return new Order({ id, status: 'open' })
+  }
+
   cancel({ reason }: { reason: string }): void {
     if (this.state.status === 'paid') {
       throw new Error("A paid order can't be cancelled")
@@ -50,11 +54,14 @@ class Order extends Aggregate<OrderState, OrderCancelled> {
   }
 }
 
+// What runs your queries: a client with a transaction open. A pool has a totalCount, so it's refused.
+type Client = Pick<PoolClient, 'query'> & { readonly totalCount?: never }
+
 // Your queries. An update only counts if nobody else saved the order since it was loaded.
-const store: AggregateStore<OrderState, Pick<PoolClient, 'query'>> = {
+const store: AggregateStore<OrderState, Client> = {
   async load(client, id) {
     const { rows } = await client.query(
-      'select status, version from orders where id = $1',
+      'select status, version from quick_start_orders where id = $1',
       [id]
     )
     return (
@@ -66,14 +73,14 @@ const store: AggregateStore<OrderState, Pick<PoolClient, 'query'>> = {
   },
   async insert(client, { id, status }, version) {
     const { rowCount } = await client.query(
-      'insert into orders values ($1, $2, $3) on conflict do nothing',
+      'insert into quick_start_orders values ($1, $2, $3) on conflict do nothing',
       [id, status, version]
     )
     return rowCount === 1
   },
   async update(client, { id, status }, { from, to }) {
     const { rowCount } = await client.query(
-      'update orders set status = $2, version = $3 where id = $1 and version = $4',
+      'update quick_start_orders set status = $2, version = $3 where id = $1 and version = $4',
       [id, status, to, from]
     )
     return rowCount === 1
@@ -84,7 +91,7 @@ const orders = defineRepository({ name: 'Order', aggregate: Order, store })
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 await pool.query(
-  'create table if not exists orders (id text primary key, status text not null, version integer not null)'
+  'create table if not exists quick_start_orders (id text primary key, status text not null, version integer not null)'
 )
 
 // Your own transaction
@@ -92,7 +99,7 @@ const client = await pool.connect()
 try {
   await client.query('begin')
   const id = randomUUID()
-  await orders.add(client, new Order({ id, status: 'open' }))
+  await orders.add(client, Order.place({ id }))
   // Loads the order, cancels it and saves it
   const { state, events } = await orders.change(client, id, order =>
     order.cancel({ reason: 'Too expensive' })
@@ -118,16 +125,21 @@ It works the same with Drizzle, Prisma, TypeORM and MongoDB: give `change()` the
 npm i @node-ts/bus-core @node-ts/bus-messages @node-ts/bus-postgres
 ```
 
-The order and its queries stay as they are. The repository says what to publish, and a message can change the order:
+The order and its queries stay as they are. The repository says what to publish, and a message can change the order. `messages.ts` has [your messages](https://node-ts.github.io/bus/ddd/integration-events), and the [tutorial](https://node-ts.github.io/bus/ddd/tutorial/handlers) has every file:
 
 <!-- <<< @/snippets/ddd/quick-start-bus.ts#bus -->
 
 ```ts
+import { handlerFor } from '@node-ts/bus-core'
+import { postgresTransaction } from '@node-ts/bus-postgres'
+import { busStore, defineRepository } from '@node-ts/ddd'
+import * as messages from './messages.js'
+
 export const orders = defineRepository({
   name: 'Order',
   aggregate: Order,
   // The same queries, in the transaction that the bus opens for each message
-  store: contextStore(store, postgresTransaction),
+  store: busStore(store, postgresTransaction),
   // What other services are told. If you forget an event, it doesn't compile.
   publish: {
     OrderCancelled: (_event, { id }) => messages.OrderCancelled({ orderId: id })

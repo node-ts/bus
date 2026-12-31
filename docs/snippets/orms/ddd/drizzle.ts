@@ -12,7 +12,15 @@ export const orders = pgTable('orders', {
   version: integer().notNull()
 })
 
-export const orderStore: AggregateStore<OrderState, NodePgDatabase> = {
+/**
+ * The `tx` of a transaction, or a database on one client. `db` itself has a pool as its `$client`, so it's refused: it would
+ * save the order outside your transaction.
+ */
+export type Transaction = NodePgDatabase & {
+  readonly $client?: { readonly query: unknown; readonly totalCount?: never }
+}
+
+export const orderStore: AggregateStore<OrderState, Transaction> = {
   async load(tx, id) {
     const [row] = await tx.select().from(orders).where(eq(orders.id, id))
     if (!row) {

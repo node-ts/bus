@@ -12,11 +12,15 @@ export const orders = defineRepository({
 })
 // #endregion repository
 
-export const cancelOrder = async (
-  pool: Pool,
-  orderId: string,
+export const cancelOrder = async ({
+  pool,
+  orderId,
+  reason
+}: {
+  pool: Pool
+  orderId: string
   reason: string
-) => {
+}) => {
   // #region change
   const { state, events } = await inTransaction(pool, client =>
     orders.change(client, orderId, order => order.cancel({ reason }))
@@ -25,11 +29,15 @@ export const cancelOrder = async (
   return { state, events }
 }
 
-export const cancelOrderWithAudit = async (
-  pool: Pool,
-  orderId: string,
+export const cancelOrderWithAudit = async ({
+  pool,
+  orderId,
+  reason
+}: {
+  pool: Pool
+  orderId: string
   reason: string
-) => {
+}) => {
   // #region audit
   await inTransaction(pool, async client => {
     const { events } = await orders.change(client, orderId, order =>
