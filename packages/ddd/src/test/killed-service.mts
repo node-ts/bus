@@ -7,7 +7,7 @@ import {
   PostgresTransport,
   postgresTransaction
 } from '@node-ts/bus-postgres'
-import { defineRepository } from '@node-ts/ddd'
+import { defineRepository, type BusContext } from '@node-ts/ddd'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 interface OrderState {
@@ -33,7 +33,7 @@ const killAt = async (moment: string): Promise<void> => {
   }
 }
 
-const orders = defineRepository<OrderState, { type: 'OrderPaid' }>({
+const orders = defineRepository<OrderState, { type: 'OrderPaid' }, BusContext>({
   name: 'Order',
   store: {
     load: async (ctx, id) => {

@@ -112,6 +112,7 @@ The suite sends messages with Dates, class instances several levels deep, arrays
 - **`scheduledMessageRoundTripTests(persistence)`** checks a persistence that stores messages sent with `deliverAfter` or `deliverAt`: how it stores, claims, leases and deletes them, and that several buses sharing it deliver each scheduled message once, when it's due, with its attributes, headers and types. Give it a persistence instance of its own, ideally on its own database or schema, since a running bus that shares the store could send the suite's messages.
 - **`outboxTests(persistence)`** checks a persistence that supports `withOutbox()`: that a handler that fails leaves no workflow state or sent messages behind, that a retry doesn't repeat what other handlers sent, that a message the transport fails to send after the commit is still sent, that `bus.transaction()` only sends once it commits, and that a message stored with a lease isn't claimed until the lease ends. Give it a persistence instance of its own, on its own database or schema.
 - **`inboxTests(persistence)`** checks the inbox of a persistence that supports `withOutbox()`: that a message delivered twice to an endpoint is handled once, that an event delivered to two endpoints is handled by both, that two copies handled at once are never both handled, that a message that failed leaves no record so its retry or a replay from the dead letter queue is handled, and that old records are removed. Give it a persistence instance of its own, on its own database or schema, since it removes every inbox record in it.
+- **`workflowKeyTests(createPersistence)`** checks a persistence that implements `insertWorkflowState()`, for workflows that are [started by a key](https://node-ts.github.io/bus/guide/workflows/creating-a-workflow#one-instance-for-each-key): that one key never has two instances, however many messages start it at once on two buses, with and without `withOutbox()`, that a start that fails leaves the key free, that an update keeps the key, that a start doesn't wait long for a key that's held, what a completed instance does, and that no log or error holds a key. `createPersistence` is given the name of a store, and creates a persistence with connections of its own to it. The optional `holdIndexBuild` leaves an index unfinished, to check that `initialize()` refuses it.
 - **`recurringMessageTests(createPersistence, script, env, heldForMs)`** checks a persistence that supports `withSchedule()`: that several instances send each time of a schedule once, what's sent after downtime or a change, and, with a script that calls `runScheduledService(persistence)`, that nothing is lost when a process is killed as it sends. `createPersistence` is given the name of a store, and creates a persistence with connections of its own to it.
 
 <!-- <<< @/snippets/persistence/my-persistence.integration.ts#suite -->
@@ -121,6 +122,7 @@ import {
   inboxTests,
   outboxTests,
   scheduledMessageRoundTripTests,
+  workflowKeyTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
 import { documentStore } from './document-store.js'
@@ -131,6 +133,9 @@ jest.setTimeout(30_000)
 describe('MyPersistence', () => {
   // Each suite disposes its persistence when it's done, so give each its own
   workflowStateRoundTripTests(new MyPersistence(documentStore))
+  // Only if MyPersistence implements insertWorkflowState(), for workflows that are started by a key. It also has to
+  // implement beginTransaction(), which the example doesn't, as the suite runs with withOutbox() too.
+  workflowKeyTests(() => new MyPersistence(documentStore))
   // Only if MyPersistence stores outgoing messages, ideally on a database of its own
   scheduledMessageRoundTripTests(new MyPersistence(documentStore))
   // Only if MyPersistence implements beginTransaction(), for withOutbox()

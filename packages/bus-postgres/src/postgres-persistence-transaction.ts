@@ -25,8 +25,11 @@ export interface InboxRecord {
  * What a transaction does on its client, other than ending it
  */
 export interface TransactionOperations extends Pick<
-  PersistenceTransaction,
-  'getWorkflowState' | 'saveWorkflowState' | 'storeOutgoingMessages'
+  Required<PersistenceTransaction>,
+  | 'getWorkflowState'
+  | 'saveWorkflowState'
+  | 'insertWorkflowState'
+  | 'storeOutgoingMessages'
 > {
   /**
    * @returns the record, or `undefined` if the endpoint had already handled the message
@@ -118,11 +121,21 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
       return this.operations.getWorkflowState(query)
     }
 
-  saveWorkflowState: PersistenceTransaction['saveWorkflowState'] = async (
-    ...args
-  ) => {
+  // Methods, so that the bus can tell when something overrides the first on a transaction and not the second
+  async saveWorkflowState(
+    ...args: Parameters<PersistenceTransaction['saveWorkflowState']>
+  ): Promise<void> {
     this.assertActive('saveWorkflowState')
     return this.operations.saveWorkflowState(...args)
+  }
+
+  async insertWorkflowState(
+    ...args: Parameters<
+      NonNullable<PersistenceTransaction['insertWorkflowState']>
+    >
+  ): Promise<void> {
+    this.assertActive('insertWorkflowState')
+    return this.operations.insertWorkflowState(...args)
   }
 
   async storeOutgoingMessages(

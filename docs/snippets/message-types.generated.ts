@@ -45,6 +45,7 @@ import { DocumentWorkflowState } from './workflows/document-workflow-state'
 import { FulfilmentWorkflowState } from './workflows/fulfilment-workflow-state'
 import { OrderApprovalState } from './workflows/order-approval-state'
 import { OrderPaymentState } from './workflows/order-payment-state'
+import { ShipmentState } from './workflows/shipment-state'
 
 // Pass to the bus with Bus.configure().withMessageTypes(messageTypes)
 export const messageTypes: MessageTypes = {
@@ -99,6 +100,8 @@ export const messageTypes: MessageTypes = {
     'my-app/orders/payment-timed-out':
       'bus-docs/snippets/messages/payment#PaymentTimedOut',
     'my-app/orders/place-order': 'bus-docs/snippets/message-schemas#PlaceOrder',
+    'my-app/orders/shipment-state':
+      'bus-docs/snippets/workflows/shipment-state#ShipmentState',
     'my-app/payments/payment-received':
       'bus-docs/snippets/messages/payment#PaymentReceived',
     'my-app/sales/order-placed':
@@ -333,6 +336,10 @@ export const messageTypes: MessageTypes = {
     },
     'bus-docs/snippets/workflows/order-payment-state#OrderPaymentState': {
       class: OrderPaymentState,
+      fields: {}
+    },
+    'bus-docs/snippets/workflows/shipment-state#ShipmentState': {
+      class: ShipmentState,
       fields: {}
     }
   }

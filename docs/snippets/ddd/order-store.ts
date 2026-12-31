@@ -1,10 +1,18 @@
-import { postgresTransaction } from '@node-ts/bus-postgres'
 import { AggregateStore } from '@node-ts/ddd'
+import { PoolClient } from 'pg'
 import { OrderState } from './order.js'
 
-export const orderStore: AggregateStore<OrderState> = {
-  async load(ctx, id) {
-    const { rows } = await postgresTransaction(ctx).query(
+/**
+ * All that the store needs of a transaction, so that it takes that of the bus too. A pool has a `totalCount`, so it's
+ * refused: each of its queries can run on another connection, outside your transaction.
+ */
+export type Client = Pick<PoolClient, 'query'> & {
+  readonly totalCount?: never
+}
+
+export const orderStore: AggregateStore<OrderState, Client> = {
+  async load(client, id) {
+    const { rows } = await client.query(
       'select id, lines, status, note, version from orders where id = $1',
       [id]
     )
@@ -16,8 +24,8 @@ export const orderStore: AggregateStore<OrderState> = {
     return { state: note === null ? order : { ...order, note }, version }
   },
 
-  async insert(ctx, { id, lines, status, note }, version) {
-    const { rowCount } = await postgresTransaction(ctx).query(
+  async insert(client, { id, lines, status, note }, version) {
+    const { rowCount } = await client.query(
       `insert into orders (id, lines, status, note, version)
        values ($1, $2, $3, $4, $5)
        on conflict do nothing`,
@@ -26,8 +34,8 @@ export const orderStore: AggregateStore<OrderState> = {
     return rowCount === 1
   },
 
-  async update(ctx, { id, lines, status, note }, { from, to }) {
-    const { rowCount } = await postgresTransaction(ctx).query(
+  async update(client, { id, lines, status, note }, { from, to }) {
+    const { rowCount } = await client.query(
       `update orders set lines = $2, status = $3, note = $4, version = $5
        where id = $1 and version = $6`,
       [id, JSON.stringify(lines), status, note, to, from]

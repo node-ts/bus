@@ -76,15 +76,15 @@ In a test, [`handlerContext()`](/guide/testing) and `workflowContext()` keep the
 
 There's one event for each attempt at handling a message, so a message that's retried twice has three. It's reported once the message is settled, which is when it has been deleted, returned to the queue or dead-lettered. `outcome` says which:
 
-| Outcome             | What happened                                                                                                                                                      | Sampled |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `handled`           | It was handled and deleted. That includes one that middleware skipped, or that was [discarded](/guide/recoverability#discarding-them), whose `handlers` is empty   | Yes     |
-| `duplicate`         | The [inbox](/guide/outbox) showed that it was handled before, so its handlers were skipped                                                                         | Yes     |
-| `retried`           | It failed, and is delivered again after `retryDelayMs`                                                                                                             | No      |
-| `dead-lettered`     | It failed, and was moved to the dead letter queue. One that can't be read has no `messageName`                                                                     | No      |
-| `set-aside`         | It was put back without counting an attempt, such as because the bus was shutting down                                                                             | No      |
-| `settlement-failed` | The broker or database failed to delete, return or dead-letter it, so it's likely to be delivered again. `settlementError` says why, and `error` if it also failed | No      |
-| `abandoned`         | [`dispose()` stopped waiting](/getting-started/shutting-down) for its handler. It's delivered again                                                                | No      |
+| Outcome             | What happened                                                                                                                                                                                      | Sampled |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `handled`           | It was handled and deleted. That includes one that middleware skipped, or that was [discarded](/guide/recoverability#discarding-them), whose `handlers` is empty                                   | Yes     |
+| `duplicate`         | The [inbox](/guide/outbox) showed that it was handled before, so its handlers were skipped                                                                                                         | Yes     |
+| `retried`           | It failed, and is delivered again after `retryDelayMs`                                                                                                                                             | No      |
+| `dead-lettered`     | It failed, and was moved to the dead letter queue. One that can't be read has no `messageName`                                                                                                     | No      |
+| `set-aside`         | It was put back without counting an attempt, such as because the bus was shutting down, or its workflow's [key was held](/guide/workflows/creating-a-workflow#while-another-message-holds-the-key) | No      |
+| `settlement-failed` | The broker or database failed to delete, return or dead-letter it, so it's likely to be delivered again. `settlementError` says why, and `error` if it also failed                                 | No      |
+| `abandoned`         | [`dispose()` stopped waiting](/getting-started/shutting-down) for its handler. It's delivered again                                                                                                | No      |
 
 The outcome is what the bus asked the broker to do, and not every broker confirms that. RabbitMQ, for example, doesn't confirm that it deleted a message, and its transport can dead-letter one that's reported as `retried` or `set-aside`, such as when the service's queue is gone.
 

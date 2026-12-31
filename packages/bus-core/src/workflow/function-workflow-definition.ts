@@ -1,6 +1,9 @@
 import { Message, MessageDeclaration } from '@node-ts/bus-messages'
 import { FunctionWorkflow } from './define-workflow'
-import { MessageWorkflowMapping } from './message-workflow-mapping'
+import {
+  MessageWorkflowMapping,
+  WorkflowStartMapping
+} from './message-workflow-mapping'
 import { WorkflowContext } from './workflow-context'
 import { WorkflowState } from './workflow-state'
 import { WorkflowHandlerResult } from './workflow-state-change'
@@ -9,17 +12,20 @@ import { WorkflowHandlerResult } from './workflow-state-change'
  * A message handler of a workflow declared with `defineWorkflow`, as the workflow registry reads it. Internal: it
  * isn't exported from the package.
  */
-export interface FunctionWorkflowHandler<TWorkflowState extends WorkflowState> {
+export interface FunctionWorkflowHandler<
+  TWorkflowState extends WorkflowState,
+  TMapping = MessageWorkflowMapping
+> {
   /**
    * The type of message the handler handles
    */
   readonly messageType: MessageDeclaration<Message>
 
   /**
-   * How a `when` handler finds the workflow instances for a message. When it's `undefined` they're found by the
-   * `workflowId` sticky attribute.
+   * How the handler finds the workflow instances for a message. When it's `undefined`, a `when` handler finds them by the
+   * `workflowId` sticky attribute, and a `startedBy` handler starts a new one for each message.
    */
-  readonly customLookup: MessageWorkflowMapping | undefined
+  readonly customLookup: TMapping | undefined
 
   /**
    * Calls the handler
@@ -47,7 +53,7 @@ export interface FunctionWorkflowDefinition<
    * The handlers of messages that start the workflow
    */
   readonly startedByHandlers: ReadonlyArray<
-    FunctionWorkflowHandler<TWorkflowState>
+    FunctionWorkflowHandler<TWorkflowState, WorkflowStartMapping>
   >
 
   /**

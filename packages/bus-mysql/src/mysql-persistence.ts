@@ -2,6 +2,7 @@ import {
   BeginTransactionOptions,
   ClaimOutgoingMessagesOptions,
   DisposeOptions,
+  InsertWorkflowStateOptions,
   Logger,
   OutgoingMessage,
   OutgoingMessageClaim,
@@ -59,6 +60,7 @@ import {
   OUTGOING_MESSAGES_TABLE_NAME,
   resolveTables
 } from './mysql-tables'
+import { insertWithKey, reportHeldKey } from './mysql-workflow-key'
 import { saveWorkflowState, selectWorkflowState } from './mysql-workflow-state'
 
 /**
@@ -149,8 +151,9 @@ export class MysqlPersistence implements Persistence {
 
   /**
    * Creates the database, the `bus_outgoing_messages` and `bus_inbox` tables, and a `bus_workflow_` table for each workflow
-   * state, with an indexed virtual column for each field its messages look it up by. Each is only created if it doesn't
-   * exist, and it's safe to run from several processes at once.
+   * state, with an indexed virtual column for each field its messages look it up by. If a `startedBy` has a mapping, it
+   * also creates a `bus_instance_keys` table, for the keys of every workflow. Each is only created if it doesn't exist, and
+   * it's safe to run from several processes at once.
    *
    * It needs permission to create tables in the database, to alter and index those of workflows, and to create the
    * database if it doesn't exist.
@@ -210,6 +213,22 @@ export class MysqlPersistence implements Persistence {
         connection,
         this.configuration.databaseName,
         workflowState
+      )
+    )
+  }
+
+  async insertWorkflowState<WorkflowStateType extends WorkflowState>(
+    workflowState: WorkflowStateType,
+    options: InsertWorkflowStateOptions
+  ): Promise<void> {
+    await reportHeldKey(workflowState, async () =>
+      this.connections.inTransaction(async connection =>
+        insertWithKey(
+          connection,
+          this.configuration.databaseName,
+          workflowState,
+          options
+        )
       )
     )
   }
@@ -364,6 +383,15 @@ export class MysqlPersistence implements Persistence {
           selectWorkflowState(connection, databaseName, query),
         saveWorkflowState: async workflowState =>
           saveWorkflowState(connection, databaseName, workflowState),
+        insertWorkflowState: async (workflowState, insertOptions) =>
+          reportHeldKey(workflowState, async () =>
+            insertWithKey(
+              connection,
+              databaseName,
+              workflowState,
+              insertOptions
+            )
+          ),
         storeOutgoingMessages: async outgoingMessages =>
           insertOutgoingMessages(
             connection,

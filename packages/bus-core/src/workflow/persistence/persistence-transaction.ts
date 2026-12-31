@@ -32,6 +32,12 @@ export interface PersistenceTransaction {
   saveWorkflowState: Persistence['saveWorkflowState']
 
   /**
+   * If provided, inserts workflow state as `Persistence.insertWorkflowState` does, but only keeps it, and what
+   * `replaceCompleted` changes, once the transaction is committed. If it throws, the bus rolls the transaction back.
+   */
+  insertWorkflowState?: Persistence['insertWorkflowState']
+
+  /**
    * Stores messages to send as `Persistence.storeOutgoingMessages` does, but only keeps them once the transaction is
    * committed. The bus stores every message its handlers send here: those to send straight away with a
    * `leaseMs`, so that only this process sends them until the lease ends, and those sent with `deliverAfter` or

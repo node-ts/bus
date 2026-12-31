@@ -11,6 +11,7 @@ import {
   TransportProvisionOptions
 } from '../transport'
 import { SettledMessageReporter } from '../wide-events/settled-message-reporter'
+import { assertWorkflowKeysSupported } from '../workflow/assert-workflow-keys-supported'
 import { WorkflowStateNameReserved } from '../workflow/error'
 import { isWorkflowStateClass } from '../workflow/is-workflow-state-class'
 import { PersistedWorkflow, Persistence } from '../workflow/persistence'
@@ -37,6 +38,10 @@ export interface BusProvisionerOptions {
    * Whether the bus is configured with `withOutbox()` or `withSchedule()`, which both need transactions
    */
   outbox: boolean
+  /**
+   * Whether the bus is configured with `withOutbox()`, so that its workflows save their state in transactions
+   */
+  handlesInTransactions: boolean
   /**
    * Whether the bus is configured with `withDelayedDelivery({ parkAfterRefusals })`
    */
@@ -131,6 +136,7 @@ export class BusProvisioner {
    * Opens the persistence and transport, once the bus' configuration has been checked, and has them check that what
    * the bus needs exists. With `withAutoProvision()`, it's provisioned first instead.
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist, unless it isn't checked
+   * @throws WorkflowKeysNotSupported if workflows need keys that the persistence's transactions can't keep unique
    */
   async initializeResources(): Promise<void> {
     const { autoProvision } = this.options
@@ -149,6 +155,7 @@ export class BusProvisioner {
         parking: this.options.parking
       })
     }
+    await this.assertTransactionsSupportKeys()
 
     await this.connectTransport()
     if (this.transport.initialize) {
@@ -166,6 +173,29 @@ export class BusProvisioner {
     }
     if (verifyResources) {
       await this.verifyMessageTopics()
+    }
+  }
+
+  /**
+   * Begins a transaction, only to see whether it can insert workflow state with a key, and rolls it back. Without this, the
+   * first message that starts a workflow would be retried until it's dead-lettered.
+   * @throws WorkflowKeysNotSupported if it can't, and the bus needs it
+   */
+  private async assertTransactionsSupportKeys(): Promise<void> {
+    const keyed = this.getPersistedWorkflows().find(({ hasKey }) => hasKey)
+    if (!this.options.handlesInTransactions || !keyed) {
+      return
+    }
+    const transaction = await this.persistence.beginTransaction!()
+    try {
+      assertWorkflowKeysSupported(
+        transaction,
+        this.persistence.constructor.name,
+        new keyed.workflowStateType().$name,
+        true
+      )
+    } finally {
+      await transaction.rollback()
     }
   }
 

@@ -12,6 +12,7 @@ import { PostgresPersistence } from '@node-ts/bus-postgres'
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
+import { BusContext } from './bus-context'
 import {
   AggregateAlreadyExists,
   AggregateChangedConcurrently,
@@ -24,10 +25,9 @@ import {
   OrderAlreadyPaid,
   orderRepository,
   POSTGRES_URL,
-  postgresOrderStore,
+  postgresBusStore,
   publish
 } from './test'
-import { UnitOfWork } from './unit-of-work'
 
 jest.setTimeout(30_000)
 
@@ -49,7 +49,7 @@ describe('defineRepository', () => {
   const overtaken = new Set<string>()
   const handled: string[] = []
   /** What the handler of the next RunWork does, by order */
-  const work = new Map<string, (ctx: UnitOfWork) => Promise<unknown>>()
+  const work = new Map<string, (ctx: BusContext) => Promise<unknown>>()
   /** The orders whose events outgoing middleware refuses, once for each time that's left */
   const refusals = new Map<string, number>()
   /** The orders that can't be loaded once */
@@ -59,12 +59,12 @@ describe('defineRepository', () => {
   let bus: BusInstance
 
   const sut = orderRepository({
-    ...postgresOrderStore,
+    ...postgresBusStore,
     load: async (ctx, id) => {
       if (unloadable.delete(id)) {
         throw new Error('The connection was lost')
       }
-      const loaded = await postgresOrderStore.load(ctx, id)
+      const loaded = await postgresBusStore.load(ctx, id)
       if (overtaken.delete(id)) {
         await pool.query(
           `update orders set note = 'Overtaken', version = version + 1 where id = $1`,
@@ -93,7 +93,9 @@ describe('defineRepository', () => {
 
   const givenOrder = async (): Promise<string> => {
     const orderId = randomUUID()
-    await bus.transaction(async ctx => sut.add(ctx, Order.place(orderId)))
+    await bus.transaction(async ctx =>
+      sut.add(ctx, Order.place({ id: orderId }))
+    )
     await queue.idle()
     published.length = 0
     return orderId
@@ -133,13 +135,15 @@ describe('defineRepository', () => {
         handlerFor(
           messages.ChangeNote,
           async ({ orderId, note }, _attributes, ctx) => {
-            await sut.change(ctx, orderId, order => order.changeNote(note))
+            await sut.change(ctx, orderId, order => order.changeNote({ note }))
           }
         ),
         handlerFor(
           messages.ChangeNote,
           async ({ orderId }, _attributes, ctx) => {
-            await sut.change(ctx, orderId, order => order.changeNote('Second'))
+            await sut.change(ctx, orderId, order =>
+              order.changeNote({ note: 'Second' })
+            )
           }
         ),
         handlerFor(messages.RunWork, async ({ orderId }, _attributes, ctx) => {
@@ -312,14 +316,14 @@ describe('defineRepository', () => {
         bothLoaded = resolve
       })
       const waiting = orderRepository({
-        ...postgresOrderStore,
+        ...postgresBusStore,
         update: async (...args) => {
           numLoaded++
           if (numLoaded === 2) {
             bothLoaded()
           }
           await areLoaded
-          return postgresOrderStore.update(...args)
+          return postgresBusStore.update(...args)
         }
       })
       const results = await Promise.allSettled([
@@ -327,7 +331,9 @@ describe('defineRepository', () => {
           waiting.change(ctx, orderId, order => order.pay())
         ),
         bus.transaction(async ctx =>
-          waiting.change(ctx, orderId, order => order.cancel('Too slow'))
+          waiting.change(ctx, orderId, order =>
+            order.cancel({ reason: 'Too slow' })
+          )
         )
       ])
       await queue.idle()
@@ -363,7 +369,7 @@ describe('defineRepository', () => {
       {
         name: "its message's NAME isn't its $name",
         refused: 0,
-        repository: orderRepository(postgresOrderStore, {
+        repository: orderRepository(postgresBusStore, {
           ...publish,
           OrderPaid: () => new Misnamed()
         })
@@ -389,7 +395,7 @@ describe('defineRepository', () => {
       refusals.set(orderId, 1)
       await expect(
         bus.transaction(async ctx =>
-          sut.add(ctx, Order.place(orderId)).catch(swallow)
+          sut.add(ctx, Order.place({ id: orderId })).catch(swallow)
         )
       ).rejects.toBeInstanceOf(TransactionRolledBack)
       expect(await savedOrder(orderId)).toBeUndefined()
@@ -418,10 +424,10 @@ describe('defineRepository', () => {
         await sut
           .change(ctx, 'none', order => order.pay())
           .catch(() => undefined)
-        await sut.add(ctx, Order.place(orderId)).catch(() => undefined)
+        await sut.add(ctx, Order.place({ id: orderId })).catch(() => undefined)
         await sut.change(ctx, orderId, order => order.pay())
         await sut
-          .change(ctx, orderId, order => order.cancel('Too late'))
+          .change(ctx, orderId, order => order.cancel({ reason: 'Too late' }))
           .catch(() => undefined)
       })
       expect(await savedOrder(orderId)).toMatchObject({ status: 'paid' })
@@ -442,7 +448,7 @@ describe('defineRepository', () => {
 
   describe('when one of several calls at once is refused, and Promise.all() is caught', () => {
     const changeAtOnce = async (
-      ctx: UnitOfWork,
+      ctx: BusContext,
       orderIds: string[]
     ): Promise<unknown> =>
       Promise.all(
@@ -488,7 +494,9 @@ describe('defineRepository', () => {
       {
         name: 'a taken id',
         work: async (orderId: string) =>
-          bus.transaction(async ctx => sut.add(ctx, Order.place(orderId))),
+          bus.transaction(async ctx =>
+            sut.add(ctx, Order.place({ id: orderId }))
+          ),
         error: AggregateAlreadyExists
       },
       {
@@ -504,7 +512,9 @@ describe('defineRepository', () => {
         work: async (orderId: string) =>
           bus.transaction(async ctx => {
             await sut.change(ctx, orderId, order => order.pay())
-            await sut.change(ctx, orderId, order => order.cancel('Too late'))
+            await sut.change(ctx, orderId, order =>
+              order.cancel({ reason: 'Too late' })
+            )
           }),
         error: OrderAlreadyPaid
       }

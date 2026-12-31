@@ -1,6 +1,6 @@
-import { AggregateChange, AggregateStore, defineRepository } from '@node-ts/ddd'
-import * as messages from './messages.js'
-import { OrderInvalid, OrderLine, OrderState, totalOf } from './order.js'
+import { AggregateChange, defineRepository } from '@node-ts/ddd'
+import { Client, orderStore } from './order-store.js'
+import { NewOrder, OrderInvalid, OrderState, totalOf } from './order.js'
 
 // #region domain
 export type OrderEvent =
@@ -10,10 +10,7 @@ export type OrderEvent =
 
 type OrderChange = AggregateChange<OrderState, OrderEvent>
 
-export const placeOrder = (
-  id: string,
-  lines: readonly OrderLine[]
-): OrderChange => {
+export const placeOrder = ({ id, lines }: NewOrder): OrderChange => {
   if (lines.length === 0) {
     throw new OrderInvalid('An order needs at least one line')
   }
@@ -23,7 +20,10 @@ export const placeOrder = (
   }
 }
 
-export const cancelOrder = (order: OrderState, reason: string): OrderChange => {
+export const cancelOrder = (
+  order: OrderState,
+  { reason }: { reason: string }
+): OrderChange => {
   if (order.status === 'paid') {
     return { state: order, events: [{ type: 'cancellation-refused' }] }
   }
@@ -38,17 +38,8 @@ export const cancelOrder = (order: OrderState, reason: string): OrderChange => {
 // #endregion domain
 
 // #region repository
-export const orderRepository = (store: AggregateStore<OrderState>) =>
-  defineRepository<OrderState, OrderEvent>({
-    name: 'Order',
-    store,
-    publish: {
-      'order-placed': ({ total }, { id }) =>
-        messages.OrderPlaced({ orderId: id, total }),
-      'order-cancelled': (_event, { id }) =>
-        messages.OrderCancelled({ orderId: id }),
-      'cancellation-refused': (_event, { id }) =>
-        messages.CancellationRefused({ orderId: id })
-    }
-  })
+export const orders = defineRepository<OrderState, OrderEvent, Client>({
+  name: 'Order',
+  store: orderStore
+})
 // #endregion repository

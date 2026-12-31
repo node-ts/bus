@@ -233,30 +233,29 @@ const ddd: DefaultTheme.SidebarItem[] = [
         text: '1. An aggregate and its rules',
         link: '/ddd/tutorial/aggregate'
       },
-      { text: '2. On the bus', link: '/ddd/tutorial/handlers' },
-      { text: '3. In Postgres', link: '/ddd/tutorial/postgres' }
+      { text: '2. In Postgres', link: '/ddd/tutorial/postgres' },
+      { text: '3. On the bus', link: '/ddd/tutorial/handlers' }
     ]
   },
   {
     text: 'DDD guide',
     items: [
       { text: 'Aggregates and domain events', link: '/ddd/aggregates' },
-      {
-        text: 'Domain and integration events',
-        link: '/ddd/integration-events'
-      },
-      {
-        text: 'Saving an aggregate with its events',
-        link: '/ddd/repositories'
-      },
+      { text: 'Saving an aggregate', link: '/ddd/repositories' },
       { text: 'Stores for Postgres, MongoDB and ORMs', link: '/ddd/stores' },
-      { text: 'Several aggregates and workflows', link: '/ddd/workflows' },
       { text: 'Concurrent changes and duplicates', link: '/ddd/concurrency' },
       { text: 'Testing', link: '/ddd/testing' },
       { text: 'Common mistakes', link: '/ddd/common-mistakes' },
       { text: 'Plain functions instead of classes', link: '/ddd/functions' },
       { text: 'NestJS and other containers', link: '/ddd/containers' },
       { text: 'Upgrading from 0.2', link: '/ddd/upgrading' }
+    ]
+  },
+  {
+    text: 'DDD with the bus',
+    items: [
+      { text: 'Publishing events', link: '/ddd/integration-events' },
+      { text: 'Several aggregates and workflows', link: '/ddd/workflows' }
     ]
   }
 ]
