@@ -15,6 +15,7 @@
       "transports/redis",
       "transports/nats",
       "persistences/postgres",
+      "persistences/mysql",
       "persistences/mongodb"
     ]
   },

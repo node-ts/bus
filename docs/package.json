@@ -14,8 +14,8 @@
     "docs:check-redirects": "node scripts/check-redirects.mjs",
     "docs:sync-readmes": "node scripts/sync-readmes.mjs",
     "docs:check-readmes": "node scripts/sync-readmes.mjs --check",
-    "generate:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga).ts' --out snippets/message-types.generated.ts",
-    "check:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga).ts' --out snippets/message-types.generated.ts --check"
+    "generate:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga|quick-start).ts' --out snippets/message-types.generated.ts",
+    "check:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga|quick-start).ts' --out snippets/message-types.generated.ts --check"
   },
   "devDependencies": {
     "@nats-io/transport-node": "^3.5.0",
@@ -33,6 +33,7 @@
     "@node-ts/bus-core": "workspace:^",
     "@node-ts/bus-messages": "workspace:^",
     "@node-ts/bus-mongodb": "workspace:^",
+    "@node-ts/bus-mysql": "workspace:^",
     "@node-ts/bus-nats": "workspace:^",
     "@node-ts/bus-nestjs": "workspace:^",
     "@node-ts/bus-opentelemetry": "workspace:^",
@@ -42,6 +43,7 @@
     "@node-ts/bus-sqs": "workspace:^",
     "@node-ts/bus-sqs-lambda": "workspace:^",
     "@node-ts/bus-test": "workspace:^",
+    "@node-ts/ddd": "workspace:^",
     "@opentelemetry/api": "^1.9.1",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
@@ -60,6 +62,7 @@
     "knex": "^3.3.0",
     "kysely": "^0.29.10",
     "mongodb": "^7.9.1 || ^8.0.0",
+    "mysql2": "^3.27.0",
     "pg": "^8.23.0",
     "pino": "^10.4.0",
     "reflect-metadata": "^0.2.2",

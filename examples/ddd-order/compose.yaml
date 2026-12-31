@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      # Postgres runs it once, when it creates its data
+      - ./orders.sql:/docker-entrypoint-initdb.d/orders.sql:ro
+    healthcheck:
+      # Over TCP, since the server that runs while the image sets itself up only
+      # listens on a socket
+      test: ['CMD', 'pg_isready', '-h', 'localhost', '-U', 'postgres']
+      interval: 2s
+      timeout: 5s
+      retries: 30

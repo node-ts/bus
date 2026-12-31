@@ -171,12 +171,14 @@ export class HandlerDispatcher {
           .filter(result => result.status === 'rejected')
           .map(({ reason }) => reason as Error)
         const refusals = outbox.finishWork() as Error[]
-        // Without a refusal, flushing the outbox reports what joined work threw when a handler caught it
-        if (refusals.length && outbox.joinedWorkError) {
-          const joinedWorkError = outbox.joinedWorkError.error as Error
-          if (!reasons.includes(joinedWorkError)) {
-            reasons.push(joinedWorkError)
-          }
+        // Without a refusal, flushing the outbox reports why it can only be rolled back when a handler caught that error
+        const rollbackError = outbox.rollbackOnly?.error as Error | undefined
+        if (
+          refusals.length &&
+          rollbackError &&
+          !reasons.includes(rollbackError)
+        ) {
+          reasons.push(rollbackError)
         }
         reasons.push(...refusals)
         if (reasons.length) {

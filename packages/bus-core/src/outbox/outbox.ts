@@ -3,6 +3,7 @@ import { OutgoingMessageDropReason } from '../middleware'
 import { serializeError } from '../util'
 import { PersistenceTransaction } from '../workflow/persistence'
 import { BufferedWorkflowStateStore } from './buffered-workflow-state-store'
+import { TransactionRollbackReason } from './error'
 import { dropOutgoing, OutboxedMessage } from './outboxed-message'
 import { UnitOfWorkScope } from './unit-of-work-context'
 
@@ -27,6 +28,17 @@ export enum OutboxState {
    * A handler failed and the buffered messages were dropped
    */
   Discarded = 'discarded'
+}
+
+/**
+ * Why a transaction whose work goes on can only be rolled back
+ */
+export interface RollbackOnly {
+  readonly reason: TransactionRollbackReason
+  /**
+   * What caused it, if that's known
+   */
+  readonly error: unknown
 }
 
 /**
@@ -62,10 +74,9 @@ export class Outbox {
    */
   onTransactionEnded: (() => void) | undefined
   /**
-   * What work given to `transaction()` threw while it was joined to the outbox's transaction, which can then only be
-   * rolled back
+   * Why the transaction can only be rolled back, whatever its work goes on to do, and the first error that made it so
    */
-  joinedWorkError: { error: unknown } | undefined
+  private rollbackOnlyBecause: RollbackOnly | undefined
 
   /**
    * @param transaction the persistence transaction the outbox is stored in and committed with, on a bus configured with
@@ -83,6 +94,20 @@ export class Outbox {
 
   get state(): OutboxState {
     return this.currentState
+  }
+
+  /**
+   * Why the transaction can only be rolled back, or `undefined` if it can still be committed
+   */
+  get rollbackOnly(): RollbackOnly | undefined {
+    return this.rollbackOnlyBecause
+  }
+
+  /**
+   * Has the transaction rolled back once its work finishes, even if that resolves. Only the first reason is kept.
+   */
+  setRollbackOnly(rollbackOnly: RollbackOnly): void {
+    this.rollbackOnlyBecause ??= rollbackOnly
   }
 
   /**

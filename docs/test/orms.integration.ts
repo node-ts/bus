@@ -12,7 +12,7 @@ import {
 import { MessageAttributes, messageAttributes } from '@node-ts/bus-messages'
 import { PostgresPersistence, postgresTransaction } from '@node-ts/bus-postgres'
 import { randomUUID } from 'node:crypto'
-import { Client, Pool } from 'pg'
+import { Pool } from 'pg'
 import { It, Mock, Times } from 'typemoq'
 import { messageTypes } from '../snippets/message-types.generated.js'
 import {
@@ -29,7 +29,7 @@ import * as prisma7 from '../snippets/orms/prisma-7.js'
 import * as prisma8 from '../snippets/orms/prisma-8.js'
 import * as typeOrm from '../snippets/orms/typeorm.js'
 import { FulfilmentWorkflowState } from '../snippets/workflows/fulfilment-workflow-state.js'
-import { DATABASE_NAME, POSTGRES_URL } from './database-url.js'
+import { createDatabase, dropDatabase } from './database.js'
 
 jest.setTimeout(20_000)
 
@@ -162,21 +162,6 @@ const libraries: Library[] = [
   }
 ]
 
-/**
- * Runs statements on the server's own database, since the tests' one can't be dropped from inside it
- */
-const onServer = async (...statements: string[]): Promise<void> => {
-  const client = new Client({ connectionString: POSTGRES_URL })
-  await client.connect()
-  try {
-    for (const statement of statements) {
-      await client.query(statement)
-    }
-  } finally {
-    await client.end()
-  }
-}
-
 let pool: Pool
 
 const shipmentExists = async (itemId: string): Promise<boolean> => {
@@ -188,11 +173,7 @@ const shipmentExists = async (itemId: string): Promise<boolean> => {
 }
 
 beforeAll(async () => {
-  // A database of its own, so the tables are in `public`, where the libraries look for them
-  await onServer(
-    `drop database if exists ${DATABASE_NAME} with (force)`,
-    `create database ${DATABASE_NAME}`
-  )
+  await createDatabase()
   pool = new Pool(connection)
   await pool.query(`
     create table shipments (item_id text primary key, customer_id text not null, shipped_on date);
@@ -202,7 +183,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pool.end()
-  await onServer(`drop database if exists ${DATABASE_NAME} with (force)`)
+  await dropDatabase()
 })
 
 describe.each(libraries)('$name', library => {

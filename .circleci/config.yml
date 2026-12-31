@@ -131,7 +131,7 @@ jobs:
           # tests run here until it's given one. They share nothing, so two
           # files run at a time. More would keep every CPU busy, which makes
           # the tests that measure time fail.
-          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/bus-(azure-service-bus|mongodb|nats|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda)/).*(src/.+\.|/)integration\.ts$'
+          command: pnpm exec dotenv -e test.env -- jest --maxWorkers=2 '^(?!(.*/)?packages/(ddd|bus-(azure-service-bus|mongodb|mysql|nats|opentelemetry|postgres|rabbitmq|redis|sqs|sqs-lambda))/).*(src/.+\.|/)integration\.ts$'
       - mark-passed
 
   test-rabbitmq:
@@ -204,10 +204,10 @@ jobs:
         default: ''
       build:
         type: string
-        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' run build
+        default: --filter '@node-ts/bus-postgres...' --filter '@node-ts/bus-mongodb...' --filter '@node-ts/ddd...' --filter '@node-ts/bus-nestjs...' run build
       packages:
         type: string
-        default: bus-postgres|bus-mongodb
+        default: bus-postgres|bus-mongodb|ddd
     working_directory: ~/repo
     docker:
       - image: node:24.11.1
@@ -236,8 +236,8 @@ jobs:
           condition: << parameters.mongodb >>
           steps:
             - run:
-                name: Run what the docs show for each ORM on Postgres
-                command: pnpm run docs:test
+                name: Run what the docs show for each ORM and for DDD
+                command: pnpm run docs:test orms ddd
             - run:
                 # Only that it works and loses no message. Times on CI mean nothing.
                 name: Run each benchmark once on Postgres
@@ -253,6 +253,34 @@ jobs:
                 # The docs job does this with the lockfile's version
                 name: Type check an application's own client with this driver
                 command: pnpm run docs:typecheck
+      - mark-passed
+
+  test-mysql:
+    # Runs on the oldest and newest versions of MySQL and MariaDB that are
+    # supported
+    parameters:
+      image:
+        type: string
+    working_directory: ~/repo
+    docker:
+      - image: node:24.11.1
+        environment:
+          MYSQL_URL: mysql://root:password@127.0.0.1:3306?allowPublicKeyRetrieval=true
+      - image: << parameters.image >>
+        environment:
+          # MariaDB's image reads it too
+          MYSQL_ROOT_PASSWORD: password
+    resource_class: medium
+    steps:
+      - setup:
+          build: --filter '@node-ts/bus-mysql...' run build
+      - wait-for-ports:
+          ports: '3306'
+      - integration-test:
+          packages: bus-mysql
+      - run:
+          name: Run what the docs show on MySQL
+          command: pnpm run docs:test mysql
       - mark-passed
 
   test-redis:
@@ -379,7 +407,7 @@ jobs:
       - mark-passed
 
   examples:
-    # Follows the tutorial and the READMEs of the examples, with this branch's packages. They run containers of their
+    # Follows the tutorials and the READMEs of the examples, with this branch's packages. They run containers of their
     # own, so it needs a machine executor.
     machine:
       image: ubuntu-2404:current
@@ -407,8 +435,8 @@ jobs:
           # Every published package, since the check packs them all
           command: nvm use "$(cat .nvmrc)" && pnpm run build
       - run:
-          name: Follow the tutorial and run the examples
-          command: nvm use "$(cat .nvmrc)" && node tools/check-examples.mjs tutorial order-fulfilment sqs-lambda inversify
+          name: Follow the tutorials and run the examples
+          command: nvm use "$(cat .nvmrc)" && node tools/check-examples.mjs tutorial order-fulfilment ddd-tutorial ddd-order sqs-lambda inversify
       - mark-passed
 
   docs:
@@ -546,6 +574,18 @@ workflows:
           mongodb: 7.9.1
           build: run build
           packages: bus-mongodb
+      - test-mysql:
+          name: test-mysql
+          image: mysql:8.4
+      - test-mysql:
+          name: test-mysql-latest
+          image: mysql:26.10
+      - test-mysql:
+          name: test-mariadb
+          image: mariadb:10.11
+      - test-mysql:
+          name: test-mariadb-latest
+          image: mariadb:13.1
       - test-redis:
           name: test-redis
           image: redis:8
@@ -569,12 +609,12 @@ workflows:
           # runs the one on SQS, since the AWS SDK reads its settings from the
           # environment and not from Nest's configuration.
           name: created-apps-2
-          services: postgres,redis,mongodb,localstack,nats
-          args: --framework nestjs redis-mongodb nats-postgres nestjs-sqs-postgres
+          services: postgres,redis,mongodb,mysql,localstack,nats
+          args: --framework nestjs redis-mongodb redis-mysql nats-postgres nestjs-sqs-postgres
       - examples
       - docs
       - build:
-          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-redis test-valkey test-nats test-nats-oldest azure-service-bus created-apps created-apps-2 examples
+          jobs: checks test test-rabbitmq test-rabbitmq-3 test-sqs test-databases test-mongodb-7 test-mysql test-mysql-latest test-mariadb test-mariadb-latest test-redis test-valkey test-nats test-nats-oldest azure-service-bus created-apps created-apps-2 examples
           requires:
             - checks: terminal
             - test: terminal
@@ -583,6 +623,10 @@ workflows:
             - test-sqs: terminal
             - test-databases: terminal
             - test-mongodb-7: terminal
+            - test-mysql: terminal
+            - test-mysql-latest: terminal
+            - test-mariadb: terminal
+            - test-mariadb-latest: terminal
             - test-redis: terminal
             - test-valkey: terminal
             - test-nats: terminal

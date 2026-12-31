@@ -5,6 +5,7 @@ import {
   OrderPlaced,
   OrderPlacedV2
 } from './changing-a-message'
+import { OrderProcess } from './ddd/order-workflow'
 import { ChargeCreditCard } from './messages/charge-credit-card'
 import {
   CheckCredit,
@@ -49,6 +50,9 @@ import { OrderPaymentState } from './workflows/order-payment-state'
 export const messageTypes: MessageTypes = {
   source: 'bus-docs/snippets/message-types.generated',
   messages: {
+    'billing/payment-received':
+      'bus-docs/snippets/ddd/messages#PaymentReceived',
+    'billing/request-payment': 'bus-docs/snippets/ddd/messages#RequestPayment',
     'my-app/accounts/charge-credit-card':
       'bus-docs/snippets/messages/charge-credit-card#ChargeCreditCard',
     'my-app/accounts/credit-card-charged':
@@ -124,7 +128,17 @@ export const messageTypes: MessageTypes = {
     'reservations/reserve-room':
       'bus-docs/snippets/messages/reserve-room#ReserveRoom',
     'reservations/room-reserved':
-      'bus-docs/snippets/messages/reserve-room#RoomReserved'
+      'bus-docs/snippets/messages/reserve-room#RoomReserved',
+    'sales/cancel-order': 'bus-docs/snippets/ddd/messages#CancelOrder',
+    'sales/cancellation-refused':
+      'bus-docs/snippets/ddd/messages#CancellationRefused',
+    'sales/order-cancelled': 'bus-docs/snippets/ddd/messages#OrderCancelled',
+    'sales/order-paid': 'bus-docs/snippets/ddd/messages#OrderPaid',
+    'sales/order-placed': 'bus-docs/snippets/ddd/messages#OrderPlaced',
+    'sales/order-process': 'bus-docs/snippets/ddd/order-workflow#OrderProcess',
+    'sales/payment-timed-out': 'bus-docs/snippets/ddd/messages#PaymentTimedOut',
+    'sales/refund-due': 'bus-docs/snippets/ddd/messages#RefundDue',
+    'shipping/ship-order': 'bus-docs/snippets/ddd/messages#ShipOrder'
   },
   types: {
     'bus-docs/snippets/changing-a-message#OrderDelivered': {
@@ -137,6 +151,40 @@ export const messageTypes: MessageTypes = {
     },
     'bus-docs/snippets/changing-a-message#OrderPlacedV2': {
       class: OrderPlacedV2,
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#CancelOrder': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#CancellationRefused': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#OrderCancelled': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#OrderPaid': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#OrderPlaced': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#PaymentReceived': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#PaymentTimedOut': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#RefundDue': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#RequestPayment': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#ShipOrder': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/order-workflow#OrderProcess': {
+      class: OrderProcess,
       fields: {}
     },
     'bus-docs/snippets/message-schemas#OrderAccepted': {

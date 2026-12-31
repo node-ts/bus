@@ -336,7 +336,7 @@ describe('runCli', () => {
         expect(terminal.output).toContain('"My Hotel" can\'t be the name')
         expect(terminal.output).toContain('Type a number from 1 to 5.')
         expect(terminal.output).toContain(
-          'Created hotel, on NestJS, with RabbitMQ as its transport and MongoDB as its persistence.'
+          'Created hotel, on NestJS, with RabbitMQ as its transport and MySQL as its persistence.'
         )
       })
     })
