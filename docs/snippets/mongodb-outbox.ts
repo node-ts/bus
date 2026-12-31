@@ -19,7 +19,7 @@ export const shipItemHandler = (shipments: Collection<Shipment>) =>
       { itemId, customerId },
       { session: mongoSession(ctx) }
     )
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   })
 // #endregion handler
 
@@ -71,6 +71,6 @@ export const purchaseItem = async (
       .collection('purchases')
       .insertOne({ itemId, customerId }, { session: mongoSession(ctx) })
     // Published once the purchase is committed, and never if it isn't
-    await ctx.publish(new ItemPurchased(itemId, customerId))
+    await ctx.publish(ItemPurchased({ itemId, customerId }))
   })
 // #endregion transaction

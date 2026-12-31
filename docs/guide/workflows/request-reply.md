@@ -13,7 +13,7 @@ A request is a command, and its reply is a message that the handler of the comma
 
 <<< @/snippets/messages/credit.ts
 
-The reply can be a command or an event, declared with a class or [without one](/guide/messages#without-a-class). It's sent to the requester only, so an event used as a reply isn't published to its subscribers.
+The reply can be a command or an event. It's sent to the requester only, so an event used as a reply isn't published to its subscribers.
 
 ## Sending the request
 

@@ -12,7 +12,11 @@ import {
   workflowContext,
   WorkflowStatus
 } from '@node-ts/bus-core'
-import { MessageAttributes, messageAttributes } from '@node-ts/bus-messages'
+import {
+  MessageAttributes,
+  messageAttributes,
+  MessageOf
+} from '@node-ts/bus-messages'
 import { deepStrictEqual, strictEqual } from 'node:assert'
 import { reserveRoomHandler } from './handlers/reserve-room-handler.js'
 import { messageTypes } from './message-types.generated.js'
@@ -39,13 +43,16 @@ import { OrderPaymentState } from './workflows/order-payment-state.js'
 const ctx = handlerContext()
 
 await reserveRoomHandler.messageHandler(
-  new ReserveRoom('room-1', 'booking-1'),
+  ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
   messageAttributes(),
   ctx
 )
 
 deepStrictEqual(ctx.published, [
-  { message: new RoomReserved('room-1', 'booking-1'), options: {} }
+  {
+    message: RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' }),
+    options: {}
+  }
 ])
 deepStrictEqual(ctx.sent, [])
 // Narrowed to RoomReserved, so its fields can be read
@@ -75,7 +82,7 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
       return
     }
     const chargedAt = await this.gateway.charge(creditCardToken, amount)
-    await ctx.publish(new CreditCardCharged(creditCardToken, amount, chargedAt))
+    await ctx.publish(CreditCardCharged({ creditCardToken, amount, chargedAt }))
   }
 }
 // #endregion class-handler
@@ -87,16 +94,27 @@ const sut = new ChargeCreditCardHandler({ charge: async () => chargedAt })
 
 const charged = handlerContext()
 await sut.handle(
-  new ChargeCreditCard('tok_1', 25),
+  ChargeCreditCard({ creditCardToken: 'tok_1', amount: 25 }),
   messageAttributes(),
   charged
 )
 deepStrictEqual(charged.published, [
-  { message: new CreditCardCharged('tok_1', 25, chargedAt), options: {} }
+  {
+    message: CreditCardCharged({
+      creditCardToken: 'tok_1',
+      amount: 25,
+      chargedAt
+    }),
+    options: {}
+  }
 ])
 
 const invalid = handlerContext()
-await sut.handle(new ChargeCreditCard('tok_1', 0), messageAttributes(), invalid)
+await sut.handle(
+  ChargeCreditCard({ creditCardToken: 'tok_1', amount: 0 }),
+  messageAttributes(),
+  invalid
+)
 strictEqual(invalid.messageFailed, true)
 deepStrictEqual(invalid.published, [])
 // #endregion class-handler-test
@@ -105,14 +123,14 @@ deepStrictEqual(invalid.published, [])
 const workflowCtx = workflowContext<OrderPaymentState>()
 
 await orderPaymentWorkflow.startedByHandler(OrderPlaced)(
-  new OrderPlaced('order-1', 120),
+  OrderPlaced({ orderId: 'order-1', amount: 120 }),
   new OrderPaymentState(),
   workflowCtx
 )
 
 deepStrictEqual(workflowCtx.sent, [
   {
-    message: new PaymentTimedOut('order-1'),
+    message: PaymentTimedOut({ orderId: 'order-1' }),
     options: { deliverAfter: TIME_TO_PAY_MS }
   }
 ])
@@ -121,25 +139,27 @@ deepStrictEqual(workflowCtx.sent, [
 // #region scenario
 const scenario = testWorkflow(orderPaymentWorkflow)
 
-const placed = await scenario.when(new OrderPlaced('order-1', 120))
+const placed = await scenario.when(
+  OrderPlaced({ orderId: 'order-1', amount: 120 })
+)
 strictEqual(placed.state?.status, 'awaiting-payment')
 
 // Found by its custom mapping on orderId
-const paid = await scenario.when(new PaymentReceived('order-1'))
+const paid = await scenario.when(PaymentReceived({ orderId: 'order-1' }))
 deepStrictEqual(
   paid.sent.map(sent => sent.message),
-  [new ShipOrder('order-1')]
+  [ShipOrder({ orderId: 'order-1' })]
 )
 
 // Found by the workflowId that ShipOrder carried, as a reply to it would be
-const shipped = await scenario.when(new OrderShipped('order-1'))
+const shipped = await scenario.when(OrderShipped({ orderId: 'order-1' }))
 strictEqual(shipped.status, WorkflowStatus.Complete)
 strictEqual(shipped.state?.status, 'shipped')
 // #endregion scenario
 
 // #region timeout
 const unpaid = testWorkflow(OrderPaymentWorkflow)
-await unpaid.when(new OrderPlaced('order-2', 80))
+await unpaid.when(OrderPlaced({ orderId: 'order-2', amount: 80 }))
 
 const [timedOut] = await unpaid.advanceTime(TIME_TO_PAY_MS)
 strictEqual(timedOut.sentOf(CancelOrder)[0].message.orderId, 'order-2')
@@ -149,7 +169,7 @@ strictEqual(timedOut.state?.status, 'cancelled')
 // #region given
 const alreadyPaid = await testWorkflow(OrderPaymentWorkflow)
   .given({ orderId: 'order-3', status: 'paid' })
-  .when(new PaymentTimedOut('order-3'))
+  .when(PaymentTimedOut({ orderId: 'order-3' }))
 
 // The timeout ignored itself
 deepStrictEqual(alreadyPaid.sent, [])
@@ -158,7 +178,7 @@ strictEqual(alreadyPaid.state?.status, 'paid')
 
 // #region idle
 const queue = new InMemoryQueue()
-const reserved: RoomReserved[] = []
+const reserved: MessageOf<typeof RoomReserved>[] = []
 const bus = Bus.configure()
   .withMessageTypes(messageTypes)
   .withTransport(queue)
@@ -172,12 +192,14 @@ const bus = Bus.configure()
 await bus.initialize()
 await bus.start()
 
-await bus.send(new ReserveRoom('room-1', 'booking-1'))
+await bus.send(ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }))
 // Resolves once ReserveRoom, and the RoomReserved its handler published, are
 // handled
 await queue.idle()
 
-deepStrictEqual(reserved, [new RoomReserved('room-1', 'booking-1')])
+deepStrictEqual(reserved, [
+  RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' })
+])
 await bus.dispose()
 // #endregion idle
 
@@ -197,13 +219,13 @@ const failingBus = Bus.configure()
 await failingBus.initialize()
 await failingBus.start()
 
-await failingBus.send(new ReserveRoom('room-1', 'booking-1'))
+await failingBus.send(ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }))
 await failingQueue.idle()
 
 const [deadLetter] = failingQueue.deadLetterQueue
 deepStrictEqual(
   deadLetter.domainMessage,
-  new ReserveRoom('room-1', 'booking-1')
+  ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' })
 )
 const failure = fromFailureHeader(deadLetter.raw.headers[FAILURE_HEADER])
 strictEqual(failure?.failedAttempts, 3)

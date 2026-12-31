@@ -40,7 +40,7 @@ import {
  * @returns Changes to the workflow state to persist, or nothing to leave it unchanged
  * @example
  * async start(message: OrderPlaced, _state: OrderState, _attributes: MessageAttributes, ctx: HandlerContext) {
- *   await ctx.send(new ChargeCard(message.orderId))
+ *   await ctx.send(ChargeCard({ orderId: message.orderId }))
  *   return { orderId: message.orderId }
  * }
  */

@@ -382,7 +382,7 @@ export interface Transport<TransportMessageType = {}> {
    * @throws ReturnAddressInvalid if `address` isn't one the transport sends to, which retrying can't fix. Check it
    * here as well as in `resolveReturnAddress()`, before making any request.
    * @example
-   * await transport.sendToAddress('orders-service', new CreditChecked('order-1', true), attributes)
+   * await transport.sendToAddress('orders-service', CreditChecked({ orderId: 'order-1', approved: true }), attributes)
    */
   sendToAddress(
     address: string,

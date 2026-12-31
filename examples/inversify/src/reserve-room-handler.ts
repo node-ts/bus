@@ -21,6 +21,6 @@ export class ReserveRoomHandler implements Handler<ReserveRoom> {
     ctx: HandlerContext
   ): Promise<void> {
     this.calendar.reserve(roomId, bookingId)
-    await ctx.publish(new RoomReserved(roomId, bookingId))
+    await ctx.publish(RoomReserved({ roomId, bookingId }))
   }
 }

@@ -10,7 +10,7 @@ await bus.initialize()
 await bus.start()
 
 const server = createServer((_request, response) => {
-  bus.send(new ReserveRoom(randomUUID(), randomUUID())).then(
+  bus.send(ReserveRoom({ roomId: randomUUID(), bookingId: randomUUID() })).then(
     () => response.writeHead(202).end(),
     () => response.writeHead(500).end()
   )

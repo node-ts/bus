@@ -21,7 +21,7 @@ import { FunctionHandler, HandlerDefinition } from './handler'
  * @see https://node-ts.github.io/bus/guide/messages
  * @example
  * const placeOrderHandler = handlerFor(PlaceOrder, async (message, attributes, ctx) => {
- *   await ctx.publish(new OrderPlaced(message.orderId))
+ *   await ctx.publish(OrderPlaced({ orderId: message.orderId }))
  * })
  * @example
  * const PlaceOrder = defineCommand('@my-org/orders/place-order')<{ orderId: string }>()

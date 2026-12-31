@@ -65,12 +65,12 @@ export interface RecordingHandlerContext
  * both are given
  * @example
  * const ctx = handlerContext()
- * await reserveRoomHandler.messageHandler(new ReserveRoom('room-1'), messageAttributes(), ctx)
- * deepStrictEqual(ctx.published, [{ message: new RoomReserved('room-1'), options: {} }])
+ * await reserveRoomHandler.messageHandler(ReserveRoom({ roomId: 'room-1' }), messageAttributes(), ctx)
+ * deepStrictEqual(ctx.published, [{ message: RoomReserved({ roomId: 'room-1' }), options: {} }])
  * strictEqual(ctx.publishedOf(RoomReserved)[0].message.roomId, 'room-1')
  * @example
  * // A class handler
- * await new ReserveRoomHandler(fakeRooms).handle(new ReserveRoom('room-1'), messageAttributes(), ctx)
+ * await new ReserveRoomHandler(fakeRooms).handle(ReserveRoom({ roomId: 'room-1' }), messageAttributes(), ctx)
  */
 export const handlerContext = (
   overrides: HandlerContextOverrides = {}

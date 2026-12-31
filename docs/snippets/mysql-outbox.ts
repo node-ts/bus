@@ -12,7 +12,7 @@ export const shipItemHandler = handlerFor(
       'insert into shipments (item_id, customer_id) values (?, ?)',
       [itemId, customerId]
     )
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )
 // #endregion handler

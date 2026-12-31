@@ -27,7 +27,7 @@ import {
  * @example
  * const placeOrderHandler = handlerFor(PlaceOrder, async (message, _attributes, ctx) => {
  *   await orders.insertOne({ orderId: message.orderId }, { session: mongoSession(ctx) })
- *   await ctx.publish(new OrderPlaced(message.orderId))
+ *   await ctx.publish(OrderPlaced({ orderId: message.orderId }))
  * })
  */
 export const mongoSession = (

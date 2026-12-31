@@ -1,79 +1,44 @@
 // The messages of the fulfilment workflow used in the workflow guides
-import { Command, Event } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent, MessageOf } from '@node-ts/bus-messages'
 
 /**
  * A customer bought an item from the store
  */
-export class ItemPurchased extends Event {
-  static readonly NAME = 'my-app/store/item-purchased'
-  readonly $name = ItemPurchased.NAME
-  $version = 0
-
-  constructor(
-    readonly itemId: string,
-    readonly customerId: string
-  ) {
-    super()
-  }
-}
+export const ItemPurchased = defineEvent('my-app/store/item-purchased')<{
+  itemId: string
+  customerId: string
+}>()
+export type ItemPurchased = MessageOf<typeof ItemPurchased>
 
 /**
  * Ship an item to a customer
  */
-export class ShipItem extends Command {
-  static readonly NAME = 'my-app/shipping/ship-item'
-  readonly $name = ShipItem.NAME
-  $version = 0
-
-  constructor(
-    readonly itemId: string,
-    readonly customerId: string
-  ) {
-    super()
-  }
-}
+export const ShipItem = defineCommand('my-app/shipping/ship-item')<{
+  itemId: string
+  customerId: string
+}>()
+export type ShipItem = MessageOf<typeof ShipItem>
 
 /**
  * An item was shipped to a customer
  */
-export class ItemShipped extends Event {
-  static readonly NAME = 'my-app/shipping/item-shipped'
-  readonly $name = ItemShipped.NAME
-  $version = 0
-
-  constructor(
-    readonly itemId: string,
-    readonly shippedAt: Date
-  ) {
-    super()
-  }
-}
+export const ItemShipped = defineEvent('my-app/shipping/item-shipped')<{
+  itemId: string
+  shippedAt: Date
+}>()
+export type ItemShipped = MessageOf<typeof ItemShipped>
 
 /**
  * Email a customer the receipt for an item
  */
-export class EmailReceipt extends Command {
-  static readonly NAME = 'my-app/email/email-receipt'
-  readonly $name = EmailReceipt.NAME
-  $version = 0
-
-  constructor(
-    readonly itemId: string,
-    readonly customerId: string
-  ) {
-    super()
-  }
-}
+export const EmailReceipt = defineCommand('my-app/email/email-receipt')<{
+  itemId: string
+  customerId: string
+}>()
 
 /**
  * The receipt for an item was emailed to its customer
  */
-export class ReceiptEmailed extends Event {
-  static readonly NAME = 'my-app/email/receipt-emailed'
-  readonly $name = ReceiptEmailed.NAME
-  $version = 0
-
-  constructor(readonly itemId: string) {
-    super()
-  }
-}
+export const ReceiptEmailed = defineEvent('my-app/email/receipt-emailed')<{
+  itemId: string
+}>()

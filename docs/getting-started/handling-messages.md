@@ -13,7 +13,7 @@ The files go in the project from [Installation](/getting-started/installation). 
 
 1. **Declare the messages**
 
-   A command is a class that extends `Command`, with a static `NAME` that the bus routes it by. Events extend `Event` the same way. In `src/messages/reserve-room.ts`:
+   `defineCommand` and `defineEvent` take the name that the bus routes the message by, then the type of its fields between `<` and `>`. End with empty brackets: a [schema](/guide/messages/schemas) goes inside them, instead of the type. You get a function that creates the message. In `src/messages/reserve-room.ts`:
 
    <<< @/snippets/messages/reserve-room.ts
 
@@ -84,7 +84,7 @@ To test a handler that reads attributes, pass them to `messageAttributes()`, suc
 - [Tutorial](/tutorial), to build a system of three services on a broker and a database
 - [Transports](/transports), to choose a broker
 - [Creating a service with create-bus-app](/getting-started/create-app), to start with a service that's on a broker and a database already
-- [Messages and handlers](/guide/messages), for commands, events and messages declared without a class
+- [Messages and handlers](/guide/messages), for commands, events and how to declare them
 - [Testing](/guide/testing), for class handlers, workflows and integration tests
 - [Message attributes](/guide/message-attributes), for the metadata that travels with a message
 - [Shutting down cleanly](/getting-started/shutting-down)

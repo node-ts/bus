@@ -827,7 +827,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * `transaction()`, fails with the error instead, once the work has finished.
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
-   * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
+   * await bus.publish(TrialEnded({ accountId }), { deliverAt: trialEndsAt })
    */
   async publish<TEvent extends Event>(
     event: TEvent,
@@ -863,7 +863,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * `transaction()`, fails with the error instead, once the work has finished.
    * @throws the error of an outgoing middleware that throws, in which case nothing is buffered
    * @example
-   * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
+   * await bus.send(ChargeCard({ orderId }), { deliverAfter: 30_000 })
    */
   async send<TCommand extends Command>(
     command: TCommand,
@@ -931,7 +931,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * app.post('/orders', async (request, response) => {
    *   await bus.transaction(async ctx => {
    *     await postgresTransaction(ctx).query('insert into orders (id) values ($1)', [request.body.orderId])
-   *     await ctx.publish(new OrderPlaced(request.body.orderId))
+   *     await ctx.publish(OrderPlaced({ orderId: request.body.orderId }))
    *   })
    *   response.sendStatus(201)
    * })

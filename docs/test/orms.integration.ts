@@ -201,7 +201,7 @@ describe.each(libraries)('$name', library => {
   const shipInTransaction = async (itemId: string): Promise<void> =>
     bus.transaction(async ctx => {
       await library.shipItemHandler.messageHandler(
-        new ShipItem(itemId, customerId),
+        ShipItem({ itemId, customerId }),
         attributes,
         ctx as HandlerContext
       )
@@ -217,7 +217,7 @@ describe.each(libraries)('$name', library => {
       ItemPurchased,
       async ({ itemId }, _state, ctx) => {
         await library.shipItemHandler.messageHandler(
-          new ShipItem(itemId, customerId),
+          ShipItem({ itemId, customerId }),
           attributes,
           ctx as unknown as HandlerContext
         )
@@ -267,12 +267,12 @@ describe.each(libraries)('$name', library => {
   describe.each([
     {
       where: 'a handler',
-      ship: async (itemId: string) => bus.send(new ShipItem(itemId, customerId))
+      ship: async (itemId: string) => bus.send(ShipItem({ itemId, customerId }))
     },
     {
       where: 'a workflow handler',
       ship: async (itemId: string) =>
-        bus.publish(new ItemPurchased(itemId, customerId))
+        bus.publish(ItemPurchased({ itemId, customerId }))
     },
     {
       where: 'bus.transaction()',
@@ -323,7 +323,7 @@ describe.each(libraries)('$name', library => {
         await Promise.all(
           itemIds.map(async itemId =>
             library.shipItemHandler.messageHandler(
-              new ShipItem(itemId, customerId),
+              ShipItem({ itemId, customerId }),
               attributes,
               ctx as HandlerContext
             )

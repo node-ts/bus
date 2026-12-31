@@ -13,9 +13,9 @@ Bus.configure().withMaxLeaseRenewal(15 * 60_000)
 // Not recommended: the work is lost if it fails or the service restarts
 export const encodeVideoInBackgroundHandler = handlerFor(
   EncodeVideo,
-  command => {
+  ({ videoId }) => {
     setTimeout(() => {
-      videoService.encode(command.videoId).catch(console.error)
+      videoService.encode(videoId).catch(console.error)
     }, 0)
   }
 )
@@ -24,12 +24,10 @@ export const encodeVideoInBackgroundHandler = handlerFor(
 // #region task
 export const encodeVideoHandler = handlerFor(
   EncodeVideo,
-  async (command, _attributes, ctx) => {
+  async ({ videoId }, _attributes, ctx) => {
     // Start a container task to do the work, and return straight away
-    const taskId = await taskScheduler.runTask('video-encoder', [
-      command.videoId
-    ])
-    await ctx.publish(new VideoEncodingStarted(command.videoId, taskId))
+    const taskId = await taskScheduler.runTask('video-encoder', [videoId])
+    await ctx.publish(VideoEncodingStarted({ videoId, taskId }))
   }
 )
 // #endregion task

@@ -7,7 +7,10 @@ import { paymentService } from './services/index.js'
 const bus = Bus.configure().build()
 
 // #region send
-const chargeCreditCard = new ChargeCreditCard('tok_visa', 1200)
+const chargeCreditCard = ChargeCreditCard({
+  creditCardToken: 'tok_visa',
+  amount: 1200
+})
 
 // Send a command. It's handled by a single service
 await bus.send(chargeCreditCard)
@@ -21,10 +24,14 @@ await bus.send(chargeCreditCard, {
 // #region function-handler
 export const chargeCreditCardHandler = handlerFor(
   ChargeCreditCard,
-  async (command, _attributes, ctx) => {
-    await paymentService.charge(command.creditCardToken, command.amount)
+  async ({ creditCardToken, amount }, _attributes, ctx) => {
+    await paymentService.charge(creditCardToken, amount)
     await ctx.publish(
-      new CreditCardCharged(command.creditCardToken, command.amount, new Date())
+      CreditCardCharged({
+        creditCardToken,
+        amount,
+        chargedAt: new Date()
+      })
     )
   }
 )
@@ -38,13 +45,17 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
   }
 
   async handle(
-    command: ChargeCreditCard,
+    { creditCardToken, amount }: ChargeCreditCard,
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await paymentService.charge(command.creditCardToken, command.amount)
+    await paymentService.charge(creditCardToken, amount)
     await ctx.publish(
-      new CreditCardCharged(command.creditCardToken, command.amount, new Date())
+      CreditCardCharged({
+        creditCardToken,
+        amount,
+        chargedAt: new Date()
+      })
     )
   }
 }

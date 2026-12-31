@@ -18,7 +18,7 @@ For a new service, [create one](/getting-started/create-app#with-nestjs), which 
 npm create @node-ts/bus-app my-service -- --framework nestjs --transport rabbitmq --persistence postgres
 ```
 
-To add the bus to an application you have, install it. It works with NestJS 11 and 12. `@node-ts/bus-messages` has the base classes for your messages, and `@node-ts/bus-rabbitmq` is the [transport](/transports) these examples use.
+To add the bus to an application you have, install it. It works with NestJS 11 and 12. `@node-ts/bus-messages` declares your messages, and `@node-ts/bus-rabbitmq` is the [transport](/transports) these examples use.
 
 ::: code-group
 

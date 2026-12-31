@@ -18,7 +18,7 @@ const ctx = handlerContext({
 })
 
 await shipItemHandler.messageHandler(
-  new ShipItem('item-1', 'customer-1'),
+  ShipItem({ itemId: 'item-1', customerId: 'customer-1' }),
   messageAttributes(),
   ctx
 )

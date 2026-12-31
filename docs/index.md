@@ -68,7 +68,7 @@ For a service on a message broker, such as RabbitMQ or Amazon SQS, and a databas
 
 ## A message, a handler and a workflow
 
-Messages are classes or plain definitions. Handlers get the message, its attributes and a context to send and publish through. Workflows react to messages over time and keep their state in a database.
+Messages are declared by their name and the type of their fields. Handlers get the message, its attributes and a context to send and publish through. Workflows react to messages over time and keep their state in a database.
 
 ::: code-group
 

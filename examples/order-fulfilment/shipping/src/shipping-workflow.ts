@@ -33,9 +33,9 @@ export class OrderState extends WorkflowState {
 export const shippingWorkflow = defineWorkflow(OrderState)
   .startedBy(OrderPlaced, async ({ orderId, item, amount }, _state, ctx) => {
     console.log(`Set ${item} aside for ${orderId}`)
-    await ctx.send(new RequestPayment(orderId, amount))
+    await ctx.send(RequestPayment({ orderId, amount }))
     // The timeout, which comes back to this order only
-    await ctx.send(new PaymentOverdue(), { deliverAfter: PAYMENT_DUE_MS })
+    await ctx.send(PaymentOverdue(), { deliverAfter: PAYMENT_DUE_MS })
     return { orderId, item, amount, status: 'awaiting-payment' as const }
   })
   .when(
@@ -43,18 +43,18 @@ export const shippingWorkflow = defineWorkflow(OrderState)
     async (_event, { orderId, item, amount, status }, ctx) => {
       if (status === 'cancelled') {
         console.log(`${orderId} was paid too late, so it needs a refund`)
-        await ctx.send(new RefundPayment(orderId, amount))
+        await ctx.send(RefundPayment({ orderId, amount }))
         return ctx.complete({ status: 'refunded' })
       }
       console.log(`Shipped ${item} for ${orderId}`)
-      await ctx.publish(new OrderShipped(orderId))
+      await ctx.publish(OrderShipped({ orderId }))
       return ctx.complete({ status: 'shipped' })
     }
   )
   // An order that was shipped is complete, so its timeout is ignored
   .when(PaymentOverdue, async (_timeout, { orderId, item }, ctx) => {
     console.log(`Put ${item} back, since ${orderId} wasn't paid in time`)
-    await ctx.publish(new OrderCancelled(orderId))
+    await ctx.publish(OrderCancelled({ orderId }))
     // Not complete yet, since the payment can still arrive
     return { status: 'cancelled' as const }
   })

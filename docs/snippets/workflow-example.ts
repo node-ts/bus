@@ -18,4 +18,4 @@ const bus = Bus.configure()
 await bus.initialize()
 await bus.start()
 
-await bus.publish(new ItemPurchased('item-1', 'customer-1'))
+await bus.publish(ItemPurchased({ itemId: 'item-1', customerId: 'customer-1' }))

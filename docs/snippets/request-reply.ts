@@ -26,7 +26,7 @@ export const orderApprovalWorkflow = defineWorkflow(OrderApprovalState)
   .startedBy(
     OrderSubmitted,
     async ({ orderId, customerId, amount }, _state, ctx) => {
-      await ctx.send(new CheckCredit(orderId, customerId, amount))
+      await ctx.send(CheckCredit({ orderId, customerId, amount }))
       return { orderId, status: 'checking-credit' as const }
     }
   )
@@ -54,7 +54,7 @@ export class OrderApprovalWorkflow extends Workflow<OrderApprovalState> {
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new CheckCredit(orderId, customerId, amount))
+    await ctx.send(CheckCredit({ orderId, customerId, amount }))
     return { orderId, status: 'checking-credit' as const }
   }
 
@@ -73,7 +73,7 @@ export const checkCreditHandler = handlerFor(
   CheckCredit,
   async ({ orderId, customerId, amount }, _attributes, ctx) => {
     const approved = await creditService.check(customerId, amount)
-    await ctx.reply(new CreditChecked(orderId, approved))
+    await ctx.reply(CreditChecked({ orderId, approved }))
   }
 )
 // #endregion handler
@@ -85,7 +85,7 @@ export const creditCheckWorkflow = defineWorkflow(CreditCheckState).startedBy(
   CheckCredit,
   async ({ orderId, customerId, amount }, _state, ctx) => {
     const approved = await creditService.check(customerId, amount)
-    await ctx.reply(new CreditChecked(orderId, approved))
+    await ctx.reply(CreditChecked({ orderId, approved }))
     return { orderId, approved }
   }
 )
@@ -107,7 +107,7 @@ export class CreditCheckWorkflow extends Workflow<CreditCheckState> {
   ) {
     const approved = await creditService.check(customerId, amount)
     // The reply carries the requesting workflow's workflowId, not this one's
-    await ctx.reply(new CreditChecked(orderId, approved))
+    await ctx.reply(CreditChecked({ orderId, approved }))
     return { orderId, approved }
   }
 }
@@ -118,7 +118,7 @@ export const orderApprovalByOrderWorkflow = defineWorkflow(OrderApprovalState)
   .startedBy(
     OrderSubmitted,
     async ({ orderId, customerId, amount }, _state, ctx) => {
-      await ctx.send(new CheckCredit(orderId, customerId, amount))
+      await ctx.send(CheckCredit({ orderId, customerId, amount }))
       return { orderId, status: 'checking-credit' as const }
     }
   )
@@ -141,9 +141,9 @@ export const orderApprovalWithTimeoutWorkflow = defineWorkflow(
   .startedBy(
     OrderSubmitted,
     async ({ orderId, customerId, amount }, _state, ctx) => {
-      await ctx.send(new CheckCredit(orderId, customerId, amount))
+      await ctx.send(CheckCredit({ orderId, customerId, amount }))
       // Comes back to this instance in 5 minutes, unless it has completed
-      await ctx.send(new CreditCheckTimedOut(), {
+      await ctx.send(CreditCheckTimedOut(), {
         deliverAfter: CREDIT_CHECK_TIMEOUT_MS
       })
       return { orderId, status: 'checking-credit' as const }
@@ -175,9 +175,9 @@ export class OrderApprovalWithTimeoutWorkflow extends Workflow<OrderApprovalStat
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new CheckCredit(orderId, customerId, amount))
+    await ctx.send(CheckCredit({ orderId, customerId, amount }))
     // Comes back to this instance in 5 minutes, unless it has completed
-    await ctx.send(new CreditCheckTimedOut(), {
+    await ctx.send(CreditCheckTimedOut(), {
       deliverAfter: CREDIT_CHECK_TIMEOUT_MS
     })
     return { orderId, status: 'checking-credit' as const }
@@ -226,4 +226,6 @@ await creditBus.initialize()
 await creditBus.start()
 await ordersBus.initialize()
 await ordersBus.start()
-await ordersBus.publish(new OrderSubmitted('order-1', 'customer-1', 250))
+await ordersBus.publish(
+  OrderSubmitted({ orderId: 'order-1', customerId: 'customer-1', amount: 250 })
+)

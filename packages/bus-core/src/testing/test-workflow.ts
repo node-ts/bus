@@ -349,7 +349,7 @@ const outgoingAttributes = (
  * const started = await scenario.when(OrderPlaced({ orderId: '1' }))
  * strictEqual(started.sentOf(ChargeCard)[0].message.orderId, '1')
  *
- * const charged = await scenario.when(new CardCharged('1'))
+ * const charged = await scenario.when(CardCharged({ orderId: '1' }))
  * strictEqual(charged.status, WorkflowStatus.Complete)
  * @example
  * const [timedOut] = await testWorkflow(OrderWorkflow).given({ orderId: '1' }).advanceTime(30_000)

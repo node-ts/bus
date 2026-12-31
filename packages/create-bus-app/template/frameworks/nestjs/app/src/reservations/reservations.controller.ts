@@ -12,7 +12,7 @@ export class ReservationsController {
   @HttpCode(HttpStatus.ACCEPTED)
   async reserveRoom(@Param('roomId') roomId: string) {
     const bookingId = randomUUID()
-    await this.bus.send(new ReserveRoom(roomId, bookingId))
+    await this.bus.send(ReserveRoom({ roomId, bookingId }))
     return { bookingId }
   }
 }

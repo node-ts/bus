@@ -22,7 +22,7 @@ const bus = Bus.configure()
     async (notification: S3ObjectCreatedNotification, _attributes, ctx) => {
       // Publish your own event, so the rest of the app doesn't depend on S3's format
       for (const record of notification.Records) {
-        await ctx.publish(new DocumentUploaded(record.s3.object.key))
+        await ctx.publish(DocumentUploaded({ key: record.s3.object.key }))
       }
     },
     {

@@ -5,13 +5,13 @@ description: Declare a message with a Zod, Valibot or ArkType schema, so it's ch
 
 # Message schemas
 
-A message can be declared with a schema from a validation library, instead of with a class or a type. The bus then checks the message when it's created and again when it's received, so a handler never gets one that doesn't match, and gets values the schema has transformed, such as a `Date`, without generated message types. This page covers declaring one, what's checked when, and changing a schema that's in use.
+A message can be declared with a schema from a validation library, instead of with a type. The bus then checks the message when it's created and again when it's received, so a handler never gets one that doesn't match, and gets values the schema has transformed, such as a `Date`, without generated message types. This page covers declaring one, what's checked when, and changing a schema that's in use.
 
 It works with any library that implements [Standard Schema](https://standardschema.dev), such as Zod, Valibot and ArkType. The bus doesn't depend on any of them. Update `@node-ts/bus-messages` and `@node-ts/bus-core` together: an older `@node-ts/bus-core` doesn't apply the schema.
 
 ## Declaring a message with a schema
 
-Pass the schema to `defineCommand` or `defineEvent`, where the type of the fields [goes otherwise](/guide/messages#without-a-class):
+Pass the schema to `defineCommand` or `defineEvent`, where the type of the fields [goes otherwise](/guide/messages#declaring-messages):
 
 ::: code-group
 

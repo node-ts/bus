@@ -6,13 +6,16 @@ import { ChargeCreditCard } from './messages/index.js'
 const bus = Bus.configure().build()
 
 // #region send
-await bus.send(new ChargeCreditCard('tok_visa', 1200), {
-  attributes: {
-    ip: '229.40.202.156',
-    attempt: 0,
-    automatic: true
+await bus.send(
+  ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 1200 }),
+  {
+    attributes: {
+      ip: '229.40.202.156',
+      attempt: 0,
+      automatic: true
+    }
   }
-})
+)
 // #endregion send
 
 // #region handle

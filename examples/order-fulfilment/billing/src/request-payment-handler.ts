@@ -6,6 +6,6 @@ export const requestPaymentHandler = handlerFor(
   RequestPayment,
   async ({ orderId, amount }, _attributes, ctx) => {
     await paymentProvider.charge(orderId, amount)
-    await ctx.publish(new PaymentReceived(orderId))
+    await ctx.publish(PaymentReceived({ orderId }))
   }
 )

@@ -38,8 +38,8 @@ export class ChargeCreditCardHandler implements Handler<ChargeCreditCard> {
     return ChargeCreditCard
   }
 
-  async handle(command: ChargeCreditCard) {
-    await this.gateway.charge(command.creditCardToken, command.amount)
+  async handle({ creditCardToken, amount }: ChargeCreditCard) {
+    await this.gateway.charge(creditCardToken, amount)
   }
 }
 ```

@@ -104,7 +104,7 @@ describe('the MySQL page', () => {
       await bus.initialize()
       await bus.start()
       for (const itemId of ['kept', 'failed', 'refused']) {
-        await bus.send(new ShipItem(itemId, 'customer-1'))
+        await bus.send(ShipItem({ itemId, customerId: 'customer-1' }))
       }
       await queue.idle()
     })

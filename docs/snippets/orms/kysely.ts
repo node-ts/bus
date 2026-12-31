@@ -28,6 +28,6 @@ export const shipItemHandler = handlerFor(
       .insertInto('shipments')
       .values({ item_id: itemId, customer_id: customerId })
       .execute()
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )

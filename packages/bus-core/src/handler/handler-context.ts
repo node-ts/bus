@@ -22,13 +22,13 @@ import { BusSender } from './bus-sender'
  * own would then lack them.
  * @example
  * const placeOrderHandler = handlerFor(PlaceOrder, async (message, _attributes, ctx) => {
- *   await ctx.publish(new OrderPlaced(message.orderId))
+ *   await ctx.publish(OrderPlaced({ orderId: message.orderId }))
  * })
  *
  * // In a test
  * const ctx = handlerContext()
- * await placeOrderHandler.messageHandler(new PlaceOrder('1'), messageAttributes(), ctx)
- * deepStrictEqual(ctx.published, [{ message: new OrderPlaced('1'), options: {} }])
+ * await placeOrderHandler.messageHandler(PlaceOrder({ orderId: '1' }), messageAttributes(), ctx)
+ * deepStrictEqual(ctx.published, [{ message: OrderPlaced({ orderId: '1' }), options: {} }])
  */
 export interface HandlerContext extends BusSender {
   /**
@@ -81,7 +81,7 @@ export interface HandlerContext extends BusSender {
    * @throws ReceivedMessageNotSendable if it's a message with a schema, as a handler received it
    * @example
    * const checkCreditHandler = handlerFor(CheckCredit, async (request, _attributes, ctx) => {
-   *   await ctx.reply(new CreditChecked(request.orderId, true))
+   *   await ctx.reply(CreditChecked({ orderId: request.orderId, approved: true }))
    * })
    */
   reply<TMessage extends Message>(

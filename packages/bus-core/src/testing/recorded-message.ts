@@ -6,8 +6,8 @@ import { SendOptions } from '../outgoing-message'
  * `workflowContext()` or `testWorkflow()`, with the options it passed
  * @example
  * const ctx = handlerContext()
- * await chargeCardHandler.messageHandler(new ChargeCard('1'), messageAttributes(), ctx)
- * deepStrictEqual(ctx.sent, [{ message: new CardCharged('1'), options: { deliverAfter: 30_000 } }])
+ * await chargeCardHandler.messageHandler(ChargeCard({ orderId: '1' }), messageAttributes(), ctx)
+ * deepStrictEqual(ctx.sent, [{ message: CardCharged({ orderId: '1' }), options: { deliverAfter: 30_000 } }])
  */
 export interface RecordedMessage<TMessage extends Message = Message> {
   /**

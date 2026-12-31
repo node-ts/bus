@@ -29,7 +29,7 @@ export { PostgresTransactionClient } from './postgres-persistence-transaction'
  * @example
  * const placeOrderHandler = handlerFor(PlaceOrder, async (message, _attributes, ctx) => {
  *   await postgresTransaction(ctx).query('insert into orders (id) values ($1)', [message.orderId])
- *   await ctx.publish(new OrderPlaced(message.orderId))
+ *   await ctx.publish(OrderPlaced({ orderId: message.orderId }))
  * })
  */
 export const postgresTransaction = (

@@ -84,7 +84,7 @@ Say that `OrderPlaced` has its address as one line of text, and it has to become
    - **Messages in a queue, or waiting to be retried.** With the default policy, one can be retried for [41 minutes](/guide/recoverability#the-default-policy). So wait an hour from when the last was sent, and longer if a receiver has a backlog.
    - **Dead letters.** [Look](/guide/dead-letters) for the message's name in the dead letter queue of each receiver, and replay or delete those that you find while the handler is still there.
 
-   Then, for each receiver, remove the handler, provision and deploy. Once no instance of the version before is running, [prune](/guide/pruning#when-to-prune) the subscription, or [remove it by hand](/guide/recoverability#leftover-subscriptions) on the brokers that can't prune. Remove the class once nothing imports it.
+   Then, for each receiver, remove the handler, provision and deploy. Once no instance of the version before is running, [prune](/guide/pruning#when-to-prune) the subscription, or [remove it by hand](/guide/recoverability#leftover-subscriptions) on the brokers that can't prune. Remove the message once nothing imports it.
 
 </Steps>
 

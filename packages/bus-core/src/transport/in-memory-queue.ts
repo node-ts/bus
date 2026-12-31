@@ -335,7 +335,7 @@ export class InMemoryQueue implements Transport<InMemoryMessage> {
    * await bus.initialize()
    * await bus.start()
    *
-   * await bus.send(new PlaceOrder('1'))
+   * await bus.send(PlaceOrder({ orderId: '1' }))
    * await queue.idle()
    */
   async idle(): Promise<void> {

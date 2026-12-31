@@ -11,10 +11,14 @@ import { messageTypes } from './message-types.generated.js'
 import { CreditCardCharged } from './messages/index.js'
 
 // #region problem
-const charged = new CreditCardCharged('tok_visa', 1200, new Date())
+const charged = CreditCardCharged({
+  creditCardToken: 'tok_visa',
+  amount: 1200,
+  chargedAt: new Date()
+})
 const received = JSON.parse(JSON.stringify(charged))
 
-// Without message types, `chargedAt` is a string and `received` isn't a CreditCardCharged
+// Without message types, `chargedAt` arrives as a string
 console.log(typeof received.chargedAt) // 'string'
 // #endregion problem
 
