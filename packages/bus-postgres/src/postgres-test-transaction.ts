@@ -3,10 +3,11 @@ import { PostgresPersistenceTransaction } from './postgres-persistence-transacti
 
 /**
  * Wraps a client in a transaction to put on a fake handler context in a unit test, so that `postgresTransaction(ctx)`
- * in the handler returns a client that queries it. Only its `query` is used; the bus never commits a test
- * transaction.
+ * in the handler returns a client that queries it. Only its `query` is used; the bus never begins or commits a test
+ * transaction. As on a bus, a statement that begins or ends a transaction is refused, and so is everything after it.
  * @param client a fake client with a `query` function, such as one that records the queries it's given and returns
- * what the handler expects
+ * what the handler expects. A real client or pool works too. Begin a transaction on a client yourself to be able to roll
+ * back what the handler writes.
  * @returns the transaction, to set as the context's `transaction`
  * @example
  * const queries: unknown[][] = []
@@ -20,7 +21,11 @@ export const postgresTestTransaction = (client: {
   query: (...args: never[]) => unknown
 }): unknown =>
   new PostgresPersistenceTransaction(
-    client as unknown as PoolClient,
+    // Nothing else, as a real client that has no transaction open would look like one whose transaction has ended
+    {
+      query: client.query.bind(client),
+      on: () => undefined
+    } as unknown as PoolClient,
     undefined,
     {
       getWorkflowState: async () => [],

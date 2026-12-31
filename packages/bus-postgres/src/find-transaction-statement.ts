@@ -19,19 +19,38 @@ const PART =
   /[ \t\n\r\f\v]+|--[^\n\r]*|\/\*(?:(?!\/\*)[^])*?\*\/|'[^'\\]*'|"[^"]*"|(\$(?:[a-zA-Z_\x80-\uffff][\w\x80-\uffff]*)?\$)[^]*?\1|([a-zA-Z_\x80-\uffff][\w$\x80-\uffff]*)|\$\d+|\/(?!\*)|[^'"$/]/y
 
 /**
+ * What `findTransactionStatement` found
+ */
+export interface TransactionStatementSearch {
+  /**
+   * The command, such as `commit`, if there is one
+   */
+  found?: string
+  /**
+   * Whether there can be one that wasn't found, since not all of the query could be read
+   */
+  isUnclear: boolean
+}
+
+/**
  * Finds a statement that begins or ends a transaction, wherever it is in a query of several. It goes by the first words of
  * each, so it's not one that only has such a word, as in a string, a name or a function body.
  *
  * It stops reading where it can't tell what follows, so what it finds can always be refused, but it can miss one.
  * @param sql the text of a query, if it has any
- * @returns its command, such as `commit`
  */
-export const findTransactionStatement = (sql: unknown): string | undefined => {
-  if (typeof sql !== 'string' || !COMMAND.test(sql)) {
-    return undefined
+export const findTransactionStatement = (
+  sql: unknown
+): TransactionStatementSearch => {
+  if (typeof sql !== 'string') {
+    return { isUnclear: true }
+  }
+  if (!COMMAND.test(sql)) {
+    return { isUnclear: false }
   }
   const part = new RegExp(PART)
   let words: string[] = []
+  let end = 0
   let match = part.exec(sql)
   while (match) {
     const word = match[2]?.toLowerCase()
@@ -46,7 +65,9 @@ export const findTransactionStatement = (sql: unknown): string | undefined => {
     } else if (word) {
       words.push(word)
     }
+    end = part.lastIndex
     match = part.exec(sql)
   }
-  return TRANSACTION_STATEMENT.exec(words.join(' '))?.[0]
+  const found = TRANSACTION_STATEMENT.exec(words.join(' '))?.[0]
+  return { found, isUnclear: !found && end < sql.length }
 }

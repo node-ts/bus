@@ -781,9 +781,9 @@ export class PostgresPersistence implements Persistence {
         ),
       recordIncomingMessage: async (endpoint, messageId) =>
         insertIncomingMessage(postgres, this.inboxTable(), endpoint, messageId),
-      removeIncomingMessage: async (record, isConnectionLost) =>
+      removeIncomingMessage: async (record, hasReleasedClient) =>
         deleteIncomingMessage(
-          isConnectionLost ? this.postgres : postgres,
+          hasReleasedClient ? this.postgres : postgres,
           this.inboxTable(),
           record
         )

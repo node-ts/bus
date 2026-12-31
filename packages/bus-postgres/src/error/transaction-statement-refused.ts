@@ -1,6 +1,7 @@
 /**
  * Thrown by the client of `postgresTransaction(ctx)` instead of running a statement that would begin or end the
- * transaction. Only the bus does that, so that what handlers write and the messages they send are committed together.
+ * transaction. Only the bus does that, so that what handlers write and the messages they send are committed together. The message
+ * fails even if a handler catches this, since it may have meant to undo what it wrote.
  */
 export class TransactionStatementRefused extends Error {
   readonly help =

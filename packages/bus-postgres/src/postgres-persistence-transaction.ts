@@ -34,12 +34,12 @@ export interface TransactionOperations extends Pick<
 
   /**
    * Removes a record that was committed
-   * @param isConnectionLost whether to do so on another connection of the pool, since the transaction's own is lost
+   * @param hasReleasedClient whether to do so on any connection of the pool, since the transaction's own is released
    * @returns whether the record was there
    */
   removeIncomingMessage(
     record: InboxRecord,
-    isConnectionLost: boolean
+    hasReleasedClient: boolean
   ): Promise<boolean>
 }
 
@@ -78,15 +78,21 @@ interface StatementObject {
  * `postgresTransaction(ctx)`. Internal: it isn't exported from the package.
  *
  * What plainly begins or ends the transaction is refused. Some text can't be read for certain, and an object can send
- * anything, so whether the transaction is still open is also known from the last answer of the server. Once it isn't,
- * nothing more runs, and the message fails.
+ * anything, so whether the transaction is still open is also known from the last answer of the server. After either,
+ * nothing more runs, and the message fails, also if a handler catches the error.
  */
 export class PostgresPersistenceTransaction implements PersistenceTransaction {
   private isActive = true
   /**
-   * Set once a handler has ended the transaction
+   * Set once a handler has ended the transaction, or tried to
    */
-  private endedBy: TransactionEndedEarly | undefined
+  private failure:
+    TransactionEndedEarly | TransactionStatementRefused | undefined
+  /**
+   * Whether a statement ran that may have committed the transaction. The client's status doesn't always show it: a `pg`
+   * before 8.21 has none, and a second transaction can be open.
+   */
+  private mayBeCommitted = false
   /**
    * Why the connection can't be used by others, if it can't
    */
@@ -120,26 +126,34 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
       const { text, cursor, submit, callback } = Object(
         statement
       ) as StatementObject
-      const refused = findTransactionStatement(
+      const { found, isUnclear } = findTransactionStatement(
         text ?? cursor?.text ?? statement
       )
-      if (this.endedBy || refused) {
-        const error = this.endedBy ?? new TransactionStatementRefused(refused!)
+      if (found) {
+        this.failure ??= new TransactionStatementRefused(found)
+      }
+      if (this.failure) {
         // As pg does, only return a promise if there's no other way to get the result
         if (submit || callback || args.some(arg => typeof arg === 'function')) {
-          throw error
+          throw this.failure
         }
-        return Promise.reject(error)
+        return Promise.reject(this.failure)
       }
+      this.mayBeCommitted ||= isUnclear || submit !== undefined
       const result = (
         this.transactionClient.query as (...queryArgs: unknown[]) => unknown
-      ).apply(this.transactionClient, args)
+      ).apply(
+        this.transactionClient,
+        args.map(arg => this.followCallback(arg))
+      )
       // What the handler gets rejects too, so a query that it doesn't await is still reported as unhandled
       return isPromise(result) ? this.follow(result) : result
     }
     this.transactionQueryClient = Object.freeze({
       query: query as PoolClient['query']
     })
+    // Whenever the client has nothing left to run, whatever way it was sent
+    transactionClient.on('drain', this.noteEndedEarly)
   }
 
   /**
@@ -177,7 +191,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
   async storeOutgoingMessages(
     ...args: Parameters<PersistenceTransaction['storeOutgoingMessages']>
   ): Promise<string[]> {
-    await this.waitForStatus('storeOutgoingMessages')
+    await this.waitForStatus()
     this.assertOpen('storeOutgoingMessages')
     return this.follow(this.operations.storeOutgoingMessages(...args))
   }
@@ -196,15 +210,15 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
    * Commits the transaction and returns its client to the pool
    * @throws TransactionRolledBack if Postgres rolled it back instead, because a statement in it failed
    * @throws TransactionEndedEarly if a statement of a handler had ended it
+   * @throws TransactionStatementRefused if a statement of a handler would have ended it, even if the handler caught the error
    */
   async commit(): Promise<void> {
-    await this.waitForStatus('commit')
+    await this.waitForStatus()
     this.assertActive('commit')
-    this.noteEndedEarly()
-    if (this.endedBy) {
-      // There's nothing left to roll back, and a lost connection is logged already
+    if (this.failure) {
+      // A lost connection is logged already
       await this.rollback().catch(() => undefined)
-      throw this.endedBy
+      throw this.failure
     }
     // Once a statement fails, Postgres answers commit with a rollback, without an error
     if ((await this.end('commit')) !== 'COMMIT') {
@@ -218,7 +232,6 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
 
   async rollback(): Promise<void> {
     this.assertActive('rollback')
-    this.noteEndedEarly()
     await this.end('rollback')
     this.logger?.debug('Rolled back transaction')
   }
@@ -234,42 +247,58 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     let command: string
     try {
       command = (await this.transactionClient.query(statement)).command
-      if (command !== 'COMMIT') {
-        // After every rollback, as it also finds a commit that the client's status didn't show: that of a pg before 8.21,
-        // or with a second transaction left open
-        await this.removeInboxRecord()
-      }
     } catch (error) {
       this.release(error as Error)
-      const { endedBy } = this
-      if (endedBy) {
-        await this.removeInboxRecord(true).catch((removalError: unknown) =>
-          this.logger?.error(
-            "A handler ended the bus' transaction, the message failed, and its inbox record could not be removed. If it was committed, the retry is skipped as already handled, and the message is lost.",
-            {
-              messageName: this.messageName,
-              messageId: this.inboxRecord?.messageId,
-              help: endedBy.help,
-              error: serializeError(removalError)
-            }
-          )
-        )
+      // A commit of the bus that failed may have been kept, and the retry is then rightly skipped
+      if (statement === 'rollback') {
+        await this.removeKeptRecord(error)
       }
       throw error
     }
     this.release(this.connectionError)
+    if (command !== 'COMMIT') {
+      await this.removeKeptRecord()
+    }
     return command
+  }
+
+  /**
+   * After a rollback, removes the inbox record if a handler may have committed it. It never rejects.
+   * @param rollbackError what the rollback failed with, if it did. The server can then still be running a statement of the
+   * handler, and commit later, so a record that isn't there may still come.
+   */
+  private async removeKeptRecord(rollbackError?: unknown): Promise<void> {
+    if (!this.mayBeCommitted) {
+      return
+    }
+    let error = rollbackError
+    try {
+      await this.removeInboxRecord(true)
+    } catch (removalError) {
+      error = removalError
+    }
+    if (error && this.inboxRecord) {
+      this.logger?.error(
+        "A handler ran a statement that may commit the bus' transaction, the message failed, and the bus lost its connection before it could tell. If the transaction is committed, the retry is skipped as already handled, and the message is lost.",
+        {
+          messageName: this.messageName,
+          messageId: this.inboxRecord.messageId,
+          help: new TransactionEndedEarly().help,
+          error: serializeError(error)
+        }
+      )
+    }
   }
 
   /**
    * Removes the message's inbox record if a handler has committed it, or the retry would be skipped as already handled, and
    * the message lost
    */
-  private async removeInboxRecord(isConnectionLost = false): Promise<void> {
+  private async removeInboxRecord(hasReleasedClient: boolean): Promise<void> {
     const record = this.inboxRecord
     if (
       record &&
-      (await this.operations.removeIncomingMessage(record, isConnectionLost))
+      (await this.operations.removeIncomingMessage(record, hasReleasedClient))
     ) {
       this.inboxRecord = undefined
       this.logger?.error(
@@ -277,7 +306,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
         {
           messageName: this.messageName,
           messageId: record.messageId,
-          help: (this.endedBy ?? new TransactionEndedEarly()).help
+          help: new TransactionEndedEarly().help
         }
       )
     }
@@ -287,6 +316,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
    * @param error why the client is destroyed, if it is
    */
   private release(error?: Error): void {
+    this.transactionClient.removeListener('drain', this.noteEndedEarly)
     this.beforeRelease?.()
     if (error) {
       this.transactionClient.release(error)
@@ -303,53 +333,74 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
    */
   private async follow<TResult>(result: Promise<TResult>): Promise<TResult> {
     const [outcome] = await Promise.allSettled([result])
-    this.noteEndedEarly()
-    await this.removal
     if (outcome.status === 'rejected') {
+      await this.waitForStatus()
       if (hasErrorCode(outcome.reason, READ_ONLY)) {
         this.connectionError ??= outcome.reason as Error
       }
       throw outcome.reason
     }
-    if (this.endedBy) {
-      throw this.endedBy
+    this.noteEndedEarly()
+    await this.removal
+    if (this.failure) {
+      throw this.failure
     }
     return outcome.value
+  }
+
+  /**
+   * Has a callback that gets an error wait as `follow` does, so that nothing it runs next is committed by itself
+   */
+  private followCallback(argument: unknown): unknown {
+    if (typeof argument !== 'function') {
+      return argument
+    }
+    const callback = argument as (...results: unknown[]) => void
+    return (...results: unknown[]) => {
+      if (results[0]) {
+        // It never rejects, unless the callback throws, which should be as visible as it is without the bus
+        void this.waitForStatus().then(() => callback(...results))
+      } else {
+        callback(...results)
+      }
+    }
   }
 
   /**
    * Notes whether the transaction has ended, without asking the server. If so, the inbox record is removed straight away,
    * while the connection works.
    */
-  private noteEndedEarly(): void {
+  private readonly noteEndedEarly = (): void => {
     if (
       this.isActive &&
-      !this.endedBy &&
+      !this.removal &&
       transactionStatusOf(this.transactionClient) === TransactionStatus.None
     ) {
-      this.endedBy = new TransactionEndedEarly(this.messageName)
+      this.failure ??= new TransactionEndedEarly(this.messageName)
+      this.mayBeCommitted = true
       // If it fails, it's tried again at the end
-      this.removal = this.removeInboxRecord().catch(() => undefined)
+      this.removal = this.removeInboxRecord(false).catch(() => undefined)
     }
   }
 
   /**
-   * Waits, once the handlers are done, until the client knows whether the transaction is open. After a statement that
-   * failed, it has the error first, so an empty query waits for what follows. Otherwise it knows already.
+   * Waits until the client knows whether the transaction is open. After a statement that failed, it has the error first, so
+   * an empty query waits for what follows. Otherwise it knows already.
    */
-  private async waitForStatus(operation: string): Promise<void> {
-    this.assertActive(operation)
+  private async waitForStatus(): Promise<void> {
     const client = this.transactionClient as { readyForQuery?: boolean }
-    if (client.readyForQuery === false) {
+    if (this.isActive && client.readyForQuery === false) {
       await this.transactionClient.query('').catch(() => undefined)
     }
+    this.noteEndedEarly()
+    await this.removal
   }
 
   private assertOpen(operation: string): void {
     this.assertActive(operation)
     this.noteEndedEarly()
-    if (this.endedBy) {
-      throw this.endedBy
+    if (this.failure) {
+      throw this.failure
     }
   }
 

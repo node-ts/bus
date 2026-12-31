@@ -1,7 +1,7 @@
 /**
  * Thrown when a statement that a handler ran with `postgresTransaction(ctx)` ended the transaction before the bus did, in a
  * way that couldn't be refused before it ran. What was written until then may be committed on its own, so the message
- * fails, and nothing more runs in the transaction.
+ * fails, even if a handler catches this, and nothing more runs in the transaction.
  */
 export class TransactionEndedEarly extends Error {
   readonly help =

@@ -33,7 +33,7 @@ describe('findTransactionStatement', () => {
       ['select a$b$ from c; commit', 'commit'],
       ['select $1; commit', 'commit']
     ])('should find it in %j', (sql, command) => {
-      expect(findTransactionStatement(sql)).toEqual(command)
+      expect(findTransactionStatement(sql).found).toEqual(command)
     })
   })
 
@@ -57,31 +57,39 @@ describe('findTransactionStatement', () => {
       '-- commit',
       '-- ;\n-- commit',
       '/* commit */ select 1',
-      '/* ; /* a */ commit */ select 1',
       "insert into notes values ('commit')",
       "insert into notes values ('; commit')",
       "insert into notes values ('it''s; commit')",
-      "insert into notes values (E'it\\'s; commit')",
-      "insert into notes values (e'\\\\\\'; commit')",
       'insert into notes values ($$; commit$$)',
       'insert into notes values ($a$ $$; commit $a$)',
       'insert into notes values ($é$ $$; commit $é$)',
       'do $$ begin perform 1; end $$',
       'do $body$ begin perform 1; commit; end $body$',
-      'create function f() returns int begin atomic select 1; end',
-      'create function f() returns int begin /* a */ atomic select 1; end;',
       'update commit set rollback = 1',
       'begins',
       'start_replication',
-      'commit_order()',
+      'commit_order()'
+    ])('should find nothing in %j', sql => {
+      expect(findTransactionStatement(sql)).toEqual({ isUnclear: false })
+    })
+  })
+
+  describe('when not all of a query can be read', () => {
+    it.each([
+      undefined,
+      '/* ; /* a */ commit */ select 1',
+      "insert into notes values (E'it\\'s; commit')",
+      "insert into notes values (e'\\\\\\'; commit')",
+      'create function f() returns int begin atomic select 1; end',
+      'create function f() returns int begin /* a */ atomic select 1; end;',
       // Without standard_conforming_strings, these are strings
       "insert into notes values ('it\\'; commit')",
       "insert into notes values ('it\\\\\\'; commit')",
       // So these are left for the bus to find once they ran
       "select '\\'; commit",
       '/* a /* nested */ comment */ commit'
-    ])('should find nothing in %j', sql => {
-      expect(findTransactionStatement(sql)).toBeUndefined()
+    ])('should find nothing in %j, and say so', sql => {
+      expect(findTransactionStatement(sql)).toEqual({ isUnclear: true })
     })
   })
 
@@ -96,7 +104,7 @@ describe('findTransactionStatement', () => {
       ['a function body', `do $$${'$ '.repeat(length / 2)}$$; commit`],
       ['a name', `select "${'a'.repeat(length)}"; commit`]
     ])('should read past %s', (_, sql) => {
-      expect(findTransactionStatement(sql)).toEqual('commit')
+      expect(findTransactionStatement(sql).found).toEqual('commit')
     })
   })
 })

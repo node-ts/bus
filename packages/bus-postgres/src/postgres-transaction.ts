@@ -17,8 +17,8 @@ export { PostgresTransactionClient } from './postgres-persistence-transaction'
  * the message resolves, or rolled back if any fails.
  *
  * `begin`, `commit` and `rollback` are refused with `TransactionStatementRefused`, and so is an ORM's own `transaction()`
- * that runs them. If a statement that couldn't be refused ends the transaction, the message fails with
- * `TransactionEndedEarly`. The handlers of a message share the transaction, so only use savepoints if it has one handler.
+ * that runs them. The message then fails, even if the error is caught. If a statement that couldn't be refused ends the
+ * transaction, the message fails with `TransactionEndedEarly`. The handlers of a message share the transaction, so only use savepoints if it has one handler.
  * Don't keep the client: its `query` throws `TransactionNotActive` once the bus has ended the transaction. A statement
  * that fails rolls the whole transaction back, even if the error is caught, and the message then fails with
  * `TransactionRolledBack`.

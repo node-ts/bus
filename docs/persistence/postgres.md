@@ -140,7 +140,7 @@ Handlers write their own data in the transaction with `postgresTransaction(ctx)`
 
 To write with an ORM or query builder instead, see [Using an ORM with the outbox](/guide/outbox-orms).
 
-`postgresTransaction(ctx)` returns the client's `query`, which throws once the transaction has ended. It refuses `begin`, `commit` and `rollback` with `TransactionStatementRefused`, and so an [ORM's own `transaction()`](/guide/outbox-orms#a-transaction-of-its-own). Don't use savepoints if the message has several handlers. A statement that fails rolls the transaction back, even if the error is caught, and the message then fails with `TransactionRolledBack`. To unit test such a handler, put `postgresTestTransaction(client)` on a fake context, as shown in [Transactional outbox](/guide/outbox#testing-handlers).
+`postgresTransaction(ctx)` returns the client's `query`, which throws once the transaction has ended. It refuses `begin`, `commit` and `rollback` with `TransactionStatementRefused`, and so an [ORM's own `transaction()`](/guide/outbox-orms#a-transaction-of-its-own). The message then fails, even if the handler catches the error. Don't use savepoints if the message has several handlers. A statement that fails rolls the transaction back, even if the error is caught, and the message then fails with `TransactionRolledBack`. To unit test such a handler, put `postgresTestTransaction(client)` on a fake context, as shown in [Transactional outbox](/guide/outbox#testing-handlers).
 
 ## Provisioning
 

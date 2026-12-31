@@ -108,11 +108,15 @@ You don't need one in a handler: everything it writes is in the bus' transaction
 - TypeORM's `transaction()`, `save()` and `remove()`, and Prisma's `$transaction()` and nested writes, unless they're set up as above, and
 - `begin`, `commit` and `rollback` that you run yourself.
 
-**The bus refuses them before they run**, with `TransactionStatementRefused`, so the message fails, and nothing it wrote is kept. Take the library's transaction out, and run its queries straight on the function above. Savepoints are allowed, which is what the examples for TypeORM and Prisma use instead.
+**The bus refuses them before they run**, with `TransactionStatementRefused`, so the message fails, and nothing it wrote is kept or sent. Catching the error doesn't change that: nothing more runs in the transaction, and the message still fails with it. Take the library's transaction out, and run its queries straight on the function above. Savepoints are allowed, which is what the examples for TypeORM and Prisma use instead.
 
-The bus finds these statements in the text of a query, also after a comment or in a query of several statements. It never refuses one that only contains such a word, so it lets a few through that it can't be sure of, such as a `commit` after a string with a backslash in the same query. It knows from Postgres' answer that the transaction has ended. Nothing more runs in it, and the message fails with `TransactionEndedEarly` and is retried. What was committed stays, so the retry writes it again, and the bus logs an error that names the message. If the process stops or the connection is lost while that `commit` runs, the message can be lost, since the [inbox](/guide/outbox#the-inbox) already has it as handled.
+The bus finds these statements in the text of a query, also after a comment or in a query of several statements. It never refuses one that only contains such a word, so it lets a few through that it can't be sure of, such as a `commit` after a string with a backslash in the same query, or one sent by an object with a `submit` of its own.
 
-With a `pg` before 8.21 or a `pg-native` before 3.8 in a pool of your own, the bus can't see that such a statement ended the transaction. It then only finds out if a handler fails.
+It then knows from Postgres' answer that the transaction has ended. The message fails with `TransactionEndedEarly` and is retried, and the bus runs nothing more in it, except for queries that were already sent, such as in the same `Promise.all`. What was committed stays, so the retry writes it again, and the bus logs an error that names the message.
+
+It can't tell from the answer in two cases: when the same query begins another transaction, as `commit and chain` does, and with a `pg` before 8.21 or a `pg-native` before 3.8 in a pool of your own. If the handler then succeeds, so does the message, without an error: what it wrote was committed in two parts, or with the older `pg`, each later write by itself. If the handler fails, the message is retried as above.
+
+**A message can be lost after such a `commit`**, since that also keeps its record in the [inbox](/guide/outbox#the-inbox), and the retry is then skipped as already handled. The bus removes the record, so that only happens if the process stops or the database goes away before it has, or if the connection is lost while Postgres is still running the query. Unless the process stops, the bus logs an error with the message's id.
 
 A procedure or `do` block can't end the transaction: Postgres refuses a `commit` in one with `invalid transaction termination`, and rolls everything back.
 
