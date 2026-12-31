@@ -110,7 +110,8 @@ You don't need one in a handler: everything it writes is in the bus' transaction
 What was written until then is committed on its own, before the handler's messages are stored. If nothing fails after that, everything is kept and sent. Otherwise:
 
 - if a handler of the message fails, the message is retried as usual, but the writes of the failed attempt stay, so they're made twice. A workflow that the message starts can be started twice too,
-- if the process stops or another copy of the message arrives before its handlers finish, or the connection is lost while the `commit` itself runs, the message can be lost, with those it sends, since the [inbox](/guide/outbox#the-inbox) already has it as handled, and
+- if the process stops or another copy of the message arrives before its handlers finish, or the connection is lost while the `commit` itself runs, the message can be lost, with those it sends, since the [inbox](/guide/outbox#the-inbox) already has it as handled,
+- if the connection is lost after the `commit`, the bus removes the message from the inbox on another connection, which it tries for up to 20 seconds, such as while the database restarts. If the database is away for longer, the message can only be lost if another process handles the retry, or this one has stopped by then, and
 - if the work of `bus.transaction()` fails, its writes stay and its messages aren't sent.
 
 The bus logs an error each time, which names the message. **From 3.0, it will fail the message instead**, so take the library's transaction out. With a `pg` before 8.21 or a `pg-native` before 3.8, the bus can't see that the transaction ended. It then only logs the error when a handler fails, and a lost connection at any time after the `commit` can lose the message.
