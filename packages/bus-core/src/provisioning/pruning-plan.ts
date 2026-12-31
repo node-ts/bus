@@ -88,8 +88,8 @@ export interface PruneOptions {
   /**
    * Topics or exchanges whose subscription or binding is kept even though the bus doesn't handle them, such as one
    * the queue was subscribed or bound to by hand. One with default settings can't be told apart from the bus' own, so
-   * it's removed unless it's named here. Each is a topic's name or ARN on Amazon SQS, or an exchange's name on
-   * RabbitMQ. One the queue isn't subscribed or bound to is refused, even with
+   * it's removed unless it's named here. Each is a topic's name or ARN on Amazon SQS, an exchange's name on
+   * RabbitMQ, or a message's name or a subject on NATS. One the queue isn't subscribed or bound to is refused, even with
    * `allowMissing`, since it's more often a mistyped name.
    * @default []
    * @example ['partner-events']

@@ -96,9 +96,12 @@ The bus waits for 5 seconds after it notices an outage before `status` changes, 
 | [Azure Service Bus](/transports/azure-service-bus)                | 5 seconds              | 2 minutes                                    |
 | [Google Cloud Pub/Sub](/transports/google-pubsub)                 | 5 seconds              | 40 seconds                                   |
 | [Redis and Valkey](/transports/redis)                             | 5 seconds              | 17 seconds                                   |
+| [NATS](/transports/nats)                                          | 5 seconds              | 20 seconds                                   |
 | [Postgres](/transports/postgres), as the transport or persistence | 11 seconds             | 11 seconds                                   |
 | [MySQL and MariaDB](/persistence/mysql)                           | 7 seconds              | 10 seconds                                   |
 | [MongoDB](/persistence/mongodb)                                   | 5 seconds              | 10 seconds                                   |
+
+A NATS cluster that lost most of its servers still accepts connections. That's noticed in 20 seconds too.
 
 Once the broker or database answers again, `status` is `healthy` as soon as the bus has reconnected. That took up to 25 seconds for a broker, and it can take up to a minute for a persistence, since the bus waits longer between attempts the longer an outage lasts.
 

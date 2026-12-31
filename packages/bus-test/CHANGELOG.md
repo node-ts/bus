@@ -1,5 +1,15 @@
 # @node-ts/bus-test
 
+## 2.4.0
+
+### Minor Changes
+
+- 338f264: Add `workflowKeyTests()`, which checks a persistence that implements `insertWorkflowState()`: that a key never has two workflow instances, however many messages start it at once, with and without `withOutbox()`, that updates keep the key, and that a start doesn't wait long for one that's held. Its `holdIndexBuild` option checks that an unfinished index is refused.
+
+### Patch Changes
+
+- 89295c7: `recurringMessageTests` no longer fails now and then on a slow machine, when a message is sent just after the times it counts begin or end (#519).
+
 ## 2.3.0
 
 ### Minor Changes

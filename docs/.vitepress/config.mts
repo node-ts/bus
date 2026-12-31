@@ -197,6 +197,7 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Azure Service Bus', link: '/transports/azure-service-bus' },
       { text: 'Google Cloud Pub/Sub', link: '/transports/google-pubsub' },
       { text: 'Redis', link: '/transports/redis' },
+      { text: 'NATS', link: '/transports/nats' },
       { text: 'Postgres as a queue', link: '/transports/postgres' }
     ]
   },

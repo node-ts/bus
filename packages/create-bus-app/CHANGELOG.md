@@ -1,5 +1,11 @@
 # @node-ts/create-bus-app
 
+## 2.4.0
+
+### Minor Changes
+
+- 89295c7: New services can use MySQL as their persistence, with `--persistence mysql` (#519).
+
 ## 2.3.0
 
 ### Patch Changes

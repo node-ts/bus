@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/create-bus-app",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Creates a TypeScript service with reliable events and sagas, on your broker and database: npm create @node-ts/bus-app",
   "homepage": "https://node-ts.github.io/bus/getting-started/create-app",
   "license": "MIT",
@@ -46,6 +46,7 @@
     "@node-ts/bus-messages": "workspace:^",
     "@node-ts/bus-mongodb": "workspace:^",
     "@node-ts/bus-mysql": "workspace:^",
+    "@node-ts/bus-nats": "workspace:^",
     "@node-ts/bus-nestjs": "workspace:^",
     "@node-ts/bus-postgres": "workspace:^",
     "@node-ts/bus-rabbitmq": "workspace:^",
@@ -74,6 +75,7 @@
     "rabbitmq",
     "sqs",
     "redis",
+    "nats",
     "postgres",
     "mysql",
     "mongodb",

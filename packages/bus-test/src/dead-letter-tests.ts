@@ -87,7 +87,8 @@ class TestService {
   constructor(
     readonly queueName: string,
     transport: Transport,
-    readHeaders: DeadLetterTestOptions['readHeaders']
+    readHeaders: DeadLetterTestOptions['readHeaders'],
+    attempts = ATTEMPTS
   ) {
     const fail = transport.fail.bind(transport)
     transport.fail = async (...args) => {
@@ -121,7 +122,7 @@ class TestService {
         })
       )
       .withRecoverability(({ failedAttempts }) =>
-        failedAttempts < ATTEMPTS ? retry(0) : deadLetter()
+        failedAttempts < attempts ? retry(0) : deadLetter()
       )
       .withAutoProvision()
       .build()
@@ -137,6 +138,14 @@ class TestService {
     attributes?: Partial<MessageAttributes>
   ): Promise<void> {
     await this.bus.publish(DeadLetterTestEvent({ value }), attributes)
+  }
+
+  /**
+   * Gets the `messageId` of each of the service's dead letters
+   */
+  async listDeadLetters(): Promise<(string | undefined)[]> {
+    const { deadLetters } = await this.bus.listDeadLetters({ limit: 1_000 })
+    return deadLetters.map(({ messageId }) => messageId)
   }
 
   countOf(value: string): number {
@@ -512,6 +521,44 @@ export const deadLetterTests = (
       await expect(replaying).rejects.toThrow(shipping)
       expect((await listAll(other)).map(({ id }) => id).sort()).toEqual(
         [...ids].sort()
+      )
+    })
+  })
+
+  describe('when three services dead-letter the same events the first time they get them', () => {
+    const run = randomUUID()
+    const queueNames = ['a', 'b', 'c'].map(name => `bus-test-${name}-${run}`)
+    const messageIds = VALUES.map(value => `${value}-${run}`)
+    let services: TestService[]
+    const listed: (string | undefined)[][] = []
+
+    beforeAll(async () => {
+      services = queueNames.map(
+        queueName =>
+          new TestService(queueName, createTransport(queueName), readHeaders, 1)
+      )
+      for (const service of services) {
+        await service.start()
+      }
+      for (const [index, value] of VALUES.entries()) {
+        await services[0].publish(value, { messageId: messageIds[index] })
+      }
+      await Promise.all(
+        services.map(async service => service.untilFailed(VALUES.length))
+      )
+      // One after the other, since listing holds the messages of a shared queue
+      for (const service of services) {
+        listed.push(await service.listDeadLetters())
+      }
+    })
+
+    afterAll(async () => {
+      await Promise.all(services.map(async service => service.dispose()))
+    })
+
+    it('should keep a dead letter of each event for each of them', () => {
+      expect(listed.map(ids => ids.sort())).toEqual(
+        queueNames.map(() => [...messageIds].sort())
       )
     })
   })

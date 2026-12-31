@@ -21,7 +21,7 @@ SqsTransport (1 resource)
   sns-subscription  arn:aws:sns:us-east-1:123456789012:reservations-cancel-room -> arn:aws:sqs:us-east-1:123456789012:reservations-service
 ```
 
-It works on [Amazon SQS](/transports/amazon-sqs#pruning), [RabbitMQ](/transports/rabbitmq#pruning) and [Google Cloud Pub/Sub](/transports/google-pubsub#pruning), whose pages list the permissions it needs on top of provisioning's. The other transports don't implement it yet, so it says there's nothing to prune.
+It works on [Amazon SQS](/transports/amazon-sqs#pruning), [RabbitMQ](/transports/rabbitmq#pruning), [Google Cloud Pub/Sub](/transports/google-pubsub#pruning) and [NATS](/transports/nats#pruning), whose pages list the permissions it needs on top of provisioning's. The other transports don't implement it yet, so it says there's nothing to prune.
 
 ## When to prune
 
@@ -52,12 +52,13 @@ It never:
 - touches another service's queue, even one subscribed to the same topic or bound to the same exchange.
 - removes what's set up differently from what the bus makes, such as an SNS subscription with raw message delivery or a filter policy, or to a topic outside the accounts and regions of the bus' own topics, or a RabbitMQ binding with a routing key or from a topic exchange.
 - deletes a topic, exchange or queue, since other services may still send to them. See [Removing a queue](#removing-a-queue).
+- deletes a message that's waiting for the service. On NATS, removing a subscription would, so one with [unread messages](/transports/nats#pruning) is left, and reported as one that couldn't be removed.
 
 With `--apply` it prints what it found, then removes only that. Anything found after that is left for the next run. It tries each one even when another fails, then reports what was removed and what wasn't.
 
 ### Subscriptions made by hand
 
-A plain subscription or binding that you made yourself can't be told apart from the bus' own, so it **is** removed when the bus doesn't handle its topic or exchange. Name each one to keep, by the topic's name or ARN, or the exchange's name:
+A plain subscription or binding that you made yourself can't be told apart from the bus' own, so it **is** removed when the bus doesn't handle its topic or exchange. Name each one to keep, by the topic's name or ARN, the exchange's name, or the subject on NATS:
 
 ```sh
 npx bus prune dist/bus-configuration.js --export busConfiguration --keep partner-events --keep audit-events
@@ -147,6 +148,16 @@ rabbitmqadmin delete exchange --name <queue>
 ```
 
 The `rabbitmqadmin` that comes with RabbitMQ 3.13 takes `name=<queue>` instead of `--name <queue>`. Delete the dead letter queue too, if no other service shares it.
+
+**On NATS**, delete the service's consumer and its stream. Until you do, NATS keeps every message that the consumer would receive. Then delete its dead letters:
+
+```sh
+nats consumer rm bus-messages <queue>
+nats stream rm 'bus-queue~<queue>'
+nats stream purge bus-dead-letters --subject bus.dead-letter.<queue>
+```
+
+If it had a custom handler with a `topicIdentifier`, also delete the consumer `bus~<queue>` from the stream with that subject.
 
 ## Pruning from code
 

@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/ddd",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Domain-driven design (DDD) in TypeScript: aggregates that protect their own rules, saved safely in your own transaction, with any ORM or SQL. Publishes their events with @node-ts/bus, if you want to.",
   "homepage": "https://node-ts.github.io/bus/ddd",
   "license": "MIT",
