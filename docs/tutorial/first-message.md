@@ -31,7 +31,7 @@ Add these three files to the folder. The tab above each file is its path:
 
 ## Declare the messages
 
-A message is a class. A **command**, such as `PlaceOrder`, asks a service to do something. An **event**, such as `OrderPlaced`, says that something happened. The bus delivers a message by its `NAME`, so each message has a different one.
+There are two kinds of message. A **command**, such as `PlaceOrder`, asks a service to do something. An **event**, such as `OrderPlaced`, says that something happened. The bus delivers a message by its name, such as `sales/place-order`, so each message has a different one.
 
 ::: code-group
 
@@ -45,7 +45,7 @@ A message is a class. A **command**, such as `PlaceOrder`, asks a service to do 
 
 :::
 
-They're in a package of their own, `@shop/messages`, because the services that send a message and those that handle it both need its class. The file is named after the service that owns the messages in it.
+They're in a package of their own, `@shop/messages`, because the services that send a message and those that handle it both need its definition. The file is named after the service that owns the messages in it.
 
 Imports end in `.js`, although the files are TypeScript, because that's what Node.js loads once they're compiled.
 
@@ -126,5 +126,5 @@ Sales handles a command and publishes an event. But the queue is in its memory: 
 
 ## See also
 
-- [Messages and handlers](/guide/messages), and [declaring them without a class](/guide/messages#without-a-class)
+- [Messages and handlers](/guide/messages)
 - [Testing](/guide/testing)

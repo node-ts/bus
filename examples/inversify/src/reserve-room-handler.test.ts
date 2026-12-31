@@ -12,7 +12,7 @@ test('reserves the room', async () => {
   // It's an ordinary class, so the test needs no container
   const calendar = new RoomCalendar()
   await new ReserveRoomHandler(calendar).handle(
-    new ReserveRoom('room-1', 'booking-1'),
+    ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
     messageAttributes(),
     handlerContext()
   )

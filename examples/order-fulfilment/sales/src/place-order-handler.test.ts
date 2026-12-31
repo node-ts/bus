@@ -10,13 +10,13 @@ test('publishes that the order is placed', async () => {
   const ctx = handlerContext()
 
   await placeOrderHandler.messageHandler(
-    new PlaceOrder('order-1', 'a kettle', 4_500),
+    PlaceOrder({ orderId: 'order-1', item: 'a kettle', amount: 4_500 }),
     messageAttributes(),
     ctx
   )
 
   assert.deepEqual(
     ctx.published.map(({ message }) => message),
-    [new OrderPlaced('order-1', 'a kettle', 4_500)]
+    [OrderPlaced({ orderId: 'order-1', item: 'a kettle', amount: 4_500 })]
   )
 })

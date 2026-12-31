@@ -1,38 +1,20 @@
-import { Command, Event } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent } from '@node-ts/bus-messages'
 
 /**
  * Asks Sales to take an order
  */
-export class PlaceOrder extends Command {
-  static readonly NAME = 'sales/place-order'
-  readonly $name = PlaceOrder.NAME
-  $version = 0
-
-  /**
-   * @param amount what it costs, in cents
-   */
-  constructor(
-    readonly orderId: string,
-    readonly item: string,
-    readonly amount: number
-  ) {
-    super()
-  }
-}
+export const PlaceOrder = defineCommand('sales/place-order')<{
+  orderId: string
+  item: string
+  /** What it costs, in cents */
+  amount: number
+}>()
 
 /**
  * Sales took an order
  */
-export class OrderPlaced extends Event {
-  static readonly NAME = 'sales/order-placed'
-  readonly $name = OrderPlaced.NAME
-  $version = 0
-
-  constructor(
-    readonly orderId: string,
-    readonly item: string,
-    readonly amount: number
-  ) {
-    super()
-  }
-}
+export const OrderPlaced = defineEvent('sales/order-placed')<{
+  orderId: string
+  item: string
+  amount: number
+}>()

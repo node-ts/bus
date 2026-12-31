@@ -6,6 +6,6 @@ export const placeOrderHandler = handlerFor(
   async ({ orderId, item, amount }, _attributes, ctx) => {
     console.log(`Placed ${orderId} for ${item}`)
     // Only published if the handler succeeds. If it throws, the bus tries the command again later.
-    await ctx.publish(new OrderPlaced(orderId, item, amount))
+    await ctx.publish(OrderPlaced({ orderId, item, amount }))
   }
 )
