@@ -89,7 +89,7 @@ export const transportLeaseTests = (
 
     beforeAll(async () => {
       const handle = async (ctx: HandlerContext) => {
-        signals.push(ctx.signal!)
+        signals.push(ctx.signal)
         await sleep(4 * leaseMs)
         events.emit('handled')
       }

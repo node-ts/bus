@@ -138,7 +138,7 @@ Bus.configure().withMiddleware({
 // #region on-settled
 Bus.configure().withMiddleware({
   incoming: async (context, next) => {
-    context.onSettled?.(({ messageName, outcome, retryDelayMs }) =>
+    context.onSettled(({ messageName, outcome, retryDelayMs }) =>
       console.log('Settled', { messageName, outcome, retryDelayMs })
     )
     await next()

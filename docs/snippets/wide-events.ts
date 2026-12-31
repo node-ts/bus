@@ -34,10 +34,10 @@ export const reserveRoomHandler = handlerFor(
   ReserveRoom,
   // Named, since events and spans list the names of the handlers
   async function reserveRoom({ roomId, bookingId }, _attributes, ctx) {
-    ctx.addTelemetryFields?.({ roomId, bookingId })
+    ctx.addTelemetryFields({ roomId, bookingId })
     const started = performance.now()
     await reservationService.reserveRoom(roomId, bookingId)
-    ctx.addTelemetryFields?.({ reserveMs: performance.now() - started })
+    ctx.addTelemetryFields({ reserveMs: performance.now() - started })
   }
 )
 // #endregion fields

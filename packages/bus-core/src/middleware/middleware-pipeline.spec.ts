@@ -32,7 +32,10 @@ const incomingContext: IncomingContext = {
   reply: async () => undefined,
   failMessage: async () => undefined,
   returnMessage: async () => undefined,
-  requestedSettlement: () => undefined
+  signal: new AbortController().signal,
+  addTelemetryFields: () => undefined,
+  requestedSettlement: () => undefined,
+  onSettled: () => undefined
 }
 
 const handlerContext: HandlerInvocationContext = {

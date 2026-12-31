@@ -42,6 +42,7 @@ import {
   Serializer
 } from '../serialization'
 import { InMemoryQueue, Transport } from '../transport'
+import { assertTransportMethods } from '../transport/assert-transport-methods'
 import { ClassConstructor, CoreDependencies, Milliseconds } from '../util'
 import { MAX_TIMER_MS } from '../util/max-timer-ms'
 import {
@@ -140,6 +141,7 @@ export class BusConfiguration {
    * container is registered
    * @throws LeaseRenewalNotSupported if `withMaxLeaseRenewal()` was called with more than 0, and the transport doesn't
    * renew messages for the bus, or they come from a `Receiver`
+   * @throws TransportMethodsMissing if the transport lacks a method that every transport must have
    * @throws TransportAlreadyInUse if the transport is already used by another bus
    * @throws OutboxNotSupported if `withOutbox()` was called and the persistence doesn't support it
    * @throws SchedulesNotSupported if `withSchedule()` was called and the persistence can't run transactions
@@ -171,6 +173,7 @@ export class BusConfiguration {
     }
 
     const transport: Transport = this.configuredTransport || new InMemoryQueue()
+    assertTransportMethods(transport)
     this.assertSchedulesArePossible(transport)
     if (TRANSPORTS_IN_USE.has(transport)) {
       throw new TransportAlreadyInUse(transport.constructor.name)

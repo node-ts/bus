@@ -14,7 +14,7 @@ const importRoomsHandler = handlerFor(
   ImportRooms,
   async ({ url }, _attributes, ctx) => {
     // Rejects when the bus is about to stop, so the message goes back to the queue
-    const response = await fetch(url, { signal: ctx.signal ?? null })
+    const response = await fetch(url, { signal: ctx.signal })
     await saveRooms(await response.text())
   }
 )

@@ -52,7 +52,7 @@ export const reserveRoomHandler = handlerFor(
 
 Register it with `Bus.configure().withHandler(reserveRoomHandler)`. Outside a handler, such as in an HTTP route, use `bus.send()` and `bus.publish()` once `bus.initialize()` has resolved. `bus.start()` begins handling messages.
 
-To see what a service does with its messages, add `openTelemetry()` from `@node-ts/bus-opentelemetry`, or `withWideEvents()` for logs, and your own fields with `ctx.addTelemetryFields?.({ orderId })`. [Wide events](https://node-ts.github.io/bus/guide/wide-events.md) says which to choose.
+To see what a service does with its messages, add `openTelemetry()` from `@node-ts/bus-opentelemetry`, or `withWideEvents()` for logs, and your own fields with `ctx.addTelemetryFields({ orderId })`. [Wide events](https://node-ts.github.io/bus/guide/wide-events.md) says which to choose.
 
 In a NestJS app, `BusModule` has the bus: register handlers and workflows as [NestJS](https://node-ts.github.io/bus/guide/nestjs.md) says, not with `Bus.configure()`.
 

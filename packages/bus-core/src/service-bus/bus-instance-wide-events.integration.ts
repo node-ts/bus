@@ -179,7 +179,7 @@ describe('BusInstance', () => {
     beforeEach(async () => {
       await start(
         handleWith(async ctx => {
-          ctx.addTelemetryFields?.({ customerId: 'c-1', total: 12 })
+          ctx.addTelemetryFields({ customerId: 'c-1', total: 12 })
           await ctx.publish(new TestEvent(), { messageId: 'event-id' })
           await sleep(5)
         })
@@ -232,7 +232,7 @@ describe('BusInstance', () => {
       await start(
         handleWith(
           async ctx => {
-            ctx.addTelemetryFields?.({ customerId: 'c-1' })
+            ctx.addTelemetryFields({ customerId: 'c-1' })
             await ctx.publish(new TestEvent())
             throw new TypeError('No rooms left')
           },
@@ -313,7 +313,7 @@ describe('BusInstance', () => {
           configuration =>
             configuration.withMiddleware({
               incoming: async ctx => {
-                ctx.addTelemetryFields?.({ skipped: true })
+                ctx.addTelemetryFields({ skipped: true })
                 await ctx.publish(new TestEvent())
               }
             })
@@ -629,7 +629,7 @@ describe('BusInstance', () => {
       const workflow = defineWorkflow(TestWorkflowState).startedBy(
         TestCommand,
         (_message, _state, ctx) => {
-          ctx.addTelemetryFields?.({ step: 'started' })
+          ctx.addTelemetryFields({ step: 'started' })
           return { property1: 'a' }
         }
       )
@@ -710,7 +710,7 @@ describe('BusInstance', () => {
       await start(
         handleWith(
           async ctx => {
-            ctx.addTelemetryFields?.({ customerId: 'c-1' })
+            ctx.addTelemetryFields({ customerId: 'c-1' })
             await handling.promise
           },
           configuration => configuration.withShutdownTimeout(TIMEOUT_MS)
@@ -846,13 +846,13 @@ describe('BusInstance', () => {
         .withRecoverability(() => deadLetter())
         .withMiddleware({
           incoming: async (context, next) => {
-            context.onSettled?.(settled.add)
+            context.onSettled(settled.add)
             await next()
           }
         })
         .withHandler(
           handlerFor(TestCommand, async (_message, _attributes, ctx) => {
-            ctx.addTelemetryFields?.({ customerId: 'c-1' })
+            ctx.addTelemetryFields({ customerId: 'c-1' })
             throw new Error('No rooms left')
           })
         )
@@ -879,7 +879,7 @@ describe('BusInstance', () => {
           configuration =>
             configuration.withMiddleware({
               handler: async (context, next) => {
-                context.onSettled?.(settled.add)
+                context.onSettled(settled.add)
                 await next()
               }
             })
@@ -901,7 +901,7 @@ describe('BusInstance', () => {
           configuration =>
             configuration.withMiddleware({
               incoming: async (context, next) => {
-                askLate = () => context.onSettled?.(listener)
+                askLate = () => context.onSettled(listener)
                 await next()
               }
             })

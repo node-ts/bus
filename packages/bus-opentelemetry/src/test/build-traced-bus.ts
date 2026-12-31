@@ -88,7 +88,7 @@ export const buildTracedBus = ({
         const { runId } = context.message as
           TracedCommand | TracedEvent | TracedReply
         // Called after openTelemetry()'s own, which ends the process span
-        context.onSettled!(() =>
+        context.onSettled(() =>
           handled.emit(
             handledEvent(context.message.$name, runId),
             context.attributes
