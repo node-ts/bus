@@ -1,0 +1,75 @@
+{
+  "name": "@node-ts/bus-mysql",
+  "description": "Sagas and a transactional outbox in MySQL and MariaDB, for TypeScript services on @node-ts/bus.",
+  "homepage": "https://node-ts.github.io/bus/persistence/mysql",
+  "version": "0.0.0",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "commonjs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/node-ts/bus.git",
+    "directory": "packages/bus-mysql"
+  },
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "tsc",
+    "build:watch": "pnpm run build --incremental --watch --preserveWatchOutput",
+    "generate:message-types": "bus generate-message-types --entry 'test/**/*.ts' --out test/message-types.generated.ts",
+    "check:message-types": "bus generate-message-types --entry 'test/**/*.ts' --out test/message-types.generated.ts --check"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@node-ts/bus-messages": "workspace:^",
+    "mysql2": "^3.27.0",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@node-ts/bus-cli": "workspace:^",
+    "@node-ts/bus-core": "workspace:^",
+    "@node-ts/bus-test": "workspace:^",
+    "@node-ts/code-standards": "^0.0.10",
+    "typemoq": "^2.1.0",
+    "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "@node-ts/bus-core": "^2.0.0"
+  },
+  "keywords": [
+    "mysql",
+    "mariadb",
+    "saga",
+    "workflow",
+    "process-manager",
+    "outbox",
+    "transactional-outbox",
+    "inbox",
+    "event-driven",
+    "messaging",
+    "microservices",
+    "typescript"
+  ]
+}

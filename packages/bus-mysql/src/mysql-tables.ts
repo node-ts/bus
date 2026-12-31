@@ -1,0 +1,435 @@
+import {
+  Logger,
+  Milliseconds,
+  PersistedWorkflow,
+  ProvisioningPlan,
+  sleep
+} from '@node-ts/bus-core'
+import { RowDataPacket } from 'mysql2/promise'
+import { DatabaseVersionNotSupported, TableLocked } from './error'
+import { MysqlConnections } from './mysql-connections'
+import { OUTGOING_MESSAGES_INDEX } from './mysql-outgoing-messages'
+import { assertSettingsSupported } from './mysql-settings'
+import {
+  ErrorNumber,
+  hasErrorNumber,
+  MYSQL_PERSISTENCE_NAME,
+  qualifyName,
+  Queryable,
+  quoteName,
+  ROLLBACK,
+  run
+} from './mysql-sql'
+import {
+  LookupColumn,
+  resolveLookupColumn,
+  resolveTableName
+} from './mysql-workflow-state'
+
+/**
+ * The table that stores messages to send later
+ */
+export const OUTGOING_MESSAGES_TABLE_NAME = 'bus_outgoing_messages'
+
+/**
+ * The table that records the messages each endpoint has handled with `withOutbox()`
+ */
+export const INBOX_TABLE_NAME = 'bus_inbox'
+
+/**
+ * Stands for the user the service runs as in the grants of the runtime permissions
+ */
+const RUNTIME_USER = '<runtime_user>'
+
+/**
+ * How long adding a column or index waits for the transactions that use the table. Everything else that uses the table
+ * waits behind it, and by default the server lets it wait for a year.
+ */
+const LOCK_TIMEOUT_S = 2
+
+const TRIES = 5
+
+/**
+ * How long everything that waited behind one try has before the next
+ */
+const RETRY_AFTER_MS: Milliseconds = 500
+
+// Whatever the defaults of the server and database are. Text is compared by a hash of it, never by its collation.
+const TABLE_OPTIONS =
+  'engine = InnoDB, default character set utf8mb4 collate utf8mb4_bin'
+
+/**
+ * A table the persistence needs
+ */
+interface MysqlTable {
+  name: string
+  /**
+   * What it stores, for the plan
+   */
+  stores: string
+  /**
+   * The SQL of its columns and keys
+   */
+  definition: string
+  /**
+   * What the service needs to be allowed to do with it
+   */
+  privileges: string
+  /**
+   * The names of its indexes, other than the primary key and those of lookups, and their columns
+   */
+  indexes: Record<string, string>
+  /**
+   * The columns that a field of a workflow state is looked up in, each with an index
+   */
+  lookups: LookupColumn[]
+}
+
+const OUTGOING_MESSAGES_TABLE: MysqlTable = {
+  name: OUTGOING_MESSAGES_TABLE_NAME,
+  stores: 'outgoing messages',
+  definition: `
+    id_hash binary(32) not null primary key,
+    id longtext not null,
+    kind varchar(16) not null,
+    is_reply boolean not null,
+    destination longtext,
+    message_name longtext not null,
+    message longtext not null,
+    attributes longtext not null,
+    headers longtext not null,
+    due_at datetime(6) not null,
+    available_at datetime(6) not null,
+    attempts int not null default 0,
+    refusals int not null default 0,
+    last_refusal longtext,
+    parked_at datetime(6),
+    index ${OUTGOING_MESSAGES_INDEX} (is_reply, available_at)`,
+  privileges: 'SELECT, INSERT, UPDATE, DELETE',
+  indexes: { [OUTGOING_MESSAGES_INDEX]: 'is_reply, available_at' },
+  lookups: []
+}
+
+const INBOX_TABLE: MysqlTable = {
+  name: INBOX_TABLE_NAME,
+  stores: 'inbox records of handled messages',
+  definition: `
+    id_hash binary(32) not null primary key,
+    endpoint longtext not null,
+    message_id longtext not null,
+    token char(36) not null,
+    processed_at datetime(6) not null,
+    index processed_at (processed_at)`,
+  privileges: 'SELECT, INSERT, DELETE',
+  indexes: { processed_at: 'processed_at' },
+  lookups: []
+}
+
+const toLookupDefinitions = ({ name, expression }: LookupColumn): string[] => [
+  `${quoteName(name)} binary(32) generated always as (${expression}) virtual`,
+  `index ${quoteName(name)} (${quoteName(name)})`
+]
+
+/**
+ * Resolves the tables that a bus needs. States that share a table need the columns of them all.
+ */
+export const resolveTables = (workflows: PersistedWorkflow[]): MysqlTable[] => {
+  const lookupsOfTables = new Map<string, Map<string, LookupColumn>>()
+  for (const { workflowStateType, lookupFields } of workflows) {
+    const name = resolveTableName(new workflowStateType().$name)
+    const lookups = lookupsOfTables.get(name) ?? new Map()
+    lookupsOfTables.set(name, lookups)
+    lookupFields
+      .map(resolveLookupColumn)
+      .forEach(lookup => lookups.set(lookup.name, lookup))
+  }
+  return [
+    OUTGOING_MESSAGES_TABLE,
+    INBOX_TABLE,
+    ...[...lookupsOfTables].map(([name, columns]): MysqlTable => {
+      const lookups = [...columns.values()]
+      return {
+        name,
+        stores: 'workflow state',
+        definition: [
+          `
+    id char(36) not null primary key,
+    version int not null,
+    status varchar(32) not null,
+    lookups longtext not null,
+    data longtext not null`,
+          ...lookups.flatMap(toLookupDefinitions)
+        ].join(',\n    '),
+        privileges: 'SELECT, INSERT, UPDATE',
+        indexes: {},
+        lookups
+      }
+    })
+  ]
+}
+
+/**
+ * Lists what `provision()` creates, and what the service needs to be allowed to do with it
+ */
+export const createPlan = (
+  databaseName: string,
+  tables: MysqlTable[]
+): ProvisioningPlan => ({
+  adapter: MYSQL_PERSISTENCE_NAME,
+  resources: [
+    { type: 'mysql-database', name: databaseName },
+    ...tables.flatMap(({ name, stores, indexes, lookups }) => {
+      const table = qualifyName(databaseName, name)
+      return [
+        { type: 'mysql-table', name: table, properties: { stores } },
+        ...Object.entries(indexes).map(([index, keys]) => ({
+          type: 'mysql-index',
+          name: index,
+          properties: { table, keys }
+        })),
+        ...lookups.map(lookup => ({
+          type: 'mysql-index',
+          name: lookup.name,
+          properties: {
+            table,
+            keys: `the virtual column of the same name, for the field ${lookup.field}`
+          }
+        }))
+      ]
+    })
+  ],
+  runtimePermissions: {
+    format: 'sql',
+    document: tables.map(
+      ({ name, privileges }) =>
+        `GRANT ${privileges} ON ${qualifyName(databaseName, name)} TO ${RUNTIME_USER};`
+    )
+  }
+})
+
+/**
+ * What a database has of what a bus needs
+ */
+interface ExistingResources {
+  hasDatabase: boolean
+  /**
+   * The name of each table, and of its columns and indexes after a dot
+   */
+  names: Set<string>
+}
+
+const findExisting = async (
+  connection: Queryable,
+  databaseName: string,
+  tables: MysqlTable[]
+): Promise<ExistingResources> => {
+  const names = tables.map(({ name }) => name)
+  const list = names.map(() => '?').join(', ')
+  const databases = await run<RowDataPacket[]>(
+    connection,
+    'select schema_name as name from information_schema.schemata where schema_name = ?',
+    [databaseName]
+  )
+  const rows = await run<({ name: string } & RowDataPacket)[]>(
+    connection,
+    `select table_name as name from information_schema.tables
+        where table_schema = ? and table_name in (${list})
+      union all
+      select concat(table_name, '.', column_name) from information_schema.columns
+        where table_schema = ? and table_name in (${list})
+      union all
+      select distinct concat(table_name, '.index.', index_name) from information_schema.statistics
+        where table_schema = ? and table_name in (${list})`,
+    [databaseName, ...names, databaseName, ...names, databaseName, ...names]
+  )
+  return {
+    hasDatabase: databases.length > 0,
+    names: new Set(rows.map(({ name }) => name))
+  }
+}
+
+/**
+ * Finds what the bus needs that doesn't exist, with read-only statements
+ * @returns a description of each one that's missing
+ */
+export const findMissingResources = async (
+  connection: Queryable,
+  databaseName: string,
+  tables: MysqlTable[]
+): Promise<string[]> => {
+  const { hasDatabase, names } = await findExisting(
+    connection,
+    databaseName,
+    tables
+  )
+  if (!hasDatabase) {
+    return [`MySQL database ${quoteName(databaseName)}`]
+  }
+  return tables.flatMap(({ name, indexes, lookups }) => {
+    const table = qualifyName(databaseName, name)
+    if (!names.has(name)) {
+      return [`MySQL table ${table}`]
+    }
+    return [...Object.keys(indexes), ...lookups.map(lookup => lookup.name)]
+      .filter(index => !names.has(`${name}.index.${index}`))
+      .map(index => `MySQL index ${quoteName(index)} of ${table}`)
+  })
+}
+
+/**
+ * Creates the database and tables that don't exist, and adds indexes, and the columns of lookups, to tables that lack them.
+ * It looks before it changes anything, since even a statement that has nothing to do can wait for every transaction that
+ * uses the table. Several processes can do it at once.
+ */
+export const createMissingResources = async (
+  connections: MysqlConnections,
+  logger: Logger,
+  databaseName: string,
+  tables: MysqlTable[]
+): Promise<void> => {
+  const connection = await connections.checkOut()
+  try {
+    await assertVersionSupported(connection)
+    await assertSettingsSupported(connection)
+    // Changing a table would commit a transaction that something else left open on a connection of the pool
+    await run(connection, ROLLBACK)
+    await run(
+      connection,
+      `set session autocommit = 1, lock_wait_timeout = ${LOCK_TIMEOUT_S}`
+    )
+    await run(connection, 'set session transaction read write')
+    const { hasDatabase } = await findExisting(connection, databaseName, tables)
+    if (!hasDatabase) {
+      await run(
+        connection,
+        `create database if not exists ${quoteName(databaseName)}`
+      )
+    }
+    const { names } = await findExisting(connection, databaseName, tables)
+    for (const { name, definition } of tables) {
+      if (!names.has(name)) {
+        await run(
+          connection,
+          `create table if not exists ${qualifyName(databaseName, name)} (${definition}) ${TABLE_OPTIONS}`
+        )
+      }
+    }
+    // Another process may have created a table meanwhile, for a version with other lookups
+    const created = await findExisting(connection, databaseName, tables)
+    for (const { name, indexes, lookups } of tables) {
+      const table = qualifyName(databaseName, name)
+      const addIndex = async (index: string, definition: string) => {
+        if (!created.names.has(`${name}.index.${index}`)) {
+          await alter(connection, logger, table, index, `add ${definition}`)
+        }
+      }
+      for (const [index, keys] of Object.entries(indexes)) {
+        await addIndex(index, `index ${quoteName(index)} (${keys})`)
+      }
+      for (const lookup of lookups) {
+        const [column, index] = toLookupDefinitions(lookup)
+        // One at a time, as MySQL would rebuild the table for both at once
+        if (!created.names.has(`${name}.${lookup.name}`)) {
+          await alter(
+            connection,
+            logger,
+            table,
+            lookup.name,
+            `add column ${column}`
+          )
+        }
+        await addIndex(lookup.name, index)
+      }
+    }
+  } finally {
+    // The settings of its session are only for this
+    connection.destroy()
+  }
+}
+
+const alter = async (
+  connection: Queryable,
+  logger: Logger,
+  table: string,
+  index: string,
+  change: string
+): Promise<void> => {
+  for (let tries = 1; tries <= TRIES; tries++) {
+    if (tries > 1) {
+      await sleep(RETRY_AFTER_MS)
+    }
+    try {
+      await run(connection, `alter table ${table} ${change}`)
+      return
+    } catch (error) {
+      if (
+        hasErrorNumber(
+          error,
+          ErrorNumber.DuplicateColumn,
+          ErrorNumber.DuplicateIndex
+        )
+      ) {
+        // Another process added it meanwhile
+        return
+      }
+      if (
+        !hasErrorNumber(
+          error,
+          ErrorNumber.LockWaitTimeout,
+          ErrorNumber.Deadlock
+        )
+      ) {
+        throw error
+      }
+      logger.warn(
+        'Other transactions kept a table locked, so an index is not added to it yet',
+        { table, index, attempt: tries, tries: TRIES }
+      )
+    }
+  }
+  throw new TableLocked(table, index, TRIES)
+}
+
+/**
+ * The first versions with `skip locked`
+ */
+const FIRST_MYSQL_VERSION = [8, 0, 1]
+const FIRST_MARIADB_VERSION = [10, 6, 0]
+
+/**
+ * Whether a server of a version can skip locked rows
+ * @param version what `version()` returns, such as `8.4.13`, `10.11.20-MariaDB-ubu2204` or `8.0.mysql_aurora.3.08.0`
+ */
+export const isVersionSupported = (version: string): boolean => {
+  const parts = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(version)
+  if (!parts) {
+    return true
+  }
+  const first = /mariadb/i.test(version)
+    ? FIRST_MARIADB_VERSION
+    : FIRST_MYSQL_VERSION
+  for (const [index, number] of first.entries()) {
+    // One that isn't a number, as Aurora has, says nothing
+    const actual = parts[index + 1] === undefined ? Infinity : +parts[index + 1]
+    if (actual !== number) {
+      return actual > number
+    }
+  }
+  return true
+}
+
+/**
+ * Checks that the database can claim stored messages
+ * @throws DatabaseVersionNotSupported if it's too old
+ */
+export const assertVersionSupported = async (
+  connection: Queryable
+): Promise<void> => {
+  const [{ version }] = await run<({ version: string } & RowDataPacket)[]>(
+    connection,
+    'select version() as version'
+  )
+  if (!isVersionSupported(version)) {
+    throw new DatabaseVersionNotSupported(version)
+  }
+}

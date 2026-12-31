@@ -6,7 +6,7 @@ description: Save data with Drizzle, Kysely, Knex, TypeORM, MikroORM or Prisma i
 
 # Using an ORM with the outbox
 
-With the [transactional outbox](/guide/outbox) on Postgres, a handler's writes and its messages are committed together, if the writes run on the bus' connection. This page shows how to run an ORM or query builder on it, what goes wrong when one isn't, and what to do with one that can't. For Mongoose, see [MongoDB](/persistence/mongodb#mongoose).
+With the [transactional outbox](/guide/outbox) on Postgres, a handler's writes and its messages are committed together, if the writes run on the bus' connection. This page shows how to run an ORM or query builder on it, what goes wrong when one isn't, and what to do with one that can't. For Mongoose, see [MongoDB](/persistence/mongodb#mongoose), and for MySQL, see [Using Drizzle](/persistence/mysql#using-drizzle).
 
 ## Which libraries work
 

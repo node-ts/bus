@@ -235,6 +235,7 @@ export const recurringMessageTests = (
 
     describe('and versions with other times run side by side', () => {
       const sent: SentOccurrence[] = []
+      let times: number[]
       let expected: number[]
 
       beforeAll(async () => {
@@ -247,18 +248,20 @@ export const recurringMessageTests = (
         )
         await untilAfterNext(SECOND)
         const from = Date.now()
-        sent.length = 0
         await sleep(9 * SECOND)
         await untilAfterNext(SECOND)
         const to = Date.now()
+        // One that's due just before then can be sent after it, as one just before the start can
+        await untilAfterNext(SECOND)
         await disposeAll()
+        times = sortedTimes(sent).filter(time => time > from && time <= to)
         expected = [
           ...new Set(intervals.flatMap(every => timesBetween(from, to, every)))
         ].sort((a, b) => a - b)
       })
 
       it('should send the times of both, and those they share once', () => {
-        expect(sortedTimes(sent)).toEqual(expected)
+        expect(times).toEqual(expected)
       })
     })
 

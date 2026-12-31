@@ -45,3 +45,8 @@ export type PrismaClient<
  *
  */
 export type Shipment = Prisma.ShipmentModel
+/**
+ * Model Order
+ *
+ */
+export type Order = Prisma.OrderModel

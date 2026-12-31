@@ -2,16 +2,54 @@
 // after `pnpm build`.
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const PACKAGES_DIR = join(import.meta.dirname, '..', 'packages')
+const ROOT = join(import.meta.dirname, '..')
+const PACKAGES_DIR = join(ROOT, 'packages')
+
+/**
+ * Whether a changeset releases a new major of a package
+ */
+const hasPendingMajor = name =>
+  readdirSync(join(ROOT, '.changeset'))
+    .filter(file => file.endsWith('.md'))
+    .some(file =>
+      new RegExp(`^['"]?${RegExp.escape(name)}['"]?: major$`, 'm').test(
+        readFileSync(join(ROOT, '.changeset', file), 'utf8')
+      )
+    )
+
+/**
+ * Makes a copy of a packed package as its next major, for the examples that need what hasn't been released yet. Only the
+ * maintainer changes the version in the repo.
+ */
+const packNextMajor = ({ manifest, tarball }, directory) => {
+  const version = `${Number(manifest.version.split('.')[0]) + 1}.0.0`
+  const next = { ...manifest, version }
+  const copy = join(directory, `next-${manifest.name.replace('/', '-')}`)
+  mkdirSync(copy)
+  execFileSync('tar', ['-xzf', tarball, '-C', copy])
+  writeFileSync(
+    join(copy, 'package', 'package.json'),
+    JSON.stringify(next, undefined, 2)
+  )
+  execFileSync('tar', ['-czf', `${copy}.tgz`, '-C', copy, 'package'])
+  return { manifest: next, content: readFileSync(`${copy}.tgz`) }
+}
 
 /**
  * Packs the published packages, as `pnpm publish` would
- * @returns the manifest and content of each, by name
+ * @returns the manifest and content of each version, by name
  */
 const packPackages = directory => {
   const packed = new Map()
@@ -27,7 +65,12 @@ const packPackages = directory => {
         encoding: 'utf8'
       })
     )
-    packed.set(manifest.name, { manifest, content: readFileSync(tarball) })
+    const versions = [{ manifest, content: readFileSync(tarball) }]
+    if (hasPendingMajor(manifest.name)) {
+      // As well as the version it has, which the other packages accept
+      versions.push(packNextMajor({ manifest, tarball }, directory))
+    }
+    packed.set(manifest.name, versions)
   }
   return packed
 }
@@ -58,20 +101,29 @@ export const startRegistry = async ({ reachableFromDocker }) => {
   let url = ''
   const server = createServer((request, response) => {
     const path = decodeURIComponent(request.url.slice(1))
-    const found = packages.get(path.replace(/\.tgz$/, ''))
-    if (!found) {
+    // `@node-ts/ddd` lists the versions, and `@node-ts/ddd/1.0.0.tgz` is one of them
+    const [, name, version] = /^(.+?)(?:\/([^/]+)\.tgz)?$/.exec(path) ?? []
+    const versions = packages.get(name)
+    const found = versions?.find(({ manifest }) => manifest.version === version)
+    if (!versions || (version && !found)) {
       response.writeHead(404).end()
-    } else if (path.endsWith('.tgz')) {
+    } else if (found) {
       response.end(found.content)
     } else {
-      const { manifest, content } = found
-      const integrity = `sha512-${createHash('sha512').update(content).digest('base64')}`
-      const dist = { tarball: `${url}/${path}.tgz`, integrity }
       response.end(
         JSON.stringify({
-          name: manifest.name,
-          'dist-tags': { latest: manifest.version },
-          versions: { [manifest.version]: { ...manifest, dist } }
+          name,
+          'dist-tags': { latest: versions[0].manifest.version },
+          versions: Object.fromEntries(
+            versions.map(({ manifest, content }) => {
+              const integrity = `sha512-${createHash('sha512').update(content).digest('base64')}`
+              const tarball = `${url}/${name}/${manifest.version}.tgz`
+              return [
+                manifest.version,
+                { ...manifest, dist: { tarball, integrity } }
+              ]
+            })
+          )
         })
       )
     }

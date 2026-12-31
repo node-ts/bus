@@ -69,7 +69,7 @@ export const removeInvalidUrl = (error: unknown): void => {
  * class, `code` and everything else on it can be relied on. What can't be changed, such as a frozen error or something
  * other than an `Error`, is left as it is, and so is an error that was explained before.
  *
- * bus-postgres and bus-rabbitmq each have this file, since they also have to work with versions of bus-core without it.
+ * bus-mysql, bus-postgres and bus-rabbitmq each have this file, since they also have to work with versions of bus-core without it.
  * @param error what the driver threw
  * @param explain says what to put on it. If it throws, the error is left as it is.
  */

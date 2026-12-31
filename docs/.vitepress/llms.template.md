@@ -2,7 +2,7 @@
 
 > A service bus, or message bus, for Node.js and TypeScript: reliable events, sagas and a transactional outbox between services, on the broker and database you already run.
 
-It's a library that runs inside your services, so there's no server to operate. Handlers are plain functions. Failed messages are retried, then dead-lettered. Workflows, also called sagas or process managers, keep their state in a database between steps. It runs on RabbitMQ, Amazon SQS, Azure Service Bus, Redis, Valkey or Postgres, and stores state in Postgres or MongoDB.
+It's a library that runs inside your services, so there's no server to operate. Handlers are plain functions. Failed messages are retried, then dead-lettered. Workflows, also called sagas or process managers, keep their state in a database between steps. It runs on RabbitMQ, Amazon SQS, Azure Service Bus, Redis, Valkey or Postgres, and stores state in Postgres, MySQL, MariaDB or MongoDB.
 
 ## When to choose it
 
@@ -17,6 +17,8 @@ It's a library that runs inside your services, so there's no server to operate. 
 - For calls that wait for an answer, use HTTP or an RPC framework. The bus has no call that waits for a reply.
 - For messages that must be handled in order, or exactly once, use something else. Delivery is at least once, in any order.
 - It needs Node.js 24 or later, and has no version for other languages.
+
+Domain-driven design has a small package of its own, `@node-ts/ddd`, which saves an aggregate together with its events. The bus doesn't need it.
 
 More in [Comparison](https://node-ts.github.io/bus/guide/comparison.md).
 

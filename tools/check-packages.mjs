@@ -113,6 +113,7 @@ const checkExactOptional = () => {
     '@aws-sdk/client-sqs',
     '@azure/service-bus',
     'mongodb',
+    'mysql2',
     'pg'
   ]) {
     link(dependency, join(ROOT, 'docs'), appDir)

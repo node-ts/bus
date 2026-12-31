@@ -39,8 +39,8 @@ export enum OutgoingMessageDropReason {
    */
   TransactionFailed = 'transaction-failed',
   /**
-   * It was sent from work given to `bus.transaction()` that threw, or from a transaction that such work joined, so the
-   * transaction was rolled back. The error is the drop's `cause`.
+   * It was sent from work given to `bus.transaction()` that threw or called `failTransaction()`, or from a transaction that
+   * such work joined, so the transaction was rolled back. The error is the drop's `cause`.
    */
   TransactionWorkFailed = 'transaction-work-failed'
 }

@@ -8,4 +8,5 @@
  * 🟢 You can import this file directly.
  */
 export type * from './commonInputTypes.js'
+export type * from './models/Order.js'
 export type * from './models/Shipment.js'

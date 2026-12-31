@@ -17,6 +17,7 @@ import { MessageHandlingContext } from '../message-handling-context'
 import { MessageLifecycleContext } from '../message-lifecycle-context'
 import { MiddlewarePipeline } from '../middleware/middleware-pipeline'
 import { OutboxNotEnabled, TransactionContext } from '../outbox'
+import { Outbox } from '../outbox/outbox'
 import {
   isOutboxPersistence,
   OutboxPersistence
@@ -70,11 +71,7 @@ import { Milliseconds, serializeError, sleep } from '../util'
 import { MAX_TIMER_MS } from '../util/max-timer-ms'
 import { setTimeout } from '../util/node-builtins'
 import { settleWithin } from '../util/settle-within'
-import {
-  Persistence,
-  PersistenceNotConfigured,
-  PersistenceTransaction
-} from '../workflow/persistence'
+import { Persistence, PersistenceNotConfigured } from '../workflow/persistence'
 import {
   addPersistenceUser,
   removePersistenceUser
@@ -912,6 +909,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * already running, and is committed or rolled back with it. If the work throws, that transaction is rolled back
    * even if the error is caught, and the message being handled fails with `TransactionRolledBack`.
    *
+   * The work can also call `failTransaction()` on its context, to have the transaction rolled back even if it resolves.
+   *
    * Once the transaction is committed, a message that fails to send stays in the persistence, and a started bus that
    * uses it sends it, so the call still resolves.
    * @param work what to run in the transaction, given a context to send and publish from
@@ -919,6 +918,8 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws OutboxNotEnabled if the bus wasn't configured with `withOutbox()`
    * @throws InvalidOperation if the bus hasn't been initialized, or has been disposed
    * @throws the error the work throws, once the transaction has been rolled back
+   * @throws TransactionRolledBack if the work resolved, but the transaction was rolled back: `failTransaction()` was called,
+   * work that joined it threw, or a statement in it failed
    * @throws ShutdownTimeoutPassed with `withShutdownTimeout()`, if the work ends after `dispose()` stopped waiting for it, or
    * began after `stop()` and doesn't end in time. Nothing it did is kept or sent.
    * @throws TransactionOutcomeUnknown with `withShutdownTimeout()`, if the time was up while the transaction was being
@@ -949,11 +950,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         this.numTransactions++
         try {
           return await workInProgress.runBusWork(async () =>
-            this.outboxRunner.runInTransaction(async transaction => {
+            this.outboxRunner.runInTransaction(async outbox => {
               // The database may only have begun the transaction once this had rejected
               assertNotLate()
               return workInProgress.runUserCode(async () =>
-                work(this.createTransactionContext(transaction))
+                work(this.createTransactionContext(outbox))
               )
             }, beginFlush)
           )
@@ -1509,10 +1510,11 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * Creates the context passed to the work of a `transaction()`. Its sends go through the transaction's outbox.
    */
   private createTransactionContext(
-    transaction: PersistenceTransaction | undefined
-  ): TransactionContext {
+    outbox: Outbox
+  ): TransactionContext &
+    Required<Pick<TransactionContext, 'failTransaction'>> {
     return Object.freeze({
-      transaction,
+      transaction: outbox.transaction,
       send: async <TCommand extends Command>(
         command: TCommand,
         options?: SendOptions
@@ -1520,7 +1522,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       publish: async <TEvent extends Event>(
         event: TEvent,
         options?: SendOptions
-      ) => this.publish(event, options)
+      ) => this.publish(event, options),
+      failTransaction: async (cause?: unknown) =>
+        this.outboxRunner.failTransaction(outbox, cause)
     })
   }
 

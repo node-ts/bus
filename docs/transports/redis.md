@@ -93,7 +93,7 @@ To list, replay or remove them, use [`bus failed --source dead-letters`](/guide/
 
 ## Delayed delivery
 
-Messages sent with [`deliverAfter` or `deliverAt`](/guide/delayed-delivery) are stored by the persistence until they're due, as on any transport, so use a persistence that stores them, such as [Postgres](/persistence/postgres) or [MongoDB](/persistence/mongodb). Retries are delayed by the transport itself.
+Messages sent with [`deliverAfter` or `deliverAt`](/guide/delayed-delivery) are stored by the persistence until they're due, as on any transport, so use a persistence that stores them, such as [Postgres](/persistence/postgres), [MySQL](/persistence/mysql) or [MongoDB](/persistence/mongodb). Retries are delayed by the transport itself.
 
 ## Keeping messages safe
 
