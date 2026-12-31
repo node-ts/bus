@@ -13,6 +13,7 @@ import {
   COMMIT,
   ErrorNumber,
   hasErrorNumber,
+  isReadOnlyError,
   MYSQL_PERSISTENCE_NAME,
   ROLLBACK,
   run
@@ -143,7 +144,7 @@ export class MysqlConnections {
         connection.release()
         return result
       } catch (error) {
-        await this.rollBack(connection)
+        await this.rollBack(connection, error)
         if (
           tries === MAX_TRIES ||
           !hasErrorNumber(error, ErrorNumber.Deadlock)
@@ -174,10 +175,17 @@ export class MysqlConnections {
     )
   }
 
-  private async rollBack(connection: PoolConnection): Promise<void> {
+  private async rollBack(
+    connection: PoolConnection,
+    reason: unknown
+  ): Promise<void> {
     try {
       await run(connection, ROLLBACK)
-      connection.release()
+      if (isReadOnlyError(reason)) {
+        connection.destroy()
+      } else {
+        connection.release()
+      }
     } catch {
       // What failed is thrown already, and closing the connection rolls back too
       connection.destroy()

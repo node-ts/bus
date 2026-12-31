@@ -1,4 +1,10 @@
-import { Bus, Logger } from '@node-ts/bus-core'
+import {
+  Bus,
+  Logger,
+  OutgoingMessage,
+  PersistenceTransaction,
+  sleep
+} from '@node-ts/bus-core'
 import {
   CrashTestCommand,
   persistenceConnectionTests,
@@ -6,7 +12,7 @@ import {
   ServerAddress,
   UnreliableServer
 } from '@node-ts/bus-test'
-import { createPool, Pool } from 'mysql2/promise'
+import { createPool, Pool, RowDataPacket } from 'mysql2/promise'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Mock } from 'typemoq'
@@ -33,6 +39,18 @@ const connectionThrough = ({ host, port: serverPort }: ServerAddress) => {
   url.username = user
   url.password = user
   return { uri: url.href }
+}
+
+const createMessage = (): OutgoingMessage => {
+  const id = randomUUID()
+  return {
+    id,
+    kind: 'send',
+    message: { $name: CrashTestCommand.NAME, $version: 0 },
+    attributes: { messageId: id, attributes: {}, stickyAttributes: {} },
+    headers: {},
+    dueAt: new Date()
+  }
 }
 
 describe('MysqlPersistence', () => {
@@ -92,6 +110,85 @@ describe('MysqlPersistence', () => {
       expect(sut.health()).toMatchObject(expected)
       await sut.dispose()
       await server.close()
+    })
+  })
+
+  describe('when the server becomes read-only while it is connected', () => {
+    // Root can still write to a read-only server
+    const appUser = `app-${randomUUID().slice(0, 8)}`
+    const readOnlyDatabase = 'bus_read_only_tests'
+    const mysql = createTestPool()
+    let sut: MysqlPersistence
+    let errors: unknown[]
+    let connectionsLeft: number[]
+
+    const countConnections = async () => {
+      // The server may still be closing one
+      await sleep(200)
+      const [rows] = await mysql.query<RowDataPacket[]>(
+        'select 1 from information_schema.processlist where user = ?',
+        [appUser]
+      )
+      return rows.length
+    }
+
+    beforeAll(async () => {
+      const setup = createSutFor(mysqlUrl)
+      await setup.provision({ workflows: [], dryRun: false })
+      await setup.dispose()
+      await mysql.query(`create user \`${appUser}\` identified by 'app'`)
+      await mysql.query(
+        `grant select, insert, update, delete on ${readOnlyDatabase}.* to \`${appUser}\``
+      )
+      const url = new URL(mysqlUrl)
+      url.username = appUser
+      url.password = 'app'
+      sut = createSutFor(url.href)
+      const store = async (
+        target: Pick<PersistenceTransaction, 'storeOutgoingMessages'>
+      ) =>
+        target.storeOutgoingMessages([createMessage()]).catch((e: unknown) => e)
+
+      errors = []
+      connectionsLeft = []
+      await store(sut)
+      const transaction = await sut.beginTransaction()
+      await mysql.query('set global read_only = 1')
+      errors.push(await store(transaction))
+      await transaction.rollback()
+      connectionsLeft.push(await countConnections())
+      errors.push(await store(sut))
+      connectionsLeft.push(await countConnections())
+    })
+
+    afterAll(async () => {
+      await mysql.query('set global read_only = 0')
+      await sut.dispose()
+      await mysql.query(`drop database if exists ${readOnlyDatabase}`)
+      await mysql.query(`drop user \`${appUser}\``)
+      await mysql.end()
+    })
+
+    const createSutFor = (uri: string) => {
+      const persistence = new MysqlPersistence({
+        databaseName: readOnlyDatabase,
+        connection: { uri }
+      })
+      persistence.prepare({
+        loggerFactory: () => Mock.ofType<Logger>().object
+      })
+      return persistence
+    }
+
+    it('should fail what writes', () => {
+      expect(errors).toEqual([
+        expect.objectContaining({ errno: 1290 }),
+        expect.objectContaining({ errno: 1290 })
+      ])
+    })
+
+    it('should close the connections, so the next goes to the new primary', () => {
+      expect(connectionsLeft).toEqual([0, 0])
     })
   })
 

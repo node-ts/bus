@@ -15,6 +15,7 @@ import {
   COMMIT,
   ErrorNumber,
   hasErrorNumber,
+  isReadOnlyError,
   MYSQL_PERSISTENCE_NAME,
   Queryable,
   ROLLBACK,
@@ -399,6 +400,8 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
       try {
         return await statements(isFirst)
       } catch (error) {
+        // A connection to a server that's now read-only is no use to others
+        this.isDisposable ||= isReadOnlyError(error)
         await this.checkStillOpen(error)
         throw error
       }

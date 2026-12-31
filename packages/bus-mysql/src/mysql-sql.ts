@@ -24,8 +24,11 @@ export enum ErrorNumber {
   NoSuchTable = 1146,
   LockWaitTimeout = 1205,
   Deadlock = 1213,
+  OptionPreventsStatement = 1290,
   UnknownSavepoint = 1305,
   TransactionInProgress = 1568,
+  ReadOnlyTransaction = 1792,
+  ReadOnlyMode = 1836,
   ImpossibleConversion = 3988
 }
 
@@ -37,6 +40,18 @@ export const hasErrorNumber = (
   ...errorNumbers: ErrorNumber[]
 ): boolean =>
   errorNumbers.includes((error as { errno?: number } | undefined)?.errno ?? 0)
+
+/**
+ * Whether an error says that the server is read-only, such as after a failover. Its connections stay open, so they have to
+ * be closed for the pool to connect to the new primary.
+ */
+export const isReadOnlyError = (error: unknown): boolean =>
+  hasErrorNumber(
+    error,
+    ErrorNumber.OptionPreventsStatement,
+    ErrorNumber.ReadOnlyTransaction,
+    ErrorNumber.ReadOnlyMode
+  )
 
 /**
  * Quotes a name for use in SQL
