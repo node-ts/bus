@@ -16,10 +16,11 @@ export let closeAggregate: (aggregate: object) => void
  * @example
  * class Order extends Aggregate<OrderState, OrderEvent> {
  *   cancel(reason: string): void {
- *     if (this.state.status === 'paid') {
- *       throw new OrderAlreadyPaid(this.state.id)
+ *     if (this.state.status === 'awaiting-payment') {
+ *       this.record(new OrderCancelled(reason), { ...this.state, status: 'cancelled' })
+ *     } else if (this.state.status === 'paid') {
+ *       this.record(new CancellationRefused())
  *     }
- *     this.record(new OrderCancelled(reason), { ...this.state, status: 'cancelled' })
  *   }
  * }
  */
