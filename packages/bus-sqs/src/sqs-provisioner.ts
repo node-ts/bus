@@ -33,6 +33,20 @@ import { SqsTransportConfiguration } from './sqs-transport-configuration'
 import { mapWithConcurrency, VERIFY_CONCURRENCY } from './with-concurrency'
 
 /**
+ * What a queue does with a message that's received
+ */
+export interface QueueSettings {
+  /**
+   * How long it's hidden from other receivers
+   */
+  readonly visibilityTimeout: Milliseconds
+  /**
+   * Whether SQS moves it to another queue, whichever that is, once it was received too often
+   */
+  readonly hasRedrivePolicy: boolean
+}
+
+/**
  * Creates the queues, topics and subscriptions the bus needs, and checks they exist
  */
 export class SqsProvisioner {
@@ -347,19 +361,20 @@ export class SqsProvisioner {
   }
 
   /**
-   * Reads how long the service queue hides a message once it's received
+   * Reads what the service queue does with a message that's received, in one `GetQueueAttributes`
    */
-  async readVisibilityTimeout(
-    abortSignal?: AbortSignal
-  ): Promise<Milliseconds> {
+  async readQueueSettings(abortSignal?: AbortSignal): Promise<QueueSettings> {
     const { Attributes } = await this.sqs.send(
       new GetQueueAttributesCommand({
         QueueUrl: this.names.queueUrl,
-        AttributeNames: ['VisibilityTimeout']
+        AttributeNames: ['VisibilityTimeout', 'RedrivePolicy']
       }),
       { abortSignal }
     )
-    return Number(Attributes!.VisibilityTimeout) * 1000
+    return {
+      visibilityTimeout: Number(Attributes!.VisibilityTimeout) * 1000,
+      hasRedrivePolicy: !!Attributes!.RedrivePolicy
+    }
   }
 
   /**

@@ -2,7 +2,6 @@ import { SNSClient } from '@aws-sdk/client-sns'
 import {
   ChangeMessageVisibilityCommandInput,
   DeleteQueueCommand,
-  GetQueueAttributesCommandInput,
   SetQueueAttributesCommand,
   SQSClient
 } from '@aws-sdk/client-sqs'
@@ -417,14 +416,20 @@ describe('SqsTransport', () => {
 
   describe("when reading the queue's visibility timeout fails once", () => {
     it('should read it again, and renew messages', async () => {
+      // Provisioning reads the queue's attributes too, so a bus of its own does that
+      const provisioning = Bus.configure()
+        .withLogger(() => silentLogger)
+        .withTransport(createTransport('lease-unreachable'))
+        .withHandler(handlerFor(CrashTestCommand, () => undefined))
+        .build()
+      await provisioning.provision()
+      await provisioning.dispose()
+
       const events = new EventEmitter()
       let numReads = 0
       const bus = await createBus(
-        createTransport('lease-unreachable', (command, input) => {
-          // Provisioning reads other attributes too
-          const { AttributeNames: names } =
-            input as GetQueueAttributesCommandInput
-          if (names?.join() === 'VisibilityTimeout') {
+        createTransport('lease-unreachable', command => {
+          if (command === 'GetQueueAttributesCommand') {
             events.emit('reading')
             if (++numReads === 1) {
               throw new Error('unreachable')
@@ -433,7 +438,7 @@ describe('SqsTransport', () => {
           events.emit(command)
         }),
         configuration =>
-          configuration.withAutoProvision().withHandler(
+          configuration.withHandler(
             handlerFor(CrashTestCommand, async () => {
               await once(events, 'ChangeMessageVisibilityCommand')
             })

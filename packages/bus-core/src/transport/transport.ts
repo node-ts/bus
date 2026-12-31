@@ -458,8 +458,14 @@ export interface Transport<TransportMessageType = {}> {
    *
    * It must take any message that was read, including one `returnMessage()` refused with `MessageNotSendable`, although
    * the header makes the message larger. When the copy would be too large, shorten the failure first, such as by leaving
-   * out the error's stack, then leave out headers a replay doesn't need. Never refuse the message: the bus has nothing
-   * else to call for it, so it would be delivered again and fail in the same way.
+   * out the error's stack, then leave out headers a replay doesn't need. Never refuse the message for what it holds: the bus
+   * has nothing else to call for it, so it would be delivered again and fail in the same way.
+   *
+   * With `leaseMs`, the lease can have ended before this is called, and another receiver may have the message. Then change
+   * nothing, copy nothing, and let the next delivery decide, or each receiver would add a dead letter. The same goes for
+   * `returnMessage()`. Throw if the message is still to be dead-lettered, so that the bus reports it as not settled, or
+   * return if another receiver certainly has it or has settled it. Only copy it anyway if nothing else would ever end its
+   * deliveries. `transportLeaseTests` checks this.
    * @param transportMessage the message to dead-letter, as it was read from the queue
    * @param failure why and where it failed
    */
@@ -508,6 +514,8 @@ export interface Transport<TransportMessageType = {}> {
    * as when the copy's headers would be too large. Leave the message as it is and throw `MessageNotSendable`: the bus
    * then calls `fail()` with the error the message was to be retried for. Any other error leaves the message to be
    * delivered again by the broker.
+   *
+   * With `leaseMs`, leave a message whose lease has ended as it is, like `fail()`: another receiver may have it.
    * @param message The message to be returned to the queue for reprocessing
    * @param delay how long to wait before the message can be read again, in milliseconds
    * @throws MessageNotSendable if the broker would refuse the retry however often it's tried. The message must still be

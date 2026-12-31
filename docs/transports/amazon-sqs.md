@@ -182,6 +182,16 @@ If the bus isn't allowed to read it, such as because its role was made for an ea
 
 SQS holds a message for at most 12 hours after it was received, however often it's renewed.
 
+#### Handlers that outlast the timeout {#outlasted-timeout}
+
+A handler can still fail after its message's visibility timeout has ended, such as when it blocked the event loop or went on after `ctx.signal` was aborted. Another instance may have the message by then, so the bus leaves it as it is, and SQS delivers it again:
+
+- **If it was to be retried**, the next delivery is the retry.
+- **If it was to be dead-lettered**, the bus does that once the same instance receives it again, without running the handler. The dead letter has the [failure metadata](/guide/recoverability#failure-metadata) of the handler's error. Until then, the message has the [outcome](/guide/wide-events#what-an-event-holds) `settlement-failed`, with the error `SqsMessageNoLongerHeld`. Dead-lettering it later is logged as a warning, but isn't reported as another outcome, so have alerts look for `settlement-failed` too.
+- **If another instance receives it first**, or the service was restarted, its handler runs again. When it takes too long there as well, that goes on until an instance gets the message a second time, or it has been received `maxReceiveCount` times. The [redrive policy](/guide/recoverability#the-sqs-redrive-policy) then moves it, without failure metadata.
+
+On a queue that you made **without a redrive policy**, nothing is sure to end that, so the bus dead-letters the message straight away. Two instances that had it can then each add a dead letter. To avoid that, give the queue a redrive policy. It can be to any queue, and the bus notices when you add or remove one while it runs. The bus also dead-letters straight away when it isn't allowed to read the queue's attributes.
+
 ### Encryption
 
 SQS encrypts new queues with keys of its own, which needs nothing from you. To use a KMS key instead, use a customer managed one: SNS can't deliver to a queue that's encrypted with the AWS managed key, `alias/aws/sqs`, since you can't change that key's policy.
