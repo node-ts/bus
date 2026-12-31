@@ -122,7 +122,11 @@ export class CopyDestination {
     // What's asked from here on needs another look
     this.next = undefined
     const now = performance.now()
-    this.pacedAt = Math.max(this.pacedAt, now) + LOOK_EVERY_MS
+    this.pacedAt = Math.min(
+      Math.max(this.pacedAt, now) + LOOK_EVERY_MS,
+      // Urgent looks don't wait for their turn, and those that follow aren't to make up for all of them
+      now + MAX_LOOKS_AT_ONCE * LOOK_EVERY_MS
+    )
     this.looking = this.request(now)
     return this.looking
   }
