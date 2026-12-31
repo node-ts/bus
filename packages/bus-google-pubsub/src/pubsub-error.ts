@@ -29,6 +29,16 @@ export const hasCode = (error: unknown, ...codes: StatusCode[]): boolean =>
   codes.includes(codeOf(error) as StatusCode)
 
 /**
+ * The status code of an error of a request to Pub/Sub
+ */
+export const codeOfStatus = (error: unknown): StatusCode | undefined => {
+  const code = codeOf(error)
+  return typeof code === 'number' && code in StatusCode
+    ? (code as StatusCode)
+    : undefined
+}
+
+/**
  * The name of an error's status code, such as `NOT_FOUND`, for `bus.health()`
  */
 export const nameOfCode = (error: unknown): string | undefined => {

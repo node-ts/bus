@@ -231,6 +231,68 @@ describeReal('GooglePubSubTransport on Google Cloud', () => {
     )
   })
 
+  describe('when one message has a backlog', () => {
+    const MESSAGES_PER_REQUEST = 1_000
+    const SECONDS = 15
+
+    it.each([
+      // A handler that takes 5 ms gets through 160 or so a second
+      [1, 3_000, 60],
+      [10, 10_000, 300],
+      [50, 15_000, 300]
+    ])(
+      'should keep %i workers busy',
+      async (concurrency, messageCount, perSecond) => {
+        const Backlog = createCommand(`backlog-${concurrency}`)
+        const handled = new Set<string>()
+        const bus = configureBus(createTransport(`backlog-${concurrency}`))
+          .withHandler(
+            handlerFor(Backlog, async ({ value }) => {
+              await new Promise(resolve => setTimeout(resolve, 5))
+              handled.add(value)
+            })
+          )
+          .withConcurrency(concurrency)
+          .build()
+        const [plan] = await bus.provision()
+        await bus.initialize()
+        const topic = plan.resources
+          .map(({ name }) => name)
+          .find(
+            name =>
+              name.includes('/topics/') &&
+              name.endsWith(`backlog-${concurrency}`)
+          )!
+        const client = new v1.PublisherClient({
+          ...(await pubsub.getClientConfig())
+        })
+        for (let i = 0; i < messageCount; i += MESSAGES_PER_REQUEST) {
+          await client.publish({
+            topic,
+            messages: Array.from({ length: MESSAGES_PER_REQUEST }, (_, j) => ({
+              data: Buffer.from(
+                JSON.stringify(Backlog({ value: String(i + j) }))
+              )
+            }))
+          })
+        }
+        await client.close()
+        const startedAt = Date.now()
+        await bus.start()
+        while (
+          Date.now() - startedAt < SECONDS * 1_000 &&
+          handled.size < messageCount
+        ) {
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+        const rate = (handled.size * 1_000) / (Date.now() - startedAt)
+        await bus.dispose()
+        // Google takes 3 to 5 seconds until it answers the first polls of a new subscription, which is part of it
+        expect(rate).toBeGreaterThan(perSecond)
+      }
+    )
+  })
+
   describe('when polls are aborted while messages arrive', () => {
     const MESSAGE_COUNT = 100
     const Counted = createCommand('counted')

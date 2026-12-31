@@ -1,8 +1,14 @@
 import { ConnectionHealth } from '@node-ts/bus-core'
-import { isConnectionProblem, nameOfCode } from './pubsub-error'
+import {
+  hasCode,
+  isConnectionProblem,
+  nameOfCode,
+  StatusCode
+} from './pubsub-error'
 
 interface Outage {
   since: Date
+  reason: string
   code: string | undefined
 }
 
@@ -54,8 +60,23 @@ export class PollHealth {
   /**
    * @param since when Pub/Sub was asked, if it didn't answer
    */
-  failed(subscription: string, error: unknown, since: Date): void {
-    const outage = { since, code: nameOfCode(error) }
+  failed(
+    subscription: string,
+    error: unknown,
+    since: Date,
+    isQueue = false
+  ): void {
+    const outage = {
+      since,
+      code: nameOfCode(error),
+      reason: isConnectionProblem(error)
+        ? 'Pub/Sub does not answer'
+        : hasCode(error, StatusCode.NotFound)
+          ? isQueue
+            ? "The subscription of the service's queue is missing, so messages can't be retried. Run `bus provision` to create it again."
+            : "The service's subscription to a message is missing. Run `bus provision` to create it again."
+          : 'Pub/Sub refuses to be polled for messages'
+    }
     if (isConnectionProblem(error)) {
       this.lost = {
         ...(this.isLost() ? this.lost! : outage),
@@ -74,10 +95,10 @@ export class PollHealth {
     const { answeredAt } = this
     const answered = answeredAt ? { answeredAt } : {}
     if (this.isLost()) {
-      const { since, code } = this.lost!
+      const { since, code, reason } = this.lost!
       return {
         status: 'down',
-        reason: 'Pub/Sub does not answer',
+        reason,
         since,
         code,
         ...answered
@@ -87,7 +108,6 @@ export class PollHealth {
     if (refusal) {
       return {
         status: 'down',
-        reason: 'Pub/Sub refuses to be polled for messages',
         ...refusal,
         ...answered
       }

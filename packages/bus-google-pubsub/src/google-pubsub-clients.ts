@@ -91,6 +91,7 @@ export class GooglePubSubClients {
   private clients: Clients | undefined
   private config: ConstructorParameters<typeof v1.SubscriberClient>[0]
   private readonly pollers: v1.SubscriberClient[] = []
+  private bulkPoller: v1.SubscriberClient | undefined
   private readonly pending = new Set<Promise<unknown>>()
   private readonly controllers = new Set<AbortController>()
   private readonly closed = new AbortController()
@@ -137,6 +138,13 @@ export class GooglePubSubClients {
       throw new GooglePubSubProjectMissing()
     }
     return this.project
+  }
+
+  /**
+   * Whether the connections were closed, so that every request rejects
+   */
+  get isClosed(): boolean {
+    return this.closed.signal.aborted
   }
 
   get publisher(): v1.PublisherClient {
@@ -194,10 +202,17 @@ export class GooglePubSubClients {
    */
   async openPollers(subscriptionCount: number): Promise<void> {
     while (this.pollers.length * POLLS_PER_CONNECTION < subscriptionCount) {
-      const poller = new v1.SubscriberClient(this.config)
-      this.pollers.push(poller)
-      await this.open(poller)
+      this.pollers.push(await this.openPoller())
     }
+    this.bulkPoller ??= await this.openPoller()
+  }
+
+  /**
+   * Gets the client to poll with for many messages at once. It has a connection of its own, which it only makes for its first
+   * request, so that large answers don't keep other requests waiting.
+   */
+  get readAheadPoller(): v1.SubscriberClient {
+    return this.bulkPoller!
   }
 
   /**
@@ -286,8 +301,21 @@ export class GooglePubSubClients {
       ...(this.clients
         ? [this.clients.publisher, this.clients.subscriber]
         : []),
-      ...this.pollers
+      ...this.pollers,
+      ...(this.bulkPoller ? [this.bulkPoller] : [])
     ])
+  }
+
+  private async openPoller(): Promise<v1.SubscriberClient> {
+    const poller = new v1.SubscriberClient(this.config)
+    try {
+      await this.open(poller)
+    } catch (error) {
+      // Not kept, since the next start would use it without its credentials
+      await closeAll([poller])
+      throw error
+    }
+    return poller
   }
 
   /**

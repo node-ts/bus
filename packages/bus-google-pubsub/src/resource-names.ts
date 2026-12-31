@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import { GooglePubSubTopicNameInvalid } from './error'
+import {
+  GooglePubSubTopicIdentifierInvalid,
+  GooglePubSubTopicNameInvalid
+} from './error'
 
 /**
  * The most characters the name of a topic or subscription can have
@@ -23,6 +26,11 @@ const TOPIC_NAME = /^(?!goog)[a-zA-Z][\w.~+%-]{2,254}$/
 const TOPIC_PATH = /^projects\/([^/]+)\/topics\/([^/]+)$/
 
 /**
+ * The usual name of a message in a package or namespace, such as `@acme/orders/order-placed`
+ */
+const SCOPED_NAME = /^@[\w-]+(?:\/[\w-]+)+$/
+
+/**
  * The topic of a queue, in any project, and nothing else. Its queue has no dot, so no message's topic matches.
  */
 const QUEUE_ADDRESS =
@@ -32,33 +40,56 @@ const hashOf = (text: string): string =>
   createHash('sha256').update(text).digest('hex').slice(0, HASH_LENGTH)
 
 /**
- * Replaces the end of a name that's too long with a hash of all of it
+ * Replaces the end of a name that's too long with a hash of what it stands for
  */
-const shorten = (name: string, maxLength: number): string =>
+const shorten = (
+  name: string,
+  original: string,
+  maxLength = MAX_NAME_LENGTH
+): string =>
   name.length <= maxLength
     ? name
-    : `${name.slice(0, maxLength - HASH_LENGTH - 1)}-${hashOf(name)}`
+    : `${name.slice(0, maxLength - HASH_LENGTH - 1)}-${hashOf(original)}`
 
 /**
- * Leaves out what a name can't have, and the dots, which separate the parts of the transport's own names
+ * Whether a name can be used as it is: Pub/Sub wants 3 characters that begin with a letter, and keeps names that begin with goog
+ * to itself
+ */
+const isUsable = (name: string): boolean =>
+  TOPIC_NAME.test(name) &&
+  !name.endsWith(QUEUE_SUFFIX) &&
+  !name.endsWith(DEAD_LETTER_SUFFIX)
+
+/**
+ * Leaves out what a name can't have, and the dots, which separate the parts of the transport's own names. A name that this
+ * changes gets a hash, since another may look the same without what's left out, as `orders.eu` and `orders-eu` do.
  */
 const clean = (name: string): string => {
   const cleaned = name.replace(/^@/, '').replace(/[^a-zA-Z0-9_-]/g, '-')
-  // Pub/Sub wants 3 characters, that begin with a letter, and has kept the names that begin with goog to itself
-  return /^(?!goog)[a-zA-Z].{2}/.test(cleaned) ? cleaned : `x-${cleaned}`
+  if (cleaned === name && isUsable(name)) {
+    return name
+  }
+  return `${/^(?!goog)[a-zA-Z]/.test(cleaned) ? '' : 'x-'}${cleaned}-${hashOf(name)}`
 }
 
 /**
- * Resolves the name of the topic a message is sent to: its `$name` without a leading `@`, with `-` for each character
- * other than a letter, digit, `_` or `-`. It begins with `x-` if it otherwise began with something Pub/Sub refuses, and
- * one over 255 characters is shortened and ends with a hash.
+ * Resolves the name of the topic a message is sent to. `@acme/orders/order-placed` is sent to `acme.orders.order-placed`, and
+ * a `$name` of only letters, digits, `_` and `-` to a topic of the same name. Any other has `-` for the characters that a topic
+ * can't have, and ends with a hash, so that no two messages share a topic. So does one over 255 characters, which is shortened.
  * @param messageName the `$name` of the message
  * @returns the name of the topic, without its project
  * @example
- * resolveTopicName('@node-ts/bus-test/test-command') // 'node-ts-bus-test-test-command'
+ * resolveTopicName('@node-ts/bus-test/test-command') // 'node-ts.bus-test.test-command'
  */
-export const resolveTopicName = (messageName: string): string =>
-  shorten(clean(messageName), MAX_NAME_LENGTH)
+export const resolveTopicName = (messageName: string): string => {
+  const scoped = messageName.slice(1).replaceAll('/', '.')
+  return shorten(
+    SCOPED_NAME.test(messageName) && isUsable(scoped)
+      ? scoped
+      : clean(messageName),
+    messageName
+  )
+}
 
 /**
  * Whether an address is the topic of a queue
@@ -72,6 +103,10 @@ export const isQueueAddress = (address: unknown): address is string =>
 export class ResourceNames {
   private readonly queue: string
   private readonly deadLetterQueue: string
+  /**
+   * The messages of each topic, as far as they were asked for
+   */
+  private readonly messagesOf = new Map<string, Set<string>>()
 
   /**
    * @param queueName the service's queue, as it was configured
@@ -85,9 +120,10 @@ export class ResourceNames {
     private readonly resolveName: (messageName: string) => string,
     private readonly getProjectId: () => string
   ) {
-    this.queue = shorten(clean(queueName), MAX_QUEUE_NAME_LENGTH)
+    this.queue = shorten(clean(queueName), queueName, MAX_QUEUE_NAME_LENGTH)
     this.deadLetterQueue = shorten(
       clean(deadLetterQueueName),
+      deadLetterQueueName,
       MAX_QUEUE_NAME_LENGTH
     )
   }
@@ -125,36 +161,49 @@ export class ResourceNames {
    */
   topicOf(messageName: string): string {
     const name = this.resolveName(messageName)
-    if (
-      !TOPIC_NAME.test(name) ||
-      name.endsWith(QUEUE_SUFFIX) ||
-      name.endsWith(DEAD_LETTER_SUFFIX)
-    ) {
+    if (!isUsable(name)) {
       throw new GooglePubSubTopicNameInvalid(messageName, name)
     }
+    const messageNames = this.messagesOf.get(name) ?? new Set()
+    this.messagesOf.set(name, messageNames.add(messageName))
     return this.topicPath(name)
   }
 
   /**
-   * Gets the topic a custom handler receives from, which can be given by its name or its path
+   * Finds the topics that the application's own function has given to several messages
    */
-  externalTopicOf(topicIdentifier: string): string {
-    return TOPIC_PATH.test(topicIdentifier)
-      ? topicIdentifier
-      : this.topicPath(topicIdentifier)
+  sharedTopics(): { topic: string; messageNames: string[] }[] {
+    return [...this.messagesOf]
+      .filter(([, messageNames]) => messageNames.size > 1)
+      .map(([name, messageNames]) => ({
+        topic: this.topicPath(name),
+        messageNames: [...messageNames].sort()
+      }))
   }
 
   /**
-   * Gets the service's subscription to a topic. It ends with a hash if the topic's name isn't enough to tell it from that of
-   * another.
+   * Gets the topic a custom handler receives from, which can be given by its name or its path
+   * @throws GooglePubSubTopicIdentifierInvalid if it's neither
+   */
+  externalTopicOf(topicIdentifier: string): string {
+    const [, project, name = topicIdentifier] =
+      TOPIC_PATH.exec(topicIdentifier) ?? []
+    if (!TOPIC_NAME.test(name)) {
+      throw new GooglePubSubTopicIdentifierInvalid(topicIdentifier)
+    }
+    return project ? topicIdentifier : this.topicPath(name)
+  }
+
+  /**
+   * Gets the service's subscription to a topic. It ends with a hash if the topic is in another project, where one can have the
+   * same name.
    */
   subscriptionTo(topic: string): string {
     const [, project, name] = TOPIC_PATH.exec(topic)!
-    const cleaned = clean(name)
-    const isWhole = project === this.getProjectId() && cleaned === name
+    const isOwn = project === this.getProjectId()
     return `${this.project}/subscriptions/${shorten(
-      `${this.queue}.from.${isWhole ? name : `${cleaned}-${hashOf(topic)}`}`,
-      MAX_NAME_LENGTH
+      `${this.queue}.from.${isOwn ? name : `${name}-${hashOf(topic)}`}`,
+      `${this.queue}.from.${topic}`
     )}`
   }
 

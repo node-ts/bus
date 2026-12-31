@@ -84,11 +84,11 @@ describe('GooglePubSubTransport', () => {
         [
           topicPath('billing.queue'),
           topicPath('dead-letter.dlq'),
-          topicPath('shop-charge-card'),
-          topicPath('shop-order-placed'),
+          topicPath('shop.charge-card'),
+          topicPath('shop.order-placed'),
           subscriptionPath('billing.queue'),
-          subscriptionPath('billing.from.shop-charge-card'),
-          subscriptionPath('billing.from.shop-order-placed'),
+          subscriptionPath('billing.from.shop.charge-card'),
+          subscriptionPath('billing.from.shop.order-placed'),
           subscriptionPath('dead-letter.dlq')
         ].sort()
       )
@@ -99,8 +99,8 @@ describe('GooglePubSubTransport', () => {
       const [{ runtimePermissions }] = await bus.provision({ dryRun: true })
       const own = [
         'billing.queue',
-        'billing.from.shop-charge-card',
-        'billing.from.shop-order-placed'
+        'billing.from.shop.charge-card',
+        'billing.from.shop.order-placed'
       ].map(subscriptionPath)
       const member =
         'serviceAccount:service-PROJECT_NUMBER@gcp-sa-pubsub.iam.gserviceaccount.com'
@@ -113,7 +113,7 @@ describe('GooglePubSubTransport', () => {
             ...bind('roles/pubsub.publisher', [
               topicPath('dead-letter.dlq'),
               topicPath('billing.queue'),
-              topicPath('shop-charge-card')
+              topicPath('shop.charge-card')
             ]),
             ...bind('roles/pubsub.subscriber', own),
             ...bind('roles/pubsub.viewer', [
@@ -145,7 +145,7 @@ describe('GooglePubSubTransport', () => {
         })
       )
       await bus.provision()
-      expect(await settingsOf('billing.from.shop-charge-card')).toMatchObject({
+      expect(await settingsOf('billing.from.shop.charge-card')).toMatchObject({
         ackDeadlineSeconds: 45,
         messageRetentionDuration: { seconds: '1200' },
         deadLetterPolicy: {
@@ -162,16 +162,16 @@ describe('GooglePubSubTransport', () => {
           await pubsub.createTopic('another')
           await pubsub
             .topic('another')
-            .createSubscription('billing.from.shop-charge-card')
+            .createSubscription('billing.from.shop.charge-card')
         }
       ],
       [
         'has a filter',
         async () => {
-          await pubsub.createTopic('shop-charge-card')
+          await pubsub.createTopic('shop.charge-card')
           await pubsub
-            .topic('shop-charge-card')
-            .createSubscription('billing.from.shop-charge-card', {
+            .topic('shop.charge-card')
+            .createSubscription('billing.from.shop.charge-card', {
               filter: 'attributes:a'
             })
         }
@@ -179,10 +179,10 @@ describe('GooglePubSubTransport', () => {
       [
         'pushes its messages',
         async () => {
-          await pubsub.createTopic('shop-charge-card')
+          await pubsub.createTopic('shop.charge-card')
           await pubsub
-            .topic('shop-charge-card')
-            .createSubscription('billing.from.shop-charge-card', {
+            .topic('shop.charge-card')
+            .createSubscription('billing.from.shop.charge-card', {
               pushConfig: { pushEndpoint: 'http://localhost:9/push' }
             })
         }
@@ -202,13 +202,13 @@ describe('GooglePubSubTransport', () => {
   describe('when it is initialized', () => {
     it('should name everything that is missing', async () => {
       await createBus(createTransport()).provision()
-      await pubsub.subscription('billing.from.shop-order-placed').delete()
+      await pubsub.subscription('billing.from.shop.order-placed').delete()
       await pubsub.subscription('dead-letter.dlq').delete()
       bus = createBus(createTransport())
       const error = await bus.initialize().catch((e: unknown) => e)
       expect(error).toBeInstanceOf(ResourcesNotProvisioned)
       expect((error as Error).message).toContain(
-        'billing.from.shop-order-placed'
+        'billing.from.shop.order-placed'
       )
       expect((error as Error).message).toContain('dead-letter.dlq')
       expect((error as Error).message).not.toContain('billing.queue')
@@ -216,8 +216,8 @@ describe('GooglePubSubTransport', () => {
 
     it('should refuse a subscription whose topic was deleted and made again', async () => {
       await createBus(createTransport()).provision()
-      await pubsub.topic('shop-charge-card').delete()
-      await pubsub.createTopic('shop-charge-card')
+      await pubsub.topic('shop.charge-card').delete()
+      await pubsub.createTopic('shop.charge-card')
       bus = createBus(createTransport())
       await expect(bus.initialize()).rejects.toThrow('_deleted-topic_')
     })
@@ -240,7 +240,7 @@ describe('GooglePubSubTransport', () => {
     }
     const orphan = {
       type: 'google-pubsub-subscription',
-      name: subscriptionPath('billing.from.shop-order-placed')
+      name: subscriptionPath('billing.from.shop.order-placed')
     }
 
     it('should list the subscriptions it no longer needs, and delete them with apply', async () => {
@@ -253,14 +253,14 @@ describe('GooglePubSubTransport', () => {
       expect(applied.removed).toMatchObject([orphan])
       expect(await listNames()).not.toContain(orphan.name)
       expect(await listNames()).toContain(
-        subscriptionPath('billing.from.shop-charge-card')
+        subscriptionPath('billing.from.shop.charge-card')
       )
     })
 
     it('should leave a subscription without its label, and say so', async () => {
       await createBus(createTransport()).provision()
       await pubsub
-        .topic('shop-order-placed')
+        .topic('shop.order-placed')
         .createSubscription('billing.from.by-hand')
       const logger = Mock.ofType<Logger>()
       bus = createBus(createTransport(), logger.object)
@@ -281,7 +281,7 @@ describe('GooglePubSubTransport', () => {
 
     it('should refuse when a subscription it needs is missing', async () => {
       await provisionWithOldHandler()
-      await pubsub.subscription('billing.from.shop-charge-card').delete()
+      await pubsub.subscription('billing.from.shop.charge-card').delete()
       await expect(bus.prune({ apply: true })).rejects.toBeInstanceOf(
         PruneResourcesMissing
       )

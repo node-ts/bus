@@ -1,4 +1,7 @@
-import { GooglePubSubTopicNameInvalid } from './error'
+import {
+  GooglePubSubTopicIdentifierInvalid,
+  GooglePubSubTopicNameInvalid
+} from './error'
 import {
   isQueueAddress,
   resolveTopicName,
@@ -12,13 +15,32 @@ const createNames = (
 
 describe('resolveTopicName', () => {
   it.each([
-    ['@node-ts/bus-test/test-command', 'node-ts-bus-test-test-command'],
-    ['orders.order-placed', 'orders-order-placed'],
-    ['1st-order', 'x-1st-order'],
-    ['google/order', 'x-google-order'],
-    ['ab', 'x-ab']
-  ])('should resolve %s to %s', (messageName, topicName) => {
-    expect(resolveTopicName(messageName)).toEqual(topicName)
+    ['@node-ts/bus-test/test-command', /^node-ts\.bus-test\.test-command$/],
+    ['order_placed-2', /^order_placed-2$/],
+    ['orders.order-placed', /^orders-order-placed-[\da-f]{8}$/],
+    ['orders/order-placed', /^orders-order-placed-[\da-f]{8}$/],
+    ['1st-order', /^x-1st-order-[\da-f]{8}$/],
+    ['@google/order', /^x-google-order-[\da-f]{8}$/],
+    ['@orders/queue', /^orders-queue-[\da-f]{8}$/],
+    ['@orders/dlq', /^orders-dlq-[\da-f]{8}$/],
+    ['ab', /^ab-[\da-f]{8}$/]
+  ])('should resolve %s to a name like %s', (messageName, topicName) => {
+    expect(resolveTopicName(messageName)).toMatch(topicName)
+  })
+
+  it('should give no two messages the same topic', () => {
+    const names = [
+      '@acme/orders/placed',
+      '@acme/orders-placed',
+      '@acme-orders/placed',
+      '@acme.orders/placed',
+      'acme/orders/placed',
+      'acme.orders.placed',
+      'acme-orders-placed',
+      '@acme-orders-placed',
+      'acme orders placed'
+    ].map(resolveTopicName)
+    expect(new Set(names).size).toEqual(names.length)
   })
 
   it('should shorten a name, and keep it apart from one with the same start', () => {
@@ -45,10 +67,53 @@ describe('ResourceNames', () => {
     )
 
     it('should accept the path of an external topic in another project', () => {
-      expect(
-        createNames('billing').externalTopicOf(topic('a', 'other'))
-      ).toEqual(topic('a', 'other'))
-      expect(createNames('billing').externalTopicOf('a')).toEqual(topic('a'))
+      const sut = createNames('billing')
+      expect(sut.externalTopicOf(topic('uploads', 'other'))).toEqual(
+        topic('uploads', 'other')
+      )
+      expect(sut.externalTopicOf('uploads')).toEqual(topic('uploads'))
+    })
+
+    it.each([
+      'acme/orders',
+      'projects/x/topics/',
+      'projects/x/topics/a/b',
+      'projects/x/subscriptions/uploads',
+      '@acme/orders/placed',
+      ''
+    ])('should refuse %j as an external topic', identifier => {
+      expect(() => createNames('billing').externalTopicOf(identifier)).toThrow(
+        GooglePubSubTopicIdentifierInvalid
+      )
+    })
+
+    it('should find messages that a function of the application gives the same topic', () => {
+      const sut = createNames('billing', name => name.split('/').pop()!)
+      const names = ['@a/orders/placed', '@a/parcels/placed', '@a/parcels/sent']
+      names.forEach(name => sut.topicOf(name))
+      expect(sut.sharedTopics()).toEqual([
+        { topic: topic('placed'), messageNames: names.slice(0, 2) }
+      ])
+    })
+  })
+
+  describe('when names of queues only differ in what a name leaves out', () => {
+    it('should give each queue topics and subscriptions of its own', () => {
+      const queues = ['orders-eu', 'orders.eu', 'orders/eu', '@orders-eu'].map(
+        name => createNames(name)
+      )
+      const deadLetterQueues = ['orders-eu', 'orders.eu'].map(
+        name =>
+          new ResourceNames('billing', name, resolveTopicName, () => 'shop')
+      )
+      expect(queues[0].queueTopic).toEqual(topic('orders-eu.queue'))
+      for (const names of [
+        queues.map(({ queueTopic }) => queueTopic),
+        queues.map(({ subscriptionPrefix }) => subscriptionPrefix),
+        deadLetterQueues.map(({ deadLetterTopic }) => deadLetterTopic)
+      ]) {
+        expect(new Set(names).size).toEqual(names.length)
+      }
     })
   })
 

@@ -51,6 +51,21 @@ describe('readDelivery', () => {
     }
   )
 
+  it.each([
+    ['in a year', 365 * 86_400_000, true],
+    ['later than any delay', 400 * 86_400_000, false]
+  ])('should believe that a copy is due %s: %s', (_, ms, isBelieved) => {
+    const { dueAt } = readDelivery(
+      {
+        attributes: { 'bus-due-at': at(ms) },
+        publishedAt,
+        deliveryAttempt: 1
+      },
+      true
+    )
+    expect(dueAt !== undefined).toEqual(isBelieved)
+  })
+
   it("should ignore what another sender wrote on a message's own topic", () => {
     expect(
       readDelivery(

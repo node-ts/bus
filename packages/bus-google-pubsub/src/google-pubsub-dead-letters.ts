@@ -140,13 +140,13 @@ export class GooglePubSubDeadLetters implements TransportDeadLetters {
       return false
     }
     try {
-      await this.publisher.publish(
-        this.names.queueTopic,
-        'a dead letter',
-        message.data,
-        withoutCopyAttributes(message.attributes),
-        REQUEST_TIMEOUT_MS
-      )
+      await this.publisher.publish({
+        topic: this.names.queueTopic,
+        messageName: 'a dead letter',
+        data: message.data,
+        attributes: withoutCopyAttributes(message.attributes),
+        timeoutMs: REQUEST_TIMEOUT_MS
+      })
     } catch (error) {
       throw hasCode(error, StatusCode.NotFound)
         ? new EndpointNotFound(TRANSPORT_NAME, error)
@@ -154,7 +154,10 @@ export class GooglePubSubDeadLetters implements TransportDeadLetters {
           ? markUnchanged(error)
           : error
     }
-    // From here on, any error leaves it in both queues
+    // From here on, any error leaves it in both queues, unless the queue went meanwhile and Pub/Sub dropped the copy
+    if (!(await this.queueExists())) {
+      throw new EndpointNotFound(TRANSPORT_NAME)
+    }
     await this.acknowledge(message)
     letGo()
     return true
@@ -287,18 +290,28 @@ export class GooglePubSubDeadLetters implements TransportDeadLetters {
    * Checks that the service's queue keeps what's published to its topic, which drops it if it has no subscription
    */
   private async assertQueueExists(): Promise<void> {
+    let exists: boolean
+    try {
+      exists = await this.queueExists()
+    } catch (error) {
+      throw markUnchanged(error)
+    }
+    if (!exists) {
+      throw new EndpointNotFound(TRANSPORT_NAME)
+    }
+  }
+
+  private async queueExists(): Promise<boolean> {
     const name = this.names.queueSubscription
     try {
       const [{ topic }] = await this.getSubscription(name)
-      if (topic === this.names.queueTopic) {
-        return
-      }
+      return topic === this.names.queueTopic
     } catch (error) {
-      if (!hasCode(error, StatusCode.NotFound)) {
-        throw markUnchanged(explainIfDenied(error, 'roles/pubsub.viewer', name))
+      if (hasCode(error, StatusCode.NotFound)) {
+        return false
       }
+      throw explainIfDenied(error, 'roles/pubsub.viewer', name)
     }
-    throw new EndpointNotFound(TRANSPORT_NAME)
   }
 
   private async getSubscription(subscription: string) {

@@ -12,6 +12,12 @@ import {
 export const WAIT_LOCALLY_MS: Milliseconds = 1_000
 
 /**
+ * The longest a message can wait until it's due. It's copied every 10 minutes meanwhile, so an attribute that says it's due in
+ * a thousand years must not be believed.
+ */
+export const MAX_DELAY_MS: Milliseconds = 366 * 24 * 60 * 60 * 1_000
+
+/**
  * What a delivery says about the message's earlier ones, and when it may be handled
  */
 export interface Delivery {
@@ -29,6 +35,11 @@ export interface Delivery {
    */
   dueAt: number | undefined
 }
+
+/**
+ * How much an instance's clock may differ from Pub/Sub's before the longest delay it asks for isn't believed
+ */
+const CLOCK_TOLERANCE_MS: Milliseconds = 60 * 60 * 1_000
 
 const toCount = (value: string | undefined): number =>
   value !== undefined && /^\d{1,9}$/.test(value) ? Number(value) : 0
@@ -55,7 +66,12 @@ export const readDelivery = (
   const own = isFromQueue ? attributes : {}
   const carried = toCount(own[ABANDONED_DELIVERIES_ATTRIBUTE])
   const due = Number(own[DUE_AT_ATTRIBUTE])
-  const dueAt = Number.isSafeInteger(due) && due > 0 ? due : undefined
+  const dueAt =
+    Number.isSafeInteger(due) &&
+    due > 0 &&
+    due - publishedAt.getTime() <= MAX_DELAY_MS + CLOCK_TOLERANCE_MS
+      ? due
+      : undefined
   const wasHidden =
     dueAt !== undefined && dueAt - publishedAt.getTime() > WAIT_LOCALLY_MS
   return {

@@ -19,8 +19,8 @@ describe('GooglePubSubTransport', () => {
   const systemMessageTopic = 'system-messages'
   const sut = new GooglePubSubTransport(
     {
-      queueName: '@node-ts/bus-google-pubsub-test',
-      deadLetterQueueName: '@node-ts/bus-google-pubsub-test-dlq',
+      queueName: 'node-ts-bus-google-pubsub-test',
+      deadLetterQueueName: 'node-ts-bus-google-pubsub-test-dlq',
       projectId
     },
     pubsub

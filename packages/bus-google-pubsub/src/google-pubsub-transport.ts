@@ -8,6 +8,7 @@ import {
   EndpointNotFound,
   Logger,
   MessageFailure,
+  MessageNotSendable,
   Milliseconds,
   ProvisioningPlan,
   PruningPlan,
@@ -31,7 +32,8 @@ import {
   MessageAttributes
 } from '@node-ts/bus-messages'
 import { assertMessageSendable } from './assert-sendable'
-import { GooglePubSubSettingInvalid } from './error'
+import { MAX_DELAY_MS } from './delivery'
+import { GooglePubSubReplyFailed, GooglePubSubSettingInvalid } from './error'
 import { GooglePubSubClients, PubSubClient } from './google-pubsub-clients'
 import { GooglePubSubDeadLetters } from './google-pubsub-dead-letters'
 import { GooglePubSubMessage } from './google-pubsub-message'
@@ -41,11 +43,7 @@ import {
   GooglePubSubPublisher,
   PUBLISH_TIMEOUT_MS
 } from './google-pubsub-publisher'
-import {
-  GooglePubSubReceiver,
-  MAX_HOLD_MS,
-  ReceivedMessage
-} from './google-pubsub-receiver'
+import { GooglePubSubReceiver, ReceivedMessage } from './google-pubsub-receiver'
 import { GooglePubSubSettler } from './google-pubsub-settler'
 import {
   GooglePubSubTopology,
@@ -59,7 +57,8 @@ import {
   toMessageAttributes,
   toNativeAttributes
 } from './message-attributes'
-import { hasCode, StatusCode } from './pubsub-error'
+import { MessageLeases } from './message-leases'
+import { codeOfStatus, hasCode, nameOfCode, StatusCode } from './pubsub-error'
 import {
   resolveTopicName as defaultResolveTopicName,
   isQueueAddress,
@@ -102,7 +101,7 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
   private readonly topology: GooglePubSubTopology
   private readonly publisher: GooglePubSubPublisher
   private readonly configuredLeaseMs: Milliseconds
-  private readonly maxHoldMs: Milliseconds
+  private readonly retentionMs: Milliseconds
   private coreDependencies: CoreDependencies
   private logger: Logger
   private provisioner: GooglePubSubProvisioner
@@ -122,13 +121,11 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
    * @param configuration the names of the queue and topics, and how messages are held
    * @param pubsub a client to connect with, for credentials other than the default ones, or another endpoint. The transport
    * makes connections of its own with its settings, and doesn't close it.
-   * @param limits only for the transport's own tests
    * @throws GooglePubSubSettingInvalid if a setting isn't one that Pub/Sub allows
    */
   constructor(
     configuration: GooglePubSubTransportConfiguration,
-    pubsub?: PubSubClient,
-    limits: { maxHoldMs: Milliseconds } = { maxHoldMs: MAX_HOLD_MS }
+    pubsub?: PubSubClient
   ) {
     const {
       queueName,
@@ -155,7 +152,7 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
       MAX_RETENTION_SECONDS
     )
     this.configuredLeaseMs = ackDeadlineSeconds * 1_000
-    this.maxHoldMs = limits.maxHoldMs
+    this.retentionMs = messageRetentionSeconds * 1_000
     this.names = new ResourceNames(
       queueName,
       deadLetterQueueName,
@@ -187,14 +184,14 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
       this.clients,
       this.publisher,
       this.names,
-      this.configuredLeaseMs,
+      new MessageLeases(this.configuredLeaseMs),
       this.logger
     )
     this.receiver = new GooglePubSubReceiver(
       this.clients,
       this.settler,
       this.logger,
-      this.maxHoldMs
+      this.retentionMs
     )
   }
 
@@ -210,7 +207,7 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
    * How long Pub/Sub holds a message for the service, which is the shortest time of its subscriptions
    */
   get leaseMs(): Milliseconds {
-    return this.settler.leaseMs
+    return this.settler.leases.leaseMs
   }
 
   /**
@@ -223,10 +220,12 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
   }
 
   /**
-   * Says whether Pub/Sub answers the polls for messages. It's `unknown` on a bus that isn't started or only sends.
+   * Says whether Pub/Sub answers the polls for messages, and whether the queues that failed messages are copied to can keep
+   * them. It's `unknown` on a bus that isn't started or only sends.
    */
   connectionHealth(): ConnectionHealth {
-    return this.receiver?.health ?? { status: 'unknown' }
+    const health = this.receiver?.health ?? { status: 'unknown' }
+    return health.status === 'up' ? (this.settler.health ?? health) : health
   }
 
   /**
@@ -235,9 +234,13 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
    */
   async dispose(options?: DisposeOptions): Promise<void> {
     this.receiver?.halt()
+    this.settler?.stop()
     let destroyed: Promise<void> | undefined
     await closeOrDestroy(
-      async () => this.clients.close(),
+      async () => {
+        await this.settler?.flush()
+        await this.clients.close()
+      },
       () => {
         destroyed = this.clients.destroy()
       },
@@ -252,14 +255,18 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
   async start(): Promise<void> {
     if (this.subscriptions.length) {
       await this.receiver.start(this.subscriptions)
+      this.settler.start()
     }
   }
 
   /**
-   * Ends the polls, and puts back the messages that weren't read yet. Messages being handled can still be settled.
+   * Ends the polls, and puts back the messages that weren't read yet. Messages being handled can still be settled, and each then
+   * waits until Pub/Sub has confirmed it.
    */
   async stop(): Promise<void> {
+    this.settler.stop()
     await this.receiver.stop()
+    await this.settler.flush()
   }
 
   /**
@@ -271,11 +278,13 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
     this.reportUnreadableMessage = options.reportUnreadableMessage
     this.autoProvision = options.autoProvision
     const resources = this.topology.plan(options)
+    this.warnOfSharedTopics()
     if (options.sendOnly) {
       return
     }
     if (options.verifyResources) {
-      this.settler.leaseMs = (await this.provisioner.check(resources)) * 1_000
+      this.settler.leases.leaseMs =
+        (await this.provisioner.check(resources)) * 1_000
     }
     this.subscriptions = [
       this.names.queueSubscription,
@@ -304,6 +313,7 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
     options: TransportProvisionOptions
   ): Promise<ProvisioningPlan> {
     const resources = this.topology.plan(options)
+    this.warnOfSharedTopics()
     if (!options.dryRun) {
       await this.provisioner.provision(resources)
     }
@@ -381,6 +391,7 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
    * Sends a message straight to the queue at a return address, which can be in another project
    * @throws ReturnAddressInvalid if it isn't the topic of a queue
    * @throws EndpointNotFound if the topic doesn't exist
+   * @throws GooglePubSubReplyFailed if Pub/Sub refuses it for another reason, such as a missing role
    */
   async sendToAddress(
     address: string,
@@ -392,10 +403,7 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
     try {
       await this.publishTo(topic, message, messageAttributes, sendOptions)
     } catch (error) {
-      throw hasCode(error, StatusCode.NotFound)
-        ? // Without the error, which can name the address
-          new EndpointNotFound(TRANSPORT_NAME)
-        : error
+      throw withoutAddress(error)
     }
   }
 
@@ -418,16 +426,22 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
     }
   }
 
+  /**
+   * Acknowledges a message. While the transport receives, it doesn't wait for Pub/Sub's answer, unless many are missing: if that
+   * fails, an error is logged and Pub/Sub delivers the message again.
+   */
   async deleteMessage({
     raw
   }: TransportMessage<GooglePubSubMessage>): Promise<void> {
-    await this.settler.acknowledge(raw)
+    await this.settler.delete(raw)
   }
 
   /**
    * Puts a copy of a message in the service's queue, to be handled after `delay` with one more failed attempt, then acknowledges
-   * the message
+   * the message once the copy was certainly kept
    * @throws MessageNotSendable if Pub/Sub would refuse the copy, such as when another sender gave the message 100 attributes
+   * @throws GooglePubSubLeaseEnded if the message may have been delivered again, so that a copy would make two of it
+   * @throws ResourcesNotProvisioned if the queue's subscription is missing, so that Pub/Sub would drop the copy
    */
   async returnMessage(
     {
@@ -445,7 +459,9 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
   }
 
   /**
-   * Puts a copy of a message in the service's queue, to be delivered after `delay` with the same counts
+   * Puts a copy of a message in the service's queue, to be delivered after `delay` with the same counts. It waits until the
+   * message is gone, since what's handled next may stop the process, and would count against this one too.
+   * @throws GooglePubSubLeaseEnded, ResourcesNotProvisioned as `returnMessage()` does
    */
   async setAside(
     {
@@ -456,15 +472,19 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
     }: TransportMessage<GooglePubSubMessage>,
     delay: Milliseconds
   ): Promise<void> {
-    await this.settler.putBack(raw, domainMessage.$name, {
-      failedAttempts,
-      abandonedDeliveries,
-      dueAt: toDueAt(delay)
-    })
+    await this.settler.putBack(
+      raw,
+      domainMessage.$name,
+      { failedAttempts, abandonedDeliveries, dueAt: toDueAt(delay) },
+      { isLast: true }
+    )
   }
 
   /**
-   * Copies a message to the dead letter queue, with its failure in a `bus-failure` attribute, then acknowledges it
+   * Copies a message to the dead letter queue, with its failure in a `bus-failure` attribute, then acknowledges it once the copy
+   * was certainly kept
+   * @throws GooglePubSubLeaseEnded, ResourcesNotProvisioned as `returnMessage()` does, the latter if the dead letter queue's
+   * subscription is missing
    */
   async fail(
     { raw, domainMessage }: TransportMessage<GooglePubSubMessage>,
@@ -480,7 +500,16 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
   async renewLease({
     raw
   }: TransportMessage<GooglePubSubMessage>): Promise<boolean> {
-    return this.settler.hold(raw, this.leaseMs)
+    return this.settler.renew(raw)
+  }
+
+  private warnOfSharedTopics(): void {
+    this.names.sharedTopics().forEach(({ topic, messageNames }) => {
+      this.logger.warn(
+        'resolveTopicName gives several messages the same topic, so a service that handles one of them receives all of them',
+        { topic, messages: messageNames }
+      )
+    })
   }
 
   private toTransportMessage({
@@ -572,13 +601,13 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
       messageName: message.$name,
       messageId: messageAttributes.messageId
     })
-    await this.publisher.publish(
+    await this.publisher.publish({
       topic,
-      message.$name,
+      messageName: message.$name,
       data,
       attributes,
       timeoutMs
-    )
+    })
   }
 
   /**
@@ -600,4 +629,26 @@ export class GooglePubSubTransport implements Transport<GooglePubSubMessage> {
 }
 
 const toDueAt = (delay: Milliseconds): number | undefined =>
-  delay > 0 ? Date.now() + Math.ceil(delay) : undefined
+  delay > 0 ? Date.now() + Math.min(Math.ceil(delay), MAX_DELAY_MS) : undefined
+
+/**
+ * Replaces an error of Pub/Sub about a reply, whose text can name the address, which is up to the sender of the request
+ */
+const withoutAddress = (error: unknown): unknown => {
+  if (error instanceof MessageNotSendable) {
+    return error.cause === undefined
+      ? error
+      : new MessageNotSendable(
+          error.messageName,
+          error.transportName,
+          error.problem
+        )
+  }
+  const code = codeOfStatus(error)
+  if (code === undefined) {
+    return error
+  }
+  return code === StatusCode.NotFound
+    ? new EndpointNotFound(TRANSPORT_NAME)
+    : new GooglePubSubReplyFailed(nameOfCode(error)!, code)
+}
