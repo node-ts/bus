@@ -39,11 +39,14 @@ import {
   Filter,
   IndexDescription,
   MongoBulkWriteError,
-  MongoClient,
-  MongoServerError
+  MongoClient
 } from 'mongodb'
 import { isDeepStrictEqual } from 'node:util'
-import { hasDriverErrorCode } from './driver-error'
+import {
+  hasDriverErrorCode,
+  isUnconfirmedWrite,
+  writeRefusalOf
+} from './driver-error'
 import { ReplicaSetRequired } from './error'
 import { decodeKeys, encodeKey, encodeKeys } from './key-encoding'
 import { MongodbConfiguration } from './mongodb-configuration'
@@ -618,9 +621,6 @@ export class MongodbPersistence implements Persistence {
       resolveQualifiedTableName($name)
     )
     const newVersion = $version + 1
-    const writeOptions = session
-      ? { session }
-      : { maxTimeMS: HELD_KEY_MAX_TIME_MS }
     try {
       if (replaceCompleted) {
         await collection.updateOne(
@@ -629,7 +629,10 @@ export class MongodbPersistence implements Persistence {
             [resolveWorkflowStateFieldPath('$status')]: WorkflowStatus.Complete
           },
           { $unset: { [KEY_FIELD_NAME]: '' } },
-          writeOptions
+          // Without a session, the limit would also end the wait for a majority, which the insert waits for anyway
+          session
+            ? { session }
+            : { maxTimeMS: HELD_KEY_MAX_TIME_MS, writeConcern: { w: 1 } }
         )
       }
       await collection.insertOne(
@@ -642,22 +645,72 @@ export class MongodbPersistence implements Persistence {
             $version: newVersion
           })
         },
-        writeOptions
+        session ? { session } : { maxTimeMS: HELD_KEY_MAX_TIME_MS }
       )
     } catch (error) {
+      if (
+        !session &&
+        (await this.confirmInsert(collection, $workflowId, newVersion, error))
+      ) {
+        return
+      }
       if (isWriteConflict(error)) {
         // Kept as the cause, for the label that says the transaction can be run again
         throw (await this.isKeyCommitted(collection, key, replaceCompleted))
           ? new WorkflowKeyConflict($name, $workflowId, error)
           : new WorkflowKeyHeld($name, $workflowId, error)
       }
-      if (!session && hasDriverErrorCode(error, MAX_TIME_MS_EXPIRED_CODE)) {
-        throw new WorkflowKeyHeld($name, $workflowId, error)
+      if (!session && isWriteTimedOut(error)) {
+        // Without the error, since that of a sharded cluster can quote the insert
+        throw new WorkflowKeyHeld($name, $workflowId)
       }
       // Its message quotes the key
       throw isDuplicateWorkflowKey(error)
         ? new WorkflowKeyConflict($name, $workflowId)
         : error
+    }
+  }
+
+  /**
+   * Checks whether an insert that failed was made all the same, and if so, waits until it's confirmed. The limit on how long
+   * an insert waits for a held key also ends its wait for the write concern, by default a majority, when the state is saved
+   * already. If the start failed then, it would find its own instance when it's tried again, and never send its messages.
+   *
+   * The wait itself has no limit, as that of any other write. If it's cut short, such as because the primary steps down, it
+   * waits again, for up to `CONFIRM_RETRY_LIMIT_MS`. The next primary may not have the state.
+   * @returns whether the state is saved. If not, the error says why.
+   * @throws the driver's error if it can't be confirmed
+   */
+  private async confirmInsert(
+    collection: Collection,
+    id: string,
+    version: number,
+    error: unknown
+  ): Promise<boolean> {
+    const mayBeSaved =
+      isUnconfirmedWrite(error) ||
+      // The router of a sharded cluster can run out of time before it hears that the shard has saved it
+      (isWriteTimedOut(error) &&
+        (await collection.findOne({ id }, { projection: { _id: 1 } })))
+    if (!mayBeSaved) {
+      return false
+    }
+    const deadline = Date.now() + CONFIRM_RETRY_LIMIT_MS
+    for (;;) {
+      try {
+        // It changes nothing, whatever other messages have done to the state since, but MongoDB waits for all writes before
+        // it
+        const { matchedCount } = await collection.updateOne(
+          { id },
+          { $setOnInsert: { version } }
+        )
+        return matchedCount === 1
+      } catch (waitError) {
+        if (!isUnconfirmedWrite(waitError) || Date.now() >= deadline) {
+          throw waitError
+        }
+      }
+      await sleep(CONFIRM_RETRY_DELAY_MS)
     }
   }
 
@@ -1047,6 +1100,12 @@ const BAD_VALUE_CODE = 2
 const MAX_TIME_MS_EXPIRED_CODE = 50
 
 /**
+ * Whether a write ran out of its `maxTimeMS` before it was made, rather than while it waited for the write concern
+ */
+const isWriteTimedOut = (error: unknown): boolean =>
+  writeRefusalOf(error)?.code === MAX_TIME_MS_EXPIRED_CODE
+
+/**
  * How long a start in a transaction waits to see whether another that holds its key is committed. Two that arrive together
  * usually need less.
  */
@@ -1061,14 +1120,23 @@ const HELD_KEY_POLL_MS = 10
 const HELD_KEY_MAX_TIME_MS = 1_000
 
 /**
+ * How long confirming a start that's saved is tried again when it's cut short, as committing a transaction is
+ */
+const CONFIRM_RETRY_LIMIT_MS = 120_000
+
+const CONFIRM_RETRY_DELAY_MS = 100
+
+/**
  * Whether the unique index on the keys of workflow instances refused a document, rather than one that the application
  * added
  */
-const isDuplicateWorkflowKey = (error: unknown): boolean =>
-  hasDriverErrorCode(error, DUPLICATE_KEY_CODE) &&
-  isDeepStrictEqual((error as MongoServerError).keyPattern, {
-    [KEY_FIELD_NAME]: 1
-  })
+const isDuplicateWorkflowKey = (error: unknown): boolean => {
+  const refusal = writeRefusalOf(error)
+  return (
+    refusal?.code === DUPLICATE_KEY_CODE &&
+    isDeepStrictEqual(refusal.keyPattern, { [KEY_FIELD_NAME]: 1 })
+  )
+}
 
 /**
  * Removes the operations that the error of a bulk write lists as failed, since they hold whole messages and errors are
