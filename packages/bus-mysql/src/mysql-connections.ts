@@ -10,9 +10,11 @@ import { connect, Socket } from 'node:net'
 import { explainError } from './explain-error'
 import {
   begin,
+  COMMIT,
   ErrorNumber,
   hasErrorNumber,
   MYSQL_PERSISTENCE_NAME,
+  ROLLBACK,
   run
 } from './mysql-sql'
 
@@ -75,6 +77,10 @@ export class MysqlConnections {
    * The connections whose errors are logged. A connection with an error that nothing listens for ends the process.
    */
   private readonly watched = new WeakSet<object>()
+  /**
+   * The connections that nothing uses now
+   */
+  private readonly idle = new WeakSet<object>()
   private isDestroyed = false
 
   /**
@@ -100,6 +106,8 @@ export class MysqlConnections {
         this.watch(connection as unknown as PoolConnection['connection'])
       )
     }
+    this.pool.on('release', connection => this.idle.add(connection))
+    this.pool.on('acquire', connection => this.idle.delete(connection))
   }
 
   /**
@@ -119,22 +127,9 @@ export class MysqlConnections {
   }
 
   /**
-   * Does something on a connection of the pool
-   */
-  async use<TResult>(
-    work: (connection: PoolConnection) => Promise<TResult>
-  ): Promise<TResult> {
-    const connection = await this.checkOut()
-    try {
-      return await work(connection)
-    } finally {
-      connection.release()
-    }
-  }
-
-  /**
    * Does something in a short transaction of its own, and does it again if the database ended that because of a deadlock,
-   * since nothing of it was kept. Even a single statement needs one, for its isolation level.
+   * since nothing of it was kept. Even a single statement needs one, also if it only reads: for its isolation level, and
+   * because a session without `autocommit` would leave its transaction open, and later read what was there at the time.
    */
   async inTransaction<TResult>(
     work: (connection: PoolConnection) => Promise<TResult>
@@ -144,7 +139,7 @@ export class MysqlConnections {
       try {
         await begin(connection)
         const result = await work(connection)
-        await run(connection, 'commit')
+        await run(connection, COMMIT)
         connection.release()
         return result
       } catch (error) {
@@ -181,7 +176,7 @@ export class MysqlConnections {
 
   private async rollBack(connection: PoolConnection): Promise<void> {
     try {
-      await run(connection, 'rollback')
+      await run(connection, ROLLBACK)
       connection.release()
     } catch {
       // What failed is thrown already, and closing the connection rolls back too
@@ -194,12 +189,21 @@ export class MysqlConnections {
       return
     }
     this.watched.add(connection)
-    connection.on('error', (error: Error) =>
+    connection.on('error', (error: Error) => {
+      const context = { error: serializeError(error) }
+      if (this.idle.has(connection)) {
+        // The server closes one that's idle for its wait_timeout
+        this.logger()?.debug(
+          'An idle connection to MySQL was closed. The pool connects again when one is needed.',
+          context
+        )
+        return
+      }
       this.logger()?.warn(
         'Lost a connection to MySQL. The pool connects again when one is needed, and the database rolls back what was not committed.',
-        { error: serializeError(error) }
+        context
       )
-    )
+    })
   }
 
   /**

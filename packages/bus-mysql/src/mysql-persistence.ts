@@ -40,6 +40,7 @@ import {
   selectParkedMessages
 } from './mysql-parked-messages'
 import { MysqlPersistenceTransaction } from './mysql-persistence-transaction'
+import { assertSettingsSupported } from './mysql-settings'
 import {
   begin,
   ErrorNumber,
@@ -99,11 +100,13 @@ export class MysqlPersistence implements Persistence {
   }
 
   /**
-   * Checks, unless `verifyResources` is off, that the database isn't too old, and that the tables, the indexes and the
-   * columns that workflows are looked up in exist. It creates nothing.
+   * Checks that the database isn't too old, that text and rows come through the pool's connections unchanged, and, unless
+   * `verifyResources` is off, that the tables, the indexes and the columns that workflows are looked up in exist. It
+   * creates nothing.
    * @param options the workflows of the bus, and whether to check their tables exist
    * @throws InvalidDatabaseName if `databaseName` can't be the name of a database
    * @throws DatabaseVersionNotSupported if the database is too old
+   * @throws DatabaseSettingNotSupported if a setting of the pool or server would lose data, such as its `charset`
    * @throws ResourcesNotProvisioned if the database, a table or an index doesn't exist
    * @throws the error of the driver or Node.js if it can't connect, with what to check in its message and `help`
    */
@@ -111,21 +114,24 @@ export class MysqlPersistence implements Persistence {
     this.logger.info('Initializing MySQL persistence...')
     const { databaseName } = this.configuration
     assertValidDatabaseName(databaseName)
-    if (options.verifyResources) {
-      const missingResources = await this.connections.use(async connection => {
+    const missingResources = await this.connections.inTransaction(
+      async connection => {
         await assertVersionSupported(connection)
-        return findMissingResources(
-          connection,
-          databaseName,
-          resolveTables(options.workflows)
-        )
-      })
-      if (missingResources.length) {
-        throw new ResourcesNotProvisioned(
-          MYSQL_PERSISTENCE_NAME,
-          missingResources
-        )
+        await assertSettingsSupported(connection)
+        return options.verifyResources
+          ? findMissingResources(
+              connection,
+              databaseName,
+              resolveTables(options.workflows)
+            )
+          : []
       }
+    )
+    if (missingResources.length) {
+      throw new ResourcesNotProvisioned(
+        MYSQL_PERSISTENCE_NAME,
+        missingResources
+      )
     }
     this.logger.info('MySQL persistence initialized')
   }
@@ -180,7 +186,7 @@ export class MysqlPersistence implements Persistence {
   async getWorkflowState<TWorkflowState extends WorkflowState>(
     query: WorkflowStateQuery<TWorkflowState>
   ): Promise<TWorkflowState[]> {
-    return this.connections.use(async connection =>
+    return this.connections.inTransaction(async connection =>
       selectWorkflowState(connection, this.configuration.databaseName, query)
     )
   }

@@ -399,62 +399,81 @@ describe('MysqlPersistence', () => {
     })
   })
 
-  describe('when the session and the driver have unusual settings', () => {
-    const sut = withDatabase('bus_settings_tests', {
-      timezone: '+09:00',
-      dateStrings: true,
-      rowsAsArray: true,
-      namedPlaceholders: true,
-      jsonStrings: true,
-      typeCast: false,
-      flags: ['-FOUND_ROWS']
-    })
-    const message = createMessage()
-    let claimed: OutgoingMessage[]
-    let found: TestWorkflowState[]
-    let conflict: unknown
-
-    beforeAll(async () => {
-      await mysql.query("set global time_zone = '-11:00'")
-      await sut().provision({
-        workflows: [testWorkflow('property1')],
-        dryRun: false
+  describe.each<[string, PoolOptions['typeCast']]>([
+    ['no types', false],
+    [
+      'long text as bytes',
+      (field, next) => (field.type === 'BLOB' ? field.buffer() : next())
+    ],
+    ['nonsense', () => 'nonsense']
+  ])(
+    'when the session and the driver have unusual settings, and it reads %s',
+    (_, typeCast) => {
+      const sut = withDatabase('bus_settings_tests', {
+        timezone: '+09:00',
+        dateStrings: true,
+        rowsAsArray: true,
+        namedPlaceholders: true,
+        jsonStrings: true,
+        typeCast,
+        flags: ['-FOUND_ROWS']
       })
-      await sut().initialize({
-        workflows: [testWorkflow('property1')],
-        verifyResources: true
-      })
-      await sut().storeOutgoingMessages([message])
-      claimed = await sut().claimDueOutgoingMessages({
-        replies: false,
-        limit: 1,
-        leaseMs: 1_000,
-        maxLeaseMs: 1_000
-      })
-      const state = createState({ property1: `it's \\ "quoted"` })
-      await sut().saveWorkflowState(state)
-      found = await sut().getWorkflowState({
-        workflowStateType: TestWorkflowState,
-        field: 'property1',
-        value: state.property1,
-        includeCompleted: false
-      })
-      conflict = await sut()
-        .saveWorkflowState({ ...state, $version: 5 })
-        .catch((e: unknown) => e)
-    })
+      const message = createMessage()
+      const claim = async () =>
+        sut().claimDueOutgoingMessages({
+          replies: false,
+          limit: 1,
+          leaseMs: 0,
+          maxLeaseMs: 0
+        })
+      let claimed: OutgoingMessage[]
+      let claimedAfterDelete: OutgoingMessage[]
+      let found: TestWorkflowState[]
+      let conflict: unknown
 
-    afterAll(async () => mysql.query("set global time_zone = 'SYSTEM'"))
+      beforeAll(async () => {
+        await mysql.query("set global time_zone = '-11:00'")
+        await sut().provision({
+          workflows: [testWorkflow('property1')],
+          dryRun: false
+        })
+        await sut().initialize({
+          workflows: [testWorkflow('property1')],
+          verifyResources: true
+        })
+        await sut().storeOutgoingMessages([message])
+        claimed = await claim()
+        await sut().deleteOutgoingMessages(claimed.map(({ id }) => id))
+        claimedAfterDelete = await claim()
+        const state = createState({ property1: `it's \\ "quoted"` })
+        await sut().saveWorkflowState(state)
+        found = await sut().getWorkflowState({
+          workflowStateType: TestWorkflowState,
+          field: 'property1',
+          value: state.property1,
+          includeCompleted: false
+        })
+        conflict = await sut()
+          .saveWorkflowState({ ...state, $version: 5 })
+          .catch((e: unknown) => e)
+      })
 
-    it('should claim messages by their due time, and return it unchanged', () => {
-      expect(claimed).toEqual([{ ...message, attempts: 1 }])
-    })
+      afterAll(async () => mysql.query("set global time_zone = 'SYSTEM'"))
 
-    it('should find and check state', () => {
-      expect(found).toHaveLength(1)
-      expect(conflict).toBeInstanceOf(WorkflowStateVersionConflict)
-    })
-  })
+      it('should claim messages by their due time, and return it unchanged', () => {
+        expect(claimed).toEqual([{ ...message, attempts: 1 }])
+      })
+
+      it('should not claim it again once it is deleted', () => {
+        expect(claimedAfterDelete).toEqual([])
+      })
+
+      it('should find and check state', () => {
+        expect(found).toHaveLength(1)
+        expect(conflict).toBeInstanceOf(WorkflowStateVersionConflict)
+      })
+    }
+  )
 
   describe('when it is provisioned', () => {
     const name = "bus-Provision's `tests`"

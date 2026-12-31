@@ -9,6 +9,7 @@ import { RowDataPacket } from 'mysql2/promise'
 import { DatabaseVersionNotSupported, TableLocked } from './error'
 import { MysqlConnections } from './mysql-connections'
 import { OUTGOING_MESSAGES_INDEX } from './mysql-outgoing-messages'
+import { assertSettingsSupported } from './mysql-settings'
 import {
   ErrorNumber,
   hasErrorNumber,
@@ -16,6 +17,7 @@ import {
   qualifyName,
   Queryable,
   quoteName,
+  ROLLBACK,
   run
 } from './mysql-sql'
 import {
@@ -288,7 +290,14 @@ export const createMissingResources = async (
   const connection = await connections.checkOut()
   try {
     await assertVersionSupported(connection)
-    await run(connection, `set session lock_wait_timeout = ${LOCK_TIMEOUT_S}`)
+    await assertSettingsSupported(connection)
+    // Changing a table would commit a transaction that something else left open on a connection of the pool
+    await run(connection, ROLLBACK)
+    await run(
+      connection,
+      `set session autocommit = 1, lock_wait_timeout = ${LOCK_TIMEOUT_S}`
+    )
+    await run(connection, 'set session transaction read write')
     const { hasDatabase } = await findExisting(connection, databaseName, tables)
     if (!hasDatabase) {
       await run(
@@ -333,7 +342,7 @@ export const createMissingResources = async (
       }
     }
   } finally {
-    // Its lock_wait_timeout is only for this
+    // The settings of its session are only for this
     connection.destroy()
   }
 }

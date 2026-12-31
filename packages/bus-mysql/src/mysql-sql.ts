@@ -23,7 +23,9 @@ export enum ErrorNumber {
   DuplicateEntry = 1062,
   NoSuchTable = 1146,
   LockWaitTimeout = 1205,
-  Deadlock = 1213
+  Deadlock = 1213,
+  TransactionInProgress = 1568,
+  ImpossibleConversion = 3988
 }
 
 /**
@@ -101,7 +103,8 @@ export const run = async <
 ): Promise<TResult> => {
   const options = {
     sql,
-    typeCast: true,
+    // The driver uses a function of the pool's, unless there's one here
+    typeCast: (_field: unknown, next: () => unknown) => next(),
     rowsAsArray: false,
     nestTables: false,
     namedPlaceholders: false
@@ -113,11 +116,28 @@ export const run = async <
 }
 
 /**
- * Begins a transaction at read committed, whatever the default is. Under repeatable read, statements lock the gaps between
- * rows too, which blocks inserts of other messages and deadlocks more.
+ * Ends a transaction, whatever the session's `completion_type` is, which could begin another or disconnect
+ */
+export const COMMIT = 'commit and no chain no release'
+export const ROLLBACK = 'rollback and no chain no release'
+
+/**
+ * Begins a transaction at read committed, whatever the defaults of the session are. Under repeatable read, statements lock
+ * the gaps between rows too, which blocks inserts of other messages and deadlocks more.
  */
 export const begin = async (connection: Queryable): Promise<void> => {
-  await run(connection, 'set transaction isolation level read committed')
+  const characteristics =
+    'set transaction isolation level read committed, read write'
+  try {
+    await run(connection, characteristics)
+  } catch (error) {
+    if (!hasErrorNumber(error, ErrorNumber.TransactionInProgress)) {
+      throw error
+    }
+    // Something else that uses the pool left it open
+    await run(connection, ROLLBACK)
+    await run(connection, characteristics)
+  }
   await run(connection, 'start transaction')
 }
 

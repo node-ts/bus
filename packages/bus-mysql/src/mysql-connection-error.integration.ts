@@ -5,6 +5,7 @@ import { inspect } from 'node:util'
 import { Mock } from 'typemoq'
 import { MysqlPersistence } from './mysql-persistence'
 import { createTestPool, mysqlUrl } from './test/mysql-url'
+import { recordLogs } from './test/record-logs'
 
 const databaseName = 'bus_connection_error_tests'
 const password = 'not-the-password'
@@ -206,19 +207,28 @@ describe('MysqlPersistence', () => {
     })
   })
 
-  describe('when the server closes an idle connection', () => {
+  describe.each([
+    ['an idle connection', false, 'debug'],
+    ['the connection of a transaction', true, 'warn']
+  ])('when the server closes %s', (_, isInUse, level) => {
+    const logs = recordLogs()
     let isUsable: boolean
 
     beforeAll(async () => {
       const mysql = createTestPool()
       const pool = createPool({ uri: mysqlUrl, connectionLimit: 1 })
       const sut = new MysqlPersistence({ connection: {}, databaseName }, pool)
-      sut.prepare({ loggerFactory })
+      sut.prepare({ loggerFactory: logs.loggerFactory })
       const [rows] = await pool.query('select connection_id() as id')
       const transaction = await sut.beginTransaction()
-      await transaction.rollback()
+      if (!isInUse) {
+        await transaction.rollback()
+      }
       await mysql.query(`kill ${(rows as { id: number }[])[0].id}`)
       await new Promise(resolve => setTimeout(resolve, 200))
+      if (isInUse) {
+        await transaction.rollback().catch(() => undefined)
+      }
       const next = await sut.beginTransaction()
       await next.commit()
       isUsable = true
@@ -228,6 +238,12 @@ describe('MysqlPersistence', () => {
 
     it('should keep running, and connect again', () => {
       expect(isUsable).toEqual(true)
+    })
+
+    it(`should log it once, at ${level}`, () => {
+      expect(logs.holding('connection to MySQL')).toEqual([
+        expect.stringMatching(new RegExp(`^${level} `))
+      ])
     })
   })
 })
