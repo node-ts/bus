@@ -45,9 +45,57 @@ To share a pool with the rest of your application, pass your `Pool` as the secon
 
 `bus.dispose()` closes the pool, so dispose the bus after everything else that uses it. The bus disposes itself on `SIGINT` and `SIGTERM`, unless [your application listens for them](/getting-started/shutting-down#shutting-down-yourself).
 
+### Settings of a shared pool {#session-settings}
+
+The bus' own statements work the same whatever type parsers your application sets on `pg` or its pool. Only `pg-native` still applies them to those, so don't change how it reads JSON, numbers and booleans.
+
+If your application releases a connection with a transaction open, the bus rolls that back before it uses the connection, and logs a warning. Otherwise what the bus writes would be lost with that transaction. It needs `pg` 8.21 or later, which knows whether one is open without asking the database.
+
+It doesn't roll one back in a pool with `max: 1`, or one that isn't of `pg` and doesn't say how many connections it has. The bus' statements are then part of the open transaction, and it logs a warning once. So a test can begin a transaction before the bus does its work and roll it back afterwards, with `pool.query()` or a library such as `pg-transactional-tests`: give the pool `max: 1`, which that library does itself. In a pool with more connections, use a client from `pool.connect()` for a transaction, never `pool.query('begin')`: the bus can get the same connection in between, and rolls the transaction back.
+
+#### Text encoding {#client-encoding}
+
+`pg` always sends UTF-8. If your application changes that with `set client_encoding`, other than to `UTF8` or `SQL_ASCII`, Postgres stores any text that isn't ASCII as something else. Connections with the same setting read it back as it was, but any other, such as those of another service or `psql`, read it garbled and don't find a workflow by it. The bus logs an error for this as it starts. **From 3.0, it won't start.** The `client_encoding` option of `pg` does nothing, so it's harmless.
+
+Don't only take the `set` out, since the bus then no longer finds what's stored. Instead:
+
+1. Stop every service that uses the schema.
+2. Repair what's stored, in each schema that the persistence or the [transport](/transports/postgres) uses. This is for a schema called `workflows` and `LATIN1`:
+
+   ```sql
+   DO $$
+   DECLARE
+     stored record;
+   BEGIN
+     FOR stored IN
+       SELECT table_schema, table_name, column_name, data_type
+       FROM information_schema.columns
+       JOIN information_schema.tables USING (table_schema, table_name)
+       WHERE table_schema = 'workflows'
+         AND table_type = 'BASE TABLE'
+         AND data_type IN ('text', 'jsonb')
+     LOOP
+       EXECUTE format(
+         'UPDATE %1$I.%2$I
+          SET %3$I = convert_from(convert_to(%3$I::text, %5$L), ''UTF8'')::%4$s
+          WHERE %3$I::text ~ ''[^[:ascii:]]''',
+         stored.table_schema, stored.table_name, stored.column_name, stored.data_type, 'LATIN1'
+       );
+     END LOOP;
+   END $$;
+   ```
+
+3. Take the `set` out of every service, and start them.
+
+The repair covers every table in the schema: workflow state and its keys, stored messages, the inbox, and the transport's messages, dead letters and queues. It fails, and changes nothing, if some text was stored right, such as by a service without the setting. Repair those tables one at a time then, leaving out the rows that are right. Try it on a copy of the database first.
+
+The bus checks one connection as it starts, so don't change the setting later either.
+
 ## Lost connections
 
 When an idle connection of the pool that the persistence makes is lost, it logs a warning, and the pool connects again when a connection is needed. If the connection of a [transaction](#transactions) is lost, the persistence logs a warning on any pool, and the message being handled fails and is retried.
+
+A server can also be read-only after a failover, such as when a proxy or an old DNS entry still leads to the previous primary. A write then fails with Postgres' `25006`, and the persistence closes that connection, so the pool makes a new one, which can reach the new primary. The message is retried. Behind a pooler such as PgBouncer, the pooler decides which server that is.
 
 ### When the database stops answering
 
@@ -136,7 +184,7 @@ GRANT SELECT, INSERT, UPDATE ON "workflows"."my-appstorefulfilment-workflow-stat
 
 The outbox's transactions run the same statements, so they need nothing more. Tables your handlers write to with `postgresTransaction(ctx)` are yours, so grant those yourself.
 
-At `initialize()` the persistence checks the schema, the outgoing messages and inbox tables and their indexes, and each workflow's table and indexes exist, by looking up their names in `pg_namespace` and with `to_regclass`, which needs no privileges beyond `USAGE` on the schema. It throws `ResourcesNotProvisioned` naming any that are missing.
+At `initialize()` the persistence checks the schema, the outgoing messages and inbox tables and their indexes, and each workflow's table and indexes exist, by looking up their names in `pg_namespace` and with `to_regclass`, which needs no privileges beyond `USAGE` on the schema. It throws `ResourcesNotProvisioned` naming any that are missing. It also reads the connection's [`client_encoding`](#client-encoding), with the same query, or when it doesn't check the rest, with one of its own that it doesn't wait for.
 
 ## Running Postgres locally
 

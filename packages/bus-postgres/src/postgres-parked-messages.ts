@@ -4,7 +4,7 @@ import {
   ParkedOutgoingMessage,
   ParkedOutgoingMessagesQuery
 } from '@node-ts/bus-core'
-import { Queryable, queryStoredData } from './postgres-sql'
+import { Queryable, queryStoredData, selectTime } from './postgres-sql'
 
 // None of these statements waits for a row that another transaction has locked: they skip it, since that transaction is
 // changing it. Waiting could deadlock, as other statements, those of 2.0 included, lock several rows in any order.
@@ -16,13 +16,16 @@ import { Queryable, queryStoredData } from './postgres-sql'
 const PARKED = `available_at = 'infinity' and failure is not null`
 
 /**
- * A row of the outgoing messages table that's parked, as `pg` parses it
+ * A row of the outgoing messages table that's parked, as it's read
  */
 interface ParkedRow {
   id: string
   message_name: string
   kind: ParkedOutgoingMessage['kind']
-  due_at: Date
+  /**
+   * In milliseconds since 1970. It's text with `pg-native`, which ignores the parsers of a statement.
+   */
+  due_at: number | string
   attempts: number
   failure: {
     refusals: number
@@ -94,7 +97,7 @@ export const selectParkedMessages = async (
 ): Promise<ParkedOutgoingMessage[]> => {
   // Each kind has an index of its own, which only a query of that kind uses
   const selectKind = (kindPredicate: string) => `
-    select id, message->>'$name' as message_name, kind, due_at, attempts, failure
+    select id, message->>'$name' as message_name, kind, ${selectTime('due_at')} as due_at, attempts, failure
     from ${table}
     where ${PARKED}
       and ${kindPredicate}
@@ -114,7 +117,7 @@ export const selectParkedMessages = async (
     id: row.id,
     messageName: row.message_name,
     kind: row.kind,
-    dueAt: row.due_at,
+    dueAt: new Date(Number(row.due_at)),
     parkedAt: new Date(row.failure.parkedAt),
     refusals: row.failure.refusals,
     attempts: row.attempts,

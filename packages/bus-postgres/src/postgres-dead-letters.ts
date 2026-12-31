@@ -6,8 +6,9 @@ import {
   TransportDeadLetters,
   TransportReadDeadLettersOptions
 } from '@node-ts/bus-core'
-import { escapeLiteral, Pool, QueryResult } from 'pg'
+import { escapeLiteral, QueryResult } from 'pg'
 import { explainError } from './explain-error'
+import { PostgresConnections } from './postgres-connections'
 import {
   connectWith,
   hasErrorCode,
@@ -49,7 +50,7 @@ export class PostgresDeadLetters implements TransportDeadLetters {
    * @param notifySql writes the query that notifies the queue of each row of a CTE, and returns a row for each queue
    */
   constructor(
-    private readonly postgres: Pool,
+    private readonly postgres: PostgresConnections,
     private readonly queueName: string,
     private readonly tables: PostgresDeadLetterTables,
     private readonly notifySql: (cte: string) => string
@@ -136,7 +137,7 @@ export class PostgresDeadLetters implements TransportDeadLetters {
    */
   private async query(sql: string, values: unknown[]): Promise<QueryResult> {
     try {
-      return await connectWith(TRANSPORT_NAME, this.postgres, async () =>
+      return await connectWith(TRANSPORT_NAME, this.postgres.pool, async () =>
         queryStoredData(this.postgres, sql, values)
       )
     } catch (error) {

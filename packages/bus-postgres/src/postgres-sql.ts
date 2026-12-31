@@ -4,9 +4,9 @@ import {
   DatabaseError,
   escapeIdentifier,
   Pool,
-  PoolClient,
   PoolConfig,
-  QueryResult
+  QueryResult,
+  QueryResultRow
 } from 'pg'
 import { InvalidSchemaName } from './error'
 import { explainError } from './explain-error'
@@ -34,9 +34,15 @@ const DUPLICATE_OBJECT_ERROR_CODES = new Set([
 const UNDEFINED_TABLE_ERROR_CODE = '42P01'
 
 /**
- * Runs queries on the pool, or on a client checked out of it, such as one in a transaction
+ * Runs the statements of the bus, on the pool or on a client that's in a transaction. What it returns doesn't depend on the
+ * type parsers of the application.
  */
-export type Queryable = Pick<Pool | PoolClient, 'query'>
+export interface Queryable {
+  query<TRow extends QueryResultRow = any>(
+    text: string,
+    values?: unknown[]
+  ): Promise<QueryResult<TRow>>
+}
 
 /**
  * Runs a statement that writes rows holding messages or workflow state. Its error is logged, so what Postgres quotes
@@ -77,6 +83,12 @@ export const assertValidSchemaName = (schemaName: string): void => {
  */
 export const qualifyName = (schemaName: string, name: string): string =>
   `${escapeIdentifier(schemaName)}.${escapeIdentifier(name)}`
+
+/**
+ * The SQL expression that reads a time as milliseconds since 1970, whatever the `DateStyle` of the session is
+ */
+export const selectTime = (column: string): string =>
+  `(extract(epoch from ${column}) * 1000)::bigint`
 
 /**
  * The names that tables with these indexes take in their schema. Tables and indexes share one set of names there, and
@@ -254,52 +266,13 @@ export const logIdleConnectionErrors = (
 }
 
 /**
- * A client checked out for a transaction, which is listened to for errors until it's released
+ * Logs that the connection of a transaction was lost
  */
-export interface TransactionClient {
-  client: PoolClient
-  /**
-   * Removes the error listener, to call just before the client is released
-   */
-  stopLoggingErrors: () => void
-}
-
-/**
- * Checks a client out of a pool, logging the first error of its connection while it's held. The pool stops listening
- * as it hands a client over, and without a listener an error ends the process. The listener is added in the pool's
- * callback, since the connection can fail before anything awaiting the pool runs again.
- * @param pool the pool, which may have been passed in
- * @param logger the adapter's logger
- * @returns the client, and how to stop listening to it
- */
-export const checkOutTransactionClient = (
-  pool: Pool,
-  logger: Logger
-): Promise<TransactionClient> =>
-  new Promise((resolve, reject) => {
-    pool.connect((connectError, client) => {
-      if (!client) {
-        reject(connectError)
-        return
-      }
-      let isLogged = false
-      // A lost connection can emit more than one error, and each needs a listener
-      const listener = (error: Error) => {
-        if (isLogged) {
-          return
-        }
-        isLogged = true
-        logger.warn(
-          'Lost the connection of a transaction, which the database rolls back.',
-          { error: serializeConnectionError(error) }
-        )
-      }
-      client.on('error', listener)
-      resolve({
-        client,
-        stopLoggingErrors: () => {
-          client.removeListener('error', listener)
-        }
-      })
-    })
-  })
+export const logLostTransaction = (
+  logger: Logger | undefined,
+  error: Error
+): void =>
+  logger?.warn(
+    'Lost the connection of a transaction, which the database rolls back.',
+    { error: serializeConnectionError(error) }
+  )

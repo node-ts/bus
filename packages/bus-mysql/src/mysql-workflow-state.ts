@@ -11,6 +11,7 @@ import {
   ErrorNumber,
   hasErrorNumber,
   hashOf,
+  INSERT,
   qualifyName,
   Queryable,
   quoteName,
@@ -191,7 +192,7 @@ export const saveWorkflowState = async (
   if (oldVersion === 0) {
     await run(
       connection,
-      `insert into ${table} (id, version, status, lookups, data) values (?, ?, ?, ?, ?)`,
+      `${INSERT} into ${table} (id, version, status, lookups, data) values (?, ?, ?, ?, ?)`,
       [$workflowId, version, status, lookups, data]
     )
     return
