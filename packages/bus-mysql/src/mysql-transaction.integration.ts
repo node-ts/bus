@@ -6,6 +6,7 @@ import {
   handlerFor,
   InMemoryQueue,
   Logger,
+  LoggerFactory,
   retry,
   sleep,
   TransactionContext,
@@ -13,7 +14,7 @@ import {
   TransactionRolledBack
 } from '@node-ts/bus-core'
 import { UnreliableServer } from '@node-ts/bus-test'
-import { Pool } from 'mysql2/promise'
+import { createPool, Pool } from 'mysql2/promise'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import { Mock } from 'typemoq'
@@ -65,6 +66,17 @@ describe('MysqlPersistence', () => {
     await mysql.query(
       `create procedure ${databaseName}.read_stock() begin select * from ${stockTable}; end`
     )
+    // It waits for whoever locked the row, whatever the session's limit is
+    await mysql.query(
+      `create procedure ${databaseName}.sell_and_commit() begin
+        set session innodb_lock_wait_timeout = 50;
+        update ${stockTable} set sold = sold + 1 where id = 4;
+        commit;
+      end`
+    )
+    await mysql.query(
+      `create procedure ${databaseName}.sell() begin update ${stockTable} set sold = sold + 1 where id = 4; end`
+    )
   })
 
   afterAll(async () => {
@@ -96,7 +108,9 @@ describe('MysqlPersistence', () => {
    */
   const createHarness = (
     configuration: MysqlConfiguration = { connection, databaseName },
-    maxAttempts = 3
+    maxAttempts = 3,
+    pool?: Pool,
+    createLogger: LoggerFactory = loggerFactory
   ) => {
     const works = new Map<string, Work>()
     const attempts = new Map<string, number>()
@@ -106,9 +120,9 @@ describe('MysqlPersistence', () => {
     const queue = new InMemoryQueue({ receiveTimeoutMs: 100 })
     const bus: BusInstance = Bus.configure()
       .withMessageTypes(messageTypes)
-      .withLogger(loggerFactory)
+      .withLogger(createLogger)
       .withTransport(queue)
-      .withPersistence(new MysqlPersistence(configuration))
+      .withPersistence(new MysqlPersistence(configuration, pool))
       .withOutbox()
       .withConcurrency(8)
       .withRecoverability(({ failedAttempts, error, message }) => {
@@ -807,6 +821,146 @@ describe('MysqlPersistence', () => {
       expect(others).toEqual([])
       expect(log).toMatch(/^error .* the message is lost/)
       expect(log).toContain(RunTask.NAME)
+    })
+  })
+
+  describe('when the connection is lost while a procedure is running', () => {
+    const { hostname, port } = new URL(mysqlUrl)
+    const server = new UnreliableServer({
+      host: hostname,
+      port: Number(port || 3306)
+    })
+    const url = new URL(mysqlUrl)
+
+    beforeAll(async () => {
+      const address = await server.listen()
+      url.hostname = address.host
+      url.port = String(address.port)
+    })
+
+    afterAll(async () => server.close())
+
+    /**
+     * Locks the row that the procedures change
+     * @returns what lets go of it
+     */
+    const lockStock = async () => {
+      const holder = await mysql.getConnection()
+      await holder.query('start transaction')
+      await holder.query(
+        `select sold from ${stockTable} where id = 4 for update`
+      )
+      return async () => {
+        await holder.query('rollback')
+        holder.release()
+      }
+    }
+
+    /**
+     * Drops the connection once a procedure waits for the row. The server goes on running it.
+     */
+    const dropWhileWaiting = async () => {
+      let waiting: unknown[] = []
+      while (waiting.length === 0) {
+        // The table is only brought up to date if nothing has read it for 100 ms
+        await sleep(200)
+        waiting = await queryRows(
+          mysql,
+          "select 1 from information_schema.innodb_trx where trx_state = 'LOCK WAIT'"
+        )
+      }
+      server.drop()
+    }
+
+    describe('and the procedure then commits', () => {
+      const logs = recordLogs()
+      let harness: ReturnType<typeof createHarness>
+      let value: string
+
+      beforeAll(async () => {
+        const pool = createPool({ uri: url.href })
+        // Less than the procedure takes to end
+        pool.pool.on('connection', session =>
+          session.query('set session innodb_lock_wait_timeout = 1')
+        )
+        harness = createHarness(
+          { connection: {}, databaseName },
+          3,
+          pool,
+          logs.loggerFactory
+        )
+        await harness.start()
+        const unlock = await lockStock()
+        value = await harness.send(async (ctx, attempt) => {
+          if (attempt === 1) {
+            await mysqlTransaction(ctx).query(
+              `call ${databaseName}.sell_and_commit()`
+            )
+          }
+        })
+        await dropWhileWaiting()
+        await sleep(3_000)
+        await unlock()
+        await harness.queue.idle()
+      })
+
+      afterAll(async () => harness.bus.dispose())
+
+      it('should handle the retry, rather than skip it as handled', () => {
+        expect(harness.attempts.get(value)).toEqual(2)
+        expect(harness.timesPublished(value)).toEqual(1)
+      })
+
+      it('should log that what was written was kept', () => {
+        expect(logs.holding("A handler ended the bus' transaction")).toEqual([
+          expect.stringContaining(value)
+        ])
+      })
+    })
+
+    describe('and another copy of the message is handled meanwhile', () => {
+      const messageId = randomUUID()
+      const endpoint = 'orders'
+      let sut: MysqlPersistence
+      let recorded: boolean[]
+
+      beforeAll(async () => {
+        sut = new MysqlPersistence({
+          connection: { uri: url.href },
+          databaseName
+        })
+        const other = new MysqlPersistence({ connection, databaseName })
+        sut.prepare({ loggerFactory })
+        other.prepare({ loggerFactory })
+
+        const unlock = await lockStock()
+        const lost = await sut.beginTransaction()
+        recorded = [await lost.recordIncomingMessage(endpoint, messageId)]
+        const call = mysqlTransaction({ transaction: lost })
+          .query(`call ${databaseName}.sell()`)
+          .catch(() => undefined)
+        await dropWhileWaiting()
+        await call
+        await unlock()
+
+        const copy = await other.beginTransaction()
+        recorded.push(await copy.recordIncomingMessage(endpoint, messageId))
+        const rollback = lost.rollback().catch(() => undefined)
+        await sleep(500)
+        await copy.commit()
+        await rollback
+
+        const later = await other.beginTransaction()
+        recorded.push(await later.recordIncomingMessage(endpoint, messageId))
+        await later.rollback()
+        await other.dispose()
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it("should keep the copy's inbox record", () => {
+        expect(recorded).toEqual([true, true, false])
+      })
     })
   })
 

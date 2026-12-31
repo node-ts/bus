@@ -39,9 +39,13 @@ export interface TransactionOperations extends Pick<
 
   /**
    * Removes the record on another connection, in a transaction of its own
+   * @param mayStillCommit whether the server may still be running this transaction, so that its end has to be waited for
    * @returns whether the record was there
    */
-  removeIncomingMessage(record: InboxRecord): Promise<boolean>
+  removeIncomingMessage(
+    record: InboxRecord,
+    mayStillCommit: boolean
+  ): Promise<boolean>
 
   /**
    * Asks the server whether the transaction is still open
@@ -272,11 +276,14 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
    * Rolls the transaction back, and removes what a statement of a handler may have committed that would stop the retry
    */
   private async undo(): Promise<void> {
+    let hasEnded = false
     try {
       await this.end(ROLLBACK)
+      hasEnded = true
     } finally {
       if (this.mayBeCommitted && this.inboxRecord) {
-        await this.forgetIncomingMessage(this.inboxRecord)
+        // After a lost connection, the server goes on with the statement it was running, which can commit later
+        await this.forgetIncomingMessage(this.inboxRecord, !hasEnded)
       }
     }
   }
@@ -285,7 +292,10 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
    * Removes the message's inbox record if it's still there after a rollback, or the retry would be skipped as already
    * handled, and the message lost. It never rejects.
    */
-  private async forgetIncomingMessage(record: InboxRecord): Promise<void> {
+  private async forgetIncomingMessage(
+    record: InboxRecord,
+    mayStillCommit: boolean
+  ): Promise<void> {
     const context = {
       messageName: this.messageName,
       messageId: record.messageId,
@@ -293,7 +303,7 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
     }
     try {
       // On another connection, since this one may be lost, or have tables locked
-      if (await this.operations.removeIncomingMessage(record)) {
+      if (await this.operations.removeIncomingMessage(record, mayStillCommit)) {
         this.logger?.error(
           "A handler ended the bus' transaction, so what was written until then was kept although the message failed. The retry writes it again.",
           context

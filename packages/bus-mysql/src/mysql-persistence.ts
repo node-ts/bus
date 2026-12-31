@@ -67,6 +67,12 @@ import { saveWorkflowState, selectWorkflowState } from './mysql-workflow-state'
 const SAVEPOINT = 'bus_before_statement'
 
 /**
+ * How long removing an inbox record waits for the transaction that made it, if the server may still be running that. It's
+ * MySQL's default, whatever the server's is, as that could be years.
+ */
+const REMOVAL_LOCK_TIMEOUT_S = 50
+
+/**
  * Stores workflow state, and messages sent with `deliverAfter` or `deliverAt`, in MySQL 8.4 or MariaDB 10.11, or a later
  * version of either.
  *
@@ -366,9 +372,11 @@ export class MysqlPersistence implements Persistence {
           ),
         recordIncomingMessage: async (endpoint, messageId) =>
           insertIncomingMessage(connection, inboxTable, endpoint, messageId),
-        removeIncomingMessage: async record =>
-          this.connections.inTransaction(async other =>
-            deleteIncomingMessage(other, inboxTable, record)
+        removeIncomingMessage: async (record, mayStillCommit) =>
+          this.connections.inTransaction(
+            async other =>
+              deleteIncomingMessage(other, inboxTable, record, mayStillCommit),
+            mayStillCommit ? REMOVAL_LOCK_TIMEOUT_S : undefined
           ),
         isOpen: async () => isInTransaction(await run(connection, 'do 0')),
         setSavepoint: async () => {

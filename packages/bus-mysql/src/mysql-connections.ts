@@ -131,20 +131,37 @@ export class MysqlConnections {
    * Does something in a short transaction of its own, and does it again if the database ended that because of a deadlock,
    * since nothing of it was kept. Even a single statement needs one, also if it only reads: for its isolation level, and
    * because a session without `autocommit` would leave its transaction open, and later read what was there at the time.
+   * @param work what to do on the transaction's connection
+   * @param lockTimeoutS how many seconds a statement waits for a lock, rather than what the session is set to
    */
   async inTransaction<TResult>(
-    work: (connection: PoolConnection) => Promise<TResult>
+    work: (connection: PoolConnection) => Promise<TResult>,
+    lockTimeoutS?: number
   ): Promise<TResult> {
+    const hasOwnSettings = lockTimeoutS !== undefined
     for (let tries = 1; ; tries++) {
       const connection = await this.checkOut()
       try {
+        if (hasOwnSettings) {
+          await run(
+            connection,
+            `set session innodb_lock_wait_timeout = ${lockTimeoutS}, lock_wait_timeout = ${lockTimeoutS}`
+          )
+        }
         await begin(connection)
         const result = await work(connection)
         await run(connection, COMMIT)
-        connection.release()
+        if (hasOwnSettings) {
+          connection.destroy()
+        } else {
+          connection.release()
+        }
         return result
       } catch (error) {
-        await this.rollBack(connection, error)
+        await this.rollBack(
+          connection,
+          hasOwnSettings || isReadOnlyError(error)
+        )
         if (
           tries === MAX_TRIES ||
           !hasErrorNumber(error, ErrorNumber.Deadlock)
@@ -177,11 +194,11 @@ export class MysqlConnections {
 
   private async rollBack(
     connection: PoolConnection,
-    reason: unknown
+    isDisposable: boolean
   ): Promise<void> {
     try {
       await run(connection, ROLLBACK)
-      if (isReadOnlyError(reason)) {
+      if (isDisposable) {
         connection.destroy()
       } else {
         connection.release()

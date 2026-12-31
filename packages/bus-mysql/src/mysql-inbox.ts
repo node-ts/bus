@@ -64,28 +64,33 @@ export const insertIncomingMessage = async (
 /**
  * Removes one record of a handled message that was kept although its transaction was rolled back, which is only possible
  * if a handler had committed it. It leaves one that another copy of the message has made since. Call it in a transaction.
+ * @param mayStillCommit whether the server may still be running the transaction that made it. It then waits for that to
+ * end, or for another copy that's being handled, so give the connection a limit for waiting on locks.
  * @returns whether it was there
  */
 export const deleteIncomingMessage = async (
   connection: Queryable,
   table: string,
-  { idHash, token }: InboxRecord
+  { idHash, token }: InboxRecord,
+  mayStillCommit: boolean
 ): Promise<boolean> => {
-  // It's hardly ever there, and a delete would wait for a copy that's being handled now
-  const kept = await run<RowDataPacket[]>(
-    connection,
-    `select 1 from ${table} where id_hash = unhex(?) and token = ?`,
-    [idHash, token]
-  )
-  if (kept.length === 0) {
-    return false
+  if (!mayStillCommit) {
+    // It's hardly ever there, and a delete would wait for a copy that's being handled now
+    const kept = await run<RowDataPacket[]>(
+      connection,
+      `select 1 from ${table} where id_hash = unhex(?) and token = ?`,
+      [idHash, token]
+    )
+    if (kept.length === 0) {
+      return false
+    }
   }
-  await run(
+  const { affectedRows } = await run(
     connection,
     `delete from ${table} where id_hash = unhex(?) and token = ?`,
     [idHash, token]
   )
-  return true
+  return affectedRows > 0
 }
 
 /**
