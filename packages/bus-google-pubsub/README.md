@@ -55,19 +55,19 @@ await bus.start()
 
 ## Configuration
 
-| Option                    | Default       | Description                                                                                                                               |
-| ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `queueName`               |               | The name of the service. Its queue, and its subscription to each message, are named after it.                                             |
-| `deadLetterQueueName`     | `dead-letter` | Where messages go once they're out of attempts, or when a handler fails them. Every service shares the default, so give each its own.     |
-| `projectId`               |               | The project of the topics and subscriptions. The default is `PUBSUB_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, or that of the credentials.      |
-| `ackDeadlineSeconds`      | `30`          | How long Pub/Sub holds a message before it delivers it again, from 10 to 600. The bus renews it while a handler runs.                     |
-| `messageRetentionSeconds` | `604800`      | How long Pub/Sub keeps a message that isn't handled, up to 31 days.                                                                       |
-| `resolveTopicName`        |               | Maps a message name to its topic. By default a leading `@` is dropped, and characters other than letters, digits, `_` and `-` become `-`. |
+| Option                    | Default       | Description                                                                                                                           |
+| ------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `queueName`               |               | The name of the service. Its queue, and its subscription to each message, are named after it.                                         |
+| `deadLetterQueueName`     | `dead-letter` | Where messages go once they're out of attempts, or when a handler fails them. Every service shares the default, so give each its own. |
+| `projectId`               |               | The project of the topics and subscriptions. The default is `PUBSUB_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, or that of the credentials.  |
+| `ackDeadlineSeconds`      | `30`          | How long Pub/Sub holds a message before it delivers it again, from 10 to 600. The bus renews it while a handler runs.                 |
+| `messageRetentionSeconds` | `604800`      | How long Pub/Sub keeps a message that isn't handled, up to 31 days.                                                                   |
+| `resolveTopicName`        |               | Maps a message name to its topic. By default `@acme/orders/order-placed` is sent to `acme.orders.order-placed`.                       |
 
 It uses Google's application default credentials. Pass your own `PubSub` client to the constructor for others. To use the emulator, set `PUBSUB_EMULATOR_HOST`.
 
 ## Learn more
 
-- [Google Cloud Pub/Sub](https://node-ts.github.io/bus/transports/google-pubsub): the topics and subscriptions `bus provision` creates, the roles it needs at runtime, its limits, and running the emulator
+- [Google Cloud Pub/Sub](https://node-ts.github.io/bus/transports/google-pubsub): the topics and subscriptions `bus provision` creates, the roles it needs at runtime, its throughput, quotas and limits, and running the emulator
 - [Provisioning](https://node-ts.github.io/bus/guide/provisioning)
 - [Retries and dead letters](https://node-ts.github.io/bus/guide/recoverability)
