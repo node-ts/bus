@@ -4,6 +4,7 @@ import {
   BusInstance,
   deadLetter,
   handlerFor,
+  ResourcesNotProvisioned,
   retry,
   sleep,
   Transport
@@ -313,6 +314,31 @@ describe('NatsTransport settling', () => {
       if (!server.nc.info?.cluster) {
         expect(abandoned).toEqual([])
       }
+    })
+  })
+
+  describe('when the message stream is missing, and something else listens on its subjects', () => {
+    let error: unknown
+
+    beforeAll(async () => {
+      const otherPrefix = `${prefix}-no-stream`
+      const bus = configure('no-stream', { prefix: otherPrefix })
+        .asSendOnly()
+        .build()
+      await bus.provision()
+      await bus.initialize()
+      server.nc.subscribe(`${otherPrefix}.message.>`, {
+        callback: () => undefined
+      })
+      await server.nc.flush()
+      await server.jsm.streams.delete(`${otherPrefix}-messages`)
+      error = await bus.send(Ping({ value: 'lost' })).catch(reason => reason)
+      await bus.dispose()
+    })
+
+    it('should reject the send, and name the stream', () => {
+      expect(error).toBeInstanceOf(ResourcesNotProvisioned)
+      expect((error as Error).message).toContain('-no-stream-messages')
     })
   })
 
