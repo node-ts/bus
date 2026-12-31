@@ -2,8 +2,11 @@ import {
   Logger,
   Milliseconds,
   PersistedWorkflow,
+  ProvisionedResource,
   ProvisioningPlan,
-  sleep
+  ResourcesNotProvisioned,
+  sleep,
+  WorkflowKeysDuplicated
 } from '@node-ts/bus-core'
 import { RowDataPacket } from 'mysql2/promise'
 import { DatabaseVersionNotSupported, TableLocked } from './error'
@@ -20,6 +23,14 @@ import {
   ROLLBACK,
   run
 } from './mysql-sql'
+import {
+  describeKeyColumn,
+  describeKeyIndex,
+  findTablesWithKeyIndex,
+  KEY_COLUMN_DEFINITION,
+  KEY_COLUMN_NAME,
+  KEY_INDEX_DEFINITION
+} from './mysql-workflow-key'
 import {
   LookupColumn,
   resolveLookupColumn,
@@ -54,6 +65,12 @@ const TRIES = 5
  */
 const RETRY_AFTER_MS: Milliseconds = 500
 
+/**
+ * How many times creating a table is tried when it deadlocks, and the longest wait before the second. Later ones are longer.
+ */
+const CREATE_TRIES = 10
+const MAX_CREATE_RETRY_DELAY_MS: Milliseconds = 50
+
 // Whatever the defaults of the server and database are. Text is compared by a hash of it, never by its collation.
 const TABLE_OPTIONS =
   'engine = InnoDB, default character set utf8mb4 collate utf8mb4_bin'
@@ -83,6 +100,10 @@ interface MysqlTable {
    * The columns that a field of a workflow state is looked up in, each with an index
    */
   lookups: LookupColumn[]
+  /**
+   * Whether it needs what keeps the keys of a workflow unique
+   */
+  hasKey: boolean
 }
 
 const OUTGOING_MESSAGES_TABLE: MysqlTable = {
@@ -107,7 +128,8 @@ const OUTGOING_MESSAGES_TABLE: MysqlTable = {
     index ${OUTGOING_MESSAGES_INDEX} (is_reply, available_at)`,
   privileges: 'SELECT, INSERT, UPDATE, DELETE',
   indexes: { [OUTGOING_MESSAGES_INDEX]: 'is_reply, available_at' },
-  lookups: []
+  lookups: [],
+  hasKey: false
 }
 
 const INBOX_TABLE: MysqlTable = {
@@ -122,7 +144,8 @@ const INBOX_TABLE: MysqlTable = {
     index processed_at (processed_at)`,
   privileges: 'SELECT, INSERT, DELETE',
   indexes: { processed_at: 'processed_at' },
-  lookups: []
+  lookups: [],
+  hasKey: false
 }
 
 const toLookupDefinitions = ({ name, expression }: LookupColumn): string[] => [
@@ -131,23 +154,28 @@ const toLookupDefinitions = ({ name, expression }: LookupColumn): string[] => [
 ]
 
 /**
- * Resolves the tables that a bus needs. States that share a table need the columns of them all.
+ * Resolves the tables that a bus needs. States that share a table need the columns of them all, including that of a key.
  */
 export const resolveTables = (workflows: PersistedWorkflow[]): MysqlTable[] => {
   const lookupsOfTables = new Map<string, Map<string, LookupColumn>>()
-  for (const { workflowStateType, lookupFields } of workflows) {
+  const keyedTables = new Set<string>()
+  for (const { workflowStateType, lookupFields, hasKey } of workflows) {
     const name = resolveTableName(new workflowStateType().$name)
     const lookups = lookupsOfTables.get(name) ?? new Map()
     lookupsOfTables.set(name, lookups)
     lookupFields
       .map(resolveLookupColumn)
       .forEach(lookup => lookups.set(lookup.name, lookup))
+    if (hasKey) {
+      keyedTables.add(name)
+    }
   }
   return [
     OUTGOING_MESSAGES_TABLE,
     INBOX_TABLE,
     ...[...lookupsOfTables].map(([name, columns]): MysqlTable => {
       const lookups = [...columns.values()]
+      const hasKey = keyedTables.has(name)
       return {
         name,
         stores: 'workflow state',
@@ -158,11 +186,13 @@ export const resolveTables = (workflows: PersistedWorkflow[]): MysqlTable[] => {
     status varchar(32) not null,
     lookups longtext not null,
     data longtext not null`,
-          ...lookups.flatMap(toLookupDefinitions)
+          ...lookups.flatMap(toLookupDefinitions),
+          ...(hasKey ? [KEY_COLUMN_DEFINITION, KEY_INDEX_DEFINITION] : [])
         ].join(',\n    '),
         privileges: 'SELECT, INSERT, UPDATE',
         indexes: {},
-        lookups
+        lookups,
+        hasKey
       }
     })
   ]
@@ -178,25 +208,41 @@ export const createPlan = (
   adapter: MYSQL_PERSISTENCE_NAME,
   resources: [
     { type: 'mysql-database', name: databaseName },
-    ...tables.flatMap(({ name, stores, indexes, lookups }) => {
-      const table = qualifyName(databaseName, name)
-      return [
-        { type: 'mysql-table', name: table, properties: { stores } },
-        ...Object.entries(indexes).map(([index, keys]) => ({
-          type: 'mysql-index',
-          name: index,
-          properties: { table, keys }
-        })),
-        ...lookups.map(lookup => ({
-          type: 'mysql-index',
-          name: lookup.name,
-          properties: {
-            table,
-            keys: `the virtual column of the same name, for the field ${lookup.field}`
-          }
-        }))
-      ]
-    })
+    ...tables.flatMap(
+      ({ name, stores, indexes, lookups, hasKey }): ProvisionedResource[] => {
+        const table = qualifyName(databaseName, name)
+        return [
+          { type: 'mysql-table', name: table, properties: { stores } },
+          ...Object.entries(indexes).map(([index, keys]) => ({
+            type: 'mysql-index',
+            name: index,
+            properties: { table, keys }
+          })),
+          ...lookups.map(lookup => ({
+            type: 'mysql-index',
+            name: lookup.name,
+            properties: {
+              table,
+              keys: `the virtual column of the same name, for the field ${lookup.field}`
+            }
+          })),
+          ...(hasKey
+            ? [
+                {
+                  type: 'mysql-column',
+                  name: `${table}.${quoteName(KEY_COLUMN_NAME)}`,
+                  properties: { table }
+                },
+                {
+                  type: 'mysql-index',
+                  name: KEY_COLUMN_NAME,
+                  properties: { table, keys: KEY_COLUMN_NAME, unique: true }
+                }
+              ]
+            : [])
+        ]
+      }
+    )
   ],
   runtimePermissions: {
     format: 'sql',
@@ -265,7 +311,7 @@ export const findMissingResources = async (
   if (!hasDatabase) {
     return [`MySQL database ${quoteName(databaseName)}`]
   }
-  return tables.flatMap(({ name, indexes, lookups }) => {
+  const missing = tables.flatMap(({ name, indexes, lookups }) => {
     const table = qualifyName(databaseName, name)
     if (!names.has(name)) {
       return [`MySQL table ${table}`]
@@ -274,12 +320,57 @@ export const findMissingResources = async (
       .filter(index => !names.has(`${name}.index.${index}`))
       .map(index => `MySQL index ${quoteName(index)} of ${table}`)
   })
+  return [
+    ...missing,
+    ...(await findMissingKeyResources(connection, databaseName, tables, names))
+  ]
 }
 
 /**
- * Creates the database and tables that don't exist, and adds indexes, and the columns of lookups, to tables that lack them.
- * It looks before it changes anything, since even a statement that has nothing to do can wait for every transaction that
+ * Finds what keeps the keys of workflows unique that their tables lack. It looks at what the index is, not only its name.
+ * @param names what the database has, from `findExisting`
+ * @returns a description of each
+ */
+const findMissingKeyResources = async (
+  connection: Queryable,
+  databaseName: string,
+  tables: MysqlTable[],
+  names: Set<string>
+): Promise<string[]> => {
+  const keyedTables = tables
+    .filter(({ name, hasKey }) => hasKey && names.has(name))
+    .map(({ name }) => name)
+  if (keyedTables.length === 0) {
+    return []
+  }
+  const withIndex = await findTablesWithKeyIndex(
+    connection,
+    databaseName,
+    keyedTables
+  )
+  return keyedTables.flatMap(name => {
+    const table = qualifyName(databaseName, name)
+    const missing: string[] = []
+    if (!names.has(`${name}.${KEY_COLUMN_NAME}`)) {
+      missing.push(describeKeyColumn(table))
+    }
+    if (!withIndex.has(name)) {
+      const advice = names.has(`${name}.index.${KEY_COLUMN_NAME}`)
+        ? ', whose name another index has: drop that one before you provision'
+        : ''
+      missing.push(`${describeKeyIndex(table)}${advice}`)
+    }
+    return missing
+  })
+}
+
+/**
+ * Creates the database and tables that don't exist, and adds indexes, and the columns of lookups and keys, to tables that
+ * lack them. It looks before it changes anything, since even a statement that has nothing to do can wait for every transaction that
  * uses the table. Several processes can do it at once.
+ * @throws ResourcesNotProvisioned if another index has the name of the one on a workflow's keys
+ * @throws WorkflowKeysDuplicated if rows have the same key already
+ * @throws TableLocked if transactions hold a table each time it tries
  */
 export const createMissingResources = async (
   connections: MysqlConnections,
@@ -300,23 +391,25 @@ export const createMissingResources = async (
     await run(connection, 'set session transaction read write')
     const { hasDatabase } = await findExisting(connection, databaseName, tables)
     if (!hasDatabase) {
-      await run(
+      await create(
         connection,
+        logger,
         `create database if not exists ${quoteName(databaseName)}`
       )
     }
     const { names } = await findExisting(connection, databaseName, tables)
     for (const { name, definition } of tables) {
       if (!names.has(name)) {
-        await run(
+        await create(
           connection,
+          logger,
           `create table if not exists ${qualifyName(databaseName, name)} (${definition}) ${TABLE_OPTIONS}`
         )
       }
     }
     // Another process may have created a table meanwhile, for a version with other lookups
     const created = await findExisting(connection, databaseName, tables)
-    for (const { name, indexes, lookups } of tables) {
+    for (const { name, indexes, lookups, hasKey } of tables) {
       const table = qualifyName(databaseName, name)
       const addIndex = async (index: string, definition: string) => {
         if (!created.names.has(`${name}.index.${index}`)) {
@@ -340,10 +433,76 @@ export const createMissingResources = async (
         }
         await addIndex(lookup.name, index)
       }
+      if (hasKey) {
+        if (!created.names.has(`${name}.${KEY_COLUMN_NAME}`)) {
+          await alter(
+            connection,
+            logger,
+            table,
+            KEY_COLUMN_NAME,
+            `add column ${KEY_COLUMN_DEFINITION}`
+          )
+        }
+        await addIndex(KEY_COLUMN_NAME, KEY_INDEX_DEFINITION).catch(
+          (error: unknown) => {
+            // Its message quotes a key
+            throw hasErrorNumber(error, ErrorNumber.DuplicateEntry)
+              ? new WorkflowKeysDuplicated(
+                  MYSQL_PERSISTENCE_NAME,
+                  table,
+                  KEY_COLUMN_NAME
+                )
+              : error
+          }
+        )
+      }
+    }
+    if (tables.some(({ hasKey }) => hasKey)) {
+      // An index that was there may not be the right one, which would otherwise only be found once the service starts
+      const provisioned = await findExisting(connection, databaseName, tables)
+      const missing = await findMissingKeyResources(
+        connection,
+        databaseName,
+        tables,
+        provisioned.names
+      )
+      if (missing.length) {
+        throw new ResourcesNotProvisioned(MYSQL_PERSISTENCE_NAME, missing)
+      }
     }
   } finally {
     // The settings of its session are only for this
     connection.destroy()
+  }
+}
+
+/**
+ * Creates a database or table. Several processes that do so at once can deadlock in the server's own tables, and nothing is
+ * kept of one that did, so it tries again.
+ */
+const create = async (
+  connection: Queryable,
+  logger: Logger,
+  statement: string
+): Promise<void> => {
+  for (let tries = 1; ; tries++) {
+    try {
+      await run(connection, statement)
+      return
+    } catch (error) {
+      if (
+        tries === CREATE_TRIES ||
+        !hasErrorNumber(error, ErrorNumber.Deadlock)
+      ) {
+        throw error
+      }
+      logger.debug(
+        'Creating a database or table deadlocked, so it is tried again',
+        { tries }
+      )
+    }
+    // Not all at the same moment again
+    await sleep(Math.random() * MAX_CREATE_RETRY_DELAY_MS * tries)
   }
 }
 

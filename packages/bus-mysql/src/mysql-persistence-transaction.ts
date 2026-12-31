@@ -26,8 +26,11 @@ import {
  * What a transaction does, other than ending it. All but `removeIncomingMessage` do it on its connection.
  */
 export interface TransactionOperations extends Pick<
-  PersistenceTransaction,
-  'getWorkflowState' | 'saveWorkflowState' | 'storeOutgoingMessages'
+  Required<PersistenceTransaction>,
+  | 'getWorkflowState'
+  | 'saveWorkflowState'
+  | 'insertWorkflowState'
+  | 'storeOutgoingMessages'
 > {
   /**
    * @returns the record, or `undefined` if the endpoint had already handled the message
@@ -170,13 +173,22 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
       return this.inTurn(async () => this.operations.getWorkflowState(query))
     }
 
-  saveWorkflowState: PersistenceTransaction['saveWorkflowState'] =
-    async workflowState => {
-      this.assertActive('saveWorkflowState')
-      return this.inTurn(async () =>
-        this.operations.saveWorkflowState(workflowState)
-      )
-    }
+  // Methods, so that the bus can tell when something overrides the first on a transaction and not the second
+  async saveWorkflowState(
+    ...args: Parameters<PersistenceTransaction['saveWorkflowState']>
+  ): Promise<void> {
+    this.assertActive('saveWorkflowState')
+    return this.inTurn(async () => this.operations.saveWorkflowState(...args))
+  }
+
+  async insertWorkflowState(
+    ...args: Parameters<
+      NonNullable<PersistenceTransaction['insertWorkflowState']>
+    >
+  ): Promise<void> {
+    this.assertActive('insertWorkflowState')
+    return this.inTurn(async () => this.operations.insertWorkflowState(...args))
+  }
 
   async storeOutgoingMessages(
     ...args: Parameters<PersistenceTransaction['storeOutgoingMessages']>

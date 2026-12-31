@@ -29,6 +29,7 @@ export const mysqlTestTransaction = (client: {
     {
       getWorkflowState: async () => [],
       saveWorkflowState: async () => undefined,
+      insertWorkflowState: async () => undefined,
       storeOutgoingMessages: async () => [],
       recordIncomingMessage: async () => ({
         messageId: '',
