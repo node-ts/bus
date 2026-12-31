@@ -114,10 +114,14 @@ The table of a workflow that's [started by a key](/guide/workflows/creating-a-wo
 - Only the table's owner can add a column, as for [parked messages](#parked-messages).
 - Adding the column takes an instant. Creating the index blocks writes to the table while Postgres reads it once, so for a very large table, add the column and then the index yourself first, with `CREATE UNIQUE INDEX CONCURRENTLY` and the name and predicate that `bus provision --dry-run --json` lists.
 - Both have to wait for open transactions that use the table, and other messages of the workflow wait behind them. So each gives up after 2 seconds and tries 5 times, then fails with `WorkflowTableLocked`. Run it again when no long handler is running.
-- An index of that name that isn't unique, or has another predicate, is reported by `initialize()`. Drop it and provision again.
+- `bus provision` and `initialize()` both refuse an index of that name that isn't unique, or has another predicate. Drop it and provision again.
+- They also refuse one that isn't valid. `CREATE INDEX CONCURRENTLY` shows its index before it's done, and leaves it behind if it fails, such as because two rows have the same key. Wait until it's done, or drop it if it failed.
+- If rows have the same key already, such as after the index was dropped, provisioning fails with `WorkflowKeysDuplicated`. Decide which instance keeps it, and set the `workflow_key` of the others to `null`.
 - To let a completed instance's key be used again without deleting its row, set its `workflow_key` to `null`, and clear or change the key's field in `data`.
 
-Messages that start the same key at once wait for each other, each with a connection of the pool.
+Messages that start the same key at once wait for each other, each with a connection of the pool, for up to a second. Then the message is [put back and tried again](/guide/workflows/creating-a-workflow#while-another-message-holds-the-key). The limit is a `lock_timeout` on the statement that inserts the state. Your own queries in the transaction keep the `lock_timeout` they had.
+
+Services that share a schema need [different state names](/guide/workflows/creating-a-workflow#what-it-doesnt-do).
 
 ### Runtime permissions
 

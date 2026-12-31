@@ -41,13 +41,14 @@ export interface DocumentStore {
     filter: Record<string, unknown>
   ): Promise<number>
   /**
-   * Replaces a document only if it still has the expected version
-   * @returns whether the document was replaced
+   * Changes the given fields of the document with that id, and leaves its others as they are, only if it still has the
+   * expected version
+   * @returns whether the document was changed
    */
-  replaceIfVersion(
+  updateIfVersion(
     collection: string,
     expectedVersion: number,
-    document: StoredWorkflowState
+    changes: Omit<StoredWorkflowState, 'key'>
   ): Promise<boolean>
 }
 

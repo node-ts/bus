@@ -72,12 +72,12 @@ export class MyPersistence implements Persistence {
         name: collectionName(workflowStateType),
         indexedFields: lookupFields,
         // Only the workflows that are started by a key
-        uniqueFields: hasKey ? ['key'] : []
+        ...(hasKey && { uniqueFields: ['key'] })
       })
     )
     if (!dryRun) {
       await this.store.connect()
-      for (const { name, indexedFields, uniqueFields } of collections) {
+      for (const { name, indexedFields, uniqueFields = [] } of collections) {
         await this.store.createCollection(name, indexedFields)
         for (const field of uniqueFields) {
           await this.store.createUniqueIndex(name, field)
@@ -86,10 +86,10 @@ export class MyPersistence implements Persistence {
     }
     return {
       adapter: 'MyPersistence',
-      resources: collections.map(({ name, indexedFields, uniqueFields }) => ({
+      resources: collections.map(({ name, ...properties }) => ({
         type: 'collection',
         name,
-        properties: { indexedFields, uniqueFields }
+        properties
       }))
     }
   }
@@ -121,8 +121,9 @@ export class MyPersistence implements Persistence {
       await this.store.insert(collection, document)
       return
     }
-    // Optimistic concurrency: only save over the version that was read
-    const saved = await this.store.replaceIfVersion(
+    // Optimistic concurrency: only save over the version that was read. Change these fields and no others: a workflow
+    // that's started by a key would lose its key if the whole document was replaced.
+    const saved = await this.store.updateIfVersion(
       collection,
       workflowState.$version,
       document

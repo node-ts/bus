@@ -90,8 +90,16 @@ Register the workflow on a bus with [`withOutbox()`](/guide/outbox):
 <<< @/snippets/workflows/starting-by-key.ts#register
 
 ::: warning Use the outbox
-Without `withOutbox()`, there's still one instance for each key, but the state is saved before the messages that the handler sent. If the broker then refuses one, the message is retried and finds the instance: with `ignore`, what it sent is lost. If you can't use the outbox, use `continue`, send the messages again when the instance is running, and have their handlers skip copies.
+Without `withOutbox()`, there's still one instance for each key, but the state is saved before the messages that the handler sent. If the broker then refuses one, or the process stops in between, the message is retried and finds the instance: with `ignore`, what it sent is lost. If you can't use the outbox, use `continue`, send the messages again when the instance is running, and have their handlers skip copies.
 :::
+
+### While another message holds the key
+
+With the outbox, a start holds its key until all handlers of its message have finished, since they share a transaction. Other messages that start the same key can't know yet whether there'll be an instance. Each waits for up to a second, and is then put back and handled again 2 to 5 seconds later, until the first has finished. That alone never dead-letters a message, however long it takes, and messages for other keys carry on.
+
+- **Each try runs the message's other handlers again**, and takes a worker and a connection for up to a second. If hundreds of messages for one key arrive while a handler takes long, other messages slow down too. Keep handlers of a starting message short, and leave slow work to the handler of a message they send.
+- **On RabbitMQ, Redis and Postgres it doesn't count as a failed attempt.** On the other transports it does, so the message has fewer attempts left for a real failure. SQS also counts for itself, and moves a message to the dead letter queue after its [`maxReceiveCount`](/transports/amazon-sqs#configuration), 15 by default. With the default retries that takes over 41 minutes. If yours are quicker, raise it so that they last longer than your slowest handler.
+- **If a process hangs, its key is held until the database ends its transaction.** MongoDB does that after a minute. Postgres only does it if you set `idle_in_transaction_session_timeout`, which has to be longer than your slowest handler.
 
 ### After it completes
 
@@ -115,7 +123,9 @@ The bus never logs a key, or puts it in an error.
 
 - **It doesn't stop a handler from running twice.** Copies that arrive together may each run it, even with `ignore`, and all but one then fail to save and are retried. Only one's state and messages are kept, but anything else the handler did, such as calling an API, happened more than once. Leave that to the handler of a message that it sends.
 - **It isn't quick for a busy key.** With `continue`, many messages at once for one key conflict, and are retried one after another.
-- **It only covers instances started with a key.** One saved before the workflow had a key is found by its field, and continues. But while old and new versions of the service run side by side, an old one can still start a second instance.
+- **It only covers instances started with a key.** One saved before the workflow had a key is found by its field, and continues. But while old and new versions of the service run side by side, an old one can still start a second instance. If an instance was saved without a value for the field, and a handler sets it later, the bus doesn't check whether another has that key.
+- **It doesn't follow a field that's renamed.** With another `mapsTo`, or another `$name` for the state, instances that are running aren't found, and a message starts a second one. Let them complete first, or change their rows with the service stopped.
+- **It doesn't tell services apart.** A key is unique for a state's `$name` in its Postgres schema or MongoDB database. If two services share both, an order that's sent to each only starts in one of them, and the other ignores it or continues that instance. Nothing can warn you of that, so give each service a schema or database of its own, or each state a `$name` of its own, such as `billing/order`. Without keys, they'd already find each other's instances with `when`.
 
 ::: tip Sharing a mapping
 A mapping that's annotated as `MessageWorkflowMapping` can't be passed to `startedBy`, since that type lets `lookup` return `undefined`. Keep it in a `const` without an annotation, as `byOrderId` is above, and add `ifRunning` where it's used.

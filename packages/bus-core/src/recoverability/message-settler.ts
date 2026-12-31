@@ -73,6 +73,18 @@ const keyHeldDelay = (): Milliseconds =>
   )
 
 /**
+ * Whether handling a message failed because the key of a workflow it starts is held. An error that can't be read, such as a
+ * revoked Proxy, isn't that, and mustn't stop the message from being settled.
+ */
+const isCausedByHeldKey = (error: unknown): boolean => {
+  try {
+    return causedBy(error, [WorkflowKeyHeld])
+  } catch {
+    return false
+  }
+}
+
+/**
  * Creates `requestedSettlement()` for one message, reading its own lifecycle context however late it's called
  * @param readLifecycle reads the lifecycle context of that message
  */
@@ -209,7 +221,7 @@ export class MessageSettler<TTransportMessage> {
       HandlerNotRegistered
     )
     // Whatever else failed. In Postgres, its other handlers' statements fail with it.
-    const isKeyHeld = causedBy(handlingFailure?.error, [WorkflowKeyHeld])
+    const isKeyHeld = isCausedByHeldKey(handlingFailure?.error)
     if (handlingFailure && !isUnhandled) {
       this.logger[isShuttingDown || isKeyHeld ? 'warn' : 'error'](
         'Message was unsuccessfully handled',

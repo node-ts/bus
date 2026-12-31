@@ -140,7 +140,9 @@ export class MongodbPersistenceTransaction implements PersistenceTransaction {
   }
 
   async insertWorkflowState(
-    ...args: Parameters<Required<PersistenceTransaction>['insertWorkflowState']>
+    ...args: Parameters<
+      NonNullable<PersistenceTransaction['insertWorkflowState']>
+    >
   ): Promise<void> {
     this.assertActive('insertWorkflowState')
     return this.run(async () => this.operations.insertWorkflowState(...args))

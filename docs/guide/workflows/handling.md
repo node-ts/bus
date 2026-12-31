@@ -60,7 +60,7 @@ With `retry`, the message fails with `WorkflowInstanceNotFound`, and the [recove
 
 - **The message's other handlers wait too.** They run again on each try, and what they save and send isn't kept until the instance is found. If other handlers need the message, let it start the workflow instead.
 - **A message for a completed instance is still ignored**, but only while the instance is in the database. If you delete completed instances, their late messages are retried and dead-lettered.
-- A message with no value to look up is ignored, as retrying can't help.
+- A message with no value to look up is ignored, as retrying can't help. So is one whose value [can never be a key](/guide/workflows/creating-a-workflow#what-can-be-a-key), if the workflow is started by that field.
 
 ## Mapping by message attributes
 

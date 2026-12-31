@@ -130,7 +130,9 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
   }
 
   async insertWorkflowState(
-    ...args: Parameters<Required<PersistenceTransaction>['insertWorkflowState']>
+    ...args: Parameters<
+      NonNullable<PersistenceTransaction['insertWorkflowState']>
+    >
   ): Promise<void> {
     this.assertActive('insertWorkflowState')
     return this.operations.insertWorkflowState(...args)

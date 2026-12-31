@@ -256,7 +256,8 @@ export class WorkflowMapper<
    * before the workflow had a key is found by the field too.
    *
    * Use it with `withOutbox()`. Without that, the state is saved before the messages the handler sent. If the broker then
-   * refuses one, the message is retried, finds the instance, and with `ifRunning: 'ignore'` never sends it.
+   * refuses one, or the process stops in between, the message is retried, finds the instance, and with
+   * `ifRunning: 'ignore'` never sends it.
    * @param message The message that starts the workflow: a message class, or a definition from `defineCommand` or
    * `defineEvent`
    * @param workflowHandler The name of the workflow method that handles `message`. The state it gets has the key. With
