@@ -1,4 +1,7 @@
 export * from './outgoing-message-stored-concurrently'
 export * from './persistence-not-configure'
+export * from './workflow-key-conflict'
+export * from './workflow-key-held'
+export * from './workflow-keys-duplicated'
 export * from './workflow-state-not-initialized'
 export * from './workflow-state-version-conflict'

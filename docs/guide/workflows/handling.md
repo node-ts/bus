@@ -47,6 +47,21 @@ When `ItemShipped` arrives, `lookup` gets its `itemId`, and the bus finds the ru
 
 Mapping by fields suits messages that the workflow didn't cause, which don't carry its id.
 
+## Messages that arrive early
+
+Messages can arrive in another order than they were sent in. By default, a message that finds no instance is deleted, and the bus logs a warning. If one can arrive before the message that starts the workflow, there are two ways to keep it:
+
+- **Let it start the workflow too**, with a mapping and [`ifRunning: 'continue'`](/guide/workflows/creating-a-workflow#when-messages-arrive-in-any-order). Nothing waits, so prefer this when the message says enough to start with.
+- **Retry it until the instance is there**, with `ifNotFound: 'retry'`:
+
+<<< @/snippets/workflows/starting-by-key.ts#early
+
+With `retry`, the message fails with `WorkflowInstanceNotFound`, and the [recoverability policy](/guide/recoverability) retries it, by default for about 41 minutes, and then dead-letters it. Know this before you use it:
+
+- **The message's other handlers wait too.** They run again on each try, and what they save and send isn't kept until the instance is found. If other handlers need the message, let it start the workflow instead.
+- **A message for a completed instance is still ignored**, but only while the instance is in the database. If you delete completed instances, their late messages are retried and dead-lettered.
+- A message with no value to look up is ignored, as retrying can't help. So is one whose value [can never be a key](/guide/workflows/creating-a-workflow#what-can-be-a-key), if the workflow is started by that field.
+
 ## Mapping by message attributes
 
 `lookup` also gets the message's attributes, so a workflow can be found by an attribute instead:

@@ -3,6 +3,7 @@ import {
   inboxTests,
   outboxTests,
   scheduledMessageRoundTripTests,
+  workflowKeyTests,
   workflowStateRoundTripTests
 } from '@node-ts/bus-test'
 import { createPool, Pool, PoolOptions } from 'mysql2/promise'
@@ -20,7 +21,10 @@ const suiteDatabaseNames = {
   roundTrip: 'bus_session_round_trip_tests',
   scheduled: 'bus_session_scheduled_tests',
   outbox: 'bus_session_outbox_tests',
-  inbox: 'bus_session_inbox_tests'
+  inbox: 'bus_session_inbox_tests',
+  // Named after the stores of workflowKeyTests
+  keys: 'bus_session_keys',
+  keysOutbox: 'bus_session_keys_outbox'
 }
 
 const workflows = [
@@ -73,7 +77,9 @@ const UNUSUAL_SETTINGS = [
   'set session completion_type = 1',
   'set session sql_safe_updates = 1',
   "set session sql_mode = 'ANSI,NO_BACKSLASH_ESCAPES'",
-  'set session autocommit = 0'
+  'set session autocommit = 0',
+  'set session unique_checks = 0',
+  'set session innodb_lock_wait_timeout = 3600'
 ]
 
 /**
@@ -264,5 +270,7 @@ describe('MysqlPersistence', () => {
     outboxTests(createUnusualSut(suiteDatabaseNames.outbox))
 
     inboxTests(createUnusualSut(suiteDatabaseNames.inbox))
+
+    workflowKeyTests(store => createUnusualSut(`bus_session_${store}`))
   })
 })

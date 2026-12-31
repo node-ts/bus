@@ -60,7 +60,8 @@ A workflow has no state machine and no base class to extend, unless you want one
 
 ### Workflows
 
-- **A starting message always starts a new instance.** Both .NET libraries first look for an instance that the message correlates to. Here, two messages for the same order start two workflows, so [make the start idempotent](/guide/workflows#reliability) if that can happen. `withOutbox()` skips a second copy of one message, not a second message for the same order.
+- **A starting message starts a new instance, unless you give it a key.** Both .NET libraries first look for an instance that the message correlates to. Here, that takes a mapping on [`startedBy`](/guide/workflows/creating-a-workflow#one-instance-for-each-key), with `ifRunning: 'continue'` to do the same as they do. Without one, two messages for the same order start two workflows. `withOutbox()` skips a second copy of one message, not a second message for the same order.
+- **A completed instance keeps its key.** In NServiceBus, a message that starts a saga starts another once the first is complete, since its data is deleted. Here it's ignored, unless the mapping has [`ifCompleted: 'startNew'`](/guide/workflows/creating-a-workflow#after-it-completes).
 - **State is returned, not changed.** The state a handler gets is read-only. Return the fields to update.
 - **Correlation follows the messages.** Messages sent from a workflow carry its id, and so do the messages sent while handling those, so they [find their instance](/guide/workflows/handling#default-mapping) without a mapping, events included. NServiceBus does this for replies to a saga.
 - **Completed state is kept**, with the status `complete`. Delete old rows yourself if you don't want them.
@@ -86,17 +87,17 @@ The libraries don't read each other's messages. To connect a Node.js service to 
 
 ## What's missing
 
-| Missing                                                                | Instead                                                                                                                                        |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| A dashboard, such as ServicePulse or MassTransit's (in early access)   | Your broker's tools, [failure metadata](/guide/recoverability#failure-metadata) on each dead letter, and [OpenTelemetry](/guide/opentelemetry) |
-| An audit queue, as in NServiceBus                                      | [Middleware](/guide/middleware#auditing-handled-messages) that records handled messages                                                        |
-| Waiting for a reply, as with callbacks or MassTransit's request client | A workflow that [handles the reply](/guide/workflows/request-reply)                                                                            |
-| Routing slips, as in MassTransit                                       | A workflow that sends each step's command, and the ones that undo them                                                                         |
-| Job consumers, as in MassTransit                                       | [A task for each job](/guide/long-running-processes)                                                                                           |
-| Claim check for large data (DataBus, `MessageData`)                    | Store the data yourself and send its key                                                                                                       |
-| `Fault<T>` events, as in MassTransit                                   | Publish an event of your own when a step can't succeed                                                                                         |
-| A handler for messages whose saga isn't found, as in NServiceBus       | The bus deletes the message, and logs a warning, or only a debug message if the workflow has completed                                         |
-| Cancelling a scheduled message, as MassTransit can on some transports  | [Ignore it](/guide/workflows/timeouts#when-the-step-already-happened) when it arrives                                                          |
+| Missing                                                                | Instead                                                                                                                                           |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A dashboard, such as ServicePulse or MassTransit's (in early access)   | Your broker's tools, [failure metadata](/guide/recoverability#failure-metadata) on each dead letter, and [OpenTelemetry](/guide/opentelemetry)    |
+| An audit queue, as in NServiceBus                                      | [Middleware](/guide/middleware#auditing-handled-messages) that records handled messages                                                           |
+| Waiting for a reply, as with callbacks or MassTransit's request client | A workflow that [handles the reply](/guide/workflows/request-reply)                                                                               |
+| Routing slips, as in MassTransit                                       | A workflow that sends each step's command, and the ones that undo them                                                                            |
+| Job consumers, as in MassTransit                                       | [A task for each job](/guide/long-running-processes)                                                                                              |
+| Claim check for large data (DataBus, `MessageData`)                    | Store the data yourself and send its key                                                                                                          |
+| `Fault<T>` events, as in MassTransit                                   | Publish an event of your own when a step can't succeed                                                                                            |
+| A handler for messages whose saga isn't found, as in NServiceBus       | The bus deletes the message, and logs a warning, or [retries it](/guide/workflows/handling#messages-that-arrive-early) with `ifNotFound: 'retry'` |
+| Cancelling a scheduled message, as MassTransit can on some transports  | [Ignore it](/guide/workflows/timeouts#when-the-step-already-happened) when it arrives                                                             |
 
 There are fewer adapters too: see [Transports](/transports) and [Persistence](/persistence) for the ones maintained here, or [write your own](/transports/custom). The rest of what the library leaves out is in [Comparison](/guide/comparison#what-this-library-doesn-t-do).
 

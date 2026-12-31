@@ -1,6 +1,18 @@
-import { MongoErrorLabel, MongoServerError } from 'mongodb'
-import { MongoServerError as MongoServerErrorOf7 } from 'mongodb-7'
-import { hasDriverErrorCode, hasDriverErrorLabel } from './driver-error'
+import {
+  MongoErrorLabel,
+  MongoServerError,
+  MongoWriteConcernError
+} from 'mongodb'
+import {
+  MongoServerError as MongoServerErrorOf7,
+  MongoWriteConcernError as MongoWriteConcernErrorOf7
+} from 'mongodb-7'
+import {
+  hasDriverErrorCode,
+  hasDriverErrorLabel,
+  isUnconfirmedWrite,
+  writeRefusalOf
+} from './driver-error'
 
 const WRITE_CONFLICT_CODE = 112
 const { TransientTransactionError, UnknownTransactionCommitResult } =
@@ -41,6 +53,37 @@ describe('driver-error', () => {
   })
 
   describe.each([
+    ["the persistence's copy of the driver", MongoWriteConcernError],
+    ['another copy of the driver', MongoWriteConcernErrorOf7]
+  ])(
+    'when a write was not confirmed in time, with %s',
+    (_copy, WriteConcernError) => {
+      const writeConcernError = {
+        code: 50,
+        errmsg: 'operation exceeded time limit'
+      }
+
+      it('should say so if it was made, and not that it was refused', () => {
+        const error = new WriteConcernError({ ok: 1, n: 1, writeConcernError })
+        expect(isUnconfirmedWrite(error)).toEqual(true)
+        expect(writeRefusalOf(error)).toBeUndefined()
+      })
+
+      it('should give why it was refused if it was', () => {
+        const refusal = { index: 0, code: 11000, keyPattern: { key: 1 } }
+        const error = new WriteConcernError({
+          ok: 1,
+          n: 0,
+          writeErrors: [refusal],
+          writeConcernError
+        })
+        expect(isUnconfirmedWrite(error)).toEqual(false)
+        expect(writeRefusalOf(error)).toEqual(refusal)
+      })
+    }
+  )
+
+  describe.each([
     [
       'an error of the application with the same code and labels',
       Object.assign(new Error('Write conflict'), writeConflict)
@@ -65,6 +108,11 @@ describe('driver-error', () => {
       expect(hasDriverErrorCode(error, code ?? WRITE_CONFLICT_CODE)).toEqual(
         false
       )
+    })
+
+    it('should not say that a write was refused or not confirmed', () => {
+      expect(writeRefusalOf(error)).toBeUndefined()
+      expect(isUnconfirmedWrite(error)).toEqual(false)
     })
 
     it('should not recognise its labels', () => {

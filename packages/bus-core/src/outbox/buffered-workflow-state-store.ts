@@ -1,4 +1,7 @@
-import { Persistence } from '../workflow/persistence'
+import {
+  InsertWorkflowStateOptions,
+  Persistence
+} from '../workflow/persistence'
 import { WorkflowState } from '../workflow/workflow-state'
 import { WorkflowStateStore } from './unit-of-work-context'
 
@@ -31,6 +34,10 @@ export class BufferedWorkflowStateStore<
   private pendingSaves: {
     workflowState: WorkflowState
     savedBy: TSavedBy | undefined
+    /**
+     * The key to insert it with, if it's a new state of a workflow that has one
+     */
+    insert?: InsertWorkflowStateOptions
   }[] = []
 
   /**
@@ -54,9 +61,21 @@ export class BufferedWorkflowStateStore<
     })
   }
 
+  async insertWorkflowState<TWorkflowState extends WorkflowState>(
+    workflowState: TWorkflowState,
+    options: InsertWorkflowStateOptions
+  ): Promise<void> {
+    this.pendingSaves.push({
+      workflowState,
+      savedBy: this.currentHandlerCall(),
+      insert: options
+    })
+  }
+
   /**
    * Saves the held workflow state to the persistence, in the order it was saved, checking its `$version` as each is
-   * saved. It stops at the first save that fails, such as one whose state was saved elsewhere since it was read.
+   * saved, and that no other state has its key as each is inserted. It stops at the first save that fails, such as one
+   * whose state was saved elsewhere since it was read.
    * There's no transaction, so the saves made before it are kept.
    * @returns the handler calls whose state was kept, and the error of the save that failed, if one did
    */
@@ -66,7 +85,15 @@ export class BufferedWorkflowStateStore<
     const savedBy = new Set<TSavedBy>()
     for (const pendingSave of pendingSaves) {
       try {
-        await this.persistence.saveWorkflowState(pendingSave.workflowState)
+        if (pendingSave.insert) {
+          // The registry has checked that the persistence has it
+          await this.persistence.insertWorkflowState!(
+            pendingSave.workflowState,
+            pendingSave.insert
+          )
+        } else {
+          await this.persistence.saveWorkflowState(pendingSave.workflowState)
+        }
       } catch (error) {
         return { savedBy, failure: { error } }
       }

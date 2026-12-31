@@ -1,9 +1,16 @@
 export * from './define-workflow'
 export * from './error'
-export * from './message-workflow-mapping'
+export {
+  CheckedWorkflowMapping,
+  MessageWorkflowMapping,
+  StartingWorkflowState,
+  WorkflowLookupValue,
+  WorkflowStartMapping
+} from './message-workflow-mapping'
 export {
   BeginTransactionOptions,
   InMemoryPersistence,
+  InsertWorkflowStateOptions,
   OutgoingMessageStoredConcurrently,
   PersistedWorkflow,
   Persistence,
@@ -12,6 +19,9 @@ export {
   PersistenceNotConfigured,
   PersistenceProvisionOptions,
   PersistenceTransaction,
+  WorkflowKeyConflict,
+  WorkflowKeyHeld,
+  WorkflowKeysDuplicated,
   WorkflowStateNotInitialized,
   WorkflowStateQuery,
   WorkflowStateVersionConflict

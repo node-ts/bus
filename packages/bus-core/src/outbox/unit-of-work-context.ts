@@ -6,7 +6,7 @@ import { Persistence } from '../workflow/persistence'
  */
 export type WorkflowStateStore = Pick<
   Persistence,
-  'getWorkflowState' | 'saveWorkflowState'
+  'getWorkflowState' | 'saveWorkflowState' | 'insertWorkflowState'
 >
 
 /**
