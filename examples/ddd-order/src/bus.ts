@@ -1,4 +1,10 @@
 import { Bus } from '@node-ts/bus-core'
+import {
+  PostgresPersistence,
+  PostgresTransport,
+  postgresTransaction
+} from '@node-ts/bus-postgres'
+import { busStore } from '@node-ts/ddd'
 import { cancelOrderHandler, paymentReceivedHandler } from './order-handlers.js'
 import { orderRepository } from './order-repository.js'
 import { orderStore } from './order-store.js'
@@ -8,13 +14,19 @@ import {
   orderPlacedHandler,
   refundDueHandler
 } from './other-services.js'
-import { createPersistence, createTransport } from './postgres.js'
+import { connection } from './postgres.js'
 
-export const orders = orderRepository(orderStore)
+const schemaName = 'bus'
+
+// The same queries, in the transaction that the bus opens
+export const orders = orderRepository(busStore(orderStore, postgresTransaction))
 
 export const bus = Bus.configure()
-  .withTransport(createTransport())
-  .withPersistence(createPersistence())
+  // Queues the messages in Postgres too, so there's no broker to run
+  .withTransport(
+    new PostgresTransport({ connection, schemaName, queueName: 'orders' })
+  )
+  .withPersistence(new PostgresPersistence({ connection, schemaName }))
   // Creates the bus' own tables as it starts. In production, `bus provision` does that when you deploy.
   .withAutoProvision()
   // Handles each message in a transaction, which the repository needs

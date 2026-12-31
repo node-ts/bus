@@ -1,32 +1,21 @@
-import { Aggregate } from '@node-ts/ddd'
+import { Aggregate, DomainEvent } from '@node-ts/ddd'
 
 // #region events
-export class OrderPlaced {
-  readonly type = 'OrderPlaced'
-  constructor(readonly total: number) {}
-}
+export class OrderPlaced extends DomainEvent('OrderPlaced')<{
+  total: number
+}> {}
 
-export class OrderPaid {
-  readonly type = 'OrderPaid'
-}
+export class OrderPaid extends DomainEvent('OrderPaid') {}
 
-export class OrderCancelled {
-  readonly type = 'OrderCancelled'
-  constructor(readonly reason: string) {}
-}
+export class OrderCancelled extends DomainEvent('OrderCancelled')<{
+  reason: string
+}> {}
 
-export class CancellationRefused {
-  readonly type = 'CancellationRefused'
-}
+export class CancellationRefused extends DomainEvent('CancellationRefused') {}
 
-export class RefundDue {
-  readonly type = 'RefundDue'
-  constructor(readonly amount: number) {}
-}
+export class RefundDue extends DomainEvent('RefundDue')<{ amount: number }> {}
 
-export class NoteChanged {
-  readonly type = 'NoteChanged'
-}
+export class NoteChanged extends DomainEvent('NoteChanged') {}
 
 export type OrderEvent =
   | OrderPlaced
@@ -51,6 +40,9 @@ export interface OrderState {
   readonly status: 'awaiting-payment' | 'paid' | 'cancelled' | 'refund-due'
   readonly note?: string
 }
+
+/** What it takes to place an order */
+export type NewOrder = Pick<OrderState, 'id' | 'lines'>
 // #endregion state
 
 export class OrderInvalid extends Error {}
@@ -61,7 +53,7 @@ export const totalOf = (lines: readonly OrderLine[]): number =>
 // #region aggregate
 export class Order extends Aggregate<OrderState, OrderEvent> {
   // #region place
-  static place(id: string, lines: readonly OrderLine[]): Order {
+  static place({ id, lines }: NewOrder): Order {
     if (lines.length === 0) {
       throw new OrderInvalid('An order needs at least one line')
     }
@@ -73,18 +65,15 @@ export class Order extends Aggregate<OrderState, OrderEvent> {
       throw new OrderInvalid('A quantity is a whole number of at least 1')
     }
     const order = new Order({ id, lines, status: 'awaiting-payment' })
-    order.record(new OrderPlaced(totalOf(lines)))
+    order.record(new OrderPlaced({ total: totalOf(lines) }))
     return order
   }
   // #endregion place
 
   // #region cancel
-  cancel(reason: string): void {
+  cancel({ reason }: { reason: string }): void {
     if (this.state.status === 'awaiting-payment') {
-      this.record(new OrderCancelled(reason), {
-        ...this.state,
-        status: 'cancelled'
-      })
+      this.record(new OrderCancelled({ reason }), { status: 'cancelled' })
     } else if (this.state.status === 'paid') {
       // The order stays as it is, and whoever asked hears about it
       this.record(new CancellationRefused())
@@ -94,18 +83,18 @@ export class Order extends Aggregate<OrderState, OrderEvent> {
 
   pay(): void {
     if (this.state.status === 'awaiting-payment') {
-      this.record(new OrderPaid(), { ...this.state, status: 'paid' })
+      this.record(new OrderPaid(), { status: 'paid' })
     } else if (this.state.status === 'cancelled') {
       // The money came too late, so it goes back
-      this.record(new RefundDue(totalOf(this.state.lines)), {
-        ...this.state,
+      this.record(new RefundDue({ amount: totalOf(this.state.lines) }), {
         status: 'refund-due'
       })
     }
   }
 
-  changeNote(note: string): void {
-    this.record(new NoteChanged(), { ...this.state, note })
+  changeNote({ note }: { note?: string }): void {
+    // Without a note, this removes the one it had
+    this.record(new NoteChanged(), { note })
   }
 }
 // #endregion aggregate

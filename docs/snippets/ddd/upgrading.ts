@@ -1,9 +1,8 @@
-import { Aggregate } from '@node-ts/ddd'
+import { Aggregate, DomainEvent } from '@node-ts/ddd'
 
-class OrderCancelled {
-  readonly type = 'OrderCancelled'
-  constructor(readonly reason: string) {}
-}
+class OrderCancelled extends DomainEvent('OrderCancelled')<{
+  reason: string
+}> {}
 
 interface OrderState {
   readonly id: string
@@ -12,12 +11,9 @@ interface OrderState {
 
 // #region aggregate
 export class Order extends Aggregate<OrderState, OrderCancelled> {
-  cancel(reason: string): void {
+  cancel({ reason }: { reason: string }): void {
     if (this.state.status === 'awaiting-payment') {
-      this.record(new OrderCancelled(reason), {
-        ...this.state,
-        status: 'cancelled'
-      })
+      this.record(new OrderCancelled({ reason }), { status: 'cancelled' })
     }
   }
 }

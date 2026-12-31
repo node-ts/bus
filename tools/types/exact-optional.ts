@@ -80,10 +80,14 @@ import {
   transportTests
 } from '@node-ts/bus-test'
 import {
+  Aggregate,
+  AggregateChange,
+  AggregateState,
   AggregateStore,
+  BusContext,
   defineRepository,
-  StoreContext,
-  UnitOfWork
+  DomainEvent,
+  PublishOption
 } from '@node-ts/ddd'
 // The application's own drivers, which it can pass to the packages
 import { SNSClient } from '@aws-sdk/client-sns'
@@ -151,8 +155,8 @@ takesUndefined<Rejected<GenerateMessageTypesOptions>>()
 takesUndefined<Rejected<TransportTestOptions>>()
 takesUndefined<Rejected<TransportAttributeLimits>>()
 takesUndefined<Rejected<TransportConnectionTestOptions>>()
-takesUndefined<Rejected<StoreContext>>()
-takesUndefined<Rejected<Pick<UnitOfWork, 'transaction'>>>()
+takesUndefined<Rejected<Pick<BusContext, 'transaction'>>>()
+takesUndefined<Rejected<PublishOption<AggregateState, DomainEvent, unknown>>>()
 
 const postgresConnection = { connection: {}, schemaName: 'bus' }
 const mysqlConnection = { connection: {}, databaseName: 'bus' }
@@ -231,11 +235,16 @@ interface OrderState {
 interface NoteChanged {
   readonly type: 'note-changed'
 }
+export class Order extends Aggregate<OrderState, NoteChanged> {
+  removeNote(): void {
+    this.record({ type: 'note-changed' }, { note: undefined })
+  }
+}
 export const changeNote = async (
-  store: AggregateStore<OrderState>
-): Promise<OrderState> =>
+  store: AggregateStore<OrderState, BusContext>
+): Promise<AggregateChange<OrderState, NoteChanged>> =>
   bus.build().transaction(async ctx =>
-    defineRepository<OrderState, NoteChanged>({
+    defineRepository<OrderState, NoteChanged, BusContext>({
       name: 'Order',
       store,
       publish: { 'note-changed': 'private' }

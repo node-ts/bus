@@ -39,7 +39,9 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
   /**
    * Delivers a message to the workflow, as the bus would.
    *
-   * A message the workflow is started by starts a new instance, which the scenario follows from then on. A message
+   * A message the workflow is started by starts a new instance, which the scenario follows from then on. If its
+   * `startedBy` has a mapping and the scenario's instance has the message's key, `ifRunning` and `ifCompleted` decide what
+   * happens, as on a bus: the instance handles the message, it isn't handled, or a new one starts. A message
    * it handles with `when` goes to the scenario's instance if it's running and the message maps to it. With a custom
    * mapping, its `lookup` must return the instance's `mapsTo` field. With the default mapping, the message must
    * carry the instance's `workflowId` sticky attribute, which it's given unless `attributes` set one, as messages
@@ -58,6 +60,10 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
    * @returns what the handler did, and the state after it
    * @throws MessageNotHandledByWorkflow if the workflow isn't started by and doesn't handle the message
    * @throws ReceivedMessageSchemaMismatch if the message doesn't match its schema, when the bus would dead-letter it
+   * @throws WorkflowKeyInvalid if the message starts the workflow by a key and has none, when the bus would dead-letter it
+   * @throws WorkflowKeyChanged if the handler returns another value for the key
+   * @throws WorkflowInstanceNotFound if the message is handled with `ifNotFound: 'retry'` and maps to no instance, when
+   * the bus would retry it
    * @throws the error the handler throws, after which nothing is saved, as on a bus that retries the message. That
    * includes `InvalidDeliveryOptions`, `DelayedReplyNotSupported` and `ReturnAddressMissing` from its context.
    * @example
@@ -77,7 +83,8 @@ export interface WorkflowScenario<TWorkflowState extends WorkflowState> {
    * correlation id of the message that sent them or a new one, and `TEST_RETURN_ADDRESS` as their return address.
    * Messages scheduled by the handlers that run, and due in the same time, are delivered too.
    *
-   * A message whose handler throws or calls `returnMessage()` stays scheduled, as the bus would retry it, and is
+   * A message whose handler throws or calls `returnMessage()`, or that finds no instance with `ifNotFound: 'retry'`, stays
+   * scheduled, as the bus would retry it, and is
    * delivered again the next time the clock moves. One whose handler calls `failMessage()` is dropped, even if the
    * handler then throws, as the bus dead-letters it.
    * @param milliseconds how far to move the clock on

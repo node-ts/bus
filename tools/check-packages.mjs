@@ -14,6 +14,9 @@
 // `exactOptionalPropertyTypes`, without `skipLibCheck`. Errors in the
 // declarations of other people's packages are ignored.
 //
+// It installs @node-ts/ddd in an empty application, without the bus or any other
+// package, and type checks and runs tools/types/ddd-alone.mts there.
+//
 // It also checks that create-bus-app is on the newest major of the packages it
 // puts in new services. Changesets doesn't release a package for its
 // devDependencies, so without a changeset of its own it stays behind.
@@ -158,6 +161,33 @@ const checkExactOptional = () => {
   }
 }
 
+const checkDddAlone = tarballPath => {
+  const aloneDir = mkdtempSync(join(tmpdir(), 'node-ts-ddd-app-'))
+  try {
+    const installDir = join(aloneDir, 'node_modules', '@node-ts', 'ddd')
+    mkdirSync(installDir, { recursive: true })
+    run('tar', ['-xzf', tarballPath, '-C', installDir, '--strip-components=1'])
+    cpSync(
+      join(ROOT, 'tools', 'types', 'ddd-alone.mts'),
+      join(aloneDir, 'app.mts')
+    )
+    const options =
+      '--noEmit --strict --skipLibCheck false --module node20 --target es2024'
+    run(
+      join(BIN, 'tsc'),
+      ['--pretty', 'false', ...options.split(' '), 'app.mts'],
+      aloneDir
+    )
+    run('node', ['app.mts'], aloneDir)
+  } catch (error) {
+    failures.push(
+      `@node-ts/ddd on its own:\n${error.stdout ?? error}${error.stderr ?? ''}`
+    )
+  } finally {
+    rmSync(aloneDir, { recursive: true, force: true })
+  }
+}
+
 const checkCreateBusAppMajor = () => {
   const read = entry =>
     JSON.parse(readFileSync(join(PACKAGES_DIR, entry, 'package.json'), 'utf8'))
@@ -192,6 +222,9 @@ try {
       await checkEsmMatchesCjs(manifest.name, dir)
       const tarball = checkTarball(manifest.name, dir, ['publint', 'attw'])
       install(manifest, dir, tarball)
+      if (manifest.name === '@node-ts/ddd') {
+        checkDddAlone(tarball)
+      }
     } else {
       checkTarball(manifest.name, dir, ['publint'])
     }

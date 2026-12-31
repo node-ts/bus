@@ -105,7 +105,7 @@ For another broker or database, [write an adapter](https://node-ts.github.io/bus
 - [@node-ts/bus-nestjs](./packages/bus-nestjs): a [NestJS](https://node-ts.github.io/bus/guide/nestjs) module, with handlers and workflows as providers
 - [@node-ts/bus-opentelemetry](./packages/bus-opentelemetry): [OpenTelemetry](https://node-ts.github.io/bus/guide/opentelemetry) tracing and metrics
 - [@node-ts/bus-cli](./packages/bus-cli): creates queues and tables at deploy time, and generates message types
-- [@node-ts/ddd](./packages/ddd): [domain-driven design](https://node-ts.github.io/bus/ddd), with aggregates that are saved together with their events. The bus doesn't need it
+- [@node-ts/ddd](./packages/ddd): [domain-driven design](https://node-ts.github.io/bus/ddd), with aggregates that are saved safely on your own ORM or SQL. It works on its own, and publishes their events with the bus
 - [@node-ts/create-bus-app](./packages/create-bus-app): `npm create @node-ts/bus-app`
 
 ## Contributing

@@ -3,4 +3,7 @@
  * to CommonJS, and esbuild can't turn its `require('node:util')` into an import, so an ES module bundle of an
  * application would throw when it starts.
  */
-export const { isDeepStrictEqual } = process.getBuiltinModule('node:util')
+export const {
+  isDeepStrictEqual,
+  types: { isDate }
+} = process.getBuiltinModule('node:util')

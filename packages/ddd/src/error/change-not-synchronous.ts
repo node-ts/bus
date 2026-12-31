@@ -4,7 +4,7 @@
  */
 export class ChangeNotSynchronous extends Error {
   readonly help =
-    'Fetch what the change needs before calling change(), and pass it in: `const price = await getPrice(sku)`, then `change(ctx, id, order => order.addLine(sku, price))`.'
+    'Fetch what the change needs before calling change(), and pass it in: `const price = await getPrice(sku)`, then `change(tx, id, order => order.addLine({ sku, price }))`.'
 
   /**
    * @param aggregateName the repository's name for the aggregate

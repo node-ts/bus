@@ -3,6 +3,7 @@ import {
   WorkflowAlreadyHandlesMessage,
   WorkflowAlreadyStartedByMessage,
   WorkflowConfigurationFailed,
+  WorkflowKeyMisconfigured,
   WorkflowMappingInvalid,
   WorkflowStateNotProvided
 } from './error'
@@ -30,7 +31,8 @@ export interface ClassWorkflowConfiguration<
  * @param workflowType the class workflow
  * @returns the mapper it configured, and its state
  * @throws WorkflowConfigurationFailed if `configureWorkflow` isn't a method, or throws an error other than the
- * mapper's `WorkflowAlreadyStartedByMessage` or `WorkflowAlreadyHandlesMessage`, such as `WorkflowMappingInvalid`
+ * mapper's `WorkflowAlreadyStartedByMessage`, `WorkflowAlreadyHandlesMessage` or `WorkflowKeyMisconfigured`, such as
+ * `WorkflowMappingInvalid`
  * @throws WorkflowStateNotProvided if it doesn't declare its state with `mapper.withState()`
  * @throws WorkflowStateNameNotField if the state's `$name` isn't a field, such as a getter
  */
@@ -57,7 +59,8 @@ export const configureClassWorkflow = <TWorkflowState extends WorkflowState>(
   } catch (error) {
     if (
       error instanceof WorkflowAlreadyStartedByMessage ||
-      error instanceof WorkflowAlreadyHandlesMessage
+      error instanceof WorkflowAlreadyHandlesMessage ||
+      error instanceof WorkflowKeyMisconfigured
     ) {
       throw error
     }

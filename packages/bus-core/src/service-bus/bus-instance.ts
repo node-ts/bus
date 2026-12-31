@@ -286,6 +286,7 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
         sendOnly,
         scheduler,
         outbox: !!this.outboxPersistence || hasSchedules,
+        handlesInTransactions: !!this.outboxPersistence,
         parking: delayedDelivery.parkAfterRefusals !== undefined,
         concurrency,
         ...provisioning
@@ -514,6 +515,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidOperation if the bus has already been initialized, or has been disposed
    * @throws WorkflowNameAlreadyRegistered if the states of two workflows have the same `$name`
    * @throws WorkflowStateNameNotField if the `$name` of a workflow's state isn't a field, such as a getter
+   * @throws WorkflowKeyMisconfigured if the mappings of a workflow's `startedBy` handlers can't be used
+   * @throws WorkflowKeysNotSupported if a workflow's `startedBy` has a mapping, and the persistence can't keep its key
+   * unique
    * @throws MessageTypesMissing if `withMessageTypes()` was called and the bus receives messages, but a handled message
    * or a workflow state has no entry in the message types passed to it
    * @throws ContainerRegistrationsMissing if the container's `isRegistered` says it can't resolve a class handler or
@@ -595,6 +599,9 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
    * @throws InvalidOperation if the bus has been disposed
    * @throws WorkflowNameAlreadyRegistered if the states of two workflows have the same `$name`
    * @throws WorkflowStateNameNotField if the `$name` of a workflow's state isn't a field, such as a getter
+   * @throws WorkflowKeyMisconfigured if the mappings of a workflow's `startedBy` handlers can't be used
+   * @throws WorkflowKeysNotSupported if a workflow's `startedBy` has a mapping, and the persistence can't keep its key
+   * unique
    * @throws ScheduledMessageInvalid if the function of a schedule throws
    * @throws the transport's or persistence's own error if it can't create something, such as when a permission
    * is missing

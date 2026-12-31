@@ -19,7 +19,8 @@ export enum MessageOutcome {
    */
   DeadLettered = 'dead-lettered',
   /**
-   * It was put back in the queue without counting an attempt, such as because the bus is shutting down
+   * It was put back in the queue without counting an attempt, such as because the bus is shutting down, or another message holds
+   * the key of the workflow it starts
    */
   SetAside = 'set-aside',
   /**

@@ -1,7 +1,6 @@
-import { AggregateStore } from '@node-ts/ddd'
-import { EntitySchema } from 'typeorm'
+import { AggregateStore, TransactionMissing } from '@node-ts/ddd'
+import { EntityManager, EntitySchema } from 'typeorm'
 import { OrderState } from '../../ddd/order.js'
-import { transactionManager } from '../typeorm.js'
 
 interface OrderRow extends Omit<OrderState, 'note'> {
   note: string | null
@@ -21,9 +20,17 @@ export const orderEntity = new EntitySchema<OrderRow>({
   }
 })
 
-export const orderStore: AggregateStore<OrderState> = {
-  async load(ctx, id) {
-    const row = await transactionManager(ctx).findOneBy(orderEntity, { id })
+/** `dataSource.manager` has the same type, and would save the order outside your transaction */
+const checkTransaction = (manager: EntityManager): void => {
+  if (!manager.queryRunner?.isTransactionActive) {
+    throw new TransactionMissing('Order')
+  }
+}
+
+export const orderStore: AggregateStore<OrderState, EntityManager> = {
+  async load(manager, id) {
+    checkTransaction(manager)
+    const row = await manager.findOneBy(orderEntity, { id })
     if (!row) {
       return undefined
     }
@@ -31,8 +38,9 @@ export const orderStore: AggregateStore<OrderState> = {
     return { state: note === null ? order : { ...order, note }, version }
   },
 
-  async insert(ctx, state, version) {
-    const { raw } = await transactionManager(ctx)
+  async insert(manager, state, version) {
+    checkTransaction(manager)
+    const { raw } = await manager
       .createQueryBuilder()
       .insert()
       .into(orderEntity)
@@ -43,8 +51,8 @@ export const orderStore: AggregateStore<OrderState> = {
     return raw.length === 1
   },
 
-  async update(ctx, { id, ...order }, { from, to }) {
-    const { affected } = await transactionManager(ctx).update(
+  async update(manager, { id, ...order }, { from, to }) {
+    const { affected } = await manager.update(
       orderEntity,
       { id, version: from },
       // TypeORM leaves out what's undefined, so clear the note with null
