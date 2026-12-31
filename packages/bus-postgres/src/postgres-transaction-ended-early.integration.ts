@@ -10,9 +10,19 @@ import {
   retry
 } from '@node-ts/bus-core'
 import { UnreliableServer } from '@node-ts/bus-test'
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { Connection, Pool, PoolClient, Query, QueryResult } from 'pg'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import {
+  Connection,
+  Pool,
+  PoolClient,
+  Query,
+  QueryConfig,
+  QueryResult
+} from 'pg'
 import QueryStream from 'pg-query-stream'
 import { IMock, It, Mock, Times } from 'typemoq'
 import { messageTypes, RunTask, TaskRan } from '../test'
@@ -43,6 +53,11 @@ const UNCLEAR = "select '\\'; "
 type Context = Pick<HandlerContext, 'transaction'>
 
 /**
+ * `pg` also takes a timeout with a query, which its types don't have
+ */
+type Statement = QueryConfig & { query_timeout?: number }
+
+/**
  * What a handler does with the transaction, given how many times it has been called for the message
  */
 type Work = (ctx: Context, attempt: number) => Promise<unknown>
@@ -63,10 +78,10 @@ const poolWithoutStatus = (
  */
 const queryWithCallback = async (
   client: PostgresTransactionClient,
-  sql: string
+  statement: Statement
 ): Promise<QueryResult> =>
   new Promise((resolve, reject) => {
-    client.query(sql, (error: Error | undefined, result) =>
+    client.query(statement, (error: Error | undefined, result) =>
       error ? reject(error) : resolve(result)
     )
   })
@@ -120,6 +135,17 @@ describe('PostgresPersistence', () => {
       [value]
     )
     return rows[0].count
+  }
+
+  /**
+   * Whether the server is still running `pg_sleep` on a connection
+   */
+  const isSleeping = async (pid: number): Promise<boolean> => {
+    const { rowCount } = await pool.query(
+      `select 1 from pg_stat_activity where pid = $1 and wait_event = 'PgSleep'`,
+      [pid]
+    )
+    return rowCount === 1
   }
 
   /**
@@ -228,6 +254,65 @@ describe('PostgresPersistence', () => {
     }
   }
 
+  describe('when a handler has not awaited a query yet', () => {
+    /**
+     * Runs a handler in a process of its own, which an unhandled rejection ends
+     */
+    const run = async (first: string, second: string) =>
+      promisify(execFile)(process.execPath, [
+        join(__dirname, '..', 'test', 'unawaited-query.mts'),
+        connection.connectionString,
+        schemaName,
+        first,
+        second
+      ]).then(
+        ({ stdout, stderr }) => ({ exitCode: 0, stdout, stderr }),
+        (error: { code: number; stdout: string; stderr: string }) => ({
+          exitCode: error.code,
+          stdout: error.stdout,
+          stderr: error.stderr
+        })
+      )
+
+    describe.each([
+      {
+        how: 'and a commit after it is refused',
+        first: 'select 1',
+        second: 'commit'
+      },
+      { how: 'and it is refused', first: 'commit', second: 'select 1' },
+      {
+        how: 'and it is a commit that is not refused',
+        first: `${UNCLEAR}commit`,
+        second: 'select 1'
+      }
+    ])('$how', ({ first, second }) => {
+      let result: Awaited<ReturnType<typeof run>>
+
+      beforeAll(async () => {
+        result = await run(first, second)
+      })
+
+      it('should fail the message, but not end the process', () => {
+        expect(result).toMatchObject({ exitCode: 0 })
+        expect(result.stdout).toContain('Handled after 2 attempts')
+      })
+    })
+
+    describe('and it fails by itself', () => {
+      let result: Awaited<ReturnType<typeof run>>
+
+      beforeAll(async () => {
+        result = await run('select 1 / 0', 'select 1')
+      })
+
+      it('should be reported as unhandled', () => {
+        expect(result.exitCode).toEqual(1)
+        expect(result.stderr).toContain('division by zero')
+      })
+    })
+  })
+
   describe('when handlers use its transaction', () => {
     const harness = createHarness()
 
@@ -265,7 +350,7 @@ describe('PostgresPersistence', () => {
       ],
       [
         'abort with a callback',
-        async client => queryWithCallback(client, 'abort')
+        async client => queryWithCallback(client, { text: 'abort' })
       ],
       [
         'commit in an object that sends itself',
@@ -404,7 +489,9 @@ describe('PostgresPersistence', () => {
         'commits it with a callback',
         2,
         async ctx =>
-          queryWithCallback(postgresTransaction(ctx), `${UNCLEAR}commit`)
+          queryWithCallback(postgresTransaction(ctx), {
+            text: `${UNCLEAR}commit`
+          })
       ],
       [
         'commits it with an object that has other text than it sends',
@@ -451,7 +538,7 @@ describe('PostgresPersistence', () => {
     describe.each([
       {
         how: 'a promise',
-        run: async (client: PostgresTransactionClient, sql: string) =>
+        run: async (client: PostgresTransactionClient, sql: Statement) =>
           client.query(sql)
       },
       { how: 'a callback', run: queryWithCallback }
@@ -464,10 +551,9 @@ describe('PostgresPersistence', () => {
 
         const commitAndFail = async (ctx: Context) =>
           // Undoing the table takes a moment, in which the client has the error, but not yet the transaction's status
-          run(
-            postgresTransaction(ctx),
-            `${UNCLEAR}commit; create table "${schemaName}".undone as select generate_series(1, 200000); select 1 / 0`
-          ).catch(() => undefined)
+          run(postgresTransaction(ctx), {
+            text: `${UNCLEAR}commit; create table "${schemaName}".undone as select generate_series(1, 200000); select 1 / 0`
+          }).catch(() => undefined)
 
         beforeAll(async () => {
           value = await harness.run(async (ctx, attempt) => {
@@ -500,13 +586,92 @@ describe('PostgresPersistence', () => {
       }
     )
 
-    describe('and a handler commits it and leaves another open, then fails', () => {
+    describe.each([
+      {
+        how: 'a callback',
+        sql: `${UNCLEAR}commit; select pg_sleep(1)`,
+        run: queryWithCallback,
+        failures: [true]
+      },
+      {
+        how: 'a promise',
+        sql: `${UNCLEAR}commit; select pg_sleep(1)`,
+        run: async (client: PostgresTransactionClient, sql: Statement) =>
+          client.query(sql),
+        failures: [true]
+      },
+      {
+        how: 'a promise, without a commit',
+        sql: `${UNCLEAR}select pg_sleep(1)`,
+        run: async (client: PostgresTransactionClient, sql: Statement) =>
+          client.query(sql),
+        failures: undefined
+      }
+    ])(
+      'and a query that may commit it exceeds its query_timeout, with $how',
+      ({ sql, run, failures }) => {
+        const later = randomUUID()
+        let value: string
+        let wasRunning = false
+        let writesWhileOpen: number
+
+        beforeAll(async () => {
+          value = await harness.run(async (ctx, attempt) => {
+            if (attempt === 1) {
+              const client = postgresTransaction(ctx)
+              const { rows } = await client.query<{ pid: number }>(
+                'select pg_backend_pid() as pid'
+              )
+              await run(client, { text: sql, query_timeout: 300 }).catch(
+                () => undefined
+              )
+              wasRunning = await isSleeping(rows[0].pid)
+              await write(ctx, later).catch(() => undefined)
+              writesWhileOpen = await countWrites(later)
+            }
+          })
+        })
+
+        it('should give the handler the error while the server runs the query', () => {
+          expect(wasRunning).toEqual(true)
+        })
+
+        it('should not commit what the handler runs next by itself', async () => {
+          expect(writesWhileOpen).toEqual(0)
+          expect(await countWrites(later)).toEqual(failures ? 0 : 1)
+        })
+
+        it('should only fail the message if the transaction has ended', () => {
+          expect(harness.failedWith(value, TransactionEndedEarly)).toEqual(
+            failures
+          )
+          expect(harness.timesPublished(value)).toEqual(1)
+        })
+      }
+    )
+
+    describe.each<
+      [string, (client: PostgresTransactionClient) => Promise<unknown>]
+    >([
+      [
+        'leaves another open',
+        async client => client.query(`${UNCLEAR}commit; begin`)
+      ],
+      [
+        'begins another beside it',
+        async client =>
+          Promise.allSettled([
+            client.query(`${UNCLEAR}commit`),
+            client.query(`${UNCLEAR}begin`)
+          ])
+      ]
+    ])('and a handler commits it and %s, then fails', (_, commitAndBegin) => {
       let value: string
 
       beforeAll(async () => {
         value = await harness.run(async (ctx, attempt) => {
           if (attempt === 1) {
-            await postgresTransaction(ctx).query(`${UNCLEAR}commit; begin`)
+            await commitAndBegin(postgresTransaction(ctx))
             throw new Error('Handler failed')
           }
         })
@@ -679,13 +844,15 @@ describe('PostgresPersistence', () => {
     afterAll(async () => other.dispose())
 
     /**
-     * Does some work in a transaction, and then loses the connection before the rollback
+     * Does some work in a transaction, and then loses the connection before the bus ends it
      * @param isServerDown whether the server can't be connected to again either
+     * @param end how the bus ends it
      */
     const workThenLoseConnection = async (
       messageId: string,
       work: (client: PostgresTransactionClient) => Promise<unknown>,
-      isServerDown = true
+      isServerDown = true,
+      end: 'commit' | 'rollback' = 'rollback'
     ) => {
       const server = new UnreliableServer({
         host: hostname,
@@ -704,7 +871,7 @@ describe('PostgresPersistence', () => {
         server.mode = 'down'
       }
       server.drop()
-      const error = await transaction.rollback().catch((e: unknown) => e)
+      const error = await transaction[end]().catch((e: unknown) => e)
       await sut.dispose()
       await server.close()
       return { error, logger }
@@ -714,7 +881,7 @@ describe('PostgresPersistence', () => {
       ['a promise', async client => client.query(`${UNCLEAR}commit`)],
       [
         'a callback',
-        async client => queryWithCallback(client, `${UNCLEAR}commit`)
+        async client => queryWithCallback(client, { text: `${UNCLEAR}commit` })
       ],
       ['an object that sends itself', commitWithObject]
     ])('with %s, and the server then restarts', (_, commit) => {
@@ -738,12 +905,20 @@ describe('PostgresPersistence', () => {
       how: string
       work: (client: PostgresTransactionClient) => Promise<unknown>
       isServerDown: boolean
+      end?: 'commit'
       times: Times
     }>([
       {
         how: 'and begins another, and the server then goes away',
         work: async client => client.query(`${UNCLEAR}commit and chain`),
         isServerDown: true,
+        times: Times.once()
+      },
+      {
+        how: "and begins another, and the connection is lost before the bus' own commit",
+        work: async client => client.query(`${UNCLEAR}commit and chain`),
+        isServerDown: false,
+        end: 'commit',
         times: Times.once()
       },
       {
@@ -769,7 +944,7 @@ describe('PostgresPersistence', () => {
         isServerDown: true,
         times: Times.never()
       }
-    ])('$how', ({ work, isServerDown, times }) => {
+    ])('$how', ({ work, isServerDown, end, times }) => {
       const messageId = randomUUID()
       let logger: IMock<Logger>
 
@@ -777,7 +952,8 @@ describe('PostgresPersistence', () => {
         ;({ logger } = await workThenLoseConnection(
           messageId,
           work,
-          isServerDown
+          isServerDown,
+          end
         ))
       })
 
@@ -792,6 +968,46 @@ describe('PostgresPersistence', () => {
             ),
           times
         )
+      })
+    })
+
+    describe('in a query that exceeds the query_timeout of the pool', () => {
+      const messageId = randomUUID()
+      let sut: PostgresPersistence
+      const errors: unknown[] = []
+
+      beforeAll(async () => {
+        ;({ sut } = createSut(new Pool({ ...connection, query_timeout: 500 })))
+        const { transaction, client } = await begin(sut, messageId)
+        const { rows } = await client.query<{ pid: number }>(
+          'select pg_backend_pid() as pid'
+        )
+        const context = { transaction }
+        for (const run of [
+          async () => client.query(`${UNCLEAR}commit; select pg_sleep(1.5)`),
+          async () => write(context, messageId),
+          async () => write(context, messageId)
+        ]) {
+          errors.push(await run().catch((e: unknown) => e))
+          if (errors.length === 2) {
+            while (await isSleeping(rows[0].pid)) {
+              await pool.query('select pg_sleep(0.05)')
+            }
+          }
+        }
+        await transaction.rollback()
+      })
+
+      afterAll(async () => sut.dispose())
+
+      it('should not commit what the handler runs later by itself', async () => {
+        expect(errors).toMatchObject([
+          { message: 'Query read timeout' },
+          { message: 'Query read timeout' },
+          { name: 'Error', messageName: undefined }
+        ])
+        expect(errors[2]).toBeInstanceOf(TransactionEndedEarly)
+        expect(await countWrites(messageId)).toEqual(0)
       })
     })
 

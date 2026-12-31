@@ -59,6 +59,11 @@ export const POSTGRES_PERSISTENCE_NAME = 'PostgresPersistence'
  */
 const READ_ONLY = '25006'
 
+/**
+ * As long as a timer can wait
+ */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1
+
 const isPromise = (value: unknown): value is Promise<unknown> =>
   typeof (value as Partial<Promise<unknown>> | undefined)?.then === 'function'
 
@@ -137,7 +142,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
         if (submit || callback || args.some(arg => typeof arg === 'function')) {
           throw this.failure
         }
-        return Promise.reject(this.failure)
+        return this.give(Promise.reject(this.failure))
       }
       this.mayBeCommitted ||= isUnclear || submit !== undefined
       const result = (
@@ -146,8 +151,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
         this.transactionClient,
         args.map(arg => this.followCallback(arg))
       )
-      // What the handler gets rejects too, so a query that it doesn't await is still reported as unhandled
-      return isPromise(result) ? this.follow(result) : result
+      return isPromise(result) ? this.give(this.follow(result)) : result
     }
     this.transactionQueryClient = Object.freeze({
       query: query as PoolClient['query']
@@ -252,6 +256,8 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
       // A commit of the bus that failed may have been kept, and the retry is then rightly skipped
       if (statement === 'rollback') {
         await this.removeKeptRecord(error)
+      } else {
+        this.logMayBeLost(error)
       }
       throw error
     }
@@ -277,9 +283,15 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     } catch (removalError) {
       error = removalError
     }
-    if (error && this.inboxRecord) {
+    if (error) {
+      this.logMayBeLost(error)
+    }
+  }
+
+  private logMayBeLost(error: unknown): void {
+    if (this.mayBeCommitted && this.inboxRecord) {
       this.logger?.error(
-        "A handler ran a statement that may commit the bus' transaction, the message failed, and the bus lost its connection before it could tell. If the transaction is committed, the retry is skipped as already handled, and the message is lost.",
+        "A handler ran a statement that may commit the bus' transaction, the message failed, and the bus couldn't find out whether it was committed. If it was, the retry is skipped as already handled, and the message is lost.",
         {
           messageName: this.messageName,
           messageId: this.inboxRecord.messageId,
@@ -298,7 +310,13 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     const record = this.inboxRecord
     if (
       record &&
-      (await this.operations.removeIncomingMessage(record, hasReleasedClient))
+      (await this.operations.removeIncomingMessage(
+        record,
+        hasReleasedClient
+      )) &&
+      // On the client, another transaction can be open by then, which is rolled back with the removal
+      (hasReleasedClient ||
+        transactionStatusOf(this.transactionClient) === TransactionStatus.None)
     ) {
       this.inboxRecord = undefined
       this.logger?.error(
@@ -326,6 +344,20 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
   }
 
   /**
+   * Gives a handler the result of a query. If it isn't awaited, its own error is still reported as unhandled, but not the
+   * one that the message fails with anyway: that would end the process, even for a query that worked.
+   */
+  private give(result: Promise<unknown>): Promise<unknown> {
+    const given = result.then(value => value)
+    result.catch((error: unknown) => {
+      if (error === this.failure) {
+        given.catch(() => undefined)
+      }
+    })
+    return given
+  }
+
+  /**
    * Waits for a statement, and notes whether it ended the transaction, or failed as the server is read-only. A server that
    * was the primary before a failover may take connections again, so this one has to be closed for the pool to find the new
    * primary.
@@ -334,7 +366,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
   private async follow<TResult>(result: Promise<TResult>): Promise<TResult> {
     const [outcome] = await Promise.allSettled([result])
     if (outcome.status === 'rejected') {
-      await this.waitForStatus()
+      await this.followFailure(outcome.reason)
       if (hasErrorCode(outcome.reason, READ_ONLY)) {
         this.connectionError ??= outcome.reason as Error
       }
@@ -359,10 +391,32 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
     return (...results: unknown[]) => {
       if (results[0]) {
         // It never rejects, unless the callback throws, which should be as visible as it is without the bus
-        void this.waitForStatus().then(() => callback(...results))
+        void this.followFailure(results[0]).then(() => callback(...results))
       } else {
         callback(...results)
       }
+    }
+  }
+
+  /**
+   * After a statement failed, sees to it that nothing the handler runs next is committed by itself
+   */
+  private async followFailure(error: unknown): Promise<void> {
+    if (!this.isActive || !this.mayBeCommitted) {
+      return
+    }
+    const client = this.transactionClient as { readyForQuery?: boolean }
+    if ((error as { severity?: unknown } | undefined)?.severity) {
+      // The server's answer, which the status follows at once
+      await this.waitForStatus()
+    } else if (client.readyForQuery !== true) {
+      // Such as with `query_timeout`: the server may still be running the statement, which the handler shouldn't wait for.
+      // If that ends the transaction, what comes next runs in another. If not, this `begin` does nothing.
+      const options = { query_timeout: MAX_TIMEOUT_MS }
+      this.transactionClient.query({ text: '', ...options }, () =>
+        this.noteEndedEarly()
+      )
+      this.transactionClient.query({ text: 'begin', ...options }, () => {})
     }
   }
 
