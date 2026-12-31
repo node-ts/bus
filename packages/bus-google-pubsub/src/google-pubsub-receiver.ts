@@ -305,7 +305,9 @@ export class GooglePubSubReceiver {
    * Ends the polls and the reads that are waiting, and leaves what wasn't read for Pub/Sub to deliver again
    */
   halt(): void {
-    this.end(new Set())
+    this.end(new Set()).forEach(({ message }) =>
+      this.settler.leases.end(message)
+    )
     this.subscriptions.forEach(({ readAheadPolls }) =>
       readAheadPolls.forEach((_, controller) => controller.abort())
     )
@@ -419,6 +421,17 @@ export class GooglePubSubReceiver {
     )
   }
 
+  /**
+   * Whether a message that was abandoned several times waits here until no poll reads ahead. More of those would keep it, and
+   * whatever makes it careful, here for as long as there's a backlog.
+   */
+  private isKeptWaitingByReads(): boolean {
+    return (
+      this.settler.isCareful &&
+      this.subscriptions.some(({ ready }) => ready.some(isSuspect))
+    )
+  }
+
   private pollForMore(): void {
     const free = this.readers.length
     const ahead = this.settler.isCareful
@@ -443,7 +456,7 @@ export class GooglePubSubReceiver {
       readAheadPollCount += readAheadPolls.size
       askedCount += sum(readAheadPolls.values())
     }
-    if (!backlogCount) {
+    if (!backlogCount || this.isKeptWaitingByReads()) {
       return
     }
     let bytesLeft =
