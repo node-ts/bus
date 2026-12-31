@@ -95,7 +95,7 @@ On Amazon SQS, make the delays longer rather than going past 14 attempts, since 
 
 Provisioning never removes a subscription, so a queue stays subscribed to a message after you delete its last handler. Each of those messages is now retried, then moved to the dead letter queue. To find them, use any of these:
 
-- On Amazon SQS and RabbitMQ, [`bus prune`](/guide/pruning) lists them. It changes nothing without `--apply`.
+- On Amazon SQS, RabbitMQ, Google Cloud Pub/Sub and NATS, [`bus prune`](/guide/pruning) lists them. It changes nothing without `--apply`.
 - On the other transports, compare the queue's subscriptions with those [`bus provision --dry-run`](/guide/provisioning) lists for the service. One it doesn't list is left over, unless you made it by hand.
 - The service logs a `No handlers were registered for message` warning with the `messageName`. Versions before 2.0 log the same text as an error, but their default logger only prints it when `DEBUG` is set.
 - Their dead letters have a `HandlerNotRegistered` error that names the message.
