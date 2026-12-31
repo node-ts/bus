@@ -39,7 +39,7 @@ export type DeliveryOptions = DeliverAfter | DeliverAt
  * A delayed message is stored under its `messageId`, so each needs one of its own. A message whose `messageId` is
  * already scheduled isn't stored, and the bus logs a warning.
  * @example
- * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
- * await ctx.publish(new ReminderDue(userId), { deliverAt: new Date('2030-01-01T09:00:00Z') })
+ * await bus.send(ChargeCard({ orderId }), { deliverAfter: 30_000 })
+ * await ctx.publish(ReminderDue({ userId }), { deliverAt: new Date('2030-01-01T09:00:00Z') })
  */
 export type SendOptions = MessageAttributesInput & DeliveryOptions

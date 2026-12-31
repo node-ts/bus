@@ -16,46 +16,30 @@ npm i @node-ts/bus-messages
 
 ## Usage
 
-A command is an instruction, sent to one handler, and an event is something that happened, published to every subscriber. Declare them as classes that extend `Command` or `Event`. The bus routes a message by its static `NAME`, which must be its `$name`, and `$version` is the version of its contract:
+A command is an instruction, sent to one handler, and an event is something that happened, published to every subscriber. Declare them with `defineCommand` and `defineEvent`, by a unique name, which the bus routes them by, and the type of their fields:
 
 <!-- <<< @/snippets/messages/reserve-room.ts -->
 
 ```ts
-import { Command, Event } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent } from '@node-ts/bus-messages'
 
-export class ReserveRoom extends Command {
-  static readonly NAME = 'reservations/reserve-room'
-  readonly $name = ReserveRoom.NAME
-  $version = 0
+export const ReserveRoom = defineCommand('reservations/reserve-room')<{
+  roomId: string
+  bookingId: string
+}>()
 
-  constructor(
-    readonly roomId: string,
-    readonly bookingId: string
-  ) {
-    super()
-  }
-}
-
-export class RoomReserved extends Event {
-  static readonly NAME = 'reservations/room-reserved'
-  readonly $name = RoomReserved.NAME
-  $version = 0
-
-  constructor(
-    readonly roomId: string,
-    readonly bookingId: string
-  ) {
-    super()
-  }
-}
+export const RoomReserved = defineEvent('reservations/room-reserved')<{
+  roomId: string
+  bookingId: string
+}>()
 ```
 
-Messages that are only data can also be declared without a class, with `defineCommand` and `defineEvent`.
+Each returns a function that creates the message, such as `ReserveRoom({ roomId, bookingId })`. For its type, such as in a class handler, add `export type ReserveRoom = MessageOf<typeof ReserveRoom>`.
 
-Received messages are created from their class' prototype, without running the constructor, so don't rely on constructor logic or field initializers in message classes.
+A message that needs methods of its own can be [a class](https://node-ts.github.io/bus/guide/messages#as-a-class) instead.
 
 ## Learn more
 
-- [Messages and handlers](https://node-ts.github.io/bus/guide/messages), including messages without a class
+- [Messages and handlers](https://node-ts.github.io/bus/guide/messages)
 - [Message attributes](https://node-ts.github.io/bus/guide/message-attributes)
 - [Generating message types](https://node-ts.github.io/bus/guide/serializers/message-types), to restore Dates and classes in messages

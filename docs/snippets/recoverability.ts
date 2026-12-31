@@ -72,7 +72,7 @@ Bus.configure().withRecoverability(
 deepStrictEqual(
   reservationsPolicy({
     error: new InvalidBooking(),
-    message: new ReserveRoom('room-1', 'booking-1'),
+    message: ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
     attributes: messageAttributes(),
     failedAttempts: 1
   }),
@@ -83,13 +83,13 @@ deepStrictEqual(
 // #region fail-message
 export const reserveRoomOrFail = handlerFor(
   ReserveRoom,
-  async (command, _attributes, ctx) => {
-    if (!command.bookingId) {
+  async ({ roomId, bookingId }, _attributes, ctx) => {
+    if (!bookingId) {
       // Retrying can't fix it, so dead-letter it once the handler returns
       await ctx.failMessage()
       return
     }
-    await reservationService.reserveRoom(command.roomId, command.bookingId)
+    await reservationService.reserveRoom(roomId, bookingId)
   }
 )
 // #endregion fail-message

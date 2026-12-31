@@ -24,7 +24,7 @@ Here, an order is shipped once it's paid for, and cancelled if it isn't paid for
 
 :::
 
-`PaymentTimedOut` is a command like any other. Declare it with a class or [without one](/guide/messages#without-a-class), and give it the fields its handler needs.
+`PaymentTimedOut` is a command like any other. [Declare it](/guide/messages#declaring-messages) the same way, and give it the fields its handler needs.
 
 ## How the timeout finds its workflow
 

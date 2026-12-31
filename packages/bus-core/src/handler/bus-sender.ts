@@ -7,14 +7,14 @@ import { SendOptions } from '../outgoing-message'
  * either one, or a fake in a test, such as the recording one from `handlerContext()`.
  * @example
  * const placeOrder = async (sender: BusSender, orderId: string) =>
- *   sender.send(new PlaceOrder(orderId))
+ *   sender.send(PlaceOrder({ orderId }))
  *
  * // In production
  * await placeOrder(bus, '1')
  * // In a test
  * const ctx = handlerContext()
  * await placeOrder(ctx, '1')
- * deepStrictEqual(ctx.sent, [{ message: new PlaceOrder('1'), options: {} }])
+ * deepStrictEqual(ctx.sent, [{ message: PlaceOrder({ orderId: '1' }), options: {} }])
  */
 export interface BusSender {
   /**
@@ -34,7 +34,7 @@ export interface BusSender {
    * @throws MessageNotSendable if the transport's broker would refuse the message, and it's sent outside a handler and
    * the work of a `transaction()`
    * @example
-   * await bus.send(new ChargeCard(orderId), { deliverAfter: 30_000 })
+   * await bus.send(ChargeCard({ orderId }), { deliverAfter: 30_000 })
    */
   send<TCommand extends Command>(
     command: TCommand,
@@ -58,7 +58,7 @@ export interface BusSender {
    * @throws MessageNotSendable if the transport's broker would refuse the message, and it's sent outside a handler and
    * the work of a `transaction()`
    * @example
-   * await bus.publish(new TrialEnded(accountId), { deliverAt: trialEndsAt })
+   * await bus.publish(TrialEnded({ accountId }), { deliverAt: trialEndsAt })
    */
   publish<TEvent extends Event>(
     event: TEvent,

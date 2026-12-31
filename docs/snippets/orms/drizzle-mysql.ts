@@ -18,6 +18,6 @@ export const shipItemHandler = handlerFor(
   ShipItem,
   async ({ itemId, customerId }, _attributes, ctx) => {
     await transactionDb(ctx).insert(shipments).values({ itemId, customerId })
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )

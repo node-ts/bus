@@ -6,10 +6,10 @@ const bus = Bus.configure().build()
 
 // #region send-and-publish
 // An event: the store says what happened, and doesn't know who listens
-await bus.publish(new ItemPurchased('item-1', 'customer-1'))
+await bus.publish(ItemPurchased({ itemId: 'item-1', customerId: 'customer-1' }))
 
 // A command: fulfilment asks shipping to do something
-await bus.send(new ShipItem('item-1', 'customer-1'))
+await bus.send(ShipItem({ itemId: 'item-1', customerId: 'customer-1' }))
 // #endregion send-and-publish
 
 // #region idempotent-handler
@@ -19,7 +19,7 @@ export const shipItemHandler = handlerFor(
     // The messageId is the same each time this message is delivered, and the
     // courier books one parcel for each reference
     await courier.bookParcel({ reference: messageId, itemId, customerId })
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )
 // #endregion idempotent-handler

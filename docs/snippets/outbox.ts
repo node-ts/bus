@@ -14,7 +14,7 @@ export const shipItemHandler = handlerFor(
       'insert into shipments (item_id, customer_id) values ($1, $2)',
       [itemId, customerId]
     )
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )
 // #endregion handler
@@ -54,6 +54,6 @@ export const purchaseItem = async (
       [itemId, customerId]
     )
     // Published once the purchase is committed, and never if it isn't
-    await ctx.publish(new ItemPurchased(itemId, customerId))
+    await ctx.publish(ItemPurchased({ itemId, customerId }))
   })
 // #endregion transaction

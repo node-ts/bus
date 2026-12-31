@@ -63,7 +63,7 @@ This page installs @node-ts/bus, a service bus that runs inside your application
 
 2. **Install the packages**
 
-   `@node-ts/bus-core` is the bus, and `@node-ts/bus-messages` has the base classes for your messages. No package is called just `@node-ts/bus`, which is the name of the project.
+   `@node-ts/bus-core` is the bus, and `@node-ts/bus-messages` declares your messages. No package is called just `@node-ts/bus`, which is the name of the project.
 
    ::: code-group
 

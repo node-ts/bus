@@ -54,6 +54,6 @@ export const shipItemHandler = handlerFor(
     // Make one for each message, and use it for all of the handler's queries
     const prisma = transactionPrisma(ctx)
     await prisma.shipment.create({ data: { itemId, customerId } })
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )

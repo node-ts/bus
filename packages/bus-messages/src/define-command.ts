@@ -2,10 +2,9 @@ import { DefineMessage, defineMessage } from './define-message'
 import { DefineMessageOptions } from './define-message-options'
 
 /**
- * Declares a command, an instruction sent to one handler, without writing a class. The definition
- * creates commands from their fields, and is used anywhere a message class is: `handlerFor`,
- * `startedBy` and `when`. The commands it creates are plain objects, with `$name` and `$version`
- * added.
+ * Declares a command, an instruction sent to one handler. The definition creates commands from
+ * their fields, and is used anywhere a message class is: `handlerFor`, `startedBy` and `when`. The
+ * commands it creates are plain objects, with `$name` and `$version` added.
  *
  * The name comes first and the fields second, so the name's literal type is inferred. If
  * the fields have Dates, Maps, Sets, bigints or classes, run `bus generate-message-types` (in

@@ -20,7 +20,7 @@ const shipments = {
 const ctx = handlerContext({ transaction: mongoTestSession(session) })
 
 await shipItemHandler(shipments).messageHandler(
-  new ShipItem('item-1', 'customer-1'),
+  ShipItem({ itemId: 'item-1', customerId: 'customer-1' }),
   messageAttributes(),
   ctx
 )

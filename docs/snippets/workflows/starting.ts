@@ -12,7 +12,7 @@ import { FulfilmentWorkflowState } from './fulfilment-workflow-state.js'
 export const fulfilmentWorkflow = defineWorkflow(FulfilmentWorkflowState)
   // Start a new workflow when an ItemPurchased event is received
   .startedBy(ItemPurchased, async ({ itemId, customerId }, _state, ctx) => {
-    await ctx.send(new ShipItem(itemId, customerId))
+    await ctx.send(ShipItem({ itemId, customerId }))
     // The initial state of the new workflow
     return { itemId, customerId, status: 'shipping-item' as const }
   })
@@ -35,7 +35,7 @@ export class FulfilmentWorkflow extends Workflow<FulfilmentWorkflowState> {
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new ShipItem(itemId, customerId))
+    await ctx.send(ShipItem({ itemId, customerId }))
     return { itemId, customerId, status: 'shipping-item' as const }
   }
 }

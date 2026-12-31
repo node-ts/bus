@@ -24,7 +24,7 @@ export const orderPaymentWorkflow = defineWorkflow(OrderPaymentState)
   .startedBy(OrderPlaced, async ({ orderId }, _state, ctx) => {
     // The timeout. It carries this instance's workflowId, so it comes back to
     // this instance only
-    await ctx.send(new PaymentTimedOut(orderId), {
+    await ctx.send(PaymentTimedOut({ orderId }), {
       deliverAfter: TIME_TO_PAY_MS
     })
     return { orderId, status: 'awaiting-payment' as const }
@@ -33,7 +33,7 @@ export const orderPaymentWorkflow = defineWorkflow(OrderPaymentState)
     PaymentReceived,
     { lookup: event => event.orderId, mapsTo: 'orderId' },
     async ({ orderId }, _state, ctx) => {
-      await ctx.send(new ShipOrder(orderId))
+      await ctx.send(ShipOrder({ orderId }))
       return { status: 'paid' as const }
     }
   )
@@ -46,7 +46,7 @@ export const orderPaymentWorkflow = defineWorkflow(OrderPaymentState)
       // Paid in time. The timeout can't be cancelled, so it ignores itself
       return
     }
-    await ctx.send(new CancelOrder(orderId))
+    await ctx.send(CancelOrder({ orderId }))
     return ctx.complete({ status: 'cancelled' })
   })
 // #endregion workflow
@@ -76,7 +76,7 @@ export class OrderPaymentWorkflow extends Workflow<OrderPaymentState> {
   ) {
     // The timeout. It carries this instance's workflowId, so it comes back to
     // this instance only
-    await ctx.send(new PaymentTimedOut(orderId), {
+    await ctx.send(PaymentTimedOut({ orderId }), {
       deliverAfter: TIME_TO_PAY_MS
     })
     return { orderId, status: 'awaiting-payment' as const }
@@ -88,7 +88,7 @@ export class OrderPaymentWorkflow extends Workflow<OrderPaymentState> {
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new ShipOrder(orderId))
+    await ctx.send(ShipOrder({ orderId }))
     return { status: 'paid' as const }
   }
 
@@ -106,7 +106,7 @@ export class OrderPaymentWorkflow extends Workflow<OrderPaymentState> {
       // Paid in time. The timeout can't be cancelled, so it ignores itself
       return
     }
-    await ctx.send(new CancelOrder(orderId))
+    await ctx.send(CancelOrder({ orderId }))
     return this.completeWorkflow({ status: 'cancelled' })
   }
 }
@@ -117,10 +117,12 @@ export class OrderPaymentWorkflow extends Workflow<OrderPaymentState> {
 // the test doesn't wait a day for the timeout
 const scenario = testWorkflow(orderPaymentWorkflow)
 
-const placed = await scenario.when(new OrderPlaced('order-1', 120))
+const placed = await scenario.when(
+  OrderPlaced({ orderId: 'order-1', amount: 120 })
+)
 deepStrictEqual(placed.sent, [
   {
-    message: new PaymentTimedOut('order-1'),
+    message: PaymentTimedOut({ orderId: 'order-1' }),
     options: { deliverAfter: TIME_TO_PAY_MS }
   }
 ])
@@ -129,7 +131,7 @@ deepStrictEqual(placed.sent, [
 const [timedOut] = await scenario.advanceTime(TIME_TO_PAY_MS)
 deepStrictEqual(
   timedOut.sent.map(sent => sent.message),
-  [new CancelOrder('order-1')]
+  [CancelOrder({ orderId: 'order-1' })]
 )
 strictEqual(timedOut.state?.status, 'cancelled')
 // #endregion test

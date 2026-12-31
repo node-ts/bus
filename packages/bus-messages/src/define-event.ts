@@ -2,10 +2,10 @@ import { DefineMessage, defineMessage } from './define-message'
 import { DefineMessageOptions } from './define-message-options'
 
 /**
- * Declares an event, something that happened that is published to every subscriber, without writing
- * a class. The definition creates events from their fields, and is used anywhere a message class is:
- * `handlerFor`, `startedBy` and `when`. The events it creates are plain objects, with `$name` and
- * `$version` added.
+ * Declares an event, something that happened that is published to every subscriber. The definition
+ * creates events from their fields, and is used anywhere a message class is: `handlerFor`,
+ * `startedBy` and `when`. The events it creates are plain objects, with `$name` and `$version`
+ * added.
  *
  * The name comes first and the fields second, so the name's literal type is inferred. If
  * the fields have Dates, Maps, Sets, bigints or classes, run `bus generate-message-types` (in

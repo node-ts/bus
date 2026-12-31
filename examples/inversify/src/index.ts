@@ -20,4 +20,4 @@ await bus.initialize()
 await bus.start()
 console.log('Waiting for messages. Press Ctrl+C to stop.')
 
-await bus.send(new ReserveRoom('room-1', 'booking-1'))
+await bus.send(ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }))

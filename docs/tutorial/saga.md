@@ -24,7 +24,7 @@ Shipping publishes two events, and Billing gets a second command:
 
 <<< @/../examples/order-fulfilment/messages/src/shipping.ts [messages/src/shipping.ts]
 
-<<< @/../examples/order-fulfilment/messages/src/billing.ts{31-46} [messages/src/billing.ts]
+<<< @/../examples/order-fulfilment/messages/src/billing.ts{17-24} [messages/src/billing.ts]
 
 <<< @/../examples/order-fulfilment/messages/src/index.ts{3} [messages/src/index.ts]
 

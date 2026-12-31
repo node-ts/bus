@@ -162,7 +162,7 @@ export interface FunctionWorkflow<
    * defineWorkflow(OrderState).startedBy(
    *   OrderPlaced,
    *   { lookup: message => message.orderId, mapsTo: 'orderId', ifRunning: 'ignore' },
-   *   async (_message, state, ctx) => ctx.send(new ChargeCard(state.orderId))
+   *   async (_message, state, ctx) => ctx.send(ChargeCard({ orderId: state.orderId }))
    * )
    */
   startedBy<
@@ -196,7 +196,7 @@ export interface FunctionWorkflow<
    * @throws WorkflowAlreadyStartedByMessage if the workflow is already started by `message`
    * @example
    * defineWorkflow(OrderState).startedBy(OrderPlaced, async (message, _state, ctx) => {
-   *   await ctx.send(new ChargeCard(message.orderId))
+   *   await ctx.send(ChargeCard({ orderId: message.orderId }))
    *   return { orderId: message.orderId }
    * })
    */
@@ -275,7 +275,7 @@ export interface FunctionWorkflow<
    * @returns The handler
    * @throws WorkflowDoesNotHandleMessage if the workflow has no `when` handler for `message`
    * @example
-   * const result = await orderWorkflow.whenHandler(CardCharged)(new CardCharged('1'), state, workflowContext())
+   * const result = await orderWorkflow.whenHandler(CardCharged)(CardCharged({ orderId: '1' }), state, workflowContext())
    */
   whenHandler<TMessage extends Message>(
     message: MessageDeclaration<TMessage>
@@ -407,7 +407,7 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
  * @example
  * export const orderWorkflow = defineWorkflow(OrderState)
  *   .startedBy(OrderPlaced, async (message, _state, ctx) => {
- *     await ctx.send(new ChargeCard(message.orderId))
+ *     await ctx.send(ChargeCard({ orderId: message.orderId }))
  *     return { orderId: message.orderId }
  *   })
  *   .when(CardCharged, { lookup: m => m.orderId, mapsTo: 'orderId' }, (_message, _state, ctx) =>

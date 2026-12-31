@@ -10,13 +10,13 @@ test('publishes that the room is reserved', async () => {
   const ctx = handlerContext()
 
   await reserveRoomHandler.messageHandler(
-    new ReserveRoom('room-1', 'booking-1'),
+    ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
     messageAttributes(),
     ctx
   )
 
   assert.deepEqual(
     ctx.published.map(({ message }) => message),
-    [new RoomReserved('room-1', 'booking-1')]
+    [RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' })]
   )
 })

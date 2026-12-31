@@ -15,7 +15,7 @@ import { WorkflowStateChange } from './workflow-state-change'
  * @example
  * const ctx = workflowContext<OrderState>()
  * await orderWorkflow.startedByHandler(OrderPlaced)(OrderPlaced({ orderId: '1' }), new OrderState(), ctx)
- * deepStrictEqual(ctx.sent, [{ message: new ChargeCard('1'), options: {} }])
+ * deepStrictEqual(ctx.sent, [{ message: ChargeCard({ orderId: '1' }), options: {} }])
  */
 export interface WorkflowContext<
   TWorkflowState extends WorkflowState,

@@ -74,10 +74,10 @@ import { reservationService } from '../services/reservation-service.js'
 
 export const reserveRoomHandler = handlerFor(
   ReserveRoom,
-  async (command, _attributes, ctx) => {
-    await reservationService.reserveRoom(command.roomId, command.bookingId)
+  async ({ roomId, bookingId }, _attributes, ctx) => {
+    await reservationService.reserveRoom(roomId, bookingId)
     // Published once the handler resolves, and dropped if it throws
-    await ctx.publish(new RoomReserved(command.roomId, command.bookingId))
+    await ctx.publish(RoomReserved({ roomId, bookingId }))
   }
 )
 ```
@@ -93,7 +93,7 @@ The in-memory transport and persistence lose everything when the process stops. 
 
 ## Learn more
 
-- [Messages and handlers](https://node-ts.github.io/bus/guide/messages), declared as classes or without
+- [Messages and handlers](https://node-ts.github.io/bus/guide/messages), and how to declare them
 - [Workflows](https://node-ts.github.io/bus/guide/workflows), their [timeouts](https://node-ts.github.io/bus/guide/workflows/timeouts), and the [transactional outbox](https://node-ts.github.io/bus/guide/outbox)
 - [Dates and classes in messages](https://node-ts.github.io/bus/guide/serializers), for how messages are restored
 - [Transports](https://node-ts.github.io/bus/transports) and [persistence](https://node-ts.github.io/bus/persistence)

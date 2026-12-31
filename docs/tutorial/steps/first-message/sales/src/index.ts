@@ -6,4 +6,6 @@ await bus.initialize()
 await bus.start()
 console.log('Waiting for messages. Press Ctrl+C to stop.')
 
-await bus.send(new PlaceOrder('order-1', 'a kettle', 4_500))
+await bus.send(
+  PlaceOrder({ orderId: 'order-1', item: 'a kettle', amount: 4_500 })
+)

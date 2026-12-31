@@ -5,9 +5,9 @@ import { Message, MessageAttributesInput } from '@node-ts/bus-messages'
  * `testWorkflow()`, with the attributes it passed and where it would have gone
  * @example
  * const ctx = handlerContext()
- * await checkCreditHandler.messageHandler(new CheckCredit('1'), messageAttributes(), ctx)
+ * await checkCreditHandler.messageHandler(CheckCredit({ orderId: '1' }), messageAttributes(), ctx)
  * deepStrictEqual(ctx.replied, [
- *   { message: new CreditChecked('1', true), options: {}, destination: TEST_RETURN_ADDRESS }
+ *   { message: CreditChecked({ orderId: '1', approved: true }), options: {}, destination: TEST_RETURN_ADDRESS }
  * ])
  */
 export interface RecordedReply<TMessage extends Message = Message> {

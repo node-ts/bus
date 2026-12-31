@@ -9,12 +9,15 @@ import { ReserveRoom, RoomReserved } from './messages/reserve-room.js'
 const ctx = handlerContext()
 
 await reserveRoomHandler.messageHandler(
-  new ReserveRoom('room-1', 'booking-1'),
+  ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
   // Empty attributes and sticky attributes
   messageAttributes(),
   ctx
 )
 
 deepStrictEqual(ctx.published, [
-  { message: new RoomReserved('room-1', 'booking-1'), options: {} }
+  {
+    message: RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' }),
+    options: {}
+  }
 ])

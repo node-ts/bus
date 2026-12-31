@@ -8,7 +8,7 @@ test('holds the room, then releases it', async () => {
   const reservation = testWorkflow(reservationWorkflow)
 
   const reserved = await reservation.when(
-    new RoomReserved('room-1', 'booking-1')
+    RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' })
   )
   assert.equal(reserved.state?.status, 'held')
 

@@ -5,6 +5,6 @@ export const reserveRoomHandler = handlerFor(
   ReserveRoom,
   async ({ roomId, bookingId }, _attributes, ctx) => {
     console.log(`Reserved ${roomId} for ${bookingId}`)
-    await ctx.publish(new RoomReserved(roomId, bookingId))
+    await ctx.publish(RoomReserved({ roomId, bookingId }))
   }
 )

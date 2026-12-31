@@ -18,12 +18,12 @@ import { FulfilmentWorkflowState } from './fulfilment-workflow-state.js'
 export const fulfilmentWorkflow = defineWorkflow(FulfilmentWorkflowState)
   .startedBy(ItemPurchased, async ({ itemId, customerId }, _state, ctx) => {
     // ShipItem carries this workflow's id in its sticky attributes
-    await ctx.send(new ShipItem(itemId, customerId))
+    await ctx.send(ShipItem({ itemId, customerId }))
     return { itemId, customerId }
   })
   // When the item is shipped, email the customer their receipt
   .when(ItemShipped, async (_event, { itemId, customerId }, ctx) => {
-    await ctx.send(new EmailReceipt(itemId, customerId))
+    await ctx.send(EmailReceipt({ itemId, customerId }))
   })
 // #endregion default-mapping
 
@@ -45,7 +45,7 @@ export class FulfilmentWorkflow extends Workflow<FulfilmentWorkflowState> {
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new ShipItem(itemId, customerId))
+    await ctx.send(ShipItem({ itemId, customerId }))
     return { itemId, customerId }
   }
 
@@ -55,7 +55,7 @@ export class FulfilmentWorkflow extends Workflow<FulfilmentWorkflowState> {
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new EmailReceipt(itemId, customerId))
+    await ctx.send(EmailReceipt({ itemId, customerId }))
   }
 }
 // #endregion class-default-mapping
@@ -63,7 +63,7 @@ export class FulfilmentWorkflow extends Workflow<FulfilmentWorkflowState> {
 // #region message-mapping
 export const fulfilmentByItemWorkflow = defineWorkflow(FulfilmentWorkflowState)
   .startedBy(ItemPurchased, async ({ itemId, customerId }, _state, ctx) => {
-    await ctx.send(new ShipItem(itemId, customerId))
+    await ctx.send(ShipItem({ itemId, customerId }))
     // Save the itemId, so later messages can find this workflow by it
     return { itemId, customerId }
   })
@@ -76,7 +76,7 @@ export const fulfilmentByItemWorkflow = defineWorkflow(FulfilmentWorkflowState)
       mapsTo: 'itemId'
     },
     async (_event, { itemId, customerId }, ctx) => {
-      await ctx.send(new EmailReceipt(itemId, customerId))
+      await ctx.send(EmailReceipt({ itemId, customerId }))
     }
   )
 // #endregion message-mapping
@@ -86,7 +86,7 @@ export const fulfilmentByAttributeWorkflow = defineWorkflow(
   FulfilmentWorkflowState
 )
   .startedBy(ItemPurchased, async ({ itemId, customerId }, _state, ctx) => {
-    await ctx.send(new ShipItem(itemId, customerId), {
+    await ctx.send(ShipItem({ itemId, customerId }), {
       attributes: { itemId }
     })
     return { itemId, customerId }
@@ -100,7 +100,7 @@ export const fulfilmentByAttributeWorkflow = defineWorkflow(
       mapsTo: 'itemId'
     },
     async (_event, { itemId, customerId }, ctx) => {
-      await ctx.send(new EmailReceipt(itemId, customerId))
+      await ctx.send(EmailReceipt({ itemId, customerId }))
     }
   )
 // #endregion attribute-mapping
@@ -150,7 +150,7 @@ export class FulfilmentByItemWorkflow extends Workflow<FulfilmentWorkflowState> 
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new ShipItem(itemId, customerId))
+    await ctx.send(ShipItem({ itemId, customerId }))
     return { itemId, customerId }
   }
 
@@ -160,6 +160,6 @@ export class FulfilmentByItemWorkflow extends Workflow<FulfilmentWorkflowState> 
     _attributes: MessageAttributes,
     ctx: HandlerContext
   ) {
-    await ctx.send(new EmailReceipt(itemId, customerId))
+    await ctx.send(EmailReceipt({ itemId, customerId }))
   }
 }

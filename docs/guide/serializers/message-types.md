@@ -26,7 +26,7 @@ The file is plain TypeScript that only exports `messageTypes`, with no side effe
 
 <<< @/snippets/message-types-example.ts
 
-Each class and named object type is keyed by its package name, the module that declares it and its name, so two declarations with the same name, in one library or in two, never share an entry. Messages stay plain JSON on the wire: nothing is added to them, and services that don't use the generated file can still read them.
+Each message, class and named object type is keyed by its package name, the module that declares it and its name, so two declarations with the same name, in one library or in two, never share an entry. Messages stay plain JSON on the wire: nothing is added to them, and services that don't use the generated file can still read them.
 
 Pass it to every bus that receives these messages, with `withMessageTypes()`:
 

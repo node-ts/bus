@@ -11,16 +11,16 @@ import { shippingService } from '../services/index.js'
 // copied to the ItemShipped event it publishes
 export const shipItemHandler = handlerFor(
   ShipItem,
-  async (command, _attributes, ctx) => {
-    await shippingService.ship(command.itemId, command.customerId)
-    await ctx.publish(new ItemShipped(command.itemId, new Date()))
+  async ({ itemId, customerId }, _attributes, ctx) => {
+    await shippingService.ship(itemId, customerId)
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )
 
 export const emailReceiptHandler = handlerFor(
   EmailReceipt,
-  async (command, _attributes, ctx) => {
+  async ({ itemId }, _attributes, ctx) => {
     // ...send the email
-    await ctx.publish(new ReceiptEmailed(command.itemId))
+    await ctx.publish(ReceiptEmailed({ itemId }))
   }
 )

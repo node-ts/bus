@@ -75,7 +75,7 @@ Bus.configure().withHandler(reserveRoomHandler).withMiddleware(openTelemetry())
 // #region testing
 const ctx = handlerContext()
 await reserveRoomHandler.messageHandler(
-  new ReserveRoom('room-1', 'booking-1'),
+  ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
   messageAttributes(),
   ctx
 )

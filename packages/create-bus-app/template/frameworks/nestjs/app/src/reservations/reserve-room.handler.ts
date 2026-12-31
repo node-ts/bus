@@ -20,6 +20,6 @@ export class ReserveRoomHandler implements Handler<ReserveRoom> {
   ) {
     this.logger.log(`Reserved ${roomId} for booking ${bookingId}`)
     // Only published if the handler succeeds. If it throws, the bus tries the command again later.
-    await ctx.publish(new RoomReserved(roomId, bookingId))
+    await ctx.publish(RoomReserved({ roomId, bookingId }))
   }
 }
