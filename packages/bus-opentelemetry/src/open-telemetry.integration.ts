@@ -328,7 +328,7 @@ describe('openTelemetry', () => {
           {
             incoming: async (context, next) => {
               await next()
-              context.onSettled!(() => handled.emit(context.message.$name))
+              context.onSettled(() => handled.emit(context.message.$name))
             }
           },
           openTelemetry(telemetry.options()),

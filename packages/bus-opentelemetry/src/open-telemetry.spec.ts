@@ -49,12 +49,19 @@ const rejected = (error: unknown): Promise<void> => {
 const settle = async (): Promise<void> =>
   new Promise(resolve => setImmediate(resolve))
 
+/**
+ * The context of a received message as a bus-core before 2.2 makes it, which the peer range allows. Without `onSettled()`, a
+ * process span ends as soon as its message has been handled.
+ */
 const incomingContext = (
   attributes: MessageAttributes,
   requested?: RequestedSettlement
 ): IncomingContext => {
   const message = new TracedCommand('unit')
-  return {
+  const context: Omit<
+    IncomingContext,
+    'onSettled' | 'signal' | 'addTelemetryFields'
+  > = {
     message,
     attributes,
     transportMessage: {
@@ -72,6 +79,7 @@ const incomingContext = (
     returnMessage: async () => undefined,
     requestedSettlement: () => requested
   }
+  return context as IncomingContext
 }
 
 const handlerContext = (

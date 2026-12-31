@@ -48,15 +48,13 @@ export interface HandlerContext extends BusSender {
    *
    * `stop()` doesn't abort it, and neither does another handler that fails. A handler that ignores it runs on, and its
    * work is kept as usual if it finishes before `dispose()` gives up on it.
-   *
-   * It's always there on a bus and in the fakes. It's only optional so that a context of your own still compiles.
    * @example
    * const importHandler = handlerFor(ImportFile, async ({ url }, _attributes, ctx) => {
-   *   const response = await fetch(url, { signal: ctx.signal ?? null })
+   *   const response = await fetch(url, { signal: ctx.signal })
    *   await saveRows(response)
    * })
    */
-  readonly signal?: AbortSignal | undefined
+  readonly signal: AbortSignal
 
   /**
    * Replies to the message being handled, by sending `message` straight to the queue of the endpoint that sent it,
@@ -79,7 +77,6 @@ export interface HandlerContext extends BusSender {
    * unless given.
    * @throws ReplyOutsideHandlingContext if it's called outside the handling of this message, such as after its
    * handler resolved
-   * @throws TransportReplyNotSupported if the bus' transport doesn't implement `sendToAddress`
    * @throws MessageNameMismatch if the static `NAME` of the reply's class isn't its `$name`
    * @throws ReceivedMessageNotSendable if it's a message with a schema, as a handler received it
    * @example
@@ -109,16 +106,14 @@ export interface HandlerContext extends BusSender {
    *
    * It does nothing when neither is used. It never throws, so it can't fail the message. There can be 50 fields, whose text is
    * cut off after 1,000 characters.
-   *
-   * It's always there on a bus and in the fakes. It's only optional so that a context of your own still compiles.
    * @param fields the fields by name. They leave the service with your logs or traces, so don't add personal data that
    * mustn't.
    * @example
    * const placeOrderHandler = handlerFor(PlaceOrder, async ({ customerId, items }, _attributes, ctx) => {
-   *   ctx.addTelemetryFields?.({ customerId, numItems: items.length })
+   *   ctx.addTelemetryFields({ customerId, numItems: items.length })
    * })
    */
-  addTelemetryFields?(fields: TelemetryFields): void
+  addTelemetryFields(fields: TelemetryFields): void
 
   /**
    * Moves the message being handled to the dead letter queue once handling finishes, without retrying it, even if a

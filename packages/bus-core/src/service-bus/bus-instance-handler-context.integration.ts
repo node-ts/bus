@@ -213,6 +213,45 @@ describe('BusInstance handler context', () => {
     })
   })
 
+  describe('when middleware only calls next() once the message has been settled', () => {
+    let bus: BusInstance
+    let context: HandlerContext
+
+    beforeAll(async () => {
+      const events = new EventEmitter()
+      bus = Bus.configure()
+        .withMessageTypes(testMessageTypes)
+        .withLogger(() => Mock.ofType<Logger>().object)
+        .withMiddleware({
+          incoming: async (incomingContext, next) => {
+            const settled = new Promise(resolve =>
+              incomingContext.onSettled(resolve)
+            )
+            // Not awaited, so that the message is settled first
+            void settled.then(next).catch(() => undefined)
+          }
+        })
+        .withHandler(
+          handlerFor(TestCommand, async (_, _attributes, ctx) => {
+            events.emit('received', ctx)
+          })
+        )
+        .build()
+      await bus.initialize()
+      await bus.start()
+      const received = once(events, 'received')
+      await sendTestCommand(bus)
+      ;[context] = await received
+    })
+
+    afterAll(async () => bus.dispose())
+
+    it('should still give the handler everything its type says it has', () => {
+      expect(context.signal).toBeInstanceOf(AbortSignal)
+      expect(() => context.addTelemetryFields({ late: true })).not.toThrow()
+    })
+  })
+
   describe('when a function handler publishes through its context and then fails', () => {
     let bus: BusInstance
     const dispatched = Mock.ofType<(message: Message) => void>()

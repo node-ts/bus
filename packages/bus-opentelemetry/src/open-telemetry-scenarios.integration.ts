@@ -54,7 +54,7 @@ const reportHandled = (handled: EventEmitter): BusMiddleware => ({
     try {
       await next()
     } finally {
-      context.onSettled!(() => handled.emit(context.message.$name))
+      context.onSettled(() => handled.emit(context.message.$name))
     }
   }
 })
@@ -208,7 +208,7 @@ describe('openTelemetry', () => {
                 await next()
               } finally {
                 const { runId } = context.message as TracedCommand | TracedEvent
-                context.onSettled!(() =>
+                context.onSettled(() =>
                   handled.emit(handledEvent(context.message.$name, runId))
                 )
               }

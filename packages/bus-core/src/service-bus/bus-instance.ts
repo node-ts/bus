@@ -411,7 +411,6 @@ export class BusInstance<TTransportMessage = {}> implements BusSender {
       this.messageSettler,
       this.outboxRunner,
       unitOfWorkContext,
-      this.leases,
       dependencies.settledMessages,
       this.logger
     )

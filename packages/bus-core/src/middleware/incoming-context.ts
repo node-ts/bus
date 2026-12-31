@@ -65,12 +65,11 @@ export interface IncomingContext extends HandlerContext {
    *
    * What it returns isn't waited for. If it throws or rejects, that's logged, and the message isn't affected.
    *
-   * To report every message, use `withWideEvents()`. It's always there on a bus. It's only optional so that a context of your own
-   * still compiles.
+   * To report every message, use `withWideEvents()`.
    * @param listener called with what happened to the message
    * @example
    * const countDeadLetters: Middleware<IncomingContext> = async (context, next) => {
-   *   context.onSettled?.(({ outcome, messageName }) => {
+   *   context.onSettled(({ outcome, messageName }) => {
    *     if (outcome === MessageOutcome.DeadLettered) {
    *       deadLetterCounter.add(1, { messageName })
    *     }
@@ -78,5 +77,5 @@ export interface IncomingContext extends HandlerContext {
    *   await next()
    * }
    */
-  onSettled?(listener: (message: SettledMessage) => unknown): void
+  onSettled(listener: (message: SettledMessage) => unknown): void
 }

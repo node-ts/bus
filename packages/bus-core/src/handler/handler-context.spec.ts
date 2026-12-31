@@ -27,6 +27,7 @@ const createFakeContext = (correlationId: string) => {
   const published: Event[] = []
   const context: HandlerContext = {
     correlationId,
+    signal: new AbortController().signal,
     send: async command => {
       sent.push(command)
     },
@@ -34,6 +35,7 @@ const createFakeContext = (correlationId: string) => {
       published.push(event)
     },
     reply: async () => undefined,
+    addTelemetryFields: () => undefined,
     failMessage: async () => undefined,
     returnMessage: async () => undefined
   }
