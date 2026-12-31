@@ -88,18 +88,22 @@ The 32 MB leave out the next message of each subscription, which is always read.
 
 This is what one subscription gave with a backlog, a handler that takes 5 ms, and a client about 50 ms from Google:
 
-| Instances | Concurrency | Average of the first 15 seconds | Once it was going       |
-| --------- | ----------- | ------------------------------- | ----------------------- |
-| 1         | 1           | 110 a second                    | 190 a second            |
-| 1         | 10          | 510 a second                    | 1,000 to 1,700 a second |
-| 1         | 50          | 790 a second                    | 1,100 to 2,000 a second |
-| 3         | 10          | 860 a second                    | 1,100 to 2,000 a second |
+| Instances | Concurrency | Average of the first 15 seconds |
+| --------- | ----------- | ------------------------------- |
+| 1         | 1           | 110 to 120 a second             |
+| 1         | 10          | 370 to 510 a second             |
+| 1         | 50          | 410 to 790 a second             |
+| 3         | 10          | 860 a second                    |
+
+Google's own speed varies that much from one run to the next. Once it was going, an instance with a concurrency of 10 handled about 600 a second.
 
 The first requests on a new subscription take Google 3 to 4 seconds, which is part of that average. A single message in an empty queue is handled about 60 ms after it's sent, and sometimes 700 ms.
 
 What an instance has read ahead, others can't have. It puts a message back once that has waited 10 seconds for a worker, so an instance that hangs doesn't keep them.
 
 **Workers don't wait for Google to confirm that a message is gone.** When a process is killed, up to 50 messages that it had just handled are handled again, and one more for each it can handle at a time, so make handlers [idempotent](/guide/outbox).
+
+Once 50 confirmations are missing, the workers do wait. So with handlers that take a few milliseconds and 50 ms to Google, an instance handles about 850 messages a second at most with a concurrency of 10, and 1,500 with 50. It's more from within Google Cloud, which is closer. To handle more, run more instances.
 
 ## Retries and dead-lettering
 
