@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  CancellationRefused,
   Order,
-  OrderAlreadyPaid,
   OrderCancelled,
-  OrderHasNoLines,
-  OrderPlaced
+  OrderInvalid,
+  OrderPaid,
+  OrderPlaced,
+  RefundDue
 } from './order.js'
 
 const lines = [{ sku: 'kettle', quantity: 2, unitPrice: 4_500 }]
@@ -21,14 +23,31 @@ test('an order can be cancelled until it is paid', () => {
   ])
 })
 
-test('a paid order stays paid', () => {
+test('a paid order goes ahead', () => {
   const order = Order.place('order-1', lines)
   order.pay()
+  order.cancel('Too expensive')
 
-  assert.throws(() => order.cancel('Too expensive'), OrderAlreadyPaid)
   assert.equal(order.state.status, 'paid')
+  assert.deepEqual(order.events, [
+    new OrderPlaced(9_000),
+    new OrderPaid(),
+    new CancellationRefused()
+  ])
 })
 
-test('an order needs a line', () => {
-  assert.throws(() => Order.place('order-1', []), OrderHasNoLines)
+test('money for a cancelled order goes back', () => {
+  const order = Order.place('order-1', lines)
+  order.cancel('Too expensive')
+  order.pay()
+
+  assert.deepEqual(order.events.at(-1), new RefundDue(9_000))
+})
+
+test('an order has to make sense', () => {
+  assert.throws(() => Order.place('order-1', []), OrderInvalid)
+  assert.throws(
+    () => Order.place('order-1', [{ ...lines[0], quantity: -2 }]),
+    OrderInvalid
+  )
 })

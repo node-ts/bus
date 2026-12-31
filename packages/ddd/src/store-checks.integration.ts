@@ -333,6 +333,30 @@ describe('storeChecks', () => {
     )
   })
 
+  // The tutorial has its reader make this mistake, and says which checks find it
+  describe('when an update takes any version', () => {
+    it('should fail the two checks of versions', async () => {
+      const update: typeof postgresOrderStore.update = async (
+        ctx,
+        { id, status, lines, note },
+        { from, to }
+      ) => {
+        const { rowCount } = await postgresTransaction(ctx).query(
+          `update orders set status = $2, lines = $3, note = $4, version = $5
+           where id = $1 and $6 = $6::integer`,
+          [id, status, JSON.stringify(lines), note, to, from]
+        )
+        return rowCount === 1
+      }
+      expect(
+        await failedChecks({ store: { ...postgresOrderStore, update } })
+      ).toEqual([
+        'should return false for a version that is no longer the last, and keep what is there',
+        'should let only one of two changes at once through'
+      ])
+    })
+  })
+
   describe('when the change leaves a field as it was', () => {
     it('should name it, since the store could forget it', async () => {
       const updates = storeChecks<OrderState>({

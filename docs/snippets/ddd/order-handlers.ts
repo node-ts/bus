@@ -4,6 +4,7 @@ import * as messages from './messages.js'
 import { Order } from './order.js'
 
 // #region handlers
+// #region cancel
 export const cancelOrderHandler = (orders: Repository<Order>) =>
   handlerFor(
     messages.CancelOrder,
@@ -11,6 +12,7 @@ export const cancelOrderHandler = (orders: Repository<Order>) =>
       await orders.change(ctx, orderId, order => order.cancel(reason))
     }
   )
+// #endregion cancel
 
 export const paymentReceivedHandler = (orders: Repository<Order>) =>
   handlerFor(

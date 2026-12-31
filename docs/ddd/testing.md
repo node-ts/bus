@@ -24,9 +24,7 @@ The in-memory store can't roll back: what was saved stays, even if the handler f
 
 ## A store
 
-Only your real database shows that the queries work. [`storeChecks()`](/ddd/stores#check-it) has the tests:
-
-<<< @/snippets/ddd/order-testing.ts#store
+Only your real database shows that the queries work, and don't let two changes at once overwrite each other. [`storeChecks()`](/ddd/stores#check-it) has the tests.
 
 ## A workflow
 

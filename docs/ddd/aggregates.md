@@ -8,7 +8,7 @@ description: How to write a DDD aggregate in TypeScript. It checks its own rules
 
 An aggregate is data that changes together, with the rules that protect it. This page writes one, the order that the rest of the guide uses. Its rules are:
 
-- an order has at least one line,
+- an order has at least one line, and quantities are whole numbers of at least 1,
 - an order that's paid for can't be cancelled, and
 - if the money arrives after the order was cancelled, the customer gets it back.
 
@@ -30,13 +30,24 @@ It has a method for each thing the business does with an order. The method check
 
 <<< @/snippets/ddd/order.ts#aggregate
 
-`record()` is protected, so these methods are the only way to change an order. A new order comes from `Order.place()`, and `new Order(state)` is for one that was saved before.
+`record()` is protected, so these methods are the only way to change an order. A new order comes from `Order.place()`. Outside the class, `new Order(state)` is only for one that was saved before.
 
-**`cancel()` ignores an order that's already cancelled.** Messages can arrive twice, so a repeated request should do nothing rather than fail. A request that breaks a rule throws an error of its own, which a route or a test can recognise:
-
-<<< @/snippets/ddd/order.ts#errors
+**`cancel()` ignores an order that's already cancelled.** Messages can arrive twice, so a repeated request should do nothing rather than fail.
 
 **The file imports nothing from the bus.** The base class only holds the state and the events, and you can do [without it](/ddd/functions).
+
+## When the answer is no
+
+A customer who cancels too late is ordinary business, and not a failure. So **a refusal is something that happened too**: `cancel()` records `CancellationRefused`, and leaves the order as it is. The event is published like any other, and the service that emails the customer can say that the order goes ahead.
+
+If `cancel()` threw an error instead, a message would be [tried again](/guide/recoverability), although a paid order stays paid, and then end up in the dead letter queue. Nobody would tell the customer.
+
+A route that cancels an order sees the answer at once, in the state that [`change()`](/ddd/repositories) returns.
+
+**Throw an error when the request itself makes no sense**, as `place()` does for an order without lines:
+
+- In a route, someone is waiting, and can [correct it](/ddd/repositories#add-one-in-a-route).
+- In a message, it can only come from a bug. The dead letter queue is the right place for that. To have it go there at once, list the error as [`unrecoverable`](/guide/recoverability#the-default-policy).
 
 ## How large to make one
 
@@ -49,11 +60,11 @@ If two things may never disagree, not even for a moment, they belong in one aggr
 
 ## Checking single values
 
-A rule about one value, such as a quantity, can go in its type. DDD calls it a **value object**. A function that checks it is enough:
+`place()` checks the quantities itself, since nothing else needs that rule. If several aggregates share a rule about one value, give the value a class. DDD calls it a **value object**:
 
-<<< @/snippets/ddd/value-objects.ts#quantity
+<<< @/snippets/ddd/value-objects.ts#email-address
 
-It's still a number in the database.
+A method that takes an `EmailAddress` knows that it was checked. In the state, keep its `value`, since the state is plain data.
 
 ## See also
 

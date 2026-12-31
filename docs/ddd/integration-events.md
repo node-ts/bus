@@ -27,7 +27,7 @@ The repository's `publish` map connects the two:
 
 The domain's `OrderCancelled` has the reason, which may be something private that the customer wrote. The message hasn't. And nobody else needs to know that a note was changed.
 
-Import the messages as `messages.OrderCancelled`, so that it's always clear which of the two you mean.
+Import the messages as `messages.OrderCancelled`, so that it's always clear which of the two you mean. Their names start with the service that owns them, such as `sales/`, as in [splitting a system](/guide/splitting-a-system#who-owns-a-message).
 
 ## Reacting in the same service
 

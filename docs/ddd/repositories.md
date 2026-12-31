@@ -10,12 +10,14 @@ If an order is saved and its event is lost, it's never shipped. If the event is 
 
 ## Define the repository
 
+Define one for each kind of aggregate, and share it between your handlers and routes:
+
 <<< @/snippets/ddd/order-repository.ts#repository
 
 - `store` has the [queries](/ddd/stores) that load and save an order.
 - `publish` says what to tell other services about each domain event, or `'private'` for nothing. If one is missing, it doesn't compile. [Domain and integration events](/ddd/integration-events) says why the two are separate.
 
-The transaction is that of the bus' [outbox](/guide/outbox), so turn it on:
+The bus' [outbox](/guide/outbox) stores the messages in your database, in the same transaction as the order, and sends them once that's committed. The repository needs it, so turn it on:
 
 <<< @/snippets/ddd/order-bus.ts#configure
 
@@ -27,9 +29,9 @@ The transaction is that of the bus' [outbox](/guide/outbox), so turn it on:
 
 **The function can't be async**, so that nothing slow happens between loading and saving. Fetch what it needs first, and pass it in.
 
-An order that's paid for still is when the message is tried again. So have such a message dead-lettered at once, with [`withRecoverability()`](/guide/recoverability#the-default-policy):
+An order that's paid for can't be cancelled, but that's [no reason to fail](/ddd/aggregates#when-the-answer-is-no): the order records that it refused, and the message is done.
 
-<<< @/snippets/ddd/order-bus.ts#unrecoverable
+**Await one call before you make the next.** With `Promise.all()`, one that's refused rejects at once. If you catch that, the calls to other repositories may not have ended when the transaction is committed, and their changes can be lost.
 
 ## Add one in a route
 
@@ -37,26 +39,33 @@ Outside a handler, `bus.transaction()` gives the context:
 
 <<< @/snippets/ddd/order-routes.ts#route
 
-Nothing tries a request again, so answer with the error. **Let errors out of `bus.transaction()`**, as here. If you catch one inside it, the transaction is committed as if nothing went wrong.
+Nothing tries a request again, so answer with the error. **Let errors out of `bus.transaction()`**, as here. If you catch one of the order's own inside it, the rest of the work is committed.
 
-The client makes up the order's id. If it loses the connection, it can send the same request again, and doesn't get two orders.
+The client makes up the order's id. If it loses the connection, it can send the same request again, and doesn't get two orders. The answer is then 409, which means that the first one worked, if it's the same order.
 
 ## What it refuses
 
-Each of these errors means that nothing was saved or published:
+With each of these errors, that change isn't saved and its events aren't published:
 
-| Error                          | When                                                                           |
-| ------------------------------ | ------------------------------------------------------------------------------ |
-| `AggregateNotFound`            | `change()` finds none with that id                                             |
-| `AggregateAlreadyExists`       | `add()` finds one with that id                                                 |
-| `AggregateChangedConcurrently` | Someone else [saved it](/ddd/concurrency) since it was loaded                  |
-| `EventNotTranslated`           | An event isn't in `publish`, such as one from code that isn't type checked     |
-| `ChangeNotSynchronous`         | The function you gave `change()` returned a promise                            |
-| `AggregateIdChanged`           | The function changed the `id`                                                  |
-| `AggregateAlreadySaved`        | The aggregate recorded an event after it was saved, so it would have been lost |
-| `TransactionMissing`           | The context has no transaction. Add `withOutbox()`                             |
+| Error                          | When                                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `AggregateNotFound`            | `change()` finds none with that id                                                                      |
+| `AggregateAlreadyExists`       | `add()` finds one with that id                                                                          |
+| `AggregateChangedConcurrently` | Someone else [saved it](/ddd/concurrency) since it was loaded                                           |
+| `AggregateAlreadySaved`        | A method was called after the aggregate was saved. What was saved before stays, and this change is lost |
+| `AggregateIdChanged`           | The function changed the `id`                                                                           |
+| `ChangeNotSynchronous`         | The function you gave `change()` returned a promise                                                     |
+| `TransactionMissing`           | The context has no transaction. Add `withOutbox()`                                                      |
+| `FailTransactionMissing`       | `@node-ts/bus-core` is too old for `bus.transaction()` with a repository. Upgrade it                    |
 
-In a handler, the bus tries a message again if a change couldn't be kept, even if the handler catches the error. The text of an error has no id in it, since an id can be personal data and errors are logged. `error.aggregateId` has it.
+Code that isn't type checked can also get `EventNotTranslated`, `TranslationNotAMessage`, `ChangeResultInvalid` or `StoreResultInvalid`, when your `publish` map, function or store returns something else than it should.
+
+**Let the error out**, and the whole transaction is rolled back. If you catch it, it depends:
+
+- **Ones you may well expect:** after `AggregateNotFound`, `AggregateAlreadyExists` or an error that your aggregate threw, the rest of the work is kept.
+- **Any other that `add()` or `change()` throws:** nothing is kept, even if you catch it. In a handler, the message is tried again. `bus.transaction()` rejects with `TransactionRolledBack`.
+
+The text of an error has no id in it, since an id can be personal data and errors are logged. `error.aggregateId` has it.
 
 ## See also
 

@@ -14,12 +14,12 @@ A service handles many messages at once, and brokers can deliver one twice. This
 
 So each saved order has a `version`, which goes up by one. An order is only saved if its version is still the one that was loaded. This is called **optimistic concurrency**. The second change fails with `AggregateChangedConcurrently`, and:
 
-- **In a handler**, the message is tried again. It then loads the order as it is by now, so the order's own rules decide: a paid order can't be cancelled.
+- **In a handler**, the message is tried again. It then loads the order as it is by now, so the order's own rules decide: a paid order [refuses](/ddd/aggregates#when-the-answer-is-no) to be cancelled.
 - **In a route**, nothing tries again. Run `bus.transaction()` once more, or answer with status 409.
 
 Two `change()` calls for one order in the same transaction are no problem. They run one after the other, and the second sees what the first saved.
 
-If many messages change one aggregate all the time, most of them fail and are tried again. That's a sign that the aggregate is [too large](/ddd/aggregates#how-large-to-make-one).
+If many messages change one aggregate all the time, most of them fail and are tried again. One that has failed 10 times is [dead-lettered](/guide/recoverability#the-default-policy), unless you set another limit. That's a sign that the aggregate is [too large](/ddd/aggregates#how-large-to-make-one). If it isn't, [lock the row](/ddd/stores#the-rules-for-a-store) as you load it.
 
 ## The same message twice
 

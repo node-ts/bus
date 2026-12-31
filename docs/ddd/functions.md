@@ -14,7 +14,7 @@ Each function takes the state and returns the new state with what happened. Here
 
 <<< @/snippets/ddd/order-functions.ts#domain
 
-`Changed` is only a type, so nothing is left of the import once it's compiled.
+`AggregateChange` is only a type, so nothing is left of the import once it's compiled.
 
 ## The repository
 

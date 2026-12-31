@@ -1,7 +1,7 @@
 ---
 title: NestJS and other containers
-titleTemplate: 'DDD with NestJS or inversify in TypeScript | @node-ts/ddd'
-description: Use DDD repositories with NestJS or inversify. Inject a repository into class handlers through dependency injection, without changing your domain.
+titleTemplate: 'DDD with NestJS in TypeScript | @node-ts/ddd'
+description: Use DDD repositories with NestJS or another container. Inject a repository into class handlers through dependency injection, without changing your domain.
 ---
 
 # NestJS and other containers
@@ -20,11 +20,9 @@ Provide the repository under that class. The [NestJS module](/guide/nestjs) of t
 
 `BusModule.forRoot()` needs `withOutbox()` in its `configure`.
 
-## Inversify
+## Other containers
 
-The handler is the same class, with `@injectable()` instead of Nest's decorators. Any container works this way:
-
-<<< @/snippets/ddd/order-inversify.ts#container
+It works the same with any container, such as inversify: bind `Orders` to `orderRepository(orderStore)`, and give the bus your container with [`withContainer()`](/guide/dependency-injection#with-a-container).
 
 ## See also
 

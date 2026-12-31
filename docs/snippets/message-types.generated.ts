@@ -50,6 +50,9 @@ import { OrderPaymentState } from './workflows/order-payment-state'
 export const messageTypes: MessageTypes = {
   source: 'bus-docs/snippets/message-types.generated',
   messages: {
+    'billing/payment-received':
+      'bus-docs/snippets/ddd/messages#PaymentReceived',
+    'billing/request-payment': 'bus-docs/snippets/ddd/messages#RequestPayment',
     'my-app/accounts/charge-credit-card':
       'bus-docs/snippets/messages/charge-credit-card#ChargeCreditCard',
     'my-app/accounts/credit-card-charged':
@@ -126,16 +129,16 @@ export const messageTypes: MessageTypes = {
       'bus-docs/snippets/messages/reserve-room#ReserveRoom',
     'reservations/room-reserved':
       'bus-docs/snippets/messages/reserve-room#RoomReserved',
-    'shop/cancel-order': 'bus-docs/snippets/ddd/messages#CancelOrder',
-    'shop/order-cancelled': 'bus-docs/snippets/ddd/messages#OrderCancelled',
-    'shop/order-paid': 'bus-docs/snippets/ddd/messages#OrderPaid',
-    'shop/order-placed': 'bus-docs/snippets/ddd/messages#OrderPlaced',
-    'shop/order-process': 'bus-docs/snippets/ddd/order-workflow#OrderProcess',
-    'shop/payment-received': 'bus-docs/snippets/ddd/messages#PaymentReceived',
-    'shop/payment-timed-out': 'bus-docs/snippets/ddd/messages#PaymentTimedOut',
-    'shop/refund-due': 'bus-docs/snippets/ddd/messages#RefundDue',
-    'shop/request-payment': 'bus-docs/snippets/ddd/messages#RequestPayment',
-    'shop/ship-order': 'bus-docs/snippets/ddd/messages#ShipOrder'
+    'sales/cancel-order': 'bus-docs/snippets/ddd/messages#CancelOrder',
+    'sales/cancellation-refused':
+      'bus-docs/snippets/ddd/messages#CancellationRefused',
+    'sales/order-cancelled': 'bus-docs/snippets/ddd/messages#OrderCancelled',
+    'sales/order-paid': 'bus-docs/snippets/ddd/messages#OrderPaid',
+    'sales/order-placed': 'bus-docs/snippets/ddd/messages#OrderPlaced',
+    'sales/order-process': 'bus-docs/snippets/ddd/order-workflow#OrderProcess',
+    'sales/payment-timed-out': 'bus-docs/snippets/ddd/messages#PaymentTimedOut',
+    'sales/refund-due': 'bus-docs/snippets/ddd/messages#RefundDue',
+    'shipping/ship-order': 'bus-docs/snippets/ddd/messages#ShipOrder'
   },
   types: {
     'bus-docs/snippets/changing-a-message#OrderDelivered': {
@@ -151,6 +154,9 @@ export const messageTypes: MessageTypes = {
       fields: {}
     },
     'bus-docs/snippets/ddd/messages#CancelOrder': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#CancellationRefused': {
       fields: {}
     },
     'bus-docs/snippets/ddd/messages#OrderCancelled': {

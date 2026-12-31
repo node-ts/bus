@@ -15,8 +15,9 @@ import { orderRepository } from './order-repository.js'
 import { orderStore } from './order-store.js'
 import { orderWorkflow, TIME_TO_PAY_MS } from './order-workflow.js'
 import {
+  CancellationRefused,
   Order,
-  OrderAlreadyPaid,
+  OrderInvalid,
   OrderPaid,
   OrderPlaced,
   OrderState
@@ -30,9 +31,15 @@ export const testAggregate = (): void => {
 
   const order = Order.place('order-1', lines)
   order.pay()
+  order.cancel('Too expensive')
 
-  deepStrictEqual(order.events, [new OrderPlaced(9_000), new OrderPaid()])
-  throws(() => order.cancel('Too expensive'), OrderAlreadyPaid)
+  strictEqual(order.state.status, 'paid')
+  deepStrictEqual(order.events, [
+    new OrderPlaced(9_000),
+    new OrderPaid(),
+    new CancellationRefused()
+  ])
+  throws(() => Order.place('order-2', []), OrderInvalid)
   // #endregion aggregate
 }
 

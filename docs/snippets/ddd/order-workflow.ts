@@ -5,7 +5,7 @@ import * as messages from './messages.js'
 export const TIME_TO_PAY_MS = 24 * 60 * 60 * 1_000
 
 export class OrderProcess extends WorkflowState {
-  static readonly NAME = 'shop/order-process'
+  static readonly NAME = 'sales/order-process'
   readonly $name = OrderProcess.NAME
   orderId!: string
 }

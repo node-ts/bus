@@ -1,6 +1,6 @@
 import { BusInstance } from '@node-ts/bus-core'
 import { AggregateAlreadyExists, Repository } from '@node-ts/ddd'
-import { Order, OrderHasNoLines, OrderLine } from './order.js'
+import { Order, OrderInvalid, OrderLine } from './order.js'
 
 // #region route
 /** PUT /orders/:orderId, where the client makes up the id */
@@ -17,7 +17,7 @@ export const putOrder = async (
     return new Response(null, { status: 201 })
   } catch (error) {
     // Nothing was saved or published
-    if (error instanceof OrderHasNoLines) {
+    if (error instanceof OrderInvalid) {
       return new Response(error.message, { status: 422 })
     }
     if (error instanceof AggregateAlreadyExists) {

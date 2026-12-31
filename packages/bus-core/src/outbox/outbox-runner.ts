@@ -218,7 +218,7 @@ export class OutboxRunner {
         if (refusals.length > 0) {
           if (newOutbox.rollbackOnly) {
             this.logger.error(
-              'A transaction() had to be rolled back, and the transport also refused a message sent in it. The transaction() rejects with the refusal.',
+              'A transaction() had to be rolled back, since work that joined it threw or failTransaction() was called, and the transport also refused a message sent in it. The transaction() rejects with the refusal.',
               {
                 reason: newOutbox.rollbackOnly.reason,
                 error: serializeError(newOutbox.rollbackOnly.error)

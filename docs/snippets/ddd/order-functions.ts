@@ -1,26 +1,21 @@
-import { AggregateStore, Changed, defineRepository } from '@node-ts/ddd'
+import { AggregateChange, AggregateStore, defineRepository } from '@node-ts/ddd'
 import * as messages from './messages.js'
-import {
-  OrderAlreadyPaid,
-  OrderHasNoLines,
-  OrderLine,
-  OrderState,
-  totalOf
-} from './order.js'
+import { OrderInvalid, OrderLine, OrderState, totalOf } from './order.js'
 
 // #region domain
 export type OrderEvent =
   | { readonly type: 'order-placed'; readonly total: number }
   | { readonly type: 'order-cancelled'; readonly reason: string }
+  | { readonly type: 'cancellation-refused' }
 
-type ChangedOrder = Changed<OrderState, OrderEvent>
+type OrderChange = AggregateChange<OrderState, OrderEvent>
 
 export const placeOrder = (
   id: string,
   lines: readonly OrderLine[]
-): ChangedOrder => {
+): OrderChange => {
   if (lines.length === 0) {
-    throw new OrderHasNoLines('An order needs at least one line')
+    throw new OrderInvalid('An order needs at least one line')
   }
   return {
     state: { id, lines, status: 'awaiting-payment' },
@@ -28,12 +23,9 @@ export const placeOrder = (
   }
 }
 
-export const cancelOrder = (
-  order: OrderState,
-  reason: string
-): ChangedOrder => {
+export const cancelOrder = (order: OrderState, reason: string): OrderChange => {
   if (order.status === 'paid') {
-    throw new OrderAlreadyPaid("A paid order can't be cancelled")
+    return { state: order, events: [{ type: 'cancellation-refused' }] }
   }
   if (order.status !== 'awaiting-payment') {
     return { state: order, events: [] }
@@ -54,7 +46,9 @@ export const orderRepository = (store: AggregateStore<OrderState>) =>
       'order-placed': ({ total }, { id }) =>
         messages.OrderPlaced({ orderId: id, total }),
       'order-cancelled': (_event, { id }) =>
-        messages.OrderCancelled({ orderId: id })
+        messages.OrderCancelled({ orderId: id }),
+      'cancellation-refused': (_event, { id }) =>
+        messages.CancellationRefused({ orderId: id })
     }
   })
 // #endregion repository

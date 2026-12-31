@@ -2,14 +2,11 @@
 title: DDD tutorial
 titleTemplate: 'Domain-driven design tutorial in TypeScript | @node-ts/ddd'
 description: Build a DDD aggregate in TypeScript from an empty folder. Test its rules, publish its domain events, and save it in Postgres in one transaction.
-next:
-  text: 1. An aggregate and its rules
-  link: /ddd/tutorial/aggregate
 ---
 
 # DDD tutorial
 
-This tutorial builds the part of a shop that keeps orders. It starts in an empty folder, and ends with an order that protects its own rules, is saved in Postgres, and tells other services what happened to it. Every page ends with something you run and see.
+This tutorial builds the part of a shop that keeps orders. It starts in an empty folder, and ends with an order that protects its own rules, is saved in Postgres, and tells other services what happened to it. At the end, a payment and a cancellation change it at the same moment. Every page ends with something you run and see.
 
 1. [An aggregate and its rules](/ddd/tutorial/aggregate): an order, tested without a database or a bus.
 2. [On the bus](/ddd/tutorial/handlers): a message cancels an order, and others hear of it.

@@ -24,12 +24,13 @@ Press Ctrl+C in the Shop terminal to stop it. `docker compose down --volumes` re
 
 ## What's in it
 
-| File in `src`             | What it does                                                            |
-| ------------------------- | ----------------------------------------------------------------------- |
-| `order.ts`                | The order, its rules and its domain events. It imports only `Aggregate` |
-| `messages.ts`             | The messages that other services send and get                           |
-| `order-repository.ts`     | Which message to publish for each domain event                          |
-| `order-store.ts`          | The queries that load and save an order                                 |
-| `cancel-order-handler.ts` | Handles the command to cancel an order                                  |
-| `email-handlers.ts`       | Stand in for another service, which emails the customer                 |
-| `bus.ts`, `postgres.ts`   | Put it together                                                         |
+| File in `src`           | What it does                                                            |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `order.ts`              | The order, its rules and its domain events. It imports only `Aggregate` |
+| `messages.ts`           | The messages that other services send and get                           |
+| `order-repository.ts`   | Which message to publish for each domain event                          |
+| `order-store.ts`        | The queries that load and save an order                                 |
+| `order-handlers.ts`     | Cancel an order, and mark it as paid                                    |
+| `other-services.ts`     | Stands in for the services that email the customer and take payments    |
+| `bus.ts`, `postgres.ts` | Put it together                                                         |
+| `two-at-once.ts`        | Has a payment and a cancellation change one order at the same moment    |

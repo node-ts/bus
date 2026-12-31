@@ -12,8 +12,53 @@ description: Upgrade @node-ts/ddd from 0.2 to 1.0. What replaces AggregateRoot, 
 
 ## Before you start
 
-- It needs Node.js 24 and [version 2 of the bus](/upgrading/v2), with a [Postgres](/persistence/postgres) or [MongoDB](/persistence/mongodb) persistence and `withOutbox()`.
+- It needs Node.js 24 and version 2 of the bus, with a [Postgres](/persistence/postgres) or [MongoDB](/persistence/mongodb) persistence and `withOutbox()`.
+- **0.2 ran on version 0.6 of the bus, so that's the larger step.** The [upgrade guide of the bus](/upgrading/v2) starts at 1.x, and running 0.6 next to version 2 was never tested, whatever it says about 1.x. So don't run both: let the queues empty, stop the service, and start the new one. Try it on a copy of your system first.
 - Remove `@node-ts/ddd-types`. Remove `typeorm`, `inversify`, `@node-ts/logger-core` and `reflect-metadata` too, unless your own code uses them.
+
+## An aggregate, before and after
+
+In 0.2, a method recorded a message of the bus, and another method changed the fields to match. Now `record()` does both, and the event is a class of your own:
+
+::: code-group
+
+```ts [0.2]
+export class Order extends AggregateRoot {
+  status: 'awaiting-payment' | 'paid' | 'cancelled'
+
+  cancel(reason: string): void {
+    if (this.status === 'awaiting-payment') {
+      this.when(new OrderCancelled(this.id, reason))
+    }
+  }
+
+  protected whenOrderCancelled(_event: OrderCancelled): void {
+    this.status = 'cancelled'
+  }
+}
+```
+
+<<< @/snippets/ddd/upgrading.ts#aggregate [1.0]
+
+:::
+
+A handler no longer loads and saves by itself:
+
+::: code-group
+
+```ts [0.2]
+async handle({ orderId, reason }: CancelOrder): Promise<void> {
+  const order = await this.orderRepository.getById(orderId)
+  order.cancel(reason)
+  await this.orderRepository.save(order)
+}
+```
+
+<<< @/snippets/ddd/order-handlers.ts#cancel [1.0]
+
+:::
+
+**Others still have to get the message that you recorded in 0.2.** The `publish` map makes it now, from your own event. Keep its `$name` and its fields as they were, or the services that handle it stop hearing from you.
 
 ## What replaces what
 
@@ -22,7 +67,7 @@ description: Upgrade @node-ts/ddd from 0.2 to 1.0. What replaces AggregateRoot, 
 | `AggregateRoot`                                 | [`Aggregate`](/ddd/aggregates), or [plain functions](/ddd/functions)                                 |
 | `when()` and the `whenX()` methods              | `record(event, newState)`, in the method that decides                                                |
 | `async` methods that call other services        | Call them first, and pass in what they return                                                        |
-| Recording a bus `Event`                         | A class of your own, which `publish` [turns into a message](/ddd/integration-events)                 |
+| Recording a bus `Event`                         | A class of your own, which `publish` [turns into that message](/ddd/integration-events)              |
 | `changes`                                       | `events`                                                                                             |
 | `clearChanges()`                                | In a test, start from `new Order(state)`, which has no events                                        |
 | `version`, `fetchVersion`                       | Kept by the repository, outside the aggregate                                                        |
@@ -33,7 +78,7 @@ description: Upgrade @node-ts/ddd from 0.2 to 1.0. What replaces AggregateRoot, 
 | `WriteModel`, `AggregateRootModel`, `Model`     | Your own table or entity, such as the one for [TypeORM](/ddd/stores#postgres)                        |
 | `ReadRepository`, `EntityNotFound`              | A query                                                                                              |
 | `Entity`                                        | An interface with an `id`, inside the state                                                          |
-| `ValueObject`                                   | [A function that checks a value](/ddd/aggregates#checking-single-values)                             |
+| `ValueObject`                                   | [A class of your own](/ddd/aggregates#checking-single-values)                                        |
 | `DomainError`                                   | Errors of your own that extend `Error`                                                               |
 | `PersistenceError`                              | Nothing. Each [error](/ddd/repositories#what-it-refuses) extends `Error`                             |
 | `AggregateNotFound`, `AggregateAlreadyExists`   | The same names. `id` is now `aggregateId`, and the text no longer has it                             |

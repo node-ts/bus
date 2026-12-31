@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { bus, orders } from './bus.js'
-import { CancelOrder } from './messages.js'
+import * as messages from './messages.js'
 import { Order } from './order.js'
 
 await bus.initialize()
@@ -15,4 +15,4 @@ await bus.transaction(async ctx => {
 })
 
 // And when they change their mind
-await bus.send(CancelOrder({ orderId, reason: 'Too expensive' }))
+await bus.send(messages.CancelOrder({ orderId, reason: 'Too expensive' }))

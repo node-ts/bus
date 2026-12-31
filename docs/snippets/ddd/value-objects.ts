@@ -1,13 +1,18 @@
-export class QuantityInvalid extends Error {}
+export class EmailAddressInvalid extends Error {}
 
-// #region quantity
-/** A whole number of at least 1. The brand keeps a plain number from being passed as one. */
-export type Quantity = number & { readonly brand: 'Quantity' }
+// #region email-address
+export class EmailAddress {
+  readonly #value: string
 
-export const quantity = (value: number): Quantity => {
-  if (!Number.isInteger(value) || value < 1) {
-    throw new QuantityInvalid('A quantity is a whole number of at least 1')
+  constructor(value: string) {
+    if (!value.includes('@')) {
+      throw new EmailAddressInvalid('An email address needs an @')
+    }
+    this.#value = value.toLowerCase()
   }
-  return value as Quantity
+
+  get value(): string {
+    return this.#value
+  }
 }
-// #endregion quantity
+// #endregion email-address

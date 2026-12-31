@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing'
 import {
+  Bus,
   BusConfiguration,
   BusInstance,
   defaultRecoverability,
@@ -24,7 +25,7 @@ import {
   testFunctions
 } from '../snippets/ddd/order-functions-usage.js'
 import * as functions from '../snippets/ddd/order-functions.js'
-import { configuration as inversifyConfiguration } from '../snippets/ddd/order-inversify.js'
+import { cancelOrderHandler as repositoryCancelOrderHandler } from '../snippets/ddd/order-handlers.js'
 import { OrdersModule } from '../snippets/ddd/order-nestjs.js'
 import { orderRepository } from '../snippets/ddd/order-repository.js'
 import { putOrder } from '../snippets/ddd/order-routes.js'
@@ -35,7 +36,11 @@ import {
   testProcess
 } from '../snippets/ddd/order-testing.js'
 import { Order } from '../snippets/ddd/order.js'
-import { quantity, QuantityInvalid } from '../snippets/ddd/value-objects.js'
+import { cancelOrderHandler as plainCancelOrderHandler } from '../snippets/ddd/plain-handler.js'
+import {
+  EmailAddress,
+  EmailAddressInvalid
+} from '../snippets/ddd/value-objects.js'
 import { createDatabase, dropDatabase } from './database.js'
 import { CREATE_ORDERS } from './orders-table.js'
 
@@ -90,6 +95,7 @@ const forTest = (configuration: BusConfiguration): BusConfiguration => {
       handlerFor(messages.OrderPlaced, record),
       handlerFor(messages.OrderPaid, record),
       handlerFor(messages.OrderCancelled, record),
+      handlerFor(messages.CancellationRefused, record),
       handlerFor(messages.RefundDue, record),
       handlerFor(messages.RequestPayment, record),
       handlerFor(messages.ShipOrder, record)
@@ -127,11 +133,12 @@ describe('the tests that the guide shows', () => {
   })
 })
 
-describe('quantity', () => {
-  it('should only take whole numbers of at least 1', () => {
-    expect(quantity(2)).toEqual(2)
-    expect(() => quantity(0)).toThrow(QuantityInvalid)
-    expect(() => quantity(1.5)).toThrow(QuantityInvalid)
+describe('EmailAddress', () => {
+  it('should only take what has an @', () => {
+    expect(new EmailAddress('Anna@example.com').value).toEqual(
+      'anna@example.com'
+    )
+    expect(() => new EmailAddress('anna')).toThrow(EmailAddressInvalid)
   })
 })
 
@@ -162,8 +169,8 @@ describe('Order on a bus', () => {
 
     it('should publish it once, and have the workflow ask for the payment', () => {
       expect(receivedAbout(orderId)).toEqual([
-        messages.OrderPlaced.NAME,
-        messages.RequestPayment.NAME
+        messages.RequestPayment.NAME,
+        messages.OrderPlaced.NAME
       ])
       expect(received).toContainEqual(
         messages.OrderPlaced({ orderId, total: 9_000 })
@@ -171,15 +178,24 @@ describe('Order on a bus', () => {
     })
   })
 
-  describe('when a route places an order without lines', () => {
-    it('should refuse it, and save and publish nothing', async () => {
-      const orderId = randomUUID()
-      const { status } = await putOrder(sut, orders, orderId, [])
-      await queue.idle()
-      expect(status).toEqual(422)
-      expect(await statusOf(orderId)).toBeUndefined()
-      expect(receivedAbout(orderId)).toEqual([])
-    })
+  describe('when a route places an order that makes no sense', () => {
+    it.each([
+      { name: 'no lines', wrongLines: [] },
+      {
+        name: 'a negative quantity',
+        wrongLines: [{ ...lines[0], quantity: -2 }]
+      }
+    ])(
+      'should refuse $name, and save and publish nothing',
+      async ({ wrongLines }) => {
+        const orderId = randomUUID()
+        const { status } = await putOrder(sut, orders, orderId, wrongLines)
+        await queue.idle()
+        expect(status).toEqual(422)
+        expect(await statusOf(orderId)).toBeUndefined()
+        expect(receivedAbout(orderId)).toEqual([])
+      }
+    )
   })
 
   describe('when two messages say that an order is paid for', () => {
@@ -197,9 +213,9 @@ describe('Order on a bus', () => {
     it('should have it shipped once', async () => {
       expect(await statusOf(orderId)).toEqual('paid')
       expect(receivedAbout(orderId)).toEqual([
+        messages.RequestPayment.NAME,
         messages.OrderPaid.NAME,
         messages.OrderPlaced.NAME,
-        messages.RequestPayment.NAME,
         messages.ShipOrder.NAME
       ])
     })
@@ -235,11 +251,16 @@ describe('Order on a bus', () => {
       await queue.idle()
     })
 
-    it('should keep it paid, and dead-letter the message', async () => {
+    it('should keep it paid, and say so', async () => {
       expect(await statusOf(orderId)).toEqual('paid')
-      expect(
-        queue.deadLetterQueue.map(({ domainMessage }) => domainMessage)
-      ).toContainEqual(messages.CancelOrder({ orderId, reason: 'Too slow' }))
+      expect(receivedAbout(orderId)).toContain(
+        messages.CancellationRefused.NAME
+      )
+      expect(receivedAbout(orderId)).not.toContain(messages.OrderCancelled.NAME)
+    })
+
+    it('should not dead-letter the message', () => {
+      expect(queue.deadLetterQueue).toHaveLength(0)
     })
   })
 
@@ -317,13 +338,106 @@ describe('when a container makes the handler', () => {
     await app.close()
     expect(await statusOf(orderId)).toEqual('cancelled')
   })
+})
 
-  it('should be given the repository by inversify', async () => {
-    const bus = await startBus(
-      inversifyConfiguration.withPersistence(createPersistence()).withOutbox()
+// What the guide says goes wrong with the handler that it starts with
+describe('the plain handler', () => {
+  const orderId = randomUUID()
+  let bus: BusInstance
+
+  const placeAwaitingPayment = async (): Promise<void> => {
+    await pool.query('delete from orders')
+    await pool.query(
+      `insert into orders (id, lines, status, version) values ($1, $2, 'awaiting-payment', 1)`,
+      [orderId, JSON.stringify(lines)]
     )
-    await placeAndCancel(bus)
-    await bus.dispose()
-    expect(await statusOf(orderId)).toEqual('cancelled')
+  }
+
+  const pay = async (): Promise<unknown> =>
+    pool.query(
+      `update orders set status = 'paid', version = version + 1 where id = $1 and status = 'awaiting-payment'`,
+      [orderId]
+    )
+
+  beforeEach(placeAwaitingPayment)
+
+  afterEach(async () => bus.dispose())
+
+  describe('when nothing goes wrong', () => {
+    it('should cancel the order, and say so', async () => {
+      bus = await startBus(
+        Bus.configure().withHandler(plainCancelOrderHandler(pool))
+      )
+      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
+      await queue.idle()
+      expect(await statusOf(orderId)).toEqual('cancelled')
+      expect(receivedAbout(orderId)).toEqual([messages.OrderCancelled.NAME])
+    })
+  })
+
+  describe('when the payment arrives between its queries', () => {
+    it('should cancel an order that was paid for', async () => {
+      const slowPool = {
+        query: async (text: string, values: unknown[]) => {
+          const result = await pool.query(text, values)
+          if (text.startsWith('select')) {
+            await pay()
+          }
+          return result
+        }
+      } as unknown as Pool
+      bus = await startBus(
+        Bus.configure().withHandler(plainCancelOrderHandler(slowPool))
+      )
+      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
+      await queue.idle()
+      expect(await statusOf(orderId)).toEqual('cancelled')
+    })
+
+    it('should stay paid with a repository, which says that it was refused', async () => {
+      const slowOrders = orderRepository({
+        ...orderStore,
+        load: async (ctx, id) => {
+          const loaded = await orderStore.load(ctx, id)
+          await pay()
+          return loaded
+        }
+      })
+      bus = await startBus(
+        Bus.configure()
+          .withPersistence(createPersistence())
+          .withOutbox()
+          .withHandler(repositoryCancelOrderHandler(slowOrders))
+      )
+      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
+      await queue.idle()
+      expect(await statusOf(orderId)).toEqual('paid')
+      expect(receivedAbout(orderId)).toEqual([
+        messages.CancellationRefused.NAME
+      ])
+    })
+  })
+
+  describe('when the event cannot be sent the first time', () => {
+    it('should cancel the order, and never say so', async () => {
+      bus = await startBus(
+        Bus.configure().withHandler(plainCancelOrderHandler(pool))
+      )
+      const publish = queue.publish.bind(queue)
+      let isDown = true
+      queue.publish = async (...args) => {
+        if (isDown) {
+          isDown = false
+          throw new Error('The broker is down')
+        }
+        return publish(...args)
+      }
+      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
+      await queue.idle()
+      expect(isDown).toEqual(false)
+      expect(await statusOf(orderId)).toEqual('cancelled')
+      expect(receivedAbout(orderId)).toEqual([])
+      expect(queue.deadLetterQueue).toHaveLength(0)
+    })
   })
 })

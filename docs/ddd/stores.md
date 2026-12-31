@@ -39,7 +39,11 @@ MongoDB needs [a replica set](/persistence/mongodb#transactions) for its transac
 - **Run every query in the transaction of `ctx`.** One on a connection of your own is kept even if the message fails.
 - **`load()` returns the state as it was saved**, with `undefined` if there's none. Look out for `null` where the state has no field, and for dates that come back as text.
 - **`insert()` returns `false` if the id is taken**, and doesn't throw.
-- **`update()` compares the version in the same statement that saves.** It returns `false` if the version is no longer `from`. Reading it first and saving after leaves a gap.
+- **`update()` compares the version in the same statement that saves.** It returns `false` if the version is no longer `from`, and has written nothing then. Reading it first and saving after leaves a gap.
+- **The database keeps ids unique**, with a primary key or a unique index. Looking for the id before you insert leaves a gap too.
+- **The version is a number.** `pg` returns a `bigint` column as text, so use an `integer`.
+
+If many messages change one order, `load()` can lock its row with `for update`. The others then wait for their turn, and don't fail and try again.
 
 ## Check it
 

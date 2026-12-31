@@ -15,6 +15,10 @@ export class OrderCancelled {
   constructor(readonly reason: string) {}
 }
 
+export class CancellationRefused {
+  readonly type = 'CancellationRefused'
+}
+
 export class RefundDue {
   readonly type = 'RefundDue'
   constructor(readonly amount: number) {}
@@ -25,7 +29,12 @@ export class NoteChanged {
 }
 
 export type OrderEvent =
-  OrderPlaced | OrderPaid | OrderCancelled | RefundDue | NoteChanged
+  | OrderPlaced
+  | OrderPaid
+  | OrderCancelled
+  | CancellationRefused
+  | RefundDue
+  | NoteChanged
 // #endregion events
 
 // #region state
@@ -44,35 +53,41 @@ export interface OrderState {
 }
 // #endregion state
 
-// #region errors
-export class OrderHasNoLines extends Error {}
-export class OrderAlreadyPaid extends Error {}
-// #endregion errors
+export class OrderInvalid extends Error {}
 
 export const totalOf = (lines: readonly OrderLine[]): number =>
   lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0)
 
 // #region aggregate
 export class Order extends Aggregate<OrderState, OrderEvent> {
+  // #region place
   static place(id: string, lines: readonly OrderLine[]): Order {
     if (lines.length === 0) {
-      throw new OrderHasNoLines('An order needs at least one line')
+      throw new OrderInvalid('An order needs at least one line')
+    }
+    if (
+      lines.some(
+        ({ quantity }) => !(Number.isInteger(quantity) && quantity > 0)
+      )
+    ) {
+      throw new OrderInvalid('A quantity is a whole number of at least 1')
     }
     const order = new Order({ id, lines, status: 'awaiting-payment' })
     order.record(new OrderPlaced(totalOf(lines)))
     return order
   }
+  // #endregion place
 
   // #region cancel
   cancel(reason: string): void {
-    if (this.state.status === 'paid') {
-      throw new OrderAlreadyPaid("A paid order can't be cancelled")
-    }
     if (this.state.status === 'awaiting-payment') {
       this.record(new OrderCancelled(reason), {
         ...this.state,
         status: 'cancelled'
       })
+    } else if (this.state.status === 'paid') {
+      // The order stays as it is, and whoever asked hears about it
+      this.record(new CancellationRefused())
     }
   }
   // #endregion cancel

@@ -1,5 +1,6 @@
 ---
 title: 1. An aggregate and its rules
+titleTemplate: 'DDD tutorial: write an aggregate in TypeScript | @node-ts/ddd'
 description: Write an aggregate in TypeScript, an order that protects its own rules and records domain events, and test it without a database.
 ---
 
@@ -42,6 +43,8 @@ npm install
 
 `cancel()` does nothing to an order that's cancelled already. A message can arrive twice, so a second one has to be harmless.
 
+An order that's paid for can't be cancelled any more. That's ordinary business, so it isn't an error: the order records `CancellationRefused`, and the customer can be told. An order without lines makes no sense, so there `place()` [throws](/ddd/aggregates#when-the-answer-is-no).
+
 ## Test the rules
 
 ::: code-group
@@ -56,8 +59,9 @@ npm test
 
 ```text
 ✔ an order can be cancelled until it is paid …
-✔ a paid order stays paid …
-✔ an order needs a line …
+✔ a paid order goes ahead …
+✔ money for a cancelled order goes back …
+✔ an order has to make sense …
 ```
 
 ## What you have
