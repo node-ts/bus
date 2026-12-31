@@ -299,6 +299,51 @@ describe('MysqlPersistence', () => {
       itShouldBeHandledOnce(() => value)
     })
 
+    describe.each(['commit', 'rollback'])(
+      'and a handler catches the error of a %s that is refused',
+      statement => {
+        const later = randomUUID()
+        let value: string
+        let laterError: unknown
+        let error: unknown
+
+        const endTransaction = async (
+          ctx: Pick<HandlerContext, 'transaction'>
+        ) =>
+          mysqlTransaction(ctx)
+            .query(statement)
+            .catch(() => undefined)
+
+        beforeAll(async () => {
+          value = await harness.run(async (ctx, attempt) => {
+            if (attempt === 1) {
+              await endTransaction(ctx)
+              laterError = await insertOrder(ctx, later).catch(
+                (e: unknown) => e
+              )
+            }
+          })
+          error = await harness.bus
+            .transaction(endTransaction)
+            .catch((e: unknown) => e)
+        })
+
+        it('should run nothing after it, and fail the message', async () => {
+          expect(await countOrders(later)).toEqual(0)
+          expect(laterError).toBeInstanceOf(TransactionStatementRefused)
+          expect(harness.errors.get(value)).toEqual([
+            expect.any(TransactionStatementRefused)
+          ])
+        })
+
+        itShouldBeHandledOnce(() => value)
+
+        it('should fail a bus.transaction() too', () => {
+          expect(error).toBeInstanceOf(TransactionStatementRefused)
+        })
+      }
+    )
+
     describe('and a handler runs statements that could commit it, but do not', () => {
       let value: string
 

@@ -114,7 +114,8 @@ const ROLLBACK_ERRORS = [ErrorNumber.Deadlock, ErrorNumber.LockWaitTimeout]
  * `mysqlTransaction(ctx)`. Internal: it isn't exported from the package.
  *
  * After a deadlock, the server has rolled the transaction back, and the connection runs whatever comes next by itself,
- * committing each statement. So statements run one at a time, and none runs once the transaction isn't open any more.
+ * committing each statement. So statements run one at a time, and none runs once the transaction isn't open any more, or
+ * once one that would end it was refused.
  *
  * Some statements commit it, and what they return doesn't always show it: `analyze table` returns only rows, and after a
  * procedure that commits and begins another, a transaction is open. So a savepoint is set before any that might.
@@ -123,7 +124,8 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
   private isActive = true
   private hasRun = false
   /**
-   * Why the transaction isn't open any more, although the bus hasn't ended it
+   * Why nothing more may run, although the bus hasn't ended the transaction: it isn't open any more, or a handler tried to
+   * end it
    */
   private endedBy: Error | undefined
   /**
@@ -240,6 +242,7 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
    * Commits the transaction and gives its connection back to the pool
    * @throws TransactionRolledBack if the database had rolled it back, even if a handler caught the error
    * @throws TransactionEndedEarly if a statement of a handler had ended it
+   * @throws TransactionStatementRefused if a statement of a handler would have ended it, even if the handler caught the error
    */
   async commit(): Promise<void> {
     await this.beginEnd('commit')
@@ -339,7 +342,9 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
       const sql = typeof statement === 'string' ? statement : statement.sql
       const refused = TRANSACTION_STATEMENT.exec(sql)
       if (refused) {
-        throw new TransactionStatementRefused(refused[1])
+        // The message fails even if the handler catches this, since it may have meant to undo what it wrote
+        this.endedBy ??= new TransactionStatementRefused(refused[1])
+        throw this.endedBy
       }
       const runStatement = async () => {
         try {
@@ -401,7 +406,7 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
       this.noteRolledBack(error)
     } else {
       // Even if it failed, such as "create table" for one that exists, which commits before it fails
-      this.endedBy = new TransactionEndedEarly(this.messageName)
+      this.endedBy ??= new TransactionEndedEarly(this.messageName)
       // It can have changed the session, such as by locking tables
       this.isDisposable = true
     }
@@ -449,7 +454,7 @@ export class MysqlPersistenceTransaction implements PersistenceTransaction {
   }
 
   private noteRolledBack(error: unknown): void {
-    this.endedBy = new TransactionRolledBack(
+    this.endedBy ??= new TransactionRolledBack(
       TransactionRollbackReason.AbortedByDatabase,
       MYSQL_PERSISTENCE_NAME,
       error
