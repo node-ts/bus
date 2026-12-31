@@ -42,6 +42,12 @@ const MAX_ROWS = 20
 const LAST_YEAR = 9999
 
 /**
+ * The SQL that reads the key of a row as `idHash`, as `hashOf` writes it. Statements that change rows that were read use
+ * it rather than hash the id again.
+ */
+export const SELECT_ID_HASH = 'lower(hex(id_hash)) as idHash'
+
+/**
  * A row to insert
  */
 interface OutgoingMessageRow {
@@ -74,6 +80,19 @@ const toRow = ({
       `it's due after the year ${LAST_YEAR}, which is the last that MySQL can store`,
       'Send it with a deliverAt or deliverAfter that is sooner'
     )
+  }
+  for (const [name, text] of Object.entries({
+    id,
+    'return address': destination
+  })) {
+    // In what's stored as JSON, it's escaped
+    if (text?.isWellFormed() === false) {
+      throw new MessageNotSendable(
+        $name,
+        MYSQL_PERSISTENCE_NAME,
+        `its ${name} has half of a surrogate pair, which MySQL can't store`
+      )
+    }
   }
   const due = toDateTime(dueAt)
   const values = [
@@ -186,6 +205,7 @@ export const insertOutgoingMessages = async (
 }
 
 type ClaimedRow = RowDataPacket & {
+  idHash: string
   id: string
   kind: OutgoingMessage['kind']
   destination: string | null
@@ -211,7 +231,7 @@ export const claimOutgoingMessages = async (
   // sorts would lock every row that's due, so it has to use the index, which has them in order.
   const rows = await run<ClaimedRow[]>(
     connection,
-    `select id, kind, destination, message, attributes, headers, ${selectDateTime('due_at')}, attempts
+    `select ${SELECT_ID_HASH}, id, kind, destination, message, attributes, headers, ${selectDateTime('due_at')}, attempts
       from ${table} force index (${OUTGOING_MESSAGES_INDEX})
       where is_reply = ${replies ? 1 : 0} and available_at <= ${time}
       order by available_at
@@ -228,7 +248,7 @@ export const claimOutgoingMessages = async (
     `update ${table}
       set available_at = ${time} + interval cast(least(${Number(leaseMs)} * (attempts + 1), ${Number(maxLeaseMs)}) * 1000 as signed) microsecond,
         attempts = attempts + 1
-      where id_hash in ${hashList(rows.map(({ id }) => hashOf(id)))}`
+      where id_hash in ${hashList(rows.map(({ idHash }) => idHash))}`
   )
   return rows
     .map((row): OutgoingMessage => ({

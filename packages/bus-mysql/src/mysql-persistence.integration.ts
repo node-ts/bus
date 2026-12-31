@@ -296,6 +296,20 @@ describe('MysqlPersistence', () => {
       })
     })
 
+    describe.each<[string, Partial<OutgoingMessage>]>([
+      ['id', { id: 'order-\ud83d' }],
+      ['return address', { kind: 'reply', destination: 'orders-\ud83d' }]
+    ])('and the %s of a message has half a surrogate pair', (field, values) => {
+      it('should refuse to store it, without quoting it', async () => {
+        const error = await sut
+          .storeOutgoingMessages([{ ...createMessage(), ...values }])
+          .catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(MessageNotSendable)
+        expect((error as Error).message).toContain(`its ${field} has half`)
+        expect((error as Error).message).not.toContain('order')
+      })
+    })
+
     describe('and a message is due after the last year that MySQL has', () => {
       it('should refuse to store it', async () => {
         await expect(

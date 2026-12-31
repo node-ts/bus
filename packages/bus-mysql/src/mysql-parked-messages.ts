@@ -5,7 +5,7 @@ import {
   ParkedOutgoingMessagesQuery
 } from '@node-ts/bus-core'
 import { RowDataPacket } from 'mysql2/promise'
-import { PARKED_UNTIL } from './mysql-outgoing-messages'
+import { PARKED_UNTIL, SELECT_ID_HASH } from './mysql-outgoing-messages'
 import {
   fromDateTime,
   hashList,
@@ -33,19 +33,25 @@ export const recordRefusals = async (
   refusals: OutgoingMessageRefusal[],
   parkAfterRefusals: number
 ): Promise<string[]> => {
-  const refusalOf = new Map(refusals.map(refusal => [refusal.id, refusal]))
+  const refusalOf = new Map(
+    refusals.map(refusal => [hashOf(refusal.id), refusal])
+  )
   // One that's skipped because it's locked is only not counted this time
   const rows = await run<
-    ({ id: string; attempts: number; refusals: number } & RowDataPacket)[]
+    ({
+      idHash: string
+      attempts: number
+      refusals: number
+    } & RowDataPacket)[]
   >(
     connection,
-    `select id, attempts, refusals from ${table}
-      where id_hash in ${hashList(refusals.map(({ id }) => hashOf(id)))} and parked_at is null
+    `select ${SELECT_ID_HASH}, attempts, refusals from ${table}
+      where id_hash in ${hashList([...refusalOf.keys()])} and parked_at is null
       for update skip locked`
   )
   const parkedIds: string[] = []
   for (const row of rows) {
-    const { attempts, error } = refusalOf.get(row.id)!
+    const { id, attempts, error } = refusalOf.get(row.idHash)!
     if (row.attempts !== attempts) {
       // Another process has claimed it since
       continue
@@ -60,11 +66,11 @@ export const recordRefusals = async (
       [
         count,
         JSON.stringify({ name: error.name, message: error.message }),
-        hashOf(row.id)
+        row.idHash
       ]
     )
     if (isParked) {
-      parkedIds.push(row.id)
+      parkedIds.push(id)
     }
   }
   return parkedIds
@@ -132,21 +138,22 @@ const changeParked =
     if (ids.length === 0) {
       return []
     }
-    const rows = await run<({ id: string } & RowDataPacket)[]>(
+    const idOf = new Map(ids.map(id => [hashOf(id), id]))
+    const rows = await run<({ idHash: string } & RowDataPacket)[]>(
       connection,
-      `select id from ${table}
-        where id_hash in ${hashList(ids.map(id => hashOf(id)))} and parked_at is not null
+      `select ${SELECT_ID_HASH} from ${table}
+        where id_hash in ${hashList([...idOf.keys()])} and parked_at is not null
         for update skip locked`
     )
     if (rows.length === 0) {
       return []
     }
-    const parkedIds = rows.map(({ id }) => id)
+    const parked = rows.map(({ idHash }) => idHash)
     await run(
       connection,
-      `${change(table)} where id_hash in ${hashList(parkedIds.map(id => hashOf(id)))}`
+      `${change(table)} where id_hash in ${hashList(parked)}`
     )
-    return parkedIds
+    return parked.map(idHash => idOf.get(idHash)!)
   }
 
 /**
