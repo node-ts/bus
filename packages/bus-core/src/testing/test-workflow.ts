@@ -13,6 +13,9 @@ import {
   MessageWorkflowMapping,
   Workflow,
   WorkflowHandlerResult,
+  WorkflowInstanceNotFound,
+  WorkflowKeyInvalid,
+  WorkflowStartMapping,
   WorkflowState,
   WorkflowStatus
 } from '../workflow'
@@ -22,7 +25,9 @@ import {
   FunctionWorkflowDefinition,
   isFunctionWorkflow
 } from '../workflow/function-workflow-definition'
+import { resolveKeyField } from '../workflow/resolve-key-field'
 import { toPersistedLookupValue } from '../workflow/to-persisted-lookup-value'
+import { resolveWorkflowKeyValue } from '../workflow/workflow-key'
 import {
   createRecordingHandlerContext,
   withTypedAccess
@@ -67,11 +72,16 @@ interface ThrownSettlement {
 interface ScenarioWorkflow<TWorkflowState extends WorkflowState> {
   name: string
   workflowStateType: ClassConstructor<TWorkflowState>
+  /**
+   * The field of the state that holds the workflow's key, if it has one
+   */
+  keyField: string | undefined
   startedBy: Map<
     string,
     {
       handle: ScenarioHandler<TWorkflowState>
       schema: StandardSchema<any, object> | undefined
+      mapping: WorkflowStartMapping | undefined
     }
   >
   when: Map<
@@ -98,7 +108,10 @@ const readFunctionWorkflow = <TWorkflowState extends WorkflowState>(
 ): ScenarioWorkflow<TWorkflowState> => {
   const handlerOf =
     (
-      handler: FunctionWorkflowDefinition<TWorkflowState>['startedByHandlers'][number]
+      handler: Pick<
+        FunctionWorkflowDefinition<TWorkflowState>['whenHandlers'][number],
+        'handle'
+      >
     ): ScenarioHandler<TWorkflowState> =>
     (message, workflowState, attributes) => {
       const context = createRecordingWorkflowContext<TWorkflowState>(
@@ -118,12 +131,20 @@ const readFunctionWorkflow = <TWorkflowState extends WorkflowState>(
   return {
     name: workflow.name,
     workflowStateType: workflow.workflowStateType,
+    keyField: resolveKeyField(
+      workflow.name,
+      workflow.startedByHandlers.map(
+        ({ messageType, customLookup }) => [messageType, customLookup] as const
+      ),
+      workflow.whenHandlers.map(({ messageType }) => messageType)
+    ),
     startedBy: new Map(
       workflow.startedByHandlers.map(handler => [
         handler.messageType.NAME,
         {
           handle: handlerOf(handler),
-          schema: messageSchemaOf(handler.messageType)
+          schema: messageSchemaOf(handler.messageType),
+          mapping: handler.customLookup
         }
       ])
     ),
@@ -193,14 +214,27 @@ const readClassWorkflow = <TWorkflowState extends WorkflowState>(
   return {
     name: workflowType.name,
     workflowStateType,
+    keyField: resolveKeyField(
+      workflowType.name,
+      Array.from(
+        mapper.onStartedBy,
+        ([messageType, { customLookup }]) =>
+          [messageType, customLookup] as const
+      ),
+      mapper.onWhen.keys()
+    ),
     startedBy: new Map(
-      Array.from(mapper.onStartedBy, ([messageType, { workflowHandler }]) => [
-        messageType.NAME,
-        {
-          handle: handlerOf(workflowHandler),
-          schema: messageSchemaOf(messageType)
-        }
-      ])
+      Array.from(
+        mapper.onStartedBy,
+        ([messageType, { workflowHandler, customLookup }]) => [
+          messageType.NAME,
+          {
+            handle: handlerOf(workflowHandler),
+            schema: messageSchemaOf(messageType),
+            mapping: customLookup
+          }
+        ]
+      )
     ),
     when: new Map(
       Array.from(
@@ -219,29 +253,20 @@ const readClassWorkflow = <TWorkflowState extends WorkflowState>(
 }
 
 /**
- * Whether a message reaches a workflow instance, by the same mapping the persistence matches on
+ * Whether a field of the scenario's workflow instance has a value. The state isn't serialized, so its field is converted
+ * as a persistence would have stored it.
  */
-const mapsToInstance = (
-  mapping: MessageWorkflowMapping | undefined,
-  message: Message,
-  attributes: MessageAttributes,
-  workflowState: WorkflowState
-): boolean => {
-  const lookupValue = toPersistedLookupValue(
-    mapping
-      ? mapping.lookup(message, attributes)
-      : attributes.stickyAttributes.workflowId
-  )
-  const field = mapping?.mapsTo ?? '$workflowId'
-  return (
-    lookupValue !== undefined &&
-    // The scenario's state isn't serialized, so its field is converted as a persistence would have stored it
-    lookupValue ===
-      toPersistedLookupValue(
-        (workflowState as unknown as Record<string, unknown>)[field]
-      )
-  )
-}
+const hasFieldValue = (
+  workflowState: WorkflowState | undefined,
+  field: string,
+  value: ReturnType<typeof toPersistedLookupValue>
+): boolean =>
+  workflowState !== undefined &&
+  value !== undefined &&
+  value ===
+    toPersistedLookupValue(
+      (workflowState as unknown as Record<string, unknown>)[field]
+    )
 
 /**
  * When a message sent with `deliverAfter` or `deliverAt` is due, or `undefined` if it's sent straight away
@@ -310,6 +335,7 @@ const outgoingAttributes = (
  * @throws WorkflowStateNotProvided if a class workflow doesn't declare its state with `mapper.withState()`
  * @throws WorkflowConfigurationFailed if a class workflow's `configureWorkflow()` throws, which is called without
  * creating the workflow, as on a bus
+ * @throws WorkflowKeyMisconfigured if the mappings of the workflow's `startedBy` handlers can't be used
  * @throws WorkflowFactoryMissing if a class workflow's constructor takes arguments and `createWorkflow` isn't given
  * @example
  * const scenario = testWorkflow(orderWorkflow)
@@ -405,7 +431,13 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
       const savedWorkflowState = applyWorkflowStateChange(
         immutableWorkflowState,
         output,
-        workflowStateType
+        workflowStateType,
+        scenarioWorkflow.keyField === undefined
+          ? undefined
+          : {
+              workflowName: scenarioWorkflow.name,
+              mapsTo: scenarioWorkflow.keyField
+            }
       )
       if (savedWorkflowState) {
         // Persistence counts each save in $version
@@ -434,6 +466,64 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
     })
   }
 
+  // The bus ignores a message that finds no running instance, such as a timeout for a completed workflow
+  const ignore = (message: Message): WorkflowScenarioResult<TWorkflowState> =>
+    withTypedAccess({
+      message,
+      handled: false,
+      discarded: false,
+      state: instance,
+      status: instance?.$status,
+      sent: [],
+      published: [],
+      replied: [],
+      messageFailed: false,
+      messageReturned: false,
+      telemetryFields: {}
+    })
+
+  /**
+   * Works out which instance a message that starts the workflow goes to, as the bus does
+   * @returns the state its handler gets, or `undefined` if the bus ignores the message
+   */
+  const resolveStartingState = (
+    mapping: WorkflowStartMapping | undefined,
+    message: Message,
+    attributes: MessageAttributes,
+    thrownSettlement: ThrownSettlement
+  ): TWorkflowState | undefined => {
+    const workflowState = new workflowStateType()
+    workflowState.$version = 0
+    workflowState.$status = WorkflowStatus.Running
+    workflowState.$workflowId = randomUUID()
+    if (!mapping) {
+      return workflowState
+    }
+
+    const { mapsTo, ifRunning, ifCompleted } = mapping
+    const lookupResult: unknown = mapping.lookup(message, attributes)
+    const { value, problem } = resolveWorkflowKeyValue(lookupResult)
+    if (problem !== undefined) {
+      // The bus dead-letters it at once
+      thrownSettlement.messageFailed = true
+      throw new WorkflowKeyInvalid(
+        scenarioWorkflow.name,
+        message.$name,
+        mapsTo,
+        problem
+      )
+    }
+    if (instance && hasFieldValue(instance, mapsTo, value)) {
+      if (instance.$status !== WorkflowStatus.Complete) {
+        return ifRunning === 'continue' ? instance : undefined
+      }
+      if (ifCompleted !== 'startNew') {
+        return undefined
+      }
+    }
+    return Object.assign(workflowState, { [mapsTo]: lookupResult })
+  }
+
   const deliver = async (
     message: Message,
     attributes: MessageAttributes,
@@ -451,18 +541,22 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
     }
 
     if (startedBy) {
-      const workflowState = new workflowStateType()
-      workflowState.$version = 0
-      workflowState.$status = WorkflowStatus.Running
-      workflowState.$workflowId = randomUUID()
-      return run(
-        startedBy.handle,
-        message,
+      const workflowState = resolveStartingState(
+        startedBy.mapping,
         handledMessage,
-        workflowState,
         attributes,
         thrownSettlement
       )
+      return workflowState
+        ? run(
+            startedBy.handle,
+            message,
+            handledMessage,
+            workflowState,
+            attributes,
+            thrownSettlement
+          )
+        : ignore(message)
     }
 
     if (!when) {
@@ -471,10 +565,15 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
         message.$name
       )
     }
-    if (
-      instance?.$status === WorkflowStatus.Running &&
-      mapsToInstance(when.mapping, handledMessage, attributes, instance)
-    ) {
+    const { mapping } = when
+    const lookupValue = toPersistedLookupValue(
+      mapping
+        ? mapping.lookup(handledMessage, attributes)
+        : attributes.stickyAttributes.workflowId
+    )
+    const mapsTo = mapping?.mapsTo ?? '$workflowId'
+    const isForInstance = hasFieldValue(instance, mapsTo, lookupValue)
+    if (instance?.$status === WorkflowStatus.Running && isForInstance) {
       return run(
         when.handle,
         message,
@@ -484,20 +583,18 @@ export const testWorkflow = <TWorkflowState extends WorkflowState>(
         thrownSettlement
       )
     }
-    // The bus ignores a message that finds no running instance, such as a timeout for a completed workflow
-    return withTypedAccess({
-      message,
-      handled: false,
-      discarded: false,
-      state: instance,
-      status: instance?.$status,
-      sent: [],
-      published: [],
-      replied: [],
-      messageFailed: false,
-      messageReturned: false,
-      telemetryFields: {}
-    })
+    if (
+      mapping?.ifNotFound === 'retry' &&
+      lookupValue !== undefined &&
+      !isForInstance
+    ) {
+      throw new WorkflowInstanceNotFound(
+        scenarioWorkflow.name,
+        message.$name,
+        mapsTo
+      )
+    }
+    return ignore(message)
   }
 
   const scenario: WorkflowScenario<TWorkflowState> = {

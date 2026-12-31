@@ -57,6 +57,30 @@ export interface PersistedWorkflow {
    * them
    */
   lookupFields: string[]
+
+  /**
+   * Whether the bus saves new states with `insertWorkflowState`. Create what keeps the keys unique only then, such as a
+   * column and a unique index, since it can lock a table that's in use. With `verifyResources`, check that it exists, that
+   * the index is unique, and that states without a key are left out of it.
+   * @default false
+   */
+  hasKey?: boolean
+}
+
+/**
+ * The key that a new workflow state is inserted with
+ */
+export interface InsertWorkflowStateOptions {
+  /**
+   * 64 lowercase hex characters, which no other workflow uses. Compare it as it is, and don't log it.
+   */
+  key: string
+
+  /**
+   * Whether the state may take the key from one whose `$status` is `complete`. That state keeps everything else. Either
+   * both happen or neither, unless the process stops in between without a transaction, when the key may be left free.
+   */
+  replaceCompleted: boolean
 }
 
 /**
@@ -152,6 +176,9 @@ export interface PersistenceProvisionOptions {
  * `withOutbox()`, which saves the workflow state and outgoing messages of each message handled in one transaction,
  * and records each message in it so a copy of the message isn't handled again.
  *
+ * A persistence that implements `insertWorkflowState` can store workflows that are started by a key, of which there's one
+ * instance for each value.
+ *
  * A persistence that also implements `recordRefusedOutgoingMessages`, `listParkedOutgoingMessages`,
  * `replayParkedOutgoingMessages` and `removeParkedOutgoingMessages` can park stored messages that the transport keeps
  * refusing, with `withDelayedDelivery({ parkAfterRefusals })`. Implement all four or none: with only some of them, the
@@ -242,6 +269,25 @@ export interface Persistence {
    */
   saveWorkflowState<WorkflowStateType extends WorkflowState>(
     workflowState: WorkflowStateType
+  ): Promise<void>
+
+  /**
+   * If provided, saves a new workflow state as `saveWorkflowState` does, unless another state has its key. A bus with a
+   * workflow whose `startedBy` has a mapping needs it, both here and on the transactions of `beginTransaction`, and
+   * otherwise throws `WorkflowKeysNotSupported` when it's initialized.
+   *
+   * A state keeps its key for as long as it's stored, whether it's running or complete, and `saveWorkflowState` leaves the
+   * key alone. The database has to keep it unique, such as with a unique index: looking for the key first and then
+   * inserting lets two through. States without a key never conflict.
+   *
+   * While a transaction that hasn't ended holds the key, wait for it to end, or throw `WorkflowKeyConflict` at once.
+   * @param workflowState the workflow state as plain JSON values, whose `$version` is 0
+   * @param options the key, and whether it may be taken from a completed state
+   * @throws WorkflowKeyConflict if another state has the key, so that the message is retried and finds that state
+   */
+  insertWorkflowState?<WorkflowStateType extends WorkflowState>(
+    workflowState: WorkflowStateType,
+    options: InsertWorkflowStateOptions
   ): Promise<void>
 
   /**

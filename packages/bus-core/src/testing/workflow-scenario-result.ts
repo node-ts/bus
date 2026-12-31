@@ -21,7 +21,8 @@ export interface WorkflowScenarioResult<
 
   /**
    * Whether a handler of the workflow ran. It's `false` when the message is handled by `when` but found no running
-   * instance, such as a timeout that arrives after the workflow completed, which the bus ignores.
+   * instance, such as a timeout that arrives after the workflow completed, or would start the workflow for a key whose
+   * instance the mapping says to ignore it for.
    */
   readonly handled: boolean
 

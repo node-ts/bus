@@ -3,10 +3,12 @@ import {
   MessageAttributes,
   MessageDeclaration
 } from '@node-ts/bus-messages'
+import { getMessageName } from '../handler/get-message-name'
 import {
   WorkflowAlreadyHandlesMessage,
   WorkflowAlreadyStartedByMessage,
-  WorkflowDoesNotHandleMessage
+  WorkflowDoesNotHandleMessage,
+  WorkflowKeyMisconfigured
 } from './error'
 import {
   FunctionWorkflowDefinition,
@@ -14,8 +16,13 @@ import {
 } from './function-workflow-definition'
 import { getWorkflowStateName } from './get-workflow-state-name'
 import {
+  CheckedStartingState,
+  CheckedStartOptions,
+  CheckedWhenOptions,
   CheckedWorkflowMapping,
-  MessageWorkflowMapping
+  KeyedStartState,
+  MessageWorkflowMapping,
+  WorkflowStartMapping
 } from './message-workflow-mapping'
 import { WorkflowContext } from './workflow-context'
 import { WorkflowState, WorkflowStateConstructor } from './workflow-state'
@@ -30,7 +37,7 @@ import {
  * `WorkflowContext<OrderState, MessageAttributes<{ tenantId: string }>>`, is still a handler.
  * @param message The message that was received
  * @param workflowState The current, read-only state of the workflow instance. In a `startedBy` handler it's the new
- * state, with only `$workflowId`, `$status` and `$version` set.
+ * state, with only `$workflowId`, `$status` and `$version` set, and the key if it has a mapping.
  * @param context Sends and publishes through the bus that received the message, has the message's attributes, and
  * ends the workflow with `complete()` or `discard()`
  * @returns Changes to the workflow state to save, or nothing to leave it unchanged
@@ -69,6 +76,24 @@ export type WorkflowHandlerCall<
     workflowState: Readonly<TWorkflowState>,
     context: WorkflowContext<TWorkflowState>
   ): Promise<WorkflowHandlerResult<TWorkflowState>>
+}['bivarianceHack']
+
+/**
+ * A `startedBy` handler with a mapping, which decides the type of the state it gets. Bivariant, like
+ * `WorkflowHandlerFunction`. `CheckedStartingState` checks the state.
+ */
+type KeyedStartHandlerFunction<
+  TMessage extends Message,
+  TWorkflowState extends WorkflowState,
+  TMapping
+> = {
+  bivarianceHack(
+    message: TMessage,
+    workflowState: KeyedStartState<TWorkflowState, TMapping>,
+    context: WorkflowContext<TWorkflowState>
+  ):
+    | WorkflowHandlerResult<TWorkflowState>
+    | Promise<WorkflowHandlerResult<TWorkflowState>>
 }['bivarianceHack']
 
 declare const handledMessages: unique symbol
@@ -114,11 +139,55 @@ export interface FunctionWorkflow<
   readonly workflowStateType: WorkflowStateConstructor<TWorkflowState>
 
   /**
+   * Starts an instance of the workflow for the key that `mapping` finds in `message`, unless it has one already. The
+   * persistence keeps the key unique, so copies of a message, or different messages that start the workflow, never start
+   * two. `bus provision` creates what that takes.
+   *
+   * A completed instance keeps its key until it's deleted, unless `ifCompleted` is `startNew`. An instance that was saved
+   * before the workflow had a key is found by the field too.
+   *
+   * Use it with `withOutbox()`. Without that, the state is saved before the messages the handler sent. If the broker then
+   * refuses one, the message is retried, finds the instance, and with `ifRunning: 'ignore'` never sends it.
+   * @param message The message that starts the workflow: a message class, or a definition from `defineCommand` or
+   * `defineEvent`
+   * @param mapping Which field of the state holds the key, how to find its value in `message`, and what to do when the
+   * key's instance is running or has completed. Either all of a workflow's `startedBy` have one, or none.
+   * @param handler Handles `message`. The state it gets has the key. With `ifRunning: 'continue'` it may be that of a
+   * running instance, whose `$version` is 1 or more, so other fields may or may not be set.
+   * @returns A new workflow with the handler added
+   * @throws WorkflowAlreadyStartedByMessage if the workflow is already started by `message`
+   * @throws WorkflowKeyMisconfigured if `mapping` is missing
+   * @example
+   * defineWorkflow(OrderState).startedBy(
+   *   OrderPlaced,
+   *   { lookup: message => message.orderId, mapsTo: 'orderId', ifRunning: 'ignore' },
+   *   async (_message, state, ctx) => ctx.send(new ChargeCard(state.orderId))
+   * )
+   */
+  startedBy<
+    TMessage extends Message,
+    const TMapping extends WorkflowStartMapping<TMessage, TWorkflowState>,
+    THandler extends KeyedStartHandlerFunction<
+      TMessage,
+      TWorkflowState,
+      TMapping
+    >
+  >(
+    message: MessageDeclaration<TMessage>,
+    mapping: TMapping &
+      CheckedWorkflowMapping<TMapping, TWorkflowState> &
+      CheckedStartOptions<TMapping>,
+    handler: THandler &
+      CheckedWorkflowHandler<THandler, TWorkflowState> &
+      CheckedStartingState<THandler, TWorkflowState, TMapping>
+  ): FunctionWorkflow<TWorkflowState, Exclude<TMessages, NoMessages> | TMessage>
+
+  /**
    * Starts a new instance of the workflow each time `message` is handled.
    *
    * Messages are delivered at least once and starts aren't deduplicated, so a `message` that's retried after the
-   * new workflow state was saved starts a second workflow instance. Make the handler idempotent, such as by
-   * returning `ctx.discard()` when a workflow already exists for the message, if that matters.
+   * new workflow state was saved starts a second workflow instance. Pass a mapping too, to start one instance for each
+   * key.
    * @param message The message that starts the workflow: a message class, or a definition from `defineCommand` or
    * `defineEvent`
    * @param handler Handles `message`, and returns the initial workflow state
@@ -163,7 +232,8 @@ export interface FunctionWorkflow<
    * @param message The message to handle: a message class, or a definition from `defineCommand` or `defineEvent`
    * @param mapping Finds the workflow instances whose `mapsTo` field matches the value `lookup` returns for
    * `message`. `mapsTo` must be a field of the workflow state. When the state is a generic type parameter, declare
-   * the mapping as a `MessageWorkflowMapping`, as the lookup can't be type-checked otherwise.
+   * the mapping as a `MessageWorkflowMapping`, as the lookup can't be type-checked otherwise. A message that can arrive
+   * before the instance is started needs `ifNotFound: 'retry'`.
    * @param handler Handles `message`
    * @returns A new workflow with the handler added
    * @throws WorkflowAlreadyHandlesMessage if the workflow already handles `message`
@@ -180,7 +250,9 @@ export interface FunctionWorkflow<
     TMapping extends MessageWorkflowMapping<TMessage, TWorkflowState>
   >(
     message: MessageDeclaration<TMessage>,
-    mapping: TMapping & CheckedWorkflowMapping<TMapping, TWorkflowState>,
+    mapping: TMapping &
+      CheckedWorkflowMapping<TMapping, TWorkflowState> &
+      CheckedWhenOptions<TMapping>,
     handler: THandler & CheckedWorkflowHandler<THandler, TWorkflowState>
   ): FunctionWorkflow<TWorkflowState, Exclude<TMessages, NoMessages> | TMessage>
 
@@ -216,23 +288,23 @@ export interface FunctionWorkflow<
 type AnyWorkflowHandler<TWorkflowState extends WorkflowState> =
   WorkflowHandlerFunction<Message, TWorkflowState>
 
-const toHandler = <TWorkflowState extends WorkflowState>(
+const toHandler = <TWorkflowState extends WorkflowState, TMapping>(
   messageType: MessageDeclaration<Message>,
-  customLookup: MessageWorkflowMapping<Message, TWorkflowState> | undefined,
+  customLookup: TMapping | undefined,
   handler: AnyWorkflowHandler<TWorkflowState>
-): FunctionWorkflowHandler<TWorkflowState> => ({
+): FunctionWorkflowHandler<TWorkflowState, TMapping> => ({
   messageType,
-  customLookup: customLookup as MessageWorkflowMapping | undefined,
+  customLookup,
   handle: async (message, workflowState, context) =>
     handler(message, workflowState, context)
 })
 
 const findHandler = <TWorkflowState extends WorkflowState>(
   name: string,
-  handlers: ReadonlyArray<FunctionWorkflowHandler<TWorkflowState>>,
+  handlers: ReadonlyArray<FunctionWorkflowHandler<TWorkflowState, unknown>>,
   message: MessageDeclaration<Message>,
   handlerKind: 'startedBy' | 'when'
-): FunctionWorkflowHandler<TWorkflowState> => {
+): FunctionWorkflowHandler<TWorkflowState, unknown> => {
   const handler = handlers.find(h => h.messageType === message)
   if (!handler) {
     throw new WorkflowDoesNotHandleMessage(name, message, handlerKind)
@@ -243,7 +315,9 @@ const findHandler = <TWorkflowState extends WorkflowState>(
 const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
   name: string,
   workflowStateType: WorkflowStateConstructor<TWorkflowState>,
-  startedByHandlers: ReadonlyArray<FunctionWorkflowHandler<TWorkflowState>>,
+  startedByHandlers: ReadonlyArray<
+    FunctionWorkflowHandler<TWorkflowState, WorkflowStartMapping>
+  >,
   whenHandlers: ReadonlyArray<FunctionWorkflowHandler<TWorkflowState>>
 ): FunctionWorkflowDefinition<TWorkflowState, any> =>
   Object.freeze({
@@ -253,15 +327,25 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
     whenHandlers: Object.freeze([...whenHandlers]),
     startedBy: (
       message: MessageDeclaration<Message>,
-      handler: AnyWorkflowHandler<TWorkflowState>
+      ...args:
+        | [AnyWorkflowHandler<TWorkflowState>]
+        | [WorkflowStartMapping, AnyWorkflowHandler<TWorkflowState>]
     ) => {
       if (startedByHandlers.some(h => h.messageType === message)) {
         throw new WorkflowAlreadyStartedByMessage(name, message)
       }
+      const [mapping, handler] = args.length === 1 ? [undefined, ...args] : args
+      if (args.length > 1 && !mapping) {
+        // Without this, it would start an instance for each message
+        throw new WorkflowKeyMisconfigured(
+          name,
+          `startedBy(${getMessageName(message)}) was given a mapping that's ${String(mapping)}`
+        )
+      }
       return createFunctionWorkflow(
         name,
         workflowStateType,
-        [...startedByHandlers, toHandler(message, undefined, handler)],
+        [...startedByHandlers, toHandler(message, mapping, handler)],
         whenHandlers
       )
     },
@@ -277,8 +361,16 @@ const createFunctionWorkflow = <TWorkflowState extends WorkflowState>(
       }
       const whenHandler =
         typeof mappingOrHandler === 'function'
-          ? toHandler(message, undefined, mappingOrHandler)
-          : toHandler(message, mappingOrHandler, handler!)
+          ? toHandler<TWorkflowState, MessageWorkflowMapping>(
+              message,
+              undefined,
+              mappingOrHandler
+            )
+          : toHandler(
+              message,
+              mappingOrHandler as MessageWorkflowMapping,
+              handler!
+            )
       return createFunctionWorkflow(
         name,
         workflowStateType,

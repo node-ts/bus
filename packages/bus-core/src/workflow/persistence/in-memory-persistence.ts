@@ -16,6 +16,7 @@ import { ClassConstructor } from '../../util'
 import { WorkflowState, WorkflowStatus } from '../workflow-state'
 import {
   OutgoingMessageStoredConcurrently,
+  WorkflowKeyConflict,
   WorkflowStateNotInitialized,
   WorkflowStateVersionConflict
 } from './error'
@@ -27,6 +28,7 @@ import {
   StoredOutgoingMessage
 } from './in-memory-parked-messages'
 import {
+  InsertWorkflowStateOptions,
   Persistence,
   PersistenceInitializationOptions,
   WorkflowStateQuery
@@ -54,6 +56,19 @@ interface PendingWorkflowState {
 }
 
 /**
+ * The workflow state that has a key
+ */
+type KeyHolder = Pick<WorkflowState, '$name' | '$workflowId'>
+
+/**
+ * A key taken in a transaction that hasn't been committed
+ */
+interface PendingKey {
+  holder: KeyHolder
+  replaceCompleted: boolean
+}
+
+/**
  * What a transaction has changed, which is applied when it's committed
  */
 interface PendingChanges {
@@ -61,6 +76,10 @@ interface PendingChanges {
    * Saved workflow state, by `pendingKey`
    */
   workflowStates: Map<string, PendingWorkflowState>
+  /**
+   * The state that takes each key. The one that has it now, if it's completed, only loses it at the commit.
+   */
+  keys: Map<string, PendingKey>
   outgoingMessages: OutgoingMessage[]
   /**
    * The inbox records made, by `inboxKey`, which the transaction holds until it ends
@@ -91,6 +110,10 @@ export class InMemoryPersistence implements Persistence {
    */
   readonly durable = false
   private workflowState: WorkflowStorage = {}
+  /**
+   * The workflow state that has each key, of those saved with `insertWorkflowState`
+   */
+  private keyHolders = new Map<string, KeyHolder>()
   private outgoingMessages = new Map<string, StoredOutgoingMessage>()
   /**
    * When each committed inbox record was made, by `inboxKey`
@@ -149,26 +172,25 @@ export class InMemoryPersistence implements Persistence {
   async saveWorkflowState<WorkflowStateType extends WorkflowState>(
     workflowState: WorkflowStateType
   ): Promise<void> {
-    const existingWorkflowState = this.committedWorkflowState(
-      workflowState.$name
-    )
-    const existingIndex = existingWorkflowState.findIndex(
-      d => d.$workflowId === workflowState.$workflowId
-    )
-    assertVersionMatches(
-      workflowState,
-      existingIndex >= 0
-        ? existingWorkflowState[existingIndex].$version
-        : undefined
-    )
+    this.saveCommitted(workflowState)
+  }
 
-    const updatedWorkflowState = copyWorkflowState(workflowState)
-    updatedWorkflowState.$version = workflowState.$version + 1
-    if (existingIndex >= 0) {
-      existingWorkflowState[existingIndex] = updatedWorkflowState
-    } else {
-      existingWorkflowState.push(updatedWorkflowState)
-    }
+  /**
+   * Saves a new workflow state as `saveWorkflowState` does, unless another has its key
+   * @param workflowState the workflow state to save
+   * @param options its key, and whether it may take that from a completed state
+   * @throws WorkflowKeyConflict if another has it
+   * @throws WorkflowStateNotInitialized if the workflow state hasn't been initialized
+   */
+  async insertWorkflowState<WorkflowStateType extends WorkflowState>(
+    workflowState: WorkflowStateType,
+    { key, replaceCompleted }: InsertWorkflowStateOptions
+  ): Promise<void> {
+    this.assertKeyIsFree(workflowState, key, replaceCompleted, name =>
+      this.committedWorkflowState(name)
+    )
+    this.saveCommitted(workflowState)
+    this.keyHolders.set(key, holderOf(workflowState))
   }
 
   async storeOutgoingMessages(
@@ -268,6 +290,7 @@ export class InMemoryPersistence implements Persistence {
   async beginTransaction(): Promise<PersistenceTransaction> {
     const pending: PendingChanges = {
       workflowStates: new Map(),
+      keys: new Map(),
       outgoingMessages: [],
       incomingMessages: new Set()
     }
@@ -301,6 +324,21 @@ export class InMemoryPersistence implements Persistence {
       saveWorkflowState: async workflowState => {
         assertActive('saveWorkflowState')
         this.saveInTransaction(pending, workflowState)
+      },
+      insertWorkflowState: async (workflowState, { key, replaceCompleted }) => {
+        assertActive('insertWorkflowState')
+        this.assertKeyIsFree(
+          workflowState,
+          key,
+          replaceCompleted,
+          name => this.workflowStateIn(pending, name),
+          pending.keys.get(key)?.holder
+        )
+        this.saveInTransaction(pending, workflowState)
+        pending.keys.set(key, {
+          holder: holderOf(workflowState),
+          replaceCompleted
+        })
       },
       storeOutgoingMessages: async outgoingMessages => {
         assertActive('storeOutgoingMessages')
@@ -345,6 +383,32 @@ export class InMemoryPersistence implements Persistence {
       throw new WorkflowStateNotInitialized(workflowStateName)
     }
     return workflowState.length
+  }
+
+  /**
+   * Saves workflow state outside a transaction, without a pause that another save could come in
+   */
+  private saveCommitted(workflowState: WorkflowState): void {
+    const existingWorkflowState = this.committedWorkflowState(
+      workflowState.$name
+    )
+    const existingIndex = existingWorkflowState.findIndex(
+      d => d.$workflowId === workflowState.$workflowId
+    )
+    assertVersionMatches(
+      workflowState,
+      existingIndex >= 0
+        ? existingWorkflowState[existingIndex].$version
+        : undefined
+    )
+
+    const updatedWorkflowState = copyWorkflowState(workflowState)
+    updatedWorkflowState.$version = workflowState.$version + 1
+    if (existingIndex >= 0) {
+      existingWorkflowState[existingIndex] = updatedWorkflowState
+    } else {
+      existingWorkflowState.push(updatedWorkflowState)
+    }
   }
 
   /**
@@ -428,6 +492,33 @@ export class InMemoryPersistence implements Persistence {
   }
 
   /**
+   * Throws if another workflow state has a key, unless that has completed and may be replaced
+   * @param workflowState the state that's to have the key
+   * @param workflowStateOf the workflow state of a type, as it's seen by what's inserting
+   * @param holder the state that has the key
+   * @throws WorkflowKeyConflict
+   */
+  private assertKeyIsFree(
+    { $name, $workflowId }: KeyHolder,
+    key: string,
+    replaceCompleted: boolean,
+    workflowStateOf: (workflowStateName: string) => WorkflowState[],
+    holder = this.keyHolders.get(key)
+  ): void {
+    if (!holder) {
+      return
+    }
+    const isCompleted = workflowStateOf(holder.$name).some(
+      state =>
+        state.$workflowId === holder.$workflowId &&
+        state.$status === WorkflowStatus.Complete
+    )
+    if (!replaceCompleted || !isCompleted) {
+      throw new WorkflowKeyConflict($name, $workflowId)
+    }
+  }
+
+  /**
    * Stores outgoing messages in a transaction
    * @returns the ids of the messages already stored, or stored earlier in the transaction
    */
@@ -488,6 +579,7 @@ export class InMemoryPersistence implements Persistence {
    * Applies what a transaction changed, all at once
    * @throws WorkflowStateVersionConflict if workflow state the transaction saved has been saved elsewhere since, in
    * which case nothing is applied
+   * @throws WorkflowKeyConflict if another transaction took a key since this one did, in which case nothing is applied
    * @throws OutgoingMessageStoredConcurrently if another transaction stored an outgoing message with the same id since
    * this one stored it, in which case nothing is applied, as a database would only report the duplicate once the other
    * transaction ended
@@ -510,6 +602,11 @@ export class InMemoryPersistence implements Persistence {
         )
       }
     }
+    for (const [key, { holder, replaceCompleted }] of pending.keys) {
+      this.assertKeyIsFree(holder, key, replaceCompleted, name =>
+        this.workflowStateIn(pending, name)
+      )
+    }
     // The bus sends the messages it was told were stored, so one stored by another transaction meanwhile can't be
     // skipped silently
     const storedConcurrently = pending.outgoingMessages.find(({ id }) =>
@@ -531,6 +628,7 @@ export class InMemoryPersistence implements Persistence {
         existingWorkflowState.push(workflowState)
       }
     }
+    pending.keys.forEach(({ holder }, key) => this.keyHolders.set(key, holder))
     this.storeOutgoing(pending.outgoingMessages)
     const recordedAt = new Date()
     pending.incomingMessages.forEach(key =>
@@ -588,6 +686,11 @@ const assertVersionMatches = (
     )
   }
 }
+
+const holderOf = ({ $name, $workflowId }: WorkflowState): KeyHolder => ({
+  $name,
+  $workflowId
+})
 
 // Copies are kept and returned so that changes made by callers can't bypass the version check
 const copyWorkflowState = <TWorkflowState extends WorkflowState>(
