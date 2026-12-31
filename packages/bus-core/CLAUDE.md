@@ -33,6 +33,12 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 - **Where a delayed message goes:** `DelayedDelivery.storeAndSettle` stores it, or `OutboxRunner.commitOutbox` for one sent in a handler or `transaction()` with `withOutbox()`. Once due, the `ScheduledMessageDispatcher` of any started bus that dispatches from that store claims it, and sends it with `StoredMessageSender` and `TransportSender.sendStoredMessage`.
 - **An adapter contract:** `transport.ts` or `persistence.ts`, then every adapter, the suites in bus-test, and the `add-transport`/`add-persistence` skills.
 
+### Optional members
+
+- Require a member of an adapter contract only if every adapter that was released for this major version has it, a custom one can always implement it in a few lines, and leaving it out makes the bus worse. `build()` then refuses a transport without it (`transport/assert-transport-methods.ts`), since an older one was never checked by the compiler. What says what a broker or database can do stays optional, and so do lifecycle methods.
+- What the bus gives an adapter that an older bus-core doesn't, such as `reportUnreadableMessage`, stays optional, since the adapters' peer range allows that bus-core.
+- What a bus always has on `HandlerContext` or `IncomingContext` is required, and `handlerContext()` and `workflowContext()` give it to fakes. `TransactionContext` has no such fake, so its `failTransaction` stays optional.
+
 ## Buses share nothing
 
 - Contexts, message types and the default logger factory are per bus. Don't add module-level or `globalThis` state that holds per-bus or per-message data, caches included: put it on one of the bus' internal classes. The two that exist (`TRANSPORTS_IN_USE`, `PERSISTENCE_USERS`) only track instances, weakly.
@@ -66,7 +72,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 
 - `BusHealth` answers three questions, and mixing them up restarts healthy services: `live` (would a restart help), `ready` (may a rollout go on) and `status` (does it work now). Only a transport's `failed`, having given up for good, ends `live`. An outage only changes `status`, once it's 5 s old.
 - `ready` needs proof that the bus receives, since `start()` resolves before the broker has accepted a consumer or answered a read. It's kept until the next `start()`.
-- `connectionHealth()` is optional on both contracts, and stays so: an adapter may be older than bus-core. What it returns is checked and copied (`healthOf`), since it may be the application's own. Adapters import only its type, so that they run with an older bus-core.
+- `connectionHealth()` is optional on both contracts, and stays so: an adapter may be older than bus-core, and those before 2.2 lack it. What it returns is checked and copied (`healthOf`), since it may be the application's own. Adapters import only its type, so that they run with an older bus-core.
 - One failure is never an outage: a second has to come 5 s later with no answer in between. Only an answer ends it, not a request being given up on.
 - A handler that takes long is reported in `handling`, and never judged.
 
@@ -92,7 +98,7 @@ The bus, its extension points and the in-memory defaults. Read the root `CLAUDE.
 
 - Every attempt ends in exactly one `SettledMessage`, whatever goes wrong. `MessageProcessor` reports it after settling, outside the message's async contexts, and `giveUp()` reports what's left when `dispose()` gives up. Whichever is first wins. A new way for a message to end needs a `MessageOutcome`.
 - Nothing about it can delay, fail or change a message: the function isn't awaited, what it throws or rejects with is only logged, and each consumer gets an object of its own.
-- **`onSettled` takes a function and not a promise**, since middleware that awaited one would wait for itself. It and `addTelemetryFields` are optional in the public types, so `CreatedByBus` in `handler-dispatcher.ts` has the compiler check that the bus' own contexts have them.
+- **`onSettled` takes a function and not a promise**, since middleware that awaited one would wait for itself.
 - Messages a transport can't read never reach the bus, so it calls `reportUnreadableMessage()` of its `initialize()` options.
 - Only what the bus decides goes in an event, and never a body, attribute, return address or state. An error has no stack.
 - An event that nobody gets isn't built: sampling is decided from the outcome first. Without `withWideEvents()` or `onSettled()`, a message only costs its record.

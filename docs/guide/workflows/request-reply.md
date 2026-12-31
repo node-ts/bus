@@ -78,7 +78,8 @@ A send-only bus and a [scheduler](/guide/delayed-delivery#running-a-dedicated-sc
 
 - `ReplyOutsideHandlingContext` when it's called outside the handling of the message it replies to: from a handler context that was kept and called while another message is handled, or from a timer that fires after its handler resolved.
 - `DelayedReplyNotSupported` when it's given `deliverAfter` or `deliverAt`. Replies are sent straight away; to answer later, send or publish a [delayed message](/guide/delayed-delivery) the requester handles. A delayed `send()` or `publish()` keeps the return address it was sent with.
-- `TransportReplyNotSupported` when the transport can't send a message straight to a queue. The in-memory queue, [RabbitMQ](/transports/rabbitmq#replies) and [Amazon SQS](/transports/amazon-sqs#replies) transports can, and a [custom transport](/transports/custom) implements `sendToAddress()`. The in-memory queue can only reply to its own bus.
+
+The in-memory queue can only reply to its own bus.
 
 Whoever sends the request chooses its return address, so a bad one doesn't make `ctx.reply()` throw. The rest of the handler runs, and then the message being handled fails, and nothing is sent, with:
 
@@ -87,7 +88,7 @@ Whoever sends the request chooses its return address, so a bad one doesn't make 
 
 A reply that the broker would refuse, such as for a [sticky attribute](/guide/message-attributes#attributes-the-broker-refuses) of the request, fails the message the same way.
 
-`DelayedReplyNotSupported`, `ReturnAddressMissing`, `TransportReplyNotSupported` and `ReturnAddressInvalid` can never succeed, so the default [recoverability policy](/guide/recoverability) moves the message to the dead letter queue on its first failure instead of retrying it.
+`DelayedReplyNotSupported`, `ReturnAddressMissing` and `ReturnAddressInvalid` can never succeed, so the default [recoverability policy](/guide/recoverability) moves the message to the dead letter queue on its first failure instead of retrying it.
 
 Always `await` or return `ctx.reply()`, and every `send()` and `publish()`, including inside helpers and loops. The handler then stops at a mistake such as `DelayedReplyNotSupported`, which is an unhandled rejection if nothing awaits it, and that ends the process. It also can't finish before a send has. A message sent after the handler has finished isn't part of its outbox, so its errors reject to the code that sent it. TypeScript ESLint's [`no-floating-promises`](https://typescript-eslint.io/rules/no-floating-promises/) finds most sends that aren't awaited.
 

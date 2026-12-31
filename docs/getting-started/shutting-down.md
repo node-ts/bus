@@ -79,7 +79,7 @@ Pass `ctx.signal` to what takes long. Most clients take one, such as `fetch()` a
 
 <<< @/snippets/shutdown-deadline.ts#signal
 
-It's the same signal that says a message [can't be held any longer](/guide/long-running-processes#how-long-a-handler-can-take). Its `reason` tells which it was. `signal` is optional in the type, so that a context you made yourself still compiles, which is what `?? null` is for. The bus and `handlerContext()` always set it.
+It's the same signal that says a message [can't be held any longer](/guide/long-running-processes#how-long-a-handler-can-take). Its `reason` tells which it was.
 
 ## What `dispose()` waits for
 
