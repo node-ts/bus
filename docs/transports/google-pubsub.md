@@ -231,7 +231,7 @@ docker run --rm -p 8085:8085 \
   gcloud beta emulators pubsub start --host-port=0.0.0.0:8085
 ```
 
-Set `PUBSUB_EMULATOR_HOST=localhost:8085` for your service, and `GOOGLE_CLOUD_PROJECT` to any name. The transport then needs no credentials. Everything in the emulator is lost when it stops.
+Set `PUBSUB_EMULATOR_HOST=localhost:8085` for your service, and `GOOGLE_CLOUD_PROJECT` to any name. The transport then needs no credentials. Everything in the emulator is lost when it stops. When provisioning or checking resources for the first time, an unreachable emulator fails within about five seconds and names the configured address. Check that the emulator is running and that the address in `PUBSUB_EMULATOR_HOST` matches its port.
 
 It isn't Pub/Sub, so test on a real project before you go live. The emulator:
 
