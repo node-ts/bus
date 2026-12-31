@@ -517,7 +517,7 @@ export const deadLetterTests = (
     const queueNames = ['a', 'b', 'c'].map(name => `bus-test-${name}-${run}`)
     const messageIds = VALUES.map(value => `${value}-${run}`)
     let services: TestService[]
-    let listed: (string | undefined)[][]
+    const listed: (string | undefined)[][] = []
 
     beforeAll(async () => {
       services = queueNames.map(
@@ -533,9 +533,10 @@ export const deadLetterTests = (
       await Promise.all(
         services.map(async service => service.untilFailed(VALUES.length))
       )
-      listed = await Promise.all(
-        services.map(async service => service.listDeadLetters())
-      )
+      // One after the other, since listing holds the messages of a shared queue
+      for (const service of services) {
+        listed.push(await service.listDeadLetters())
+      }
     })
 
     afterAll(async () => {
