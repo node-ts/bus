@@ -816,7 +816,12 @@ describe('sqs-transport', () => {
         send: async (command: { input: object }): Promise<object> => {
           requests.push(command.constructor.name)
           if (command instanceof GetQueueAttributesCommand) {
-            return { Attributes: { VisibilityTimeout: `${leaseMs / 1_000}` } }
+            return {
+              Attributes: {
+                VisibilityTimeout: `${leaseMs / 1_000}`,
+                RedrivePolicy: '{"maxReceiveCount":15}'
+              }
+            }
           }
           if (command instanceof ReceiveMessageCommand) {
             const Body = JSON.stringify({ Message: '{"$name":"test"}' })

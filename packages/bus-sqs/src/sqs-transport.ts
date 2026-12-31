@@ -75,7 +75,7 @@ import {
   toAttributeMap,
   toEnvelopeAttributes
 } from './sqs-message-attributes'
-import { SqsProvisioner } from './sqs-provisioner'
+import { QueueSettings, SqsProvisioner } from './sqs-provisioner'
 import { SqsResourceNames } from './sqs-resource-names'
 import { SqsSubscriptionPruner } from './sqs-subscription-pruner'
 import { describeProvisioning, planResources } from './sqs-topology'
@@ -115,6 +115,11 @@ const POLL_ANSWER_TIMEOUT_MS = 10_000
  * has no limit of its own.
  */
 const TIMEOUT_READ_MS = 5_000
+/**
+ * How many failures of messages whose visibility timeout had ended are kept until SQS delivers them again. Others may have
+ * been given to another instance. A message whose failure was let go of is only handled once more.
+ */
+const MAX_LATE_FAILURES = 1_000
 /**
  * How to fix a return address the transport doesn't send to
  */
@@ -236,14 +241,19 @@ export class SqsTransport implements Transport<SQSMessage> {
    */
   private readonly receipts = new WeakMap<SQSMessage, SqsReceipt>()
   /**
-   * The visibility timeout of the queue, and when it was asked for on the clock of `performance.now()`
+   * Why messages were to be dead-lettered whose visibility timeout had ended, by the id SQS gave them. Each is dead-lettered
+   * when it's next received, without handling it again. The oldest come first.
    */
-  private visibilityTimeout: { ms: Milliseconds; readAt: number } | undefined
+  private readonly lateFailures = new Map<string, MessageFailure>()
   /**
-   * The read of it that's in progress, until one succeeds or isn't allowed. It never rejects.
+   * The settings of the queue, and when they were asked for on the clock of `performance.now()`
    */
-  private timeoutRead: Promise<void> | undefined
-  private numFailedTimeoutReads = 0
+  private queueSettings: (QueueSettings & { readAt: number }) | undefined
+  /**
+   * The read of them that's in progress, until one succeeds or isn't allowed. It never rejects.
+   */
+  private settingsRead: Promise<void> | undefined
+  private numFailedSettingsReads = 0
   /**
    * Clients for the regions of queues this transport has sent replies to, other than its own client's region, with
    * the one used longest ago first
@@ -323,7 +333,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * the first message is received, and if reading it isn't allowed. Nothing is renewed then.
    */
   get leaseMs(): Milliseconds | undefined {
-    return this.visibilityTimeout?.ms
+    return this.queueSettings?.visibilityTimeout
   }
 
   /**
@@ -766,8 +776,10 @@ export class SqsTransport implements Transport<SQSMessage> {
    * then deletes it from the service queue
    * @param transportMessage the message to dead-letter
    * @param failure why and where it failed
-   * @throws SqsMessageNoLongerHeld if its visibility timeout has ended, so SQS delivers it again. A message this transport
-   * didn't receive, such as one from a Lambda event, is taken to be held.
+   * @throws SqsMessageNoLongerHeld if its visibility timeout has ended, so SQS delivers it again. If that's to this transport,
+   * it then dead-letters the message with this failure, and doesn't return it to the bus. On a queue without a redrive policy
+   * the message is copied all the same, since nothing else might ever dead-letter it. So is one that this transport didn't
+   * receive, such as from a Lambda event.
    */
   async fail(
     transportMessage: TransportMessage<SQSMessage>,
@@ -792,7 +804,7 @@ export class SqsTransport implements Transport<SQSMessage> {
    * without it. The limits aren't checked here, since they've changed before and the maximum size is set on each queue.
    *
    * If the copy can't be sent, the message is kept on the service queue. It isn't sent once the message's visibility timeout
-   * has ended, since every receiver that had the message would add one.
+   * has ended, since every receiver that had the message would add one, unless the queue has no redrive policy.
    */
   private async deadLetterSqsMessage(
     sqsMessage: SQSMessage,
@@ -817,7 +829,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       error: { ...error, message: message.slice(0, SHORT_ERROR_LENGTH) }
     }
     for (const kept of [failure, shorter, undefined]) {
-      await this.assertHeld(sqsMessage, failure)
+      await this.assertMayCopy(sqsMessage, failure)
       // A replayed message still has the metadata of its earlier failure, which would give the wrong reason
       const messageAttributes = { ...copy.MessageAttributes }
       delete messageAttributes[FAILURE_HEADER]
@@ -854,24 +866,43 @@ export class SqsTransport implements Transport<SQSMessage> {
   }
 
   /**
+   * Makes sure that a copy of a message on the dead letter queue would be the only one. Once its visibility timeout has
+   * ended, another receiver may have it. SQS can't be asked: `MessageNotInflight` is also right for a message that another
+   * receiver has dead-lettered. So the failure is kept until this transport holds the message again.
+   *
+   * That can take several deliveries, since other instances get it too, and a process that stops loses what it kept. Only the
+   * queue's redrive policy is sure to end them. Without one the copy is made anyway: two dead letters are better than none.
    * @throws SqsMessageNoLongerHeld if SQS may have delivered the message to another receiver
    */
-  private async assertHeld(
+  private async assertMayCopy(
     sqsMessage: SQSMessage,
-    { messageId }: MessageFailure
+    failure: MessageFailure
   ): Promise<void> {
     const receipt = this.receipts.get(sqsMessage)
-    if (receipt && (await this.hasLeaseEnded(receipt))) {
-      throw new SqsMessageNoLongerHeld(sqsMessage.MessageId, messageId)
+    if (
+      !receipt ||
+      !(await this.hasLeaseEnded(receipt)) ||
+      !this.queueSettings!.hasRedrivePolicy
+    ) {
+      return
     }
+    const { MessageId: sqsMessageId } = sqsMessage
+    if (sqsMessageId) {
+      this.lateFailures.set(sqsMessageId, failure)
+      if (this.lateFailures.size > MAX_LATE_FAILURES) {
+        const [oldest] = this.lateFailures.keys()
+        this.lateFailures.delete(oldest)
+      }
+    }
+    throw new SqsMessageNoLongerHeld(sqsMessageId, failure.messageId)
   }
 
   async readNextMessage(): Promise<TransportMessage<SQSMessage> | undefined> {
-    if (!this.visibilityTimeout) {
-      this.timeoutRead ??= this.tryReadVisibilityTimeout()
-      if (!this.numFailedTimeoutReads) {
+    if (!this.queueSettings) {
+      this.settingsRead ??= this.tryReadQueueSettings()
+      if (!this.numFailedSettingsReads) {
         // Only for the first, so that messages are still received if SQS doesn't answer it
-        await this.timeoutRead
+        await this.settingsRead
       }
     }
     const result = await this.poll()
@@ -904,6 +935,19 @@ export class SqsTransport implements Transport<SQSMessage> {
     this.logger.debug('Received message from SQS', {
       sqsMessageId: sqsMessage.MessageId
     })
+
+    const lateFailure = this.lateFailures.get(sqsMessage.MessageId!)
+    if (lateFailure) {
+      this.logger.warn(
+        'Message failed after its visibility timeout had ended, so it is sent to the dead letter queue now that SQS delivered it again',
+        {
+          sqsMessageId: sqsMessage.MessageId,
+          messageId: lateFailure.messageId
+        }
+      )
+      await this.deadLetterSqsMessage(sqsMessage, lateFailure)
+      return undefined
+    }
 
     let messageId: string | undefined
     try {
@@ -1065,7 +1109,7 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
     if (options.verifyResources && options.requiresLeaseRenewal) {
       try {
-        await this.readVisibilityTimeout()
+        await this.readQueueSettings()
       } catch (error) {
         throw new SqsVisibilityTimeoutUnknown(this.names.queueArn, error)
       }
@@ -1215,7 +1259,10 @@ export class SqsTransport implements Transport<SQSMessage> {
     }
     const heldSince = getInstant()
     const msLeft = receipt.leaseMs! - millisecondsSince(receipt.heldSince)
-    const leaseMs = Math.max(receipt.leaseMs!, this.visibilityTimeout!.ms)
+    const leaseMs = Math.max(
+      receipt.leaseMs!,
+      this.queueSettings!.visibilityTimeout
+    )
     await this.sqs.send(
       new ChangeMessageVisibilityCommand({
         QueueUrl: this.queueUrl,
@@ -1265,39 +1312,40 @@ export class SqsTransport implements Transport<SQSMessage> {
     if (receipt.isRenewed) {
       return
     }
-    if (this.visibilityTimeout!.readAt < receipt.receivedAt) {
-      await this.readVisibilityTimeout(abortSignal)
+    if (this.queueSettings!.readAt < receipt.receivedAt) {
+      await this.readQueueSettings(abortSignal)
     }
-    receipt.leaseMs = Math.max(receipt.leaseMs!, this.visibilityTimeout!.ms)
+    receipt.leaseMs = Math.max(
+      receipt.leaseMs!,
+      this.queueSettings!.visibilityTimeout
+    )
   }
 
   /**
-   * Reads the visibility timeout of the queue, which can differ from the configuration's if other tooling made the queue
+   * Reads the settings of the queue, which can differ from the configuration's if other tooling made the queue
    */
-  private async readVisibilityTimeout(
-    abortSignal?: AbortSignal
-  ): Promise<void> {
+  private async readQueueSettings(abortSignal?: AbortSignal): Promise<void> {
     const readAt = performance.now()
-    const ms = await this.provisioner.readVisibilityTimeout(abortSignal)
-    this.visibilityTimeout = { ms, readAt }
+    const settings = await this.provisioner.readQueueSettings(abortSignal)
+    this.queueSettings = { ...settings, readAt }
   }
 
   /**
-   * Reads the visibility timeout before the first message is received. It's tried again with the next receive, which doesn't
+   * Reads the settings of the queue before the first message is received. It's tried again with the next receive, which doesn't
    * wait for it, unless it isn't allowed.
    */
-  private async tryReadVisibilityTimeout(): Promise<void> {
+  private async tryReadQueueSettings(): Promise<void> {
     try {
-      await this.readVisibilityTimeout(abortAfter(TIMEOUT_READ_MS))
+      await this.readQueueSettings(abortAfter(TIMEOUT_READ_MS))
     } catch (error) {
       const isDenied = isAccessDenied(error)
       if (!isDenied) {
-        this.timeoutRead = undefined
+        this.settingsRead = undefined
       }
-      this.numFailedTimeoutReads++
+      this.numFailedSettingsReads++
       // One failure can be a hiccup. Several are only worth one warning, since every receive tries again.
       this.logger[
-        isDenied || this.numFailedTimeoutReads === 2 ? 'warn' : 'debug'
+        isDenied || this.numFailedSettingsReads === 2 ? 'warn' : 'debug'
       ](
         `Could not read the queue's visibility timeout, so messages are not renewed while they are handled. One whose handler outlasts it is handled again. ${isDenied ? 'Allow sqs:GetQueueAttributes on the queue.' : 'It is tried again with the next receive.'}`,
         { queueArn: this.names.queueArn, error: serializeError(error) }
@@ -1342,6 +1390,7 @@ export class SqsTransport implements Transport<SQSMessage> {
       sqsMessageId: sqsMessage.MessageId
     })
     await this.sqs.send(command)
+    this.lateFailures.delete(sqsMessage.MessageId!)
   }
 }
 

@@ -5,6 +5,7 @@ import {
   ReceiveMessageCommand,
   SendMessageCommand,
   SendMessageCommandInput,
+  SetQueueAttributesCommand,
   SQSClient
 } from '@aws-sdk/client-sqs'
 import {
@@ -52,7 +53,18 @@ interface Scenario {
    * The names of the queues end with it
    */
   suffix?: '' | '.fifo'
+  /**
+   * Where the queue's redrive policy moves messages. By default it's the bus' dead letter queue, as `provision()` has it.
+   */
+  redriveTo?: 'dead letter queue' | 'another queue' | 'nowhere'
+  concurrency?: number
 }
+
+/**
+ * Handles a message without letting go of the event loop, so that nothing renews it
+ */
+const block = (duration: number) =>
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, duration)
 
 describe('SqsTransport', () => {
   const sns = new SNSClient({ endpoint, region: AWS_REGION })
@@ -75,7 +87,9 @@ describe('SqsTransport', () => {
     recoverability = () => deadLetter(),
     maxLeaseRenewalMs = 0,
     leaseSeconds = LEASE_SECONDS,
-    suffix = ''
+    suffix = '',
+    redriveTo = 'dead letter queue',
+    concurrency = 2
   }: Scenario): Promise<SqsTransport> => {
     requests = []
     copies = []
@@ -83,15 +97,26 @@ describe('SqsTransport', () => {
     deliveries = 0
     failures = new EventEmitter()
     const queueName = `outlasted-${randomUUID()}`
-    for (const QueueName of [
-      `${queueName}${suffix}`,
-      `${queueName}-dead-letter${suffix}`
-    ]) {
+    const arn = `arn:aws:sqs:${AWS_REGION}:${AWS_ACCOUNT_ID}:${queueName}`
+    const redriveArn = {
+      'dead letter queue': `${arn}-dead-letter${suffix}`,
+      'another queue': `${arn}-other${suffix}`,
+      nowhere: undefined
+    }[redriveTo]
+    for (const name of ['-dead-letter', '-other', '']) {
       const { QueueUrl } = await sqs.send(
         new CreateQueueCommand({
-          QueueName,
+          QueueName: `${queueName}${name}${suffix}`,
           Attributes: {
             VisibilityTimeout: String(leaseSeconds),
+            ...(!name && redriveArn
+              ? {
+                  RedrivePolicy: JSON.stringify({
+                    deadLetterTargetArn: redriveArn,
+                    maxReceiveCount: 15
+                  })
+                }
+              : {}),
             ...(suffix ? { FifoQueue: 'true' } : {})
           }
         })
@@ -114,7 +139,6 @@ describe('SqsTransport', () => {
       },
       { step: 'initialize' }
     )
-    const arn = `arn:aws:sqs:${AWS_REGION}:${AWS_ACCOUNT_ID}:${queueName}`
     const transport = new SqsTransport(
       {
         queueArn: `${arn}${suffix}`,
@@ -133,7 +157,7 @@ describe('SqsTransport', () => {
       .withTransport(transport)
       // The message is sent straight to the queue, so it has no topic
       .withResourceVerification(false)
-      .withConcurrency(2)
+      .withConcurrency(concurrency)
       .withMaxLeaseRenewal(maxLeaseRenewalMs)
       .withRecoverability(recoverability)
       .withMiddleware({
@@ -283,6 +307,98 @@ describe('SqsTransport', () => {
     })
   })
 
+  describe.each([
+    { queue: 'a queue the bus made', redriveTo: 'dead letter queue' },
+    {
+      queue: 'a queue that moves messages to another dead letter queue',
+      redriveTo: 'another queue'
+    },
+    { queue: 'a queue without a redrive policy', redriveTo: 'nowhere' },
+    {
+      queue: 'a FIFO queue the bus made',
+      redriveTo: 'dead letter queue',
+      suffix: '.fifo'
+    }
+  ] as const)(
+    'when every delivery would outlast its lease on $queue',
+    ({ queue: _, ...scenario }) => {
+      it('should run the handler once, and say why it failed on the dead letter', async () => {
+        const transport = await start({
+          ...scenario,
+          concurrency: 1,
+          handle: () => {
+            block(1.3 * LEASE_MS)
+            throw new Error('takes too long')
+          }
+        })
+        expect(await readDeadLetters(transport)).toEqual([
+          expect.stringContaining('takes too long')
+        ])
+        expect(deliveries).toEqual(1)
+        expect(copies).toHaveLength(1)
+      })
+    }
+  )
+
+  describe('when every delivery outlasts its lease and is retried', () => {
+    it('should run the handler as often as the policy says', async () => {
+      const transport = await start({
+        concurrency: 1,
+        recoverability: ({ failedAttempts }) =>
+          failedAttempts < 3 ? retry(0) : deadLetter(),
+        handle: () => {
+          block(1.3 * LEASE_MS)
+          throw new Error('takes too long')
+        }
+      })
+      expect(await readDeadLetters(transport)).toEqual([
+        expect.stringContaining('takes too long')
+      ])
+      expect(deliveries).toEqual(3)
+    })
+  })
+
+  describe('when the redrive policy is removed while the bus runs', () => {
+    it('should dead-letter the message of a handler that outlasts its lease', async () => {
+      const transport = await start({
+        concurrency: 1,
+        handle: async () => {
+          await sqs.send(
+            new SetQueueAttributesCommand({
+              QueueUrl: queueUrls.at(-1),
+              Attributes: { RedrivePolicy: '' }
+            })
+          )
+          block(1.3 * LEASE_MS)
+          throw new Error('takes too long')
+        }
+      })
+      expect(await readDeadLetters(transport)).toHaveLength(1)
+      // It isn't received again first
+      expect(deliveries).toEqual(1)
+    })
+  })
+
+  describe("when the bus isn't allowed to read the queue's attributes", () => {
+    it('should dead-letter the message at once, as it cannot tell that the lease has ended', async () => {
+      const transport = await start({
+        concurrency: 1,
+        handle: () => {
+          block(1.3 * LEASE_MS)
+          throw new Error('takes too long')
+        },
+        onRequest: command => {
+          if (command === 'GetQueueAttributesCommand') {
+            throw Object.assign(new Error('denied'), { name: 'AccessDenied' })
+          }
+        }
+      })
+      expect(await readDeadLetters(transport)).toHaveLength(1)
+      expect(deliveries).toEqual(1)
+      expect(copies).toHaveLength(1)
+    })
+  })
+
   describe('when a clock that is set forward has a lease seem over', () => {
     it('should dead-letter the message on its next delivery', async () => {
       const now = Date.now.bind(Date)
@@ -300,7 +416,8 @@ describe('SqsTransport', () => {
       expect(await readDeadLetters(transport)).toHaveLength(1)
       clock?.mockRestore()
       // The clock is right again for a message that's received after it was set
-      expect(deliveries).toEqual(2)
+      expect(deliveries).toEqual(1)
+      expect(copies).toHaveLength(1)
     })
   })
 
@@ -322,7 +439,7 @@ describe('SqsTransport', () => {
       })
       const deadLetters = await readDeadLetters(transport)
       expect(deadLetters).toEqual([expect.any(String)])
-      expect(deliveries).toEqual(2)
+      expect(deliveries).toEqual(1)
     })
   })
 
@@ -357,12 +474,7 @@ describe('SqsTransport', () => {
         handle: async delivery => {
           if (delivery === 1) {
             // Has the renewal start late
-            Atomics.wait(
-              new Int32Array(new SharedArrayBuffer(4)),
-              0,
-              0,
-              0.9 * leaseSeconds * 1_000
-            )
+            block(0.9 * leaseSeconds * 1_000)
             await once(events, 'renewed late')
           } else {
             await once(failures, '1')
