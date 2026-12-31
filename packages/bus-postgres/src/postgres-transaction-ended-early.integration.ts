@@ -108,6 +108,17 @@ describe('PostgresPersistence', () => {
   }
 
   /**
+   * Counts the messages that handlers sent for a message and that wait to be sent
+   */
+  const countStored = async (value: string): Promise<number> => {
+    const { rowCount } = await pool.query(
+      `select 1 from "${schemaName}".outgoing_messages where message->>'value' = $1`,
+      [value]
+    )
+    return rowCount!
+  }
+
+  /**
    * Runs a bus whose handler writes a row, publishes an event, then does some work of the test's
    */
   const createHarness = (persistencePool?: Pool) => {
@@ -412,6 +423,50 @@ describe('PostgresPersistence', () => {
       })
     })
 
+    describe.each([
+      {
+        how: 'a promise',
+        run: async (client: PostgresTransactionClient, sql: string) =>
+          client.query(sql)
+      },
+      { how: 'a callback', run: queryWithCallback }
+    ])(
+      'and a handler commits it in a query that then fails, and catches the error of $how',
+      ({ run }) => {
+        let value: string
+        let error: unknown
+
+        const commitAndFail = async (ctx: Context) =>
+          run(postgresTransaction(ctx), `${UNCLEAR}commit; select 1 / 0`).catch(
+            () => undefined
+          )
+
+        beforeAll(async () => {
+          value = await harness.run(async (ctx, attempt) => {
+            if (attempt === 1) {
+              await commitAndFail(ctx)
+            }
+          })
+          error = await harness.bus
+            .transaction(commitAndFail)
+            .catch((e: unknown) => e)
+        })
+
+        it('should fail the message, and send its event once', async () => {
+          expect(harness.failedWith(value, TransactionEndedEarly)).toEqual([
+            true
+          ])
+          expect(harness.timesPublished(value)).toEqual(1)
+          // One that the failed attempt stored would be sent later
+          expect(await countStored(value)).toEqual(0)
+        })
+
+        it('should fail a bus.transaction() too', () => {
+          expect(error).toBeInstanceOf(TransactionEndedEarly)
+        })
+      }
+    )
+
     describe('and a handler commits it and leaves another open, then fails', () => {
       let value: string
 
@@ -523,11 +578,7 @@ describe('PostgresPersistence', () => {
       it('should not store or send its messages', async () => {
         expect(error).toBeInstanceOf(TransactionEndedEarly)
         expect(harness.timesPublished(value)).toEqual(0)
-        const { rows } = await pool.query(
-          `select 1 from "${schemaName}".outgoing_messages where message->>'value' = $1`,
-          [value]
-        )
-        expect(rows).toEqual([])
+        expect(await countStored(value)).toEqual(0)
       })
     })
   })

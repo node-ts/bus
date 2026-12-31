@@ -177,6 +177,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
   async storeOutgoingMessages(
     ...args: Parameters<PersistenceTransaction['storeOutgoingMessages']>
   ): Promise<string[]> {
+    await this.waitForStatus('storeOutgoingMessages')
     this.assertOpen('storeOutgoingMessages')
     return this.follow(this.operations.storeOutgoingMessages(...args))
   }
@@ -197,6 +198,7 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
    * @throws TransactionEndedEarly if a statement of a handler had ended it
    */
   async commit(): Promise<void> {
+    await this.waitForStatus('commit')
     this.assertActive('commit')
     this.noteEndedEarly()
     if (this.endedBy) {
@@ -328,6 +330,18 @@ export class PostgresPersistenceTransaction implements PersistenceTransaction {
       this.endedBy = new TransactionEndedEarly(this.messageName)
       // If it fails, it's tried again at the end
       this.removal = this.removeInboxRecord().catch(() => undefined)
+    }
+  }
+
+  /**
+   * Waits, once the handlers are done, until the client knows whether the transaction is open. After a statement that
+   * failed, it has the error first, so an empty query waits for what follows. Otherwise it knows already.
+   */
+  private async waitForStatus(operation: string): Promise<void> {
+    this.assertActive(operation)
+    const client = this.transactionClient as { readyForQuery?: boolean }
+    if (client.readyForQuery === false) {
+      await this.transactionClient.query('').catch(() => undefined)
     }
   }
 
