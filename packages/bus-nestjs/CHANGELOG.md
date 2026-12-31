@@ -1,5 +1,13 @@
 # @node-ts/bus-nestjs
 
+## 2.3.0
+
+### Patch Changes
+
+- f54e741: Describe the packages as the service bus they are, in their npm description, keywords and README (#513).
+- Updated dependencies [f54e741]
+  - @node-ts/bus-messages@2.3.0
+
 ## 2.2.0
 
 ### Minor Changes

@@ -1,5 +1,16 @@
 # @node-ts/bus-test
 
+## 2.3.0
+
+### Minor Changes
+
+- 42d1523: `transportTests()` takes `reportsUnreadableMessages: true`, to check that a transport reports messages it can't read to `withWideEvents()` (#514). It's off by default.
+
+### Patch Changes
+
+- Updated dependencies [f54e741]
+  - @node-ts/bus-messages@2.3.0
+
 ## 2.2.0
 
 ### Minor Changes

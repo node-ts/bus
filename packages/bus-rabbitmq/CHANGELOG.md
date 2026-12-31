@@ -1,5 +1,17 @@
 # @node-ts/bus-rabbitmq
 
+## 2.3.0
+
+### Minor Changes
+
+- 42d1523: Report a message that can't be read, and is dead-lettered for that, to `withWideEvents()` (#514). Without this release of the transport, that's the one kind of message that gets no wide event.
+
+### Patch Changes
+
+- f54e741: Add JSDoc to the exports that had none, and links to the docs from `Bus`, `handlerFor` and `defineWorkflow` (#513).
+- Updated dependencies [f54e741]
+  - @node-ts/bus-messages@2.3.0
+
 ## 2.2.0
 
 ### Minor Changes
