@@ -55,6 +55,7 @@ A platform kills a process that takes too long to end, and what it was doing is 
 | Amazon ECS             | 30 seconds, `stopTimeout`                            | `25_000`                                    |
 | Docker, Docker Compose | 10 seconds, `--stop-timeout` and `stop_grace_period` | `8_000`, or raise it to 30 and set `25_000` |
 | AWS Lambda             | It never stops the bus                               | Nothing                                     |
+| Google Cloud Run       | 10 seconds                                           | `8_000`                                     |
 
 On Amazon SQS, keep it above `waitTimeSeconds`, 10 seconds by default. A receive request that's cut off can hide a message for one visibility timeout.
 
