@@ -88,7 +88,7 @@ To receive from a stream of another system, use a [custom handler](/guide/messag
 
 ## Retries and dead letters
 
-When the [recoverability policy](/guide/recoverability) retries a message, the transport stores a copy that NATS [sends to the queue once it's due](https://docs.nats.io/nats-concepts/jetstream/streams), and then acknowledges the message. So the delay outlives the process, and no other service gets the message again. The copy is due at a time that the service works out, so if its clock is wrong, the delay is off by as much.
+When the [recoverability policy](/guide/recoverability) retries a message, the transport stores a copy that NATS [sends to the queue once it's due](https://github.com/nats-io/nats-architecture-and-design/blob/main/adr/ADR-51.md), and then acknowledges the message. So the delay outlives the process, and no other service gets the message again. The copy is due at a time that the service works out, so if its clock is wrong, the delay is off by as much.
 
 Deliveries that weren't settled in time aren't failed attempts. They're counted apart, and after 10 in a row the message is [dead-lettered](/guide/recoverability#messages-that-never-finish).
 

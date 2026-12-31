@@ -84,9 +84,9 @@ NestJS is an application framework, and four of its packages overlap with this l
 
 **Choose the Nest packages when** your services are all Nest applications and you want Nest's own conventions throughout. They're the better choice for request-response between services, for Kafka or gRPC, for an outbox that takes your ORM's transaction or runs on MySQL, and for a process that reads best as one method.
 
-**Choose `@node-ts/bus` when** some services don't use Nest, or you use Amazon SQS or Azure Service Bus. On NATS, this library stores messages with JetStream, so they wait for a service that's down, which Nest's NATS transporter doesn't do by itself. Retries, dead letters, workflows and the outbox come as one library that works the same on every transport. Nest's RabbitMQ transporter doesn't use acknowledgements unless you turn them on. Another option then dead-letters a message whose handler fails unexpectedly, but retrying it is up to your code.
+**Choose `@node-ts/bus` when** some services don't use Nest, or you use Amazon SQS or Azure Service Bus. On NATS, this library stores messages with JetStream, so they wait for a service that's down. Nest's NATS transporter uses NATS' own publish-subscribe, which doesn't store them. Retries, dead letters, workflows and the outbox come as one library that works the same on every transport. Nest's RabbitMQ transporter doesn't use acknowledgements unless you turn them on. Another option then dead-letters a message whose handler fails unexpectedly, but retrying it is up to your code.
 
-Sources: [microservices](https://docs.nestjs.com/microservices/basics), [RabbitMQ](https://docs.nestjs.com/microservices/rabbitmq) and its [tutorial](https://docs.nestjs.com/tutorials/microservices-rabbitmq), [CQRS](https://docs.nestjs.com/recipes/cqrs), [outbox](https://docs.nestjs.com/reliability/outbox), [durable workflows](https://docs.nestjs.com/reliability/workflows).
+Sources: [microservices](https://docs.nestjs.com/microservices/basics), [NATS](https://docs.nestjs.com/microservices/nats), [RabbitMQ](https://docs.nestjs.com/microservices/rabbitmq) and its [tutorial](https://docs.nestjs.com/tutorials/microservices-rabbitmq), [CQRS](https://docs.nestjs.com/recipes/cqrs), [outbox](https://docs.nestjs.com/reliability/outbox), [durable workflows](https://docs.nestjs.com/reliability/workflows).
 
 ## Temporal
 
