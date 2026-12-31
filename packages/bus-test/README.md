@@ -133,7 +133,8 @@ jest.setTimeout(30_000)
 describe('MyPersistence', () => {
   // Each suite disposes its persistence when it's done, so give each its own
   workflowStateRoundTripTests(new MyPersistence(documentStore))
-  // Only if MyPersistence implements insertWorkflowState(), for workflows that are started by a key
+  // Only if MyPersistence implements insertWorkflowState(), for workflows that are started by a key. It also has to
+  // implement beginTransaction(), which the example doesn't, as the suite runs with withOutbox() too.
   workflowKeyTests(() => new MyPersistence(documentStore))
   // Only if MyPersistence stores outgoing messages, ideally on a database of its own
   scheduledMessageRoundTripTests(new MyPersistence(documentStore))
