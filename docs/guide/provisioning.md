@@ -11,15 +11,16 @@ A bus needs infrastructure before it can run: a queue, a topic or exchange for e
 
 Everything is worked out from the bus' configuration: its transport, persistence, handlers, workflows, custom handlers, message types and the messages it says it sends.
 
-| Adapter                                                         | Provisions                                                                                                                           |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| [Amazon SQS](/transports/amazon-sqs#provisioning)               | An SNS topic per message, the service queue and dead letter queue, a subscription per handled message, and the queue's access policy |
-| [RabbitMQ](/transports/rabbitmq#provisioning)                   | A fanout exchange per message, the service queue with its retry and dead letter queues, and the bindings                             |
-| [Azure Service Bus](/transports/azure-service-bus#provisioning) | A topic per message, the service queue and dead letter queue, and a subscription per handled message that forwards into the queue    |
-| [Postgres transport](/transports/postgres#provisioning)         | The schema, the messages, queues, subscriptions and dead letters tables, the service's queue, and a subscription per handled message |
-| [Redis](/transports/redis#provisioning)                         | The service queue's stream and its consumer group, and the queue in the subscription set of each handled message                     |
-| [Postgres](/persistence/postgres#provisioning)                  | The schema, a table per workflow state with indexes on its lookups, and the outgoing messages table                                  |
-| [MongoDB](/persistence/mongodb#provisioning)                    | A collection per workflow state with indexes on its lookups, and the outgoing messages collection                                    |
+| Adapter                                                         | Provisions                                                                                                                                   |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Amazon SQS](/transports/amazon-sqs#provisioning)               | An SNS topic per message, the service queue and dead letter queue, a subscription per handled message, and the queue's access policy         |
+| [RabbitMQ](/transports/rabbitmq#provisioning)                   | A fanout exchange per message, the service queue with its retry and dead letter queues, and the bindings                                     |
+| [Azure Service Bus](/transports/azure-service-bus#provisioning) | A topic per message, the service queue and dead letter queue, and a subscription per handled message that forwards into the queue            |
+| [Postgres transport](/transports/postgres#provisioning)         | The schema, the messages, queues, subscriptions and dead letters tables, the service's queue, and a subscription per handled message         |
+| [Redis](/transports/redis#provisioning)                         | The service queue's stream and its consumer group, and the queue in the subscription set of each handled message                             |
+| [NATS](/transports/nats#provisioning)                           | A stream for messages, one for the service's queue and one for dead letters, and the service's consumers, with a subject per handled message |
+| [Postgres](/persistence/postgres#provisioning)                  | The schema, a table per workflow state with indexes on its lookups, and the outgoing messages table                                          |
+| [MongoDB](/persistence/mongodb#provisioning)                    | A collection per workflow state with indexes on its lookups, and the outgoing messages collection                                            |
 
 A topic or exchange is provisioned for every message the bus handles, and every message in the [message types](/guide/serializers/message-types) passed to `withMessageTypes()`, other than workflow state. That includes messages with a [schema](/guide/messages/schemas#using-it-with-the-rest-of-the-bus), which have an entry too. That way a service that sends a message doesn't depend on the service that handles it being deployed first. The in-memory queue and persistence have nothing to provision.
 
@@ -168,7 +169,7 @@ Importing the module runs its statements, and those of the modules it imports, s
 - `adapters` has an entry for each transport or persistence that provisions anything, in the order they ran: the persistence first, then the transport.
 - Each resource has a `type`, its `name` (an ARN for AWS resources) and, for some, the `properties` it's created with. The types are listed on each adapter's page.
 - `unknownSentMessages` lists the messages the code [sends without the bus being told](#finding-unlisted-messages), each with its `name` and where it's `sentAt`. It's left out when that couldn't be checked.
-- `runtimePermissions` is only included with `--permissions`. Its `format` says what `document` is: `iam-policy` (an IAM policy document), `rabbitmq-permissions` (the `configure`, `write` and `read` expressions for the vhost), `azure-rbac` (Azure role assignments, scoped within the Service Bus namespace), `sql` (a list of grant statements), `redis-acl` (the ACL rules of a user) or `mongodb-privileges` (the privileges of a role). The `ProvisionReport` type, exported by `@node-ts/bus-cli`, describes it.
+- `runtimePermissions` is only included with `--permissions`. Its `format` says what `document` is: `iam-policy` (an IAM policy document), `rabbitmq-permissions` (the `configure`, `write` and `read` expressions for the vhost), `azure-rbac` (Azure role assignments, scoped within the Service Bus namespace), `sql` (a list of grant statements), `redis-acl` (the ACL rules of a user), `nats-permissions` (the `permissions` of a user in the server's configuration) or `mongodb-privileges` (the privileges of a role). The `ProvisionReport` type, exported by `@node-ts/bus-cli`, describes it.
 
 ## Checking resources at startup
 
@@ -228,5 +229,5 @@ A [custom transport](/transports/custom) or [persistence](/persistence/custom) i
 
 - [Deploying](/guide/deploying), for when to provision in a deployment
 - [Pruning old queues and subscriptions](/guide/pruning)
-- [Amazon SQS](/transports/amazon-sqs#provisioning), [RabbitMQ](/transports/rabbitmq#provisioning), [Azure Service Bus](/transports/azure-service-bus#provisioning), the [Postgres transport](/transports/postgres#provisioning), [Redis](/transports/redis#provisioning), [Postgres](/persistence/postgres#provisioning) and [MongoDB](/persistence/mongodb#provisioning), for what each provisions and the permissions it needs
+- [Amazon SQS](/transports/amazon-sqs#provisioning), [RabbitMQ](/transports/rabbitmq#provisioning), [Azure Service Bus](/transports/azure-service-bus#provisioning), the [Postgres transport](/transports/postgres#provisioning), [Redis](/transports/redis#provisioning), [NATS](/transports/nats#provisioning), [Postgres](/persistence/postgres#provisioning) and [MongoDB](/persistence/mongodb#provisioning), for what each provisions and the permissions it needs
 - [`BusInstance.provision`](/api/bus-core/classes/BusInstance#provision), [`ProvisioningPlan`](/api/bus-core/interfaces/ProvisioningPlan) and [`ResourcesNotProvisioned`](/api/bus-core/classes/ResourcesNotProvisioned) in the API reference

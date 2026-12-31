@@ -95,6 +95,7 @@ The bus waits for 5 seconds after it notices an outage before `status` changes, 
 | [Amazon SQS](/transports/amazon-sqs)                              | 5 seconds              | 17 seconds                                   |
 | [Azure Service Bus](/transports/azure-service-bus)                | 5 seconds              | 2 minutes                                    |
 | [Redis and Valkey](/transports/redis)                             | 5 seconds              | 17 seconds                                   |
+| [NATS](/transports/nats)                                          | 5 seconds              | 20 seconds                                   |
 | [Postgres](/transports/postgres), as the transport or persistence | 11 seconds             | 11 seconds                                   |
 | [MongoDB](/persistence/mongodb)                                   | 5 seconds              | 10 seconds                                   |
 

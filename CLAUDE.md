@@ -29,7 +29,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 ```
 
 - **Build before testing across packages.** Packages import each other's `dist`, so a change in bus-core isn't seen by the others, or by their lint, until `pnpm build`.
-- **Infra:** `docker compose up -d --wait` starts LocalStack, RabbitMQ, Postgres, MongoDB (a replica set), Redis and Valkey. The Service Bus emulator needs `docker compose --profile azure-service-bus up -d` and about 2 GB. Tests default to the compose ports; `test.env` lists the env vars that override them (`LOCALSTACK_ENDPOINT`, `RABBITMQ_URL`, `POSTGRES_URL`, `MONGODB_URL`, `REDIS_URL`, `SERVICE_BUS_EMULATOR_*`). CI (`.circleci/config.yml`) runs them all, and bus-redis' on Valkey too.
+- **Infra:** `docker compose up -d --wait` starts LocalStack, RabbitMQ, Postgres, MongoDB (a replica set), Redis, Valkey and NATS. The Service Bus emulator needs `docker compose --profile azure-service-bus up -d` and about 2 GB. Tests default to the compose ports; `test.env` lists the env vars that override them (`LOCALSTACK_ENDPOINT`, `RABBITMQ_URL`, `POSTGRES_URL`, `MONGODB_URL`, `REDIS_URL`, `NATS_URL`, `SERVICE_BUS_EMULATOR_*`). CI (`.circleci/config.yml`) runs them all, bus-redis' on Valkey too, and bus-nats' on the oldest NATS too.
 - The bus' own console warnings and errors are hidden in tests; `BUS_TEST_LOGS=true` shows them. Don't leave `console.log` in tests.
 - Prettier runs on files changed with Edit or Write, and lint-staged runs Prettier and ESLint on commit.
 - Await or `.catch` every promise. Use `void` only for deliberate fire-and-forget, with a comment saying why. Prefix unused parameters with `_`.
@@ -42,6 +42,7 @@ pnpm exec dotenv -e test.env -- jest packages/bus-sqs/src/sqs-transport.spec.ts 
 - `bus-rabbitmq`: a RabbitMQ transport.
 - `bus-azure-service-bus`: a topic per message, forwarded into each service's queue.
 - `bus-redis`: a Redis Stream per queue, on Redis or Valkey.
+- `bus-nats`: NATS JetStream streams, with a durable consumer per service.
 - `bus-postgres`: a persistence, and `PostgresTransport`, which needs no broker.
 - `bus-mongodb`: a persistence.
 - `bus-opentelemetry`: tracing and metrics middleware.
@@ -60,7 +61,7 @@ The `add-transport` and `add-persistence` skills in `.claude/skills/` scaffold a
 - **A bus that's missing something it needs fails at startup**, such as a topic, subscription, table or message types, with an error that names it and the fix (`ResourcesNotProvisioned`). It doesn't warn and run without it: in a rolling deploy, the old version then keeps running.
 - **The bus decides what happens to a failed message.** Transports only carry out `deleteMessage`, `returnMessage` and `fail`.
 - **`bus.health()` only says what the bus and its adapters already know**: it asks nobody, starts no timer and never throws, and an outage changes `status` but never `live` or `ready`. Results hold no host, user, name or error text.
-- **Sending a command that has no handler is allowed**, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped, and one whose exchange is missing rejects with `ResourcesNotProvisioned`. Redis and PostgreSQL drop it with a warning. Don't make a transport reject it (#434).
+- **Sending a command that has no handler is allowed**, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped, and one whose exchange is missing rejects with `ResourcesNotProvisioned`. Redis and PostgreSQL drop it with a warning, and NATS without one, since it doesn't say. Don't make a transport reject it (#434).
 - **A request's sender chooses** its return address, `correlationId` and sticky attributes. Errors and logs about them never hold their values, and nothing they contain may end the process or stop other messages.
 - **There's no global message type registry.** Each bus gets its generated types from `withMessageTypes()`. Without it, the compiler rejects handlers and workflows with fields JSON can't restore; once it's called, everything the bus handles needs an entry.
 

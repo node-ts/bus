@@ -766,8 +766,8 @@ export class BusConfiguration {
   }
 
   /**
-   * Sets how long the bus keeps a message from being delivered again while it's still being handled. SQS, PostgreSQL and
-   * Redis only hide a message for a while (30 seconds by default). The bus renews that time every third of it, until the
+   * Sets how long the bus keeps a message from being delivered again while it's still being handled. SQS, PostgreSQL,
+   * Redis and NATS only hide a message for a while (30 seconds by default). The bus renews that time every third of it, until the
    * message is settled or this long has passed since it was read.
    *
    * `ctx.signal` is then aborted with `MessageLeaseEnded`, a third of that time before the message is delivered again. It

@@ -12,6 +12,7 @@
     "../packages/bus-azure-service-bus",
     "../packages/bus-postgres",
     "../packages/bus-redis",
+    "../packages/bus-nats",
     "../packages/bus-mongodb",
     "../packages/bus-opentelemetry",
     "../packages/bus-nestjs",
