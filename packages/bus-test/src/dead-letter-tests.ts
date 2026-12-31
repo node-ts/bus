@@ -54,9 +54,16 @@ export interface DeadLetterTestOptions {
   readHeaders: (message: TransportMessage<any>) => Record<string, unknown>
 
   /**
+   * Whether the transport always calls `onIncomplete`, as its broker never says for certain that a queue is empty. The suite
+   * then expects `incomplete` to be true each time.
+   * @default false
+   */
+  isAlwaysIncomplete?: boolean | undefined
+
+  /**
    * A script that calls `runInterruptedReplay` with a transport that reads the queue in the `QUEUE_NAME` environment
    * variable, and the other environment variables it needs. Leave it out if the broker hides what a killed process held
-   * for longer than a test can wait.
+   * for longer than a test can wait, or if every read is incomplete, since the suite waits for one that isn't.
    */
   interruptedReplay?: { script: string; env: NodeJS.ProcessEnv }
 }
@@ -167,6 +174,7 @@ export const deadLetterTests = (
     isShared,
     deleteQueue,
     readHeaders,
+    isAlwaysIncomplete = false,
     interruptedReplay
   }: DeadLetterTestOptions
 ): void => {
@@ -256,7 +264,7 @@ export const deadLetterTests = (
       }
       expect({ more, incomplete, others }).toEqual({
         more: false,
-        incomplete: false,
+        incomplete: isAlwaysIncomplete,
         others: othersOf(shipping, VALUES.length)
       })
     })
@@ -306,7 +314,11 @@ export const deadLetterTests = (
         .map(({ id }) => id)
         // Redis can give two services' dead letters the same id, when they fail in the same millisecond
         .filter(id => !own.includes(id))
-      const unchanged = { changed: [], notFound: ids, incomplete: false }
+      const unchanged = {
+        changed: [],
+        notFound: ids,
+        incomplete: isAlwaysIncomplete
+      }
       expect(await sut.replayDeadLetters({ ids })).toEqual(unchanged)
       expect(await sut.removeDeadLetters({ ids })).toEqual(unchanged)
       expect(await listAll(other)).toHaveLength(VALUES.length)
@@ -318,7 +330,8 @@ export const deadLetterTests = (
       expect(await sut.replayDeadLetters({ ids: [id] })).toEqual({
         changed: [id],
         notFound: [],
-        incomplete: false
+        // It looks no further once it has found every id
+        incomplete: expect.any(Boolean)
       })
       await service.untilFailed(VALUES.length + 1)
 
