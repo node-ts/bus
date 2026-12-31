@@ -13,7 +13,9 @@ export const shipItemHandler = handlerFor(
   ShipItem,
   async (command, _attributes, ctx) => {
     await shippingService.ship(command.itemId, command.customerId)
-    await ctx.publish(new ItemShipped(command.itemId, new Date()))
+    await ctx.publish(
+      ItemShipped({ itemId: command.itemId, shippedAt: new Date() })
+    )
   }
 )
 
@@ -21,6 +23,6 @@ export const emailReceiptHandler = handlerFor(
   EmailReceipt,
   async (command, _attributes, ctx) => {
     // ...send the email
-    await ctx.publish(new ReceiptEmailed(command.itemId))
+    await ctx.publish(ReceiptEmailed({ itemId: command.itemId }))
   }
 )

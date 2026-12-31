@@ -9,11 +9,11 @@ const bus = Bus.configure()
       console.log('Charging card', { correlationId: attributes.correlationId })
       // CreditCardCharged gets the command's correlation id
       await ctx.publish(
-        new CreditCardCharged(
-          command.creditCardToken,
-          command.amount,
-          new Date()
-        )
+        CreditCardCharged({
+          creditCardToken: command.creditCardToken,
+          amount: command.amount,
+          chargedAt: new Date()
+        })
       )
     })
   )
@@ -22,6 +22,7 @@ const bus = Bus.configure()
 await bus.initialize()
 await bus.start()
 
-await bus.send(new ChargeCreditCard('tok_visa', 1200), {
-  correlationId: 'cd091b26-f0e6-43fb-9962-c06786948e26'
-})
+await bus.send(
+  ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 1200 }),
+  { correlationId: 'cd091b26-f0e6-43fb-9962-c06786948e26' }
+)

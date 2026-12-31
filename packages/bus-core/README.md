@@ -77,7 +77,9 @@ export const reserveRoomHandler = handlerFor(
   async (command, _attributes, ctx) => {
     await reservationService.reserveRoom(command.roomId, command.bookingId)
     // Published once the handler resolves, and dropped if it throws
-    await ctx.publish(new RoomReserved(command.roomId, command.bookingId))
+    await ctx.publish(
+      RoomReserved({ roomId: command.roomId, bookingId: command.bookingId })
+    )
   }
 )
 ```

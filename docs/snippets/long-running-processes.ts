@@ -29,7 +29,9 @@ export const encodeVideoHandler = handlerFor(
     const taskId = await taskScheduler.runTask('video-encoder', [
       command.videoId
     ])
-    await ctx.publish(new VideoEncodingStarted(command.videoId, taskId))
+    await ctx.publish(
+      VideoEncodingStarted({ videoId: command.videoId, taskId })
+    )
   }
 )
 // #endregion task

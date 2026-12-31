@@ -170,7 +170,7 @@ export class CheckoutService {
   constructor(private readonly bus: BusInstance) {}
 
   async checkout(creditCardToken: string, amount: number) {
-    await this.bus.send(new ChargeCreditCard(creditCardToken, amount))
+    await this.bus.send(ChargeCreditCard({ creditCardToken, amount }))
   }
 }
 // #endregion inject-bus

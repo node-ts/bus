@@ -9,41 +9,27 @@ Version 2 differs a lot from version 1, so go by this file, the types and the do
 
 ## Messages
 
-A command asks one service to do something, and is sent. An event says what happened, and is published to any number of services. Messages are routed by `NAME`, which has to be unique and equal to `$name`:
+A command asks one service to do something, and is sent. An event says what happened, and is published to any number of services. Messages are routed by their name, which has to be unique:
 
 <!-- <<< @/snippets/messages/reserve-room.ts -->
 
 ```ts
-import { Command, Event } from '@node-ts/bus-messages'
+import { defineCommand, defineEvent, MessageOf } from '@node-ts/bus-messages'
 
-export class ReserveRoom extends Command {
-  static readonly NAME = 'reservations/reserve-room'
-  readonly $name = ReserveRoom.NAME
-  $version = 0
+export const ReserveRoom = defineCommand('reservations/reserve-room')<{
+  roomId: string
+  bookingId: string
+}>()
+export type ReserveRoom = MessageOf<typeof ReserveRoom>
 
-  constructor(
-    readonly roomId: string,
-    readonly bookingId: string
-  ) {
-    super()
-  }
-}
-
-export class RoomReserved extends Event {
-  static readonly NAME = 'reservations/room-reserved'
-  readonly $name = RoomReserved.NAME
-  $version = 0
-
-  constructor(
-    readonly roomId: string,
-    readonly bookingId: string
-  ) {
-    super()
-  }
-}
+export const RoomReserved = defineEvent('reservations/room-reserved')<{
+  roomId: string
+  bookingId: string
+}>()
+export type RoomReserved = MessageOf<typeof RoomReserved>
 ```
 
-`defineCommand('reservations/reserve-room')<{ roomId: string }>()` and `defineEvent` declare one without a class. Create its messages by calling what they return, such as `ReserveRoom({ roomId })`, without `new`.
+Create a message by calling its definition with its fields, such as `ReserveRoom({ roomId, bookingId })`, without `new`. `MessageOf` gives its type, for a class handler. A message that needs methods of its own can be [a class](https://node-ts.github.io/bus/guide/messages.md#as-a-class), with one object as its constructor's parameter.
 
 ## Handlers
 
@@ -61,7 +47,9 @@ export const reserveRoomHandler = handlerFor(
   async (command, _attributes, ctx) => {
     await reservationService.reserveRoom(command.roomId, command.bookingId)
     // Published once the handler resolves, and dropped if it throws
-    await ctx.publish(new RoomReserved(command.roomId, command.bookingId))
+    await ctx.publish(
+      RoomReserved({ roomId: command.roomId, bookingId: command.bookingId })
+    )
   }
 )
 ```
@@ -99,7 +87,7 @@ export const orderPaymentWorkflow = defineWorkflow(OrderPaymentState)
   .startedBy(OrderPlaced, async ({ orderId }, _state, ctx) => {
     // The timeout. It carries this instance's workflowId, so it comes back to
     // this instance only
-    await ctx.send(new PaymentTimedOut(orderId), {
+    await ctx.send(PaymentTimedOut({ orderId }), {
       deliverAfter: TIME_TO_PAY_MS
     })
     return { orderId, status: 'awaiting-payment' as const }
@@ -108,7 +96,7 @@ export const orderPaymentWorkflow = defineWorkflow(OrderPaymentState)
     PaymentReceived,
     { lookup: event => event.orderId, mapsTo: 'orderId' },
     async ({ orderId }, _state, ctx) => {
-      await ctx.send(new ShipOrder(orderId))
+      await ctx.send(ShipOrder({ orderId }))
       return { status: 'paid' as const }
     }
   )
@@ -121,7 +109,7 @@ export const orderPaymentWorkflow = defineWorkflow(OrderPaymentState)
       // Paid in time. The timeout can't be cancelled, so it ignores itself
       return
     }
-    await ctx.send(new CancelOrder(orderId))
+    await ctx.send(CancelOrder({ orderId }))
     return ctx.complete({ status: 'cancelled' })
   })
 ```
@@ -147,14 +135,17 @@ import { ReserveRoom, RoomReserved } from './messages/reserve-room.js'
 const ctx = handlerContext()
 
 await reserveRoomHandler.messageHandler(
-  new ReserveRoom('room-1', 'booking-1'),
+  ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
   // Empty attributes and sticky attributes
   messageAttributes(),
   ctx
 )
 
 deepStrictEqual(ctx.published, [
-  { message: new RoomReserved('room-1', 'booking-1'), options: {} }
+  {
+    message: RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' }),
+    options: {}
+  }
 ])
 ```
 
@@ -167,10 +158,12 @@ deepStrictEqual(ctx.published, [
 // the test doesn't wait a day for the timeout
 const scenario = testWorkflow(orderPaymentWorkflow)
 
-const placed = await scenario.when(new OrderPlaced('order-1', 120))
+const placed = await scenario.when(
+  OrderPlaced({ orderId: 'order-1', amount: 120 })
+)
 deepStrictEqual(placed.sent, [
   {
-    message: new PaymentTimedOut('order-1'),
+    message: PaymentTimedOut({ orderId: 'order-1' }),
     options: { deliverAfter: TIME_TO_PAY_MS }
   }
 ])
@@ -179,7 +172,7 @@ deepStrictEqual(placed.sent, [
 const [timedOut] = await scenario.advanceTime(TIME_TO_PAY_MS)
 deepStrictEqual(
   timedOut.sent.map(sent => sent.message),
-  [new CancelOrder('order-1')]
+  [CancelOrder({ orderId: 'order-1' })]
 )
 strictEqual(timedOut.state?.status, 'cancelled')
 ```
@@ -191,7 +184,7 @@ To test with a bus, give it an `InMemoryQueue` as its transport and wait with `a
 - **Not provisioning.** A bus creates nothing when it starts. After adding a message, handler or workflow, run `npx bus provision <module>`, from `@node-ts/bus-cli`. `ResourcesNotProvisioned` means that this wasn't done: don't turn the check off. `withAutoProvision()` is for development and tests.
 - **Not listing what the bus sends.** Add each message that it sends and doesn't handle to `withSentMessages()`, or its topic isn't created.
 - **Dates and classes in messages.** Messages are JSON. A handler for one with a `Date`, `Map` or class doesn't compile until you [generate message types](https://node-ts.github.io/bus/guide/serializers/message-types.md) and pass them to `withMessageTypes()`, before the handlers. Don't cast the error away. Generate them again when a message changes.
-- **Logic in a message's constructor.** It isn't run when a message is received.
+- **Logic in the constructor of a message class.** It isn't run when a message is received.
 - **Assuming a message arrives once, or in order.** Make handlers idempotent, or use `withOutbox()`, which skips copies, and saves your data in the same transaction when you write it with `postgresTransaction(ctx)`, `mysqlTransaction(ctx)` or `mongoSession(ctx)`.
 - **Starting a workflow twice.** `startedBy(Message, handler)` starts an instance for each message, so two for one order start two. For one instance per order, [give it a key](https://node-ts.github.io/bus/guide/workflows/creating-a-workflow.md#one-instance-for-each-key): `startedBy(Message, { lookup: m => m.orderId, mapsTo: 'orderId', ifRunning: 'ignore' }, handler)`, or `'continue'` if several messages can start it, in any order.
 - **Not awaiting `ctx.send()` or `ctx.publish()`.** What's sent after the handler has resolved is outside its outbox, and is dropped if a handler failed.

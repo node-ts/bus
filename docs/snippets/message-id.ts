@@ -13,11 +13,11 @@ const bus = Bus.configure()
       })
       // CreditCardCharged gets a messageId and sentAt of its own
       await ctx.publish(
-        new CreditCardCharged(
-          command.creditCardToken,
-          command.amount,
-          new Date()
-        )
+        CreditCardCharged({
+          creditCardToken: command.creditCardToken,
+          amount: command.amount,
+          chargedAt: new Date()
+        })
       )
     })
   )
@@ -29,7 +29,7 @@ await bus.start()
 
 // #region send
 const idempotencyKey = 'c0a8e0d2-4f1b-4f7e-9d3a-6b2e8f1c5a90'
-const command = new ChargeCreditCard('tok_visa', 1200)
+const command = ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 1200 })
 // One id per message, so other messages sent for the same request get ids of their own
 await bus.send(command, {
   messageId: `${idempotencyKey}:${command.$name}`

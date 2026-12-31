@@ -16,6 +16,6 @@ export const purchaseItem = async (
 ): Promise<void> =>
   bus.transaction(async ctx => {
     await transactionDb(ctx).insert(purchases).values({ itemId, customerId })
-    await ctx.publish(new ItemPurchased(itemId, customerId))
+    await ctx.publish(ItemPurchased({ itemId, customerId }))
   })
 // #endregion transaction

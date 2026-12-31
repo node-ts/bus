@@ -12,6 +12,6 @@ export const shipItemHandler = handlerFor(
       .insert({ item_id: itemId, customer_id: customerId })
       // Without this, the query runs on Knex's own pool, outside the transaction
       .connection(postgresTransaction(ctx))
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )

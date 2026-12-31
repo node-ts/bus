@@ -13,9 +13,11 @@ Name commands in plain English, as an instruction. It makes it clear what will h
 
 ## Declaring a command
 
-A command is a class that extends `Command`:
+Declare a command with `defineCommand`. Its name comes first, and the type of its fields second:
 
 <<< @/snippets/messages/charge-credit-card.ts
+
+This returns a function that creates the command from its fields. [Declaring messages](/guide/messages#declaring-messages) covers the name and the version, and commands that are classes.
 
 ## Sending a command
 

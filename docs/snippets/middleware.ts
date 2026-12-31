@@ -99,7 +99,7 @@ Bus.configure().withMiddleware({
 Bus.configure().withMiddleware({
   incoming: async (context, next) => {
     const { message } = context
-    if (message instanceof ReserveRoom && !message.bookingId) {
+    if (message.$name === ReserveRoom.NAME && !('bookingId' in message)) {
       // Retrying can't fix it, so send it straight to the dead letter queue
       await context.failMessage()
       // Not calling next() skips the handlers
@@ -196,7 +196,7 @@ Bus.configure()
 // In a test, with any test runner
 const context: OutgoingContext = {
   kind: 'publish',
-  message: new RoomReserved('room-1', 'booking-1'),
+  message: RoomReserved({ roomId: 'room-1', bookingId: 'booking-1' }),
   attributes: { attributes: {}, stickyAttributes: {} },
   headers: {},
   dispatched: Promise.resolve()

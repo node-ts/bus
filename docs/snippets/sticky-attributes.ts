@@ -6,12 +6,15 @@ import { ChargeCreditCard, CreditCardCharged } from './messages/index.js'
 const bus = Bus.configure().build()
 
 // #region send
-await bus.send(new ChargeCreditCard('tok_visa', 1200), {
-  stickyAttributes: {
-    tenantId: 'acme',
-    requestedBy: 'user-42'
+await bus.send(
+  ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 1200 }),
+  {
+    stickyAttributes: {
+      tenantId: 'acme',
+      requestedBy: 'user-42'
+    }
   }
-})
+)
 // #endregion send
 
 // #region handle
@@ -27,7 +30,11 @@ export const chargeCreditCardHandler = handlerFor<
   console.log('Charging card', { tenantId: stickyAttributes.tenantId })
   // CreditCardCharged carries the same sticky attributes
   await ctx.publish(
-    new CreditCardCharged(command.creditCardToken, command.amount, new Date())
+    CreditCardCharged({
+      creditCardToken: command.creditCardToken,
+      amount: command.amount,
+      chargedAt: new Date()
+    })
   )
 })
 // #endregion handle

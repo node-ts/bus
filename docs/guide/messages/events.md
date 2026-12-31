@@ -14,9 +14,11 @@ Name events in the past tense, since each one is a fact that has already happene
 
 ## Declaring an event
 
-An event is a class that extends `Event`:
+Declare an event with `defineEvent`. Its name comes first, and the type of its fields second:
 
 <<< @/snippets/messages/credit-card-charged.ts
+
+This returns a function that creates the event from its fields. [Declaring messages](/guide/messages#declaring-messages) covers the name and the version, and events that are classes.
 
 ## Publishing an event
 

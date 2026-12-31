@@ -40,7 +40,7 @@ export const shipmentWorkflow = defineWorkflow(ShipmentState)
       if (!isPaid) {
         return { amount }
       }
-      await ctx.send(new ShipOrder(orderId))
+      await ctx.send(ShipOrder({ orderId }))
       return ctx.complete({ amount })
     }
   )
@@ -51,7 +51,7 @@ export const shipmentWorkflow = defineWorkflow(ShipmentState)
       if (amount === undefined) {
         return { isPaid: true }
       }
-      await ctx.send(new ShipOrder(orderId))
+      await ctx.send(ShipOrder({ orderId }))
       return ctx.complete({ isPaid: true })
     }
   )
@@ -80,7 +80,7 @@ export class ShipmentWorkflow extends Workflow<ShipmentState> {
     if (!isPaid) {
       return { amount }
     }
-    await ctx.send(new ShipOrder(orderId))
+    await ctx.send(ShipOrder({ orderId }))
     return this.completeWorkflow({ amount })
   }
 
@@ -93,7 +93,7 @@ export class ShipmentWorkflow extends Workflow<ShipmentState> {
     if (amount === undefined) {
       return { isPaid: true }
     }
-    await ctx.send(new ShipOrder(orderId))
+    await ctx.send(ShipOrder({ orderId }))
     return this.completeWorkflow({ isPaid: true })
   }
 }

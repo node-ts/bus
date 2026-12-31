@@ -61,7 +61,7 @@ export const documentWorkflow = defineWorkflow(DocumentWorkflowState).startedBy(
       // Ignore this upload, and don't save a new workflow
       return ctx.discard()
     }
-    await ctx.send(new ReadDocument(key))
+    await ctx.send(ReadDocument({ key }))
     return { key }
   }
 )
@@ -73,13 +73,13 @@ export const documentWorkflow = defineWorkflow(DocumentWorkflowState).startedBy(
 const ctx = workflowContext<DocumentWorkflowState>()
 
 const result = await documentWorkflow.startedByHandler(DocumentUploaded)(
-  new DocumentUploaded('documents/invoice.pdf'),
+  DocumentUploaded({ key: 'documents/invoice.pdf' }),
   new DocumentWorkflowState(),
   ctx
 )
 
 deepStrictEqual(result, { key: 'documents/invoice.pdf' })
 deepStrictEqual(ctx.sent, [
-  { message: new ReadDocument('documents/invoice.pdf'), options: {} }
+  { message: ReadDocument({ key: 'documents/invoice.pdf' }), options: {} }
 ])
 // #endregion test

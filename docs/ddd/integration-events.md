@@ -27,7 +27,7 @@ The messages have a file of their own:
 
 <<< @/snippets/ddd/messages.ts#events
 
-**What belongs to the order is a class here, and what others are told isn't.** Messages are made with [`defineEvent()` and `defineCommand()`](/guide/messages#without-a-class), throughout this guide, so that you can tell the two apart: `new OrderCancelled({ reason })` is the order's own, and `messages.OrderCancelled({ orderId })` is for others. Messages that are classes work just as well.
+**What belongs to the order is a class here, and what others are told isn't.** Messages are made with [`defineEvent()` and `defineCommand()`](/guide/messages#declaring-messages), throughout this guide, so that you can tell the two apart: `new OrderCancelled({ reason })` is the order's own, and `messages.OrderCancelled({ orderId })` is for others. Messages that are classes work just as well.
 
 Their names start with the service that owns them, such as `sales/`, as in [splitting a system](/guide/splitting-a-system#who-owns-a-message).
 

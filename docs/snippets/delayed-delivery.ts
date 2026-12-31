@@ -31,14 +31,18 @@ await bus.start()
 
 // #region deliver-after
 // Sent in 30 seconds
-await bus.send(new ChargeCreditCard('tok_visa', 1200), { deliverAfter: 30_000 })
+await bus.send(
+  ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 1200 }),
+  { deliverAfter: 30_000 }
+)
 // #endregion deliver-after
 
 // #region deliver-at
 // Sent at 9am UTC on the first of January
-await bus.send(new ChargeCreditCard('tok_visa', 1200), {
-  deliverAt: new Date('2030-01-01T09:00:00.000Z')
-})
+await bus.send(
+  ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 1200 }),
+  { deliverAt: new Date('2030-01-01T09:00:00.000Z') }
+)
 // #endregion deliver-at
 
 // #region from-a-handler
@@ -48,9 +52,10 @@ const COOLING_OFF_MS = 15 * 60 * 1_000
 export const itemPurchasedHandler = handlerFor(
   ItemPurchased,
   async (event, _attributes, ctx) => {
-    await ctx.send(new ShipItem(event.itemId, event.customerId), {
-      deliverAfter: COOLING_OFF_MS
-    })
+    await ctx.send(
+      ShipItem({ itemId: event.itemId, customerId: event.customerId }),
+      { deliverAfter: COOLING_OFF_MS }
+    )
   }
 )
 // #endregion from-a-handler
@@ -63,9 +68,10 @@ const sendOnlyBus = Bus.configure()
   .build()
 
 await sendOnlyBus.initialize()
-await sendOnlyBus.send(new ChargeCreditCard('tok_visa', 1200), {
-  deliverAfter: 60_000
-})
+await sendOnlyBus.send(
+  ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 1200 }),
+  { deliverAfter: 60_000 }
+)
 // #endregion send-only
 
 // #region dispatch-off

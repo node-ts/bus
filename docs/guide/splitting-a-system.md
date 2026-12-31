@@ -1,11 +1,11 @@
 ---
 title: Splitting a system into services
-description: Decide which service owns each message, where shared message classes live, and give each endpoint its own queue and deployment.
+description: Decide which service owns each message, where shared messages live, and give each endpoint its own queue and deployment.
 ---
 
 # Splitting a system into services
 
-A system on the bus is a number of services that only know each other's messages. This page covers how to divide the work between them, which service owns which message, where the message classes live, and what to deploy. The examples are from the shop of the [tutorial](/tutorial), which you can [run](https://github.com/node-ts/bus/tree/master/examples/order-fulfilment).
+A system on the bus is a number of services that only know each other's messages. This page covers how to divide the work between them, which service owns which message, where the messages live, and what to deploy. The examples are from the shop of the [tutorial](/tutorial), which you can [run](https://github.com/node-ts/bus/tree/master/examples/order-fulfilment).
 
 <Diagram src="/diagrams/order-fulfilment.svg" alt="Sales publishes OrderPlaced, which Shipping handles. Shipping sends RequestPayment and RefundPayment to Billing. Billing publishes PaymentReceived, which Shipping and Sales handle. Shipping publishes OrderShipped or OrderCancelled, which Sales handles." />
 
@@ -36,7 +36,7 @@ To choose between the two, ask who should know about whom. An event suits a serv
 
 ## Where the messages live
 
-The services that send a message and those that handle it need the same class, or a class or [definition](/guide/messages#without-a-class) with the same `NAME` and fields. Put them in a package of their own, with a file for each owner:
+The services that send a message and those that handle it need the same [definition](/guide/messages#declaring-messages), or one with the same name and fields. Put them in a package of their own, with a file for each owner:
 
 ```
 messages/src/

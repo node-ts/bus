@@ -58,6 +58,6 @@ export const shipItemHandler = handlerFor(
     em.create(shipmentEntity, { itemId, customerId })
     // The bus commits the transaction, but doesn't know about MikroORM's unit of work
     await em.flush()
-    await ctx.publish(new ItemShipped(itemId, new Date()))
+    await ctx.publish(ItemShipped({ itemId, shippedAt: new Date() }))
   }
 )

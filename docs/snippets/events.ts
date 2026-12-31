@@ -6,7 +6,11 @@ import { receiptService } from './services/index.js'
 const bus = Bus.configure().build()
 
 // #region publish
-const creditCardCharged = new CreditCardCharged('tok_visa', 1200, new Date())
+const creditCardCharged = CreditCardCharged({
+  creditCardToken: 'tok_visa',
+  amount: 1200,
+  chargedAt: new Date()
+})
 
 // Publish an event. Every subscriber receives a copy
 await bus.publish(creditCardCharged)

@@ -16,11 +16,17 @@ import {
 // Handlers are plain functions and classes, so call them with fakes of what they're given
 const receipts = new Receipts()
 await creditCardChargedHandler(receipts).messageHandler(
-  new CreditCardCharged('tok_visa', 25, new Date())
+  CreditCardCharged({
+    creditCardToken: 'tok_visa',
+    amount: 25,
+    chargedAt: new Date()
+  })
 )
 
 const handler = new ChargeCreditCardHandler(new PaymentGateway())
-await handler.handle(new ChargeCreditCard('tok_visa', 25))
+await handler.handle(
+  ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 25 })
+)
 // #endregion unit
 
 // #region testing-module
@@ -41,7 +47,9 @@ const app = await Test.createTestingModule({
 // Builds, initializes and starts the bus
 await app.init()
 
-await app.get(BusInstance).send(new ChargeCreditCard('tok_visa', 25))
+await app
+  .get(BusInstance)
+  .send(ChargeCreditCard({ creditCardToken: 'tok_visa', amount: 25 }))
 // Waits until the handlers have handled every message
 await queue.idle()
 

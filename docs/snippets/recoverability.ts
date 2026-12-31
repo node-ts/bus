@@ -72,7 +72,7 @@ Bus.configure().withRecoverability(
 deepStrictEqual(
   reservationsPolicy({
     error: new InvalidBooking(),
-    message: new ReserveRoom('room-1', 'booking-1'),
+    message: ReserveRoom({ roomId: 'room-1', bookingId: 'booking-1' }),
     attributes: messageAttributes(),
     failedAttempts: 1
   }),
