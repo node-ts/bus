@@ -2,6 +2,7 @@ import { SNSClient } from '@aws-sdk/client-sns'
 import {
   DeleteMessageCommand,
   DeleteQueueCommand,
+  GetQueueAttributesCommand,
   ReceiveMessageCommand,
   SendMessageCommand,
   SQSClient,
@@ -22,6 +23,7 @@ import {
   ReceivedBatch,
   ReceivedMessageFailure,
   ReceivedMessageReturnedToQueue,
+  sleep,
   TransportMessage,
   UnhandledMessagesOptions
 } from '@node-ts/bus-core'
@@ -54,6 +56,10 @@ const AWS_ACCOUNT_ID = process.env.AWS_ACCOUNT_ID!
  */
 const VISIBILITY_TIMEOUT_SECONDS = 2
 const MESSAGE_WAIT_MS = 10000
+/**
+ * How long a message that's never handled may take to be dead-lettered
+ */
+const DEAD_LETTER_WAIT_MS = 30_000
 
 // Retried messages become visible again straight away so the test doesn't wait on the retry backoff
 const recoverability = defaultRecoverability({
@@ -70,12 +76,39 @@ interface ReadMessage {
 }
 
 /**
- * Reads messages from the queue until `count` have arrived, or until `waitMs` passes when no count is given
+ * Waits until `count` messages can be received, for `waitMs` at most
+ */
+const untilArrived = async (
+  queueUrl: string | undefined,
+  { count, waitMs }: { count: number; waitMs: number }
+): Promise<void> => {
+  const deadline = Date.now() + waitMs
+  let numArrived = 0
+  while (numArrived < count && Date.now() < deadline) {
+    const { Attributes } = await sqs.send(
+      new GetQueueAttributesCommand({
+        QueueUrl: queueUrl,
+        AttributeNames: ['ApproximateNumberOfMessages']
+      })
+    )
+    numArrived = Number(Attributes?.ApproximateNumberOfMessages)
+    if (numArrived < count) {
+      await sleep(50)
+    }
+  }
+}
+
+/**
+ * Reads messages from the queue until `count` have arrived, or until `waitMs` passes when no count is given. Several are
+ * only read once they're all there, or the first could be read twice while the last is on its way.
  */
 const receiveRaw = async (
   queueUrl: string | undefined,
   { count, waitMs }: { count?: number; waitMs: number }
 ): Promise<SqsMessage[]> => {
+  if (count !== undefined && count > 1) {
+    await untilArrived(queueUrl, { count, waitMs })
+  }
   const messages: SqsMessage[] = []
   const deadline = Date.now() + waitMs
   while (
@@ -409,16 +442,22 @@ describe('BusSqsLambdaReceiver', () => {
           )
         }
 
-        // The second delivery is the last that maxReceiveCount allows
-        bodiesThatCameBack = (
-          await receiveRaw(transport.queueUrl, {
-            waitMs: (VISIBILITY_TIMEOUT_SECONDS + 3) * 1000
+        // The second delivery is the last that maxReceiveCount allows. LocalStack only moves the message when it's next
+        // asked for one, so the queue is read until it has.
+        bodiesThatCameBack = []
+        deadLetters = []
+        const deadline = Date.now() + DEAD_LETTER_WAIT_MS
+        while (!deadLetters.length && Date.now() < deadline) {
+          const messages = await receiveRaw(transport.queueUrl, {
+            count: 1,
+            waitMs: 1_000
           })
-        ).map(({ Body }) => Body)
-        deadLetters = await receiveRaw(transport.deadLetterQueueUrl, {
-          count: 1,
-          waitMs: MESSAGE_WAIT_MS
-        })
+          bodiesThatCameBack.push(...messages.map(({ Body }) => Body))
+          deadLetters = await receiveRaw(transport.deadLetterQueueUrl, {
+            count: 1,
+            waitMs: 500
+          })
+        }
       })
 
       afterAll(async () => {
