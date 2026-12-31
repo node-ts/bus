@@ -282,6 +282,9 @@ importers:
       '@node-ts/bus-mongodb':
         specifier: workspace:^
         version: link:../packages/bus-mongodb
+      '@node-ts/bus-mysql':
+        specifier: workspace:^
+        version: link:../packages/bus-mysql
       '@node-ts/bus-nestjs':
         specifier: workspace:^
         version: link:../packages/bus-nestjs
@@ -360,6 +363,9 @@ importers:
       mongodb:
         specifier: ^7.9.1 || ^8.0.0
         version: 8.0.0
+      mysql2:
+        specifier: ^3.27.0
+        version: 3.27.0(@types/node@24.19.0)
       pg:
         specifier: ^8.23.0
         version: 8.23.0
@@ -939,6 +945,9 @@ importers:
       '@node-ts/bus-mongodb':
         specifier: workspace:^
         version: link:../bus-mongodb
+      '@node-ts/bus-mysql':
+        specifier: workspace:^
+        version: link:../bus-mysql
       '@node-ts/bus-nestjs':
         specifier: workspace:^
         version: link:../bus-nestjs

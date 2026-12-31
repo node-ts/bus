@@ -12,9 +12,11 @@ import {
   mongoSession,
   mongoTestSession
 } from '@node-ts/bus-mongodb'
+import { MysqlPersistence, mysqlTransaction } from '@node-ts/bus-mysql'
 import { PostgresPersistence, PostgresTransport } from '@node-ts/bus-postgres'
 import { SqsTransport } from '@node-ts/bus-sqs'
 import { ClientSession, MongoClient } from 'mongodb'
+import { createPool, RowDataPacket } from 'mysql2/promise'
 import { Pool } from 'pg'
 
 export const azureServiceBus = new AzureServiceBusTransport(
@@ -38,6 +40,17 @@ export const postgresPersistence = new PostgresPersistence(
   { connection: {}, schemaName: 'workflows' },
   pool
 )
+
+export const mysql = new MysqlPersistence(
+  { connection: {}, databaseName: 'workflows' },
+  createPool({})
+)
+export const readOrders = async (ctx: HandlerContext) => {
+  const [rows] = await mysqlTransaction(ctx).query<RowDataPacket[]>(
+    'select * from orders'
+  )
+  return rows
+}
 
 const mongoClient = new MongoClient('mongodb://localhost')
 export const mongodb = new MongodbPersistence(

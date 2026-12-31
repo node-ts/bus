@@ -21,12 +21,13 @@ Call `withOutbox()` with a persistence that supports it:
 
 <<< @/snippets/outbox.ts#configure
 
-| Persistence                       | Supports the outbox                                                                                                                                          |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Postgres](/persistence/postgres) | Yes. Each message is handled in a transaction on a connection from the pool                                                                                  |
-| `InMemoryPersistence`             | Yes, for tests. It's lost when the process stops                                                                                                             |
-| [MongoDB](/persistence/mongodb)   | Yes, on a replica set or a sharded cluster. Each message is handled in a transaction in a session of the client                                              |
-| [Custom](/persistence/custom)     | If it implements `beginTransaction()` and `removeIncomingMessagesBefore()`, and stores outgoing messages, as for [delayed delivery](/guide/delayed-delivery) |
+| Persistence                             | Supports the outbox                                                                                                                                          |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Postgres](/persistence/postgres)       | Yes. Each message is handled in a transaction on a connection from the pool                                                                                  |
+| [MySQL and MariaDB](/persistence/mysql) | Yes. Each message is handled in a transaction on a connection from the pool                                                                                  |
+| `InMemoryPersistence`                   | Yes, for tests. It's lost when the process stops                                                                                                             |
+| [MongoDB](/persistence/mongodb)         | Yes, on a replica set or a sharded cluster. Each message is handled in a transaction in a session of the client                                              |
+| [Custom](/persistence/custom)           | If it implements `beginTransaction()` and `removeIncomingMessagesBefore()`, and stores outgoing messages, as for [delayed delivery](/guide/delayed-delivery) |
 
 `build()` throws `OutboxNotSupported` for a persistence that doesn't.
 
@@ -63,12 +64,13 @@ A message with no `messageId`, such as one put on the queue from outside the bus
 
 Incoming middleware runs before the transaction begins, so it runs for every copy, including the skipped ones.
 
-| Persistence                       | Where the records are kept                                                  |
-| --------------------------------- | --------------------------------------------------------------------------- |
-| [Postgres](/persistence/postgres) | An `inbox` table in the configured schema, keyed by endpoint and message id |
-| [MongoDB](/persistence/mongodb)   | An `inbox` collection, unique by endpoint and message id, with a TTL index  |
-| `InMemoryPersistence`             | In memory, so a copy delivered after the process restarts is handled again  |
-| [Custom](/persistence/custom)     | Where its transaction's `recordIncomingMessage()` keeps them                |
+| Persistence                             | Where the records are kept                                                       |
+| --------------------------------------- | -------------------------------------------------------------------------------- |
+| [Postgres](/persistence/postgres)       | An `inbox` table in the configured schema, keyed by endpoint and message id      |
+| [MySQL and MariaDB](/persistence/mysql) | A `bus_inbox` table in the configured database, keyed by endpoint and message id |
+| [MongoDB](/persistence/mongodb)         | An `inbox` collection, unique by endpoint and message id, with a TTL index       |
+| `InMemoryPersistence`                   | In memory, so a copy delivered after the process restarts is handled again       |
+| [Custom](/persistence/custom)           | Where its transaction's `recordIncomingMessage()` keeps them                     |
 
 ## Writing your own data in the transaction
 
@@ -78,16 +80,18 @@ Read the transaction from the handler context with the persistence's accessor. F
 
 Drizzle, Kysely, Knex, TypeORM, MikroORM and Prisma can run on that client too: see [Using an ORM with the outbox](/guide/outbox-orms).
 
+For MySQL and MariaDB it's `mysqlTransaction(ctx)`, which returns the `query` and `execute` of the `mysql2` connection, as described in [MySQL transactions](/persistence/mysql#transactions).
+
 For MongoDB it's `mongoSession(ctx)`, which returns the `ClientSession` to pass to each operation, as described in [MongoDB transactions](/persistence/mongodb#transactions).
 
 Workflow handlers and [handler middleware](/guide/middleware#handler-middleware) get the same transaction from their context. Incoming middleware runs before the transaction begins, so it has none. `postgresTransaction(ctx)` throws `TransactionNotActive` when there's no transaction, such as on a bus without `withOutbox()` or in a test without a test transaction, when the transaction belongs to another persistence, or once the transaction has ended.
 
 Every handler of the message shares the transaction, and the bus begins, commits and releases it, so:
 
-- don't run `begin`, `commit` or `rollback`, or an ORM's own `transaction()` that does. It ends the bus' transaction, so [a failure after it can't be rolled back](/guide/outbox-orms#a-transaction-of-its-own). On Postgres, the bus logs an error that names the message, and from 3.0 the message will fail,
+- don't run `begin`, `commit` or `rollback`, or an ORM's own `transaction()` that does. It ends the bus' transaction, so [a failure after it can't be rolled back](/guide/outbox-orms#a-transaction-of-its-own). On Postgres, the bus logs an error that names the message, and from 3.0 the message will fail. On MySQL, it refuses to run them,
 - don't use savepoints if the message has several handlers: they share the connection, so rolling back to one would undo what the others saved since,
 - only use the client while the handler runs. Its `query` throws `TransactionNotActive` once the transaction has ended, since the connection is then back in the pool, and
-- a statement that fails rolls the whole transaction back, even if the handler catches the error. The message then fails with `TransactionRolledBack` and is retried, so let the error fail the handler, or avoid it, such as with `insert ... on conflict do nothing`.
+- a statement that fails rolls the whole transaction back, even if the handler catches the error. The message then fails with `TransactionRolledBack` and is retried, so let the error fail the handler, or avoid it, such as with `insert ... on conflict do nothing`. On MySQL, only a deadlock or a lost connection does that.
 
 ### Testing handlers
 
@@ -95,7 +99,7 @@ A handler that uses `postgresTransaction(ctx)` can be unit tested with a fake co
 
 <<< @/snippets/outbox-testing.ts
 
-A handler that uses `mongoSession(ctx)` is tested the same way with `mongoTestSession(session)`, as shown in [MongoDB transactions](/persistence/mongodb#transactions).
+A handler that uses `mysqlTransaction(ctx)` is tested the same way with [`mysqlTestTransaction(client)`](/persistence/mysql#testing-handlers), and one that uses `mongoSession(ctx)` with `mongoTestSession(session)`, as shown in [MongoDB transactions](/persistence/mongodb#transactions).
 
 ## Outside a handler
 
@@ -109,12 +113,12 @@ If the connection is lost while the transaction is being committed, the call rej
 
 It works on [send-only buses](/guide/delayed-delivery#send-only-buses-and-lambda) too. They send the messages straight away like any other bus, and leave any they can't send to a started bus that uses the same persistence. It throws `OutboxNotEnabled` on a bus without `withOutbox()`.
 
-## Connections (Postgres)
+## Connections (Postgres and MySQL) {#connections-postgres}
 
-With [Postgres](/persistence/postgres), each message holds a connection from the pool from the time its handlers start until its transaction is committed, so give the pool more connections than the bus' concurrency, with room for the bus' other queries and your own.
+With [Postgres](/persistence/postgres) and [MySQL](/persistence/mysql), each message holds a connection from the pool from the time its handlers start until its transaction is committed, so give the pool more connections than the bus' concurrency, with room for the bus' other queries and your own.
 
 ::: warning Queries on the pool from a handler
-A query a handler runs on the pool, rather than through `postgresTransaction(ctx)`, runs outside the transaction on a connection of its own. Once every connection is held by a message's transaction, it waits for one that never comes back, since the messages holding them are waiting for their handlers: the bus deadlocks. Query through `postgresTransaction(ctx)`, or give such queries a pool of their own.
+A query a handler runs on the pool, rather than through `postgresTransaction(ctx)` or `mysqlTransaction(ctx)`, runs outside the transaction on a connection of its own. Once every connection is held by a message's transaction, it waits for one that never comes back, since the messages holding them are waiting for their handlers: the bus deadlocks. Query through the transaction, or give such queries a pool of their own.
 :::
 
 ## Without the outbox
@@ -136,5 +140,5 @@ When several workflows handle the same message, their states are saved one at a 
 - [Using an ORM with the outbox](/guide/outbox-orms)
 - [Delayed delivery](/guide/delayed-delivery), which sends the messages left in the table
 - [Retries and dead letters](/guide/recoverability)
-- [Postgres](/persistence/postgres) and [MongoDB](/persistence/mongodb)
-- [`PersistenceTransaction`](/api/bus-core/interfaces/PersistenceTransaction), [`TransactionContext`](/api/bus-core/interfaces/TransactionContext), [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction), [`postgresTestTransaction`](/api/bus-postgres/functions/postgresTestTransaction), [`mongoSession`](/api/bus-mongodb/functions/mongoSession), [`outboxTests`](/api/bus-test/functions/outboxTests) and [`inboxTests`](/api/bus-test/functions/inboxTests) in the API reference
+- [Postgres](/persistence/postgres), [MySQL and MariaDB](/persistence/mysql) and [MongoDB](/persistence/mongodb)
+- [`PersistenceTransaction`](/api/bus-core/interfaces/PersistenceTransaction), [`TransactionContext`](/api/bus-core/interfaces/TransactionContext), [`postgresTransaction`](/api/bus-postgres/functions/postgresTransaction), [`postgresTestTransaction`](/api/bus-postgres/functions/postgresTestTransaction), [`mysqlTransaction`](/api/bus-mysql/functions/mysqlTransaction), [`mongoSession`](/api/bus-mongodb/functions/mongoSession), [`outboxTests`](/api/bus-test/functions/outboxTests) and [`inboxTests`](/api/bus-test/functions/inboxTests) in the API reference

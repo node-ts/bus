@@ -205,6 +205,7 @@ const guide: DefaultTheme.SidebarItem[] = [
     collapsed: true,
     items: [
       { text: 'Postgres', link: '/persistence/postgres' },
+      { text: 'MySQL and MariaDB', link: '/persistence/mysql' },
       { text: 'MongoDB', link: '/persistence/mongodb' }
     ]
   },

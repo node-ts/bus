@@ -82,7 +82,7 @@ NestJS is an application framework, and four of its packages overlap with this l
 - **`@nestjs/outbox`** saves messages in the transaction that saves your data, in PostgreSQL or MySQL, and publishes them after it commits, with retries, dead letters and an inbox for consumers.
 - **`@nestjs/workflows`** lets you write a long process as a single method. It saves each step's result in PostgreSQL or MySQL, so the process carries on after a restart. It has timers, signals, compensation and schedules, and no workflow server.
 
-**Choose the Nest packages when** your services are all Nest applications and you want Nest's own conventions throughout. They're the better choice for request-response between services, for Kafka, NATS or gRPC, for an outbox that takes your ORM's transaction or runs on MySQL, and for a process that reads best as one method.
+**Choose the Nest packages when** your services are all Nest applications and you want Nest's own conventions throughout. They're the better choice for request-response between services, for Kafka, NATS or gRPC, for an outbox that takes your ORM's transaction, and for a process that reads best as one method.
 
 **Choose `@node-ts/bus` when** some services don't use Nest, or you use Amazon SQS or Azure Service Bus. Retries, dead letters, workflows and the outbox come as one library that works the same on every transport. Nest's RabbitMQ transporter doesn't use acknowledgements unless you turn them on. Another option then dead-letters a message whose handler fails unexpectedly, but retrying it is up to your code.
 
