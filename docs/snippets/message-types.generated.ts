@@ -5,6 +5,7 @@ import {
   OrderPlaced,
   OrderPlacedV2
 } from './changing-a-message'
+import { OrderProcess } from './ddd/order-workflow'
 import { ChargeCreditCard } from './messages/charge-credit-card'
 import {
   CheckCredit,
@@ -124,7 +125,17 @@ export const messageTypes: MessageTypes = {
     'reservations/reserve-room':
       'bus-docs/snippets/messages/reserve-room#ReserveRoom',
     'reservations/room-reserved':
-      'bus-docs/snippets/messages/reserve-room#RoomReserved'
+      'bus-docs/snippets/messages/reserve-room#RoomReserved',
+    'shop/cancel-order': 'bus-docs/snippets/ddd/messages#CancelOrder',
+    'shop/order-cancelled': 'bus-docs/snippets/ddd/messages#OrderCancelled',
+    'shop/order-paid': 'bus-docs/snippets/ddd/messages#OrderPaid',
+    'shop/order-placed': 'bus-docs/snippets/ddd/messages#OrderPlaced',
+    'shop/order-process': 'bus-docs/snippets/ddd/order-workflow#OrderProcess',
+    'shop/payment-received': 'bus-docs/snippets/ddd/messages#PaymentReceived',
+    'shop/payment-timed-out': 'bus-docs/snippets/ddd/messages#PaymentTimedOut',
+    'shop/refund-due': 'bus-docs/snippets/ddd/messages#RefundDue',
+    'shop/request-payment': 'bus-docs/snippets/ddd/messages#RequestPayment',
+    'shop/ship-order': 'bus-docs/snippets/ddd/messages#ShipOrder'
   },
   types: {
     'bus-docs/snippets/changing-a-message#OrderDelivered': {
@@ -137,6 +148,37 @@ export const messageTypes: MessageTypes = {
     },
     'bus-docs/snippets/changing-a-message#OrderPlacedV2': {
       class: OrderPlacedV2,
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#CancelOrder': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#OrderCancelled': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#OrderPaid': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#OrderPlaced': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#PaymentReceived': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#PaymentTimedOut': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#RefundDue': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#RequestPayment': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/messages#ShipOrder': {
+      fields: {}
+    },
+    'bus-docs/snippets/ddd/order-workflow#OrderProcess': {
+      class: OrderProcess,
       fields: {}
     },
     'bus-docs/snippets/message-schemas#OrderAccepted': {

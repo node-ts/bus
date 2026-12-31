@@ -1,0 +1,38 @@
+import { defineWorkflow, WorkflowState } from '@node-ts/bus-core'
+import * as messages from './messages.js'
+
+// #region workflow
+export const TIME_TO_PAY_MS = 24 * 60 * 60 * 1_000
+
+export class OrderProcess extends WorkflowState {
+  static readonly NAME = 'shop/order-process'
+  readonly $name = OrderProcess.NAME
+  orderId!: string
+}
+
+export const orderWorkflow = defineWorkflow(OrderProcess)
+  .startedBy(messages.OrderPlaced, async ({ orderId, total }, _state, ctx) => {
+    await ctx.send(messages.RequestPayment({ orderId, amount: total }))
+    await ctx.send(messages.PaymentTimedOut({ orderId }), {
+      deliverAfter: TIME_TO_PAY_MS
+    })
+    return { orderId }
+  })
+  // Only asks. The order knows whether it can still be cancelled.
+  .when(messages.PaymentTimedOut, async ({ orderId }, _state, ctx) => {
+    await ctx.send(messages.CancelOrder({ orderId, reason: 'Not paid' }))
+  })
+  .when(
+    messages.OrderPaid,
+    { lookup: event => event.orderId, mapsTo: 'orderId' },
+    async ({ orderId }, _state, ctx) => {
+      await ctx.send(messages.ShipOrder({ orderId }))
+      return ctx.complete()
+    }
+  )
+  .when(
+    messages.OrderCancelled,
+    { lookup: event => event.orderId, mapsTo: 'orderId' },
+    (_event, _state, ctx) => ctx.complete()
+  )
+// #endregion workflow
