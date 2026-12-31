@@ -562,7 +562,11 @@ It stores dates as 2.0 does, as ISO strings, so they need [generated message typ
 
 ## Changes since 2.0
 
-Until 14 January 2027, minor versions of 2.x can have breaking changes to APIs, types and defaults. They're listed here, by version. There are none yet.
+Until 14 January 2027, minor versions of 2.x can have breaking changes to APIs, types and defaults. They're listed here, by version.
+
+### 2.5 of @node-ts/bus-postgres
+
+**A handler can't end the bus' transaction** (#494). `begin`, `commit`, `rollback` and the like throw `TransactionStatementRefused` when they're run with `postgresTransaction(ctx)`, instead of ending the [outbox](https://node-ts.github.io/bus/guide/outbox)'s transaction and logging an error. So does an ORM's own `transaction()`, such as Drizzle's or Kysely's. The message then fails and is retried. Before you upgrade, search your logs for `The bus' transaction was ended before the bus did so`, and take that transaction out of the handler, since everything it writes is in the bus' transaction already. Savepoints still work. See [A transaction of its own](https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own).
 
 ## @node-ts/ddd
 
