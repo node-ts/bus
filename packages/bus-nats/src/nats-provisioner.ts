@@ -10,7 +10,9 @@ import {
 } from '@node-ts/bus-core'
 import {
   NatsConsumerNotUsable,
+  NatsPermissionDenied,
   NatsReplicasNotAvailable,
+  NatsStreamLimitsInactiveThreshold,
   NatsStreamNotUsable
 } from './error'
 import {
@@ -142,6 +144,10 @@ export class NatsProvisioner {
     if (missingTopics.length) {
       throw new ResourcesNotProvisioned('NatsTransport', missingTopics)
     }
+    // Before any consumer is created, so that none is left behind
+    for (const { stream } of needed) {
+      await this.refuseInactiveLimit(stream)
+    }
     for (const consumer of needed) {
       await this.ensureConsumer(consumer)
     }
@@ -151,11 +157,16 @@ export class NatsProvisioner {
   /**
    * Finds the consumers to receive from, and what doesn't exist, with read-only calls
    * @returns a description of each thing that's missing, and the shortest lease of the consumers that aren't
+   * @throws NatsStreamLimitsInactiveThreshold if resources are verified, and a stream limits its consumers'
+   * `inactive_threshold`
    */
   async check(
     options: Pick<
       TransportInitializationOptions,
-      'handledMessageNames' | 'topicIdentifiers' | 'sendOnly'
+      | 'handledMessageNames'
+      | 'topicIdentifiers'
+      | 'sendOnly'
+      | 'verifyResources'
     >
   ): Promise<{
     consumers: NatsConsumerName[]
@@ -181,6 +192,18 @@ export class NatsProvisioner {
     const leases: Milliseconds[] = []
     for (const { stream, consumer, subjects } of needed) {
       const info = await this.findConsumer(stream, consumer)
+      // Only when something is wrong, since the service may not be allowed to read a stream at runtime
+      if (
+        options.verifyResources &&
+        (!info || info.config.inactive_threshold)
+      ) {
+        await this.refuseInactiveLimit(stream).catch(error => {
+          // What's wrong with the consumer is named below instead
+          if (!(error instanceof NatsPermissionDenied) && !isNotFound(error)) {
+            throw error
+          }
+        })
+      }
       if (!info) {
         missing.push(describeConsumer(stream, consumer))
         continue
@@ -266,6 +289,20 @@ export class NatsProvisioner {
         return undefined
       }
       throw error
+    }
+  }
+
+  /**
+   * NATS gives a stream's limit to each of its consumers, instead of the 0 that they need
+   * @throws NatsStreamLimitsInactiveThreshold if the stream has one for `inactive_threshold`
+   */
+  private async refuseInactiveLimit(stream: string): Promise<void> {
+    const { config } = await this.connection.callApi(async manager =>
+      manager.streams.info(stream)
+    )
+    const limit = config.consumer_limits?.inactive_threshold
+    if (limit) {
+      throw new NatsStreamLimitsInactiveThreshold(stream, limit / NANOS_PER_MS)
     }
   }
 

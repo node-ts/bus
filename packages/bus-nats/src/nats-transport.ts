@@ -195,6 +195,7 @@ export class NatsTransport implements Transport<NatsTransportMessage> {
    * bus handles. It creates nothing.
    * @param options the messages the bus handles, and whether to check its resources
    * @throws ResourcesNotProvisioned if something the bus needs doesn't exist
+   * @throws NatsStreamLimitsInactiveThreshold if a stream it receives from limits its consumers' `inactive_threshold`
    * @throws NatsJetStreamNotAvailable if JetStream doesn't answer
    */
   async initialize(options: TransportInitializationOptions): Promise<void> {
@@ -215,6 +216,7 @@ export class NatsTransport implements Transport<NatsTransportMessage> {
    * never changes a stream or removes anything. Streams that others manage, for the topics of custom handlers, must exist.
    * @param options the messages the bus handles, and whether it's a dry run
    * @returns the streams and subscriptions, and the permissions the transport needs at runtime
+   * @throws NatsStreamLimitsInactiveThreshold if a stream it receives from limits its consumers' `inactive_threshold`
    * @throws ResourcesNotProvisioned if no stream has the topic of a custom handler
    * @throws NatsStreamNotUsable if a stream exists with settings that would lose messages
    * @throws NatsReplicasNotAvailable if the cluster has too few servers for `replicas`

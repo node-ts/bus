@@ -29,6 +29,7 @@ import {
   NatsConsumerNotUsable,
   NatsJetStreamNotAvailable,
   NatsServerTooOld,
+  NatsStreamLimitsInactiveThreshold,
   NatsStreamNotUsable
 } from './error'
 import { covers } from './nats-names'
@@ -402,6 +403,52 @@ describe('NatsTransport', () => {
       expect(notChangeable).toMatchObject({
         message: expect.stringMatching(/by-hand.*ack_policy explicit/)
       })
+    })
+  })
+
+  describe('when a stream of others limits the inactive_threshold of its consumers', () => {
+    const stream = `${prefix}-limited`
+    const subject = `${prefix}-limited.created`
+    let provisionError: unknown
+    let initializeError: unknown
+    let consumers: string[]
+
+    beforeAll(async () => {
+      await server.jsm.streams.add({
+        name: stream,
+        subjects: [subject],
+        consumer_limits: { inactive_threshold: 3_600_000_000_000 }
+      })
+      const bus = configure('limited')
+        .withCustomHandler(async () => undefined, {
+          resolveWith: () => true,
+          topicIdentifier: subject
+        })
+        .build()
+      provisionError = await errorOf(bus.provision())
+      initializeError = await errorOf(bus.initialize())
+      await bus.dispose()
+      consumers = []
+      for await (const { name } of server.jsm.consumers.list(stream)) {
+        consumers.push(name)
+      }
+    })
+
+    it.each([
+      ['provision', () => provisionError],
+      ['initialize', () => initializeError]
+    ])('should name the stream, the limit and the fix at %s', (_, error) => {
+      expect(error()).toBeInstanceOf(NatsStreamLimitsInactiveThreshold)
+      expect(error()).toMatchObject({
+        message: expect.stringMatching(
+          /-limited.*consumer_limits\.inactive_threshold of 3600000 ms/
+        ),
+        help: expect.stringContaining('Remove the limit')
+      })
+    })
+
+    it('should leave no consumer in it', () => {
+      expect(consumers).toEqual([])
     })
   })
 

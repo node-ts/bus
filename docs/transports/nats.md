@@ -109,7 +109,7 @@ Messages sent with [`deliverAfter` or `deliverAt`](/guide/delayed-delivery) are 
 
 **Retired services keep messages forever.** A consumer that nothing reads still holds on to every message it's meant to receive, so `bus-messages` grows. [Delete what a service leaves behind](/guide/pruning#removing-a-queue) when you retire it.
 
-**Don't set limits on the streams**, such as `max_age` or `max_bytes`, unless you'd rather lose messages than run out of disk. The bus sets none.
+**Don't set limits on the streams**, such as `max_age` or `max_bytes`, unless you'd rather lose messages than run out of disk. The bus sets none. A stream with `consumer_limits.inactive_threshold` is refused with `NatsStreamLimitsInactiveThreshold` by `provision()` and `initialize()`, since NATS would delete the consumer of a service that's down for that long, with its unread messages. Remove the limit.
 
 ## Streams and subjects
 
