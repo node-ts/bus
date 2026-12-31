@@ -51,23 +51,37 @@ To share a pool with the rest of your application, pass it as the second constru
 
 `bus.dispose()` closes the pool, so dispose the bus after everything else that uses it. The bus disposes itself on `SIGINT` and `SIGTERM`, unless [your application listens for them](/getting-started/shutting-down#shutting-down-yourself).
 
+### Settings of the pool and server
+
+The bus' own statements work the same whatever a pool or its sessions are set to, such as `typeCast`, `dateStrings`, `timezone`, `autocommit`, `sql_mode` or another isolation level. If your application returns a connection to a shared pool with a transaction open, the bus rolls that back before it uses the connection.
+
+A few settings would lose data or make writes fail, so the bus doesn't start with them. It throws `DatabaseSettingNotSupported`, which names the setting:
+
+- **`charset`** has to be `utf8mb4`, which is the default of `mysql2`. With another, text such as emoji would be changed as it's stored.
+- **`sql_select_limit`** has to be unlimited, which is the default, or the bus wouldn't find every workflow that a message is for.
+- **`binlog_format`** can't be `STATEMENT` on a server with a binary log, since the server then refuses writes in a read committed transaction.
+
+The bus checks one connection as it starts. Don't change these on a shared pool's connections after that, such as with `set names`.
+
 ### Connecting to MySQL 8.4
 
 MySQL logs users in with `caching_sha2_password` by default. Without TLS, `mysql2` then fails with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, unless you set `allowPublicKeyRetrieval` in `connection`, or in the `uri` as `?allowPublicKeyRetrieval=true`. That trusts whoever answers, so only do it for development. In production, set `ssl`.
 
 ## Lost connections
 
-When a connection is lost, the persistence logs a warning, and the pool connects again when one is needed. If it was the connection of a [transaction](#transactions), the message being handled fails and is retried.
+When a connection is lost while it's used, the persistence logs a warning, and the pool connects again when one is needed. If a [transaction](#transactions) was using it, the message being handled fails and is retried. An idle connection that's closed is only logged at debug, since servers close those after their `wait_timeout`.
 
 A server that drops off the network doesn't close its connections, so the persistence turns on TCP keepalive for those it makes, with a delay of 10 seconds. A waiting query then fails within about 20 seconds of the server's host being gone. Set `keepAliveInitialDelay` or `enableKeepAlive` in `connection` to change that. A pool that you pass in keeps its own settings.
 
 Keepalive doesn't end a query on a server that's frozen while its host still answers.
 
+A server that becomes read-only, such as in a failover, can keep its connections open. A write on one then fails, and the persistence closes that connection, so the pool connects to the new primary. The message is retried, and one that's delayed is sent later.
+
 ## Tables
 
 All are InnoDB tables, whatever the server's default is.
 
-- **`bus_workflow_<name>`** for each workflow state, named after its `$name`, in lowercase and with `_` for other characters. It has the state as JSON text, its version for optimistic concurrency, and `lookups`, with a hash of each field that has text, a number or a boolean. Each field that messages look the state up by has a virtual column, computed from `lookups`, with an index.
+- **`bus_workflow_<name>`** for each workflow state, named after its `$name`, in lowercase and with `_` for other characters. It has the state as JSON text, its version for optimistic concurrency, and `lookups`, with a hash of each field that has text, a number or a boolean. Each field that messages look the state up by has a virtual column, computed from `lookups`, with an index. MySQL allows 64 indexes on a table, so that's at most 63 fields.
 - **`bus_outgoing_messages`** holds messages sent with [delayed delivery](/guide/delayed-delivery) until they're due, and those of the [transactional outbox](/guide/outbox) until they're sent. Buses claim them with `for update skip locked`. A [parked](/guide/delayed-delivery#parked-messages) message has a `parked_at`.
 - **`bus_inbox`** records the messages each endpoint has handled with `withOutbox()`, so the [inbox](/guide/outbox#the-inbox) skips a copy of one. Records are removed after 7 days. It's provisioned whether or not the bus uses `withOutbox()`, so turning the outbox on later needs no new resources.
 - **`bus_workflow_bus_schedules`** has a row for each [recurring message](/guide/recurring-messages), on a bus that has any.
@@ -90,7 +104,7 @@ It has the `query` and `execute` of a `mysql2/promise` connection, which throw o
 - **A deadlock fails the message, which is retried.** MySQL ends one of two transactions that wait for each other, so make handlers that write the same rows do so in the same order. If a handler catches the error, nothing more runs in the transaction, and the message fails with `TransactionRolledBack`.
 - **Any other statement that fails only undoes itself**, so a handler can catch the error of an insert with a key that exists, and go on.
 - **Don't begin, commit or roll back.** `mysqlTransaction(ctx)` refuses such a statement with `TransactionStatementRefused`. Savepoints work, but only use them if the message has one handler.
-- **Don't change tables or other parts of the schema.** MySQL commits the transaction before a statement such as `create table` or `truncate`. The message then fails with `TransactionEndedEarly` and is retried, but what was written before it stays.
+- **Don't run statements that commit.** MySQL commits the transaction before one such as `create table`, `truncate`, `lock tables` or `analyze table`, and a stored procedure can commit too. The bus notices as soon as the statement has run. Nothing more runs in the transaction, and the message fails with `TransactionEndedEarly` and is retried. What was written before the statement stays, so the retry writes it again. If the process stops or the database can't be reached before the bus has removed the message's [inbox](/guide/outbox#the-inbox) record, the retry is skipped as already handled, and the message is lost. The bus logs an error with its id if it can't remove the record.
 
 A copy of a message that's being handled waits for the first copy's transaction to end, and holds a connection while it does. Waiting longer than `innodb_lock_wait_timeout`, which is 50 seconds by default, only makes it wait again.
 
@@ -110,11 +124,11 @@ You don't need Drizzle's `transaction()` in a handler, since everything it write
 
 ## Provisioning
 
-The persistence creates nothing when the service starts. Create the database, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. The resource types are `mysql-database`, `mysql-table` and `mysql-index`.
+The persistence creates nothing when the service starts. Create the database, tables and indexes at deploy time with [`bus provision`](/guide/provisioning), or with `withAutoProvision()` for local development and tests. Each is only created if it doesn't exist, and it's safe to run from several processes at once. That includes an index that's missing from a table that exists. The resource types are `mysql-database`, `mysql-table` and `mysql-index`.
 
 Deploy credentials need `CREATE`, `ALTER` and `INDEX` on the database.
 
-When a new version of a workflow looks its state up by another field, `bus provision` adds a column and an index for it to the table, which finds what was saved before too. Other messages can be handled while the index is built, but each change first waits for open transactions that use the table, and messages of that workflow wait behind it. So it gives up after 2 seconds and tries 5 times, then fails with `WorkflowTableLocked`. Run it again when no long handler is running.
+When a new version of a workflow looks its state up by another field, `bus provision` adds a column and an index for it to the table, which finds what was saved before too. Other messages can be handled while the index is built, but each change first waits for open transactions that use the table, and messages of that workflow wait behind it. So it gives up after 2 seconds and tries 5 times, then fails with `TableLocked`. Run it again when no long handler is running.
 
 ### Runtime permissions
 
@@ -128,7 +142,7 @@ GRANT SELECT, INSERT, UPDATE ON `workflows`.`bus_workflow_my_app_store_fulfilmen
 
 Tables your handlers write to with `mysqlTransaction(ctx)` are yours, so grant those yourself.
 
-At `initialize()` the persistence checks that the database, tables and indexes exist, in `information_schema`, which only shows a user what it has a privilege on. So a table without its grant is reported as missing too, with `ResourcesNotProvisioned`.
+At `initialize()` the persistence checks the [settings](#settings-of-the-pool-and-server) of a connection, and that the database, tables and indexes exist, in `information_schema`, which only shows a user what it has a privilege on. So a table without its grant is reported as missing too, with `ResourcesNotProvisioned`.
 
 ## Running MySQL locally
 
