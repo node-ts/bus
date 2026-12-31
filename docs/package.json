@@ -18,6 +18,7 @@
     "check:message-types": "bus generate-message-types --entry 'snippets/**/!(order-saga).ts' --out snippets/message-types.generated.ts --check"
   },
   "devDependencies": {
+    "@nats-io/transport-node": "^3.5.0",
     "@aws-sdk/client-sns": "^3.1142.0",
     "@aws-sdk/client-sqs": "^3.1142.0",
     "@azure/service-bus": "^7.10.0",
@@ -32,6 +33,7 @@
     "@node-ts/bus-core": "workspace:^",
     "@node-ts/bus-messages": "workspace:^",
     "@node-ts/bus-mongodb": "workspace:^",
+    "@node-ts/bus-nats": "workspace:^",
     "@node-ts/bus-nestjs": "workspace:^",
     "@node-ts/bus-opentelemetry": "workspace:^",
     "@node-ts/bus-postgres": "workspace:^",

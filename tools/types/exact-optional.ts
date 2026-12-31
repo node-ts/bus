@@ -39,6 +39,7 @@ import {
   MessageTypes
 } from '@node-ts/bus-messages'
 import { MongodbPersistence } from '@node-ts/bus-mongodb'
+import { NatsTransport, NatsTransportConfiguration } from '@node-ts/bus-nats'
 import {
   BusFeature,
   BusFeatureAsyncOptions,
@@ -119,6 +120,7 @@ takesUndefined<Rejected<DefaultRecoverabilityOptions>>()
 takesUndefined<Rejected<ExponentialBackoffOptions>>()
 takesUndefined<Rejected<WorkflowScenarioOptions<WorkflowState>>>()
 takesUndefined<Rejected<AzureServiceBusTransportConfiguration>>()
+takesUndefined<Rejected<NatsTransportConfiguration>>()
 takesUndefined<Rejected<PostgresTransportConfiguration>>()
 takesUndefined<Rejected<RabbitMqTransportConfiguration>>()
 takesUndefined<Rejected<RedisTransportConfiguration>>()
@@ -145,6 +147,7 @@ const mongodbConnection = { connection: '', databaseName: 'bus' }
 export const transports: Transport[] = [
   new InMemoryQueue(),
   new AzureServiceBusTransport({ queueName: 'app' }),
+  new NatsTransport({ queueName: 'app' }),
   new PostgresTransport({ queueName: 'app', ...postgresConnection }),
   new RabbitMqTransport({ queueName: 'app', connectionString: '' }),
   new RedisTransport({ queueName: 'app' }),

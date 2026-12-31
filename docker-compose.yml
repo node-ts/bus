@@ -48,6 +48,18 @@ services:
       timeout: 5s
       retries: 30
 
+  nats:
+    image: nats:2.15.4-alpine
+    # JetStream is off by default. The monitoring port is for the healthcheck.
+    command: ['-js', '-sd', '/data', '-m', '8222']
+    ports:
+      - '4222:4222'
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:8222/healthz']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   mongo:
     image: mongo:7
     # A single-node replica set, since the outbox's transactions need one. The

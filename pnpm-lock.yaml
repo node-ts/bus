@@ -255,6 +255,9 @@ importers:
       '@mikro-orm/postgresql':
         specifier: ^7.2.16
         version: 7.2.16(@mikro-orm/core@7.2.16)
+      '@nats-io/transport-node':
+        specifier: ^3.5.0
+        version: 3.5.0
       '@nestjs/common':
         specifier: ^12.1.2
         version: 12.1.2(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
@@ -282,6 +285,9 @@ importers:
       '@node-ts/bus-mongodb':
         specifier: workspace:^
         version: link:../packages/bus-mongodb
+      '@node-ts/bus-nats':
+        specifier: workspace:^
+        version: link:../packages/bus-nats
       '@node-ts/bus-nestjs':
         specifier: workspace:^
         version: link:../packages/bus-nestjs
@@ -936,6 +942,9 @@ importers:
       '@node-ts/bus-mongodb':
         specifier: workspace:^
         version: link:../bus-mongodb
+      '@node-ts/bus-nats':
+        specifier: workspace:^
+        version: link:../bus-nats
       '@node-ts/bus-nestjs':
         specifier: workspace:^
         version: link:../bus-nestjs
