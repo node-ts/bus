@@ -27,9 +27,9 @@ Steps 1 and 3 run in your deployment pipeline, with credentials that may create 
 
 **Every instance of a service uses the same `queueName`, and no other service does.** The broker gives each message in a queue to one of its readers. If two services share a queue, each gets some of the other's messages, which it has [no handler for](/guide/recoverability#messages-with-no-handler), so they're retried and can end up dead-lettered.
 
-**Give each service its own dead letter queue too**, with `deadLetterQueueName`. The default is one that every service shares, `dlq` on Amazon SQS and `dead-letter` on RabbitMQ and Azure Service Bus, so you can't alert on one service's failures, or replay them [with the broker's own tools](/guide/dead-letters#shared-queues). Postgres and Redis keep each queue's dead letters apart.
+**Give each service its own dead letter queue too**, with `deadLetterQueueName`. The default is one that every service shares, `dlq` on Amazon SQS and `dead-letter` on RabbitMQ and Azure Service Bus, so you can't alert on one service's failures, or replay them [with the broker's own tools](/guide/dead-letters#shared-queues). Postgres, Redis and NATS keep each queue's dead letters apart.
 
-**Keep environments apart.** When staging and production share a broker, separate their topics or exchanges as well as their queues, or each receives the other's events. Use an AWS account, RabbitMQ virtual host, Service Bus namespace, Postgres schema or Redis `keyPrefix` for each. On Amazon SQS and Azure Service Bus, `resolveTopicName` can add a prefix instead.
+**Keep environments apart.** When staging and production share a broker, separate their topics or exchanges as well as their queues, or each receives the other's events. Use an AWS account, RabbitMQ virtual host, Service Bus namespace, Postgres schema, Redis `keyPrefix`, or NATS account or `prefix` for each. On Amazon SQS and Azure Service Bus, `resolveTopicName` can add a prefix instead.
 
 ## While both versions run
 

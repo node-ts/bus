@@ -7,7 +7,7 @@ description: What to do when a message is in the dead letter queue. List dead le
 
 A message in a dead letter queue failed every attempt, and waits there for someone to replay or remove it. Other messages are still handled. This page is for when you've found one.
 
-On RabbitMQ, Amazon SQS, Redis and Postgres, [`bus failed`](https://www.npmjs.com/package/@node-ts/bus-cli) from `@node-ts/bus-cli` does it, with the bus configuration that a module exports, as [`bus provision`](/guide/provisioning#exporting-the-bus-configuration) does:
+On RabbitMQ, Amazon SQS, Redis, NATS and Postgres, [`bus failed`](https://www.npmjs.com/package/@node-ts/bus-cli) from `@node-ts/bus-cli` does it, with the bus configuration that a module exports, as [`bus provision`](/guide/provisioning#exporting-the-bus-configuration) does:
 
 ```sh
 npx bus failed list dist/bus-configuration.js --source dead-letters
@@ -33,7 +33,7 @@ How long you have depends on the broker:
 
 - **Amazon SQS** deletes a dead letter after 14 days by default. For one without a `bus-failure`, which SQS moved itself, the 14 days count from when the message was first sent, not from when it failed.
 - **Redis** deletes them after 14 days by default.
-- **RabbitMQ, Azure Service Bus and Postgres** keep them until you remove them, unless you gave the queue a time limit.
+- **RabbitMQ, Azure Service Bus, NATS and Postgres** keep them until you remove them, unless you gave the queue a time limit.
 
 If there are many, look at one first. Messages that failed for the same reason can be replayed together.
 
@@ -115,11 +115,12 @@ It connects as the service does, but a service doesn't need to read its dead let
 | RabbitMQ   | Nothing over AMQP. If you set [`managementUrl`](#rabbitmq), a user that can use the management API                                                                                                                                                                           |
 | Amazon SQS | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes` on the dead letter queue, and `sqs:SendMessage` on the service queue. With [KMS keys](/transports/amazon-sqs#encryption), also `kms:Decrypt` and `kms:GenerateDataKey` |
 | Redis      | The commands `XRANGE` and `XREVRANGE`, for the ACL user                                                                                                                                                                                                                      |
+| NATS       | To publish to `$JS.API.STREAM.INFO.bus-dead-letters`, `$JS.API.STREAM.MSG.GET.bus-dead-letters` and `$JS.API.STREAM.MSG.DELETE.bus-dead-letters`                                                                                                                             |
 | Postgres   | `SELECT` and `DELETE` on `transport_dead_letters`                                                                                                                                                                                                                            |
 
 ## Whose message is it? {#shared-queues}
 
-On RabbitMQ, Amazon SQS and Azure Service Bus, **services share one dead letter queue** unless each has [its own](/guide/deploying#naming-queues): `dlq` on SQS, and `dead-letter` on the other two. An event that two services handle can be in there twice, once for each. Postgres and Redis keep each service's apart.
+On RabbitMQ, Amazon SQS and Azure Service Bus, **services share one dead letter queue** unless each has [its own](/guide/deploying#naming-queues): `dlq` on SQS, and `dead-letter` on the other two. An event that two services handle can be in there twice, once for each. Postgres, Redis and NATS keep each service's apart.
 
 Each message has to go back to the service that failed on it. That's the `endpoint` in its `bus-failure`, which is the name of that service's queue. `bus failed` compares that with the queue of the bus it's given, and never changes a message of another service. For a message without a `bus-failure`, it asks the broker where it came from.
 
@@ -345,6 +346,25 @@ To delete **all** of the service's:
 ```sh
 redis-cli DEL 'bus:{reservations-service}:dead-letter'
 ```
+
+## Dead letters on NATS {#nats}
+
+The dead letters of every service are in one stream, `bus-dead-letters`, and each service's have a subject of their own, `bus.dead-letter.<queue>`. If you set the transport's `prefix`, replace `bus` with it.
+
+To count them, and to look at one by the id from `bus failed list`, use the [`nats` CLI](https://github.com/nats-io/natscli):
+
+```sh
+nats stream subjects bus-dead-letters
+nats stream get bus-dead-letters 12
+```
+
+To delete **all** of one service's:
+
+```sh
+nats stream purge bus-dead-letters --subject bus.dead-letter.reservations-service
+```
+
+`bus failed` copies a message to the service's queue before it deletes the dead letter. If a replay is interrupted in between, replay it again: NATS drops the second copy within two minutes of the first. After that, the service gets the message twice.
 
 ## Dead letters on Postgres {#postgres}
 

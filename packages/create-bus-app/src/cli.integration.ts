@@ -277,7 +277,7 @@ describe('runCli', () => {
         const { status, stderr } = run('hotel', '-t', 'kafka', '-p', 'mongodb')
         expect(status).toEqual(2)
         expect(stderr).toContain(
-          'There\'s no transport "kafka". Choose one of: postgres, rabbitmq, sqs, redis.'
+          'There\'s no transport "kafka". Choose one of: postgres, rabbitmq, sqs, redis, nats.'
         )
       })
     })
@@ -334,7 +334,7 @@ describe('runCli', () => {
         const exitCode = await runCli([], terminal, cwd)
         expect(exitCode).toEqual(0)
         expect(terminal.output).toContain('"My Hotel" can\'t be the name')
-        expect(terminal.output).toContain('Type a number from 1 to 4.')
+        expect(terminal.output).toContain('Type a number from 1 to 5.')
         expect(terminal.output).toContain(
           'Created hotel, on NestJS, with RabbitMQ as its transport and MySQL as its persistence.'
         )

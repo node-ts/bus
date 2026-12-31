@@ -23,7 +23,7 @@ A command is handled by a single service, unlike an event, which can have many s
 
 <<< @/snippets/commands.ts#send
 
-Sending a command that has no handler is allowed, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped without a warning, and if its exchange doesn't exist either, `send()` rejects with `ResourcesNotProvisioned`. Redis and PostgreSQL drop a command that no service subscribes to, and log a warning. So [provision](/guide/provisioning) the service that handles a command before you send it.
+Sending a command that has no handler is allowed, and `send()` resolves. On RabbitMQ, a command that no queue is bound for is dropped without a warning, and if its exchange doesn't exist either, `send()` rejects with `ResourcesNotProvisioned`. Redis and PostgreSQL drop a command that no service subscribes to, and log a warning. NATS drops it too, but doesn't say so, so nothing is logged. So [provision](/guide/provisioning) the service that handles a command before you send it.
 
 ::: warning Only one service should handle a command
 Nothing enforces it: a command reaches **every** service that handles it, and each of them does the work. So don't give two services a handler for the same command. A service that no longer handles one still gets it until you [remove its subscription](/guide/recoverability#leftover-subscriptions). Several instances of one service share a queue, so only one of them gets each command.

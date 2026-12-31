@@ -24,7 +24,7 @@ Every round runs in a process of its own, on new queues. After rounds to warm up
 
 ## Throughput and latency
 
-Messages handled a second, as the median and the range of 5 rounds, on 30 December 2026:
+Messages handled a second, as the median and the range of 5 rounds, on 30 December 2026, and for NATS on the day after:
 
 | Transport       | Concurrency 1          | Concurrency 10         | Concurrency 50         | Concurrency 50, 20 ms | Sends                    | Latency        |
 | --------------- | ---------------------- | ---------------------- | ---------------------- | --------------------- | ------------------------ | -------------- |
@@ -32,6 +32,7 @@ Messages handled a second, as the median and the range of 5 rounds, on 30 Decemb
 | Postgres 16     | 1,000 (956–1,030)      | 6,194 (6,123–6,305)    | 9,929 (9,016–11,649)   | 2,210 (2,189–2,232)   | 3,142 (2,418–3,172)      | 3.80 / 6.73 ms |
 | Redis 8         | 8,845 (7,019–9,421)    | 27,937 (24,965–28,289) | 42,195 (37,703–43,381) | 2,309 (2,258–2,319)   | 75,777 (58,791–79,410)   | 1.67 / 2.55 ms |
 | Valkey 8        | 7,268 (7,087–8,163)    | 22,935 (20,145–23,555) | 32,185 (31,514–33,404) | 2,322 (2,291–2,331)   | 56,799 (55,843–58,541)   | 1.14 / 1.81 ms |
+| NATS 2.15       | 6,159 (5,709–7,309)    | 23,289 (21,476–23,717) | 33,405 (33,320–33,905) | 2,297 (2,282–2,337)   | 39,151 (38,387–39,222)   | 1.40 / 2.58 ms |
 | In-memory queue | 29,498 (26,400–30,622) | 29,659 (27,327–31,588) | 28,250 (24,455–30,285) | 2,414 (2,409–2,424)   | 126,282 (85,384–140,276) | 0.30 / 0.62 ms |
 
 - **Concurrency 1, 10 and 50:** a backlog of messages whose handler does nothing.
