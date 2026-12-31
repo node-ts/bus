@@ -24,6 +24,7 @@ import {
   FunctionRepositoryOptions,
   RepositoryOptions
 } from './repository-options'
+import { contentsOf, isUnchanged } from './state-contents'
 import { Translate } from './translations'
 
 /**
@@ -33,7 +34,7 @@ interface AnyRepositoryOptions {
   readonly name: string
   readonly store: AggregateStore<AggregateState, unknown>
   readonly publish?: unknown
-  readonly aggregate?: new (state: AggregateState) => AnyAggregate
+  readonly aggregate?: (new (state: AggregateState) => AnyAggregate) | undefined
 }
 
 /**
@@ -54,6 +55,34 @@ const canPublish = (value: unknown): value is BusContext =>
   typeof (value as BusContext | null | undefined)?.publish === 'function'
 
 /**
+ * Whether something is a pool of `pg`, which has these counts in every version, and its clients don't. Each query on a pool
+ * can run on another connection, so it's never a transaction.
+ */
+const isPool = (value: unknown): boolean => {
+  const pool = value as Partial<Record<string, unknown>> | null | undefined
+  return [pool?.totalCount, pool?.idleCount, pool?.waitingCount].every(
+    count => typeof count === 'number'
+  )
+}
+
+/**
+ * Defines how one kind of aggregate is saved that's changed by plain functions, rather than by the methods of a class
+ * @param options its name, the queries that save it, and what to publish for each event
+ * @returns a repository with `add()` and `change()`, which takes a function that returns the new state and the events
+ * @example
+ * export const orders = defineRepository<OrderState, OrderEvent, PoolClient>({ name: 'Order', store: orderStore })
+ */
+export function defineRepository<
+  TState extends AggregateState,
+  TEvent extends DomainEvent,
+  TTransaction
+>(
+  options: FunctionRepositoryOptions<TState, TEvent, TTransaction> & {
+    // With this, and the overload for classes as the last, the compiler explains that one when the options are wrong
+    readonly aggregate?: undefined
+  }
+): FunctionRepository<TState, TEvent, TTransaction>
+/**
  * Defines how one kind of aggregate is saved. The repository loads one, has you change it, and saves it if nobody else did in
  * the meantime. It does so in a transaction that you opened with your own driver or ORM, and gives you the events that the
  * aggregate recorded.
@@ -70,14 +99,14 @@ const canPublish = (value: unknown): value is BusContext =>
  * export const orders = defineRepository({ name: 'Order', aggregate: Order, store: orderStore })
  *
  * await db.transaction(async tx => {
- *   await orders.change(tx, orderId, order => order.cancel(reason))
+ *   await orders.change(tx, orderId, order => order.cancel({ reason }))
  * })
  * @example
  * // With the bus
  * export const orders = defineRepository({
  *   name: 'Order',
  *   aggregate: Order,
- *   store: contextStore(orderStore, postgresTransaction),
+ *   store: busStore(orderStore, postgresTransaction),
  *   publish: {
  *     OrderPlaced: ({ total }, { id }) => messages.OrderPlaced({ orderId: id, total }),
  *     OrderCancelled: (_event, { id }) => messages.OrderCancelled({ orderId: id }),
@@ -86,25 +115,11 @@ const canPublish = (value: unknown): value is BusContext =>
  * })
  *
  * // In a handler
- * await orders.change(ctx, orderId, order => order.cancel(reason))
+ * await orders.change(ctx, orderId, order => order.cancel({ reason }))
  */
 export function defineRepository<TAggregate extends AnyAggregate, TTransaction>(
   options: RepositoryOptions<TAggregate, TTransaction>
 ): Repository<TAggregate, TTransaction>
-/**
- * Defines how one kind of aggregate is saved that's changed by plain functions, rather than by the methods of a class
- * @param options its name, the queries that save it, and what to publish for each event
- * @returns a repository with `add()` and `change()`, which takes a function that returns the new state and the events
- * @example
- * export const orders = defineRepository<OrderState, OrderEvent, PoolClient>({ name: 'Order', store: orderStore })
- */
-export function defineRepository<
-  TState extends AggregateState,
-  TEvent extends DomainEvent,
-  TTransaction
->(
-  options: FunctionRepositoryOptions<TState, TEvent, TTransaction>
-): FunctionRepository<TState, TEvent, TTransaction>
 export function defineRepository({
   name,
   store,
@@ -162,6 +177,13 @@ export function defineRepository({
       }
       // That of Knex is a function
       if (!isObject(transaction) && typeof transaction !== 'function') {
+        throw new TransactionMissing(name, isPublishing)
+      }
+      // Drizzle's `db` has the pool that it was made with as `$client`, and its transactions don't
+      if (
+        isPool(transaction) ||
+        isPool((transaction as { $client?: unknown }).$client)
+      ) {
         throw new TransactionMissing(name, isPublishing)
       }
       return transaction
@@ -255,13 +277,13 @@ export function defineRepository({
 
   /**
    * Saves an aggregate and publishes its events. Everything that can be wrong with the events is found before it's saved.
-   * @param save saves the state, and returns whether it did
+   * @param save saves the state, and returns whether that's what the database has now
    * @returns what was saved, or `undefined` if it wasn't. Nothing was published then.
    */
   const saveAndPublish = async (
     transaction: unknown,
     aggregate: AnyAggregate,
-    save: (state: AggregateState) => Promise<boolean>
+    save: (aggregate: AnyAggregate) => Promise<boolean>
   ): Promise<AnyAggregate | undefined> => {
     if (
       !isObject(aggregate) ||
@@ -273,7 +295,7 @@ export function defineRepository({
     closeAggregate(aggregate)
     const { state, events } = aggregate
     const messages = isPublishing ? translate({ state, events }) : []
-    if (!(await save(state))) {
+    if (!(await save({ state, events }))) {
       return undefined
     }
     for (const message of messages) {
@@ -286,7 +308,7 @@ export function defineRepository({
     add: async (transaction: unknown, created: AnyAggregate) =>
       inTurn(transaction, async () => {
         const added = await keepOrRollBack(transaction, async () =>
-          saveAndPublish(transaction, created, async state =>
+          saveAndPublish(transaction, created, async ({ state }) =>
             checkSaved(
               'insert',
               await store.insert(transaction, state, FIRST_VERSION)
@@ -315,6 +337,7 @@ export function defineRepository({
         const { state, version } = loaded
         // Read now, in case the function changes the state in place
         const { id: loadedId } = state
+        const loadedContents = contentsOf(state)
         const aggregate = AggregateClass ? new AggregateClass(state) : undefined
         const result = change(aggregate ?? state)
 
@@ -330,9 +353,16 @@ export function defineRepository({
           const changed = await saveAndPublish(
             transaction,
             aggregate ?? (result as AnyAggregate),
-            async newState => {
+            async ({ state: newState, events }) => {
               if (newState.id !== loadedId) {
                 throw new AggregateIdChanged(name)
+              }
+              // Or a request that's repeated would be in the way of others, although it does nothing
+              if (
+                !events.length &&
+                isUnchanged(loadedContents, contentsOf(newState))
+              ) {
+                return true
               }
               const versions = { from: version, to: version + 1 }
               return checkSaved(

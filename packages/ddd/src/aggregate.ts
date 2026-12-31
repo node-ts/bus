@@ -66,7 +66,8 @@ export abstract class Aggregate<
    * Records what happened, and changes the state to match
    * @param event what happened
    * @param changes the fields that change, and their new values. The others stay as they are. A field that's an object or an
-   * array is replaced as a whole. `undefined` removes an optional field. The `id` can't change.
+   * array is replaced as a whole. `undefined` removes an optional field. The `id` can't change. In a generic base class,
+   * whose state is a type parameter, the compiler can't check them, so call it in the classes that extend that.
    * @throws AggregateAlreadySaved if a repository has saved it already, since the event would be lost
    * @throws AggregateIdChanged if the changes have another `id`
    * @example

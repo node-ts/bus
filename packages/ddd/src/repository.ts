@@ -22,7 +22,7 @@ export interface Repository<TAggregate extends AnyAggregate, TTransaction> {
    * @throws EventNotTranslated if the `publish` map lacks one of its events. Nothing is saved then.
    * @throws TranslationNotAMessage if a function in it returned something else. Nothing is saved then.
    * @throws StoreResultInvalid if the store returned something it shouldn't
-   * @throws TransactionMissing if there's no transaction
+   * @throws TransactionMissing if there's no transaction, or it's a pool of `pg`
    * @throws PublishMissing if it's given the context of a bus, and the repository has no `publish`
    * @throws FailTransactionMissing if the context can't have the transaction rolled back when an error was caught
    */
@@ -35,9 +35,14 @@ export interface Repository<TAggregate extends AnyAggregate, TTransaction> {
    * Loads an aggregate, changes it, saves it if nobody else did in the meantime, and publishes its events if the repository
    * has `publish`. Calls in one transaction are run one after the other, so each sees what the last one saved.
    *
+   * If the change records no event and leaves the state as it was, nothing is written, and the version stays. So a request
+   * that's repeated doesn't conflict with others. A state that isn't only plain objects, arrays, dates and values is always
+   * saved, since a change inside something else could be missed.
+   *
    * Don't call it from the repository's own store, or from outgoing middleware: it would wait for itself for good.
    *
-   * **In a transaction of your own**, let any error out of it, so that it's rolled back.
+   * **In a transaction of your own**, let any error out of it, so that it's rolled back. Never pass a pool, or an ORM
+   * itself: the aggregate is saved outside your transaction, and calls that share one wait for each other.
    *
    * **On the bus**, if a change can't be kept, the message is retried, or `bus.transaction()` rejects, even if the error is
    * caught. Only `AggregateNotFound` and what `change` throws can be caught, and the rest of the work kept.
@@ -52,12 +57,12 @@ export interface Repository<TAggregate extends AnyAggregate, TTransaction> {
    * @throws StoreResultInvalid if the store returned something it shouldn't
    * @throws ChangeNotSynchronous if `change` returns a promise. Nothing is saved then.
    * @throws AggregateIdChanged if the change gave it another id. Nothing is saved then.
-   * @throws TransactionMissing if there's no transaction
+   * @throws TransactionMissing if there's no transaction, or it's a pool of `pg`
    * @throws PublishMissing if it's given the context of a bus, and the repository has no `publish`
    * @throws FailTransactionMissing if the context can't have the transaction rolled back when an error was caught
    * @throws whatever `change` throws, such as when a rule doesn't allow it. Nothing is saved then.
    * @example
-   * const { state, events } = await orders.change(client, orderId, order => order.cancel(reason))
+   * const { state, events } = await orders.change(client, orderId, order => order.cancel({ reason }))
    */
   change(
     transaction: TTransaction,
@@ -82,7 +87,7 @@ export interface FunctionRepository<
    * @returns the state that was saved, and its events
    * @throws the same as `Repository.add()`
    * @example
-   * await orders.add(client, placeOrder(orderId, lines))
+   * await orders.add(client, placeOrder({ id: orderId, lines }))
    */
   add(
     transaction: TTransaction,
@@ -91,14 +96,14 @@ export interface FunctionRepository<
 
   /**
    * Loads an aggregate, changes it, saves it if nobody else did in the meantime, and publishes its events if the repository
-   * has `publish`
+   * has `publish`. Like `Repository.change()`, it writes nothing if there's no event and the state is as it was.
    * @param transaction your transaction, or the context of the bus
    * @param change returns the new state and what happened. It can't be async: fetch what it needs first.
    * @returns the state that was saved, and the events
    * @throws ChangeResultInvalid if `change` returned something else. Nothing is saved then.
    * @throws the same as `Repository.change()`
    * @example
-   * await orders.change(client, orderId, order => cancelOrder(order, reason))
+   * await orders.change(client, orderId, order => cancelOrder(order, { reason }))
    */
   change(
     transaction: TTransaction,

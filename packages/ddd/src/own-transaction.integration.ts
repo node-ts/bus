@@ -138,6 +138,24 @@ describe('defineRepository in a transaction of your own', () => {
     })
   })
 
+  describe('when a request is repeated several times at once', () => {
+    it('should do nothing each time, and leave the version as it is', async () => {
+      const orderId = await givenOrder()
+      const cancel = async (): Promise<unknown> =>
+        inTransaction(pool, async client =>
+          sut.change(client, orderId, order =>
+            order.cancel({ reason: 'Too slow' })
+          )
+        )
+      await cancel()
+      await Promise.all([cancel(), cancel(), cancel(), cancel()])
+      expect(await savedOrder(orderId)).toMatchObject({
+        status: 'cancelled',
+        version: 2
+      })
+    })
+  })
+
   describe('when an error is caught, and the transaction is committed', () => {
     it('should keep the changes before and after it, and nothing of the one that failed', async () => {
       const refused = await givenOrder()

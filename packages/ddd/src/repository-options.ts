@@ -9,6 +9,8 @@ import { Translations } from './translations'
  * What to publish for each event of an aggregate. A repository whose store takes the context of the bus has to say, and one
  * that saves in a transaction of your own has nowhere to publish to. A store that takes anything, such as
  * `inMemoryStore()`, leaves both open.
+ *
+ * It's exported because `defineRepository()` names it, and may change in a minor version.
  */
 export type PublishOption<
   TState extends AggregateState,
@@ -30,7 +32,7 @@ export type PublishOption<
       }
     : {
         /**
-         * Only for a store that takes the context of the bus. `contextStore()` turns yours into one.
+         * Only for a store that takes the context of the bus. `busStore()` turns yours into one.
          */
         readonly publish?: undefined
       }

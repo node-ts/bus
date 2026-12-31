@@ -25,7 +25,7 @@ import {
   OrderAlreadyPaid,
   orderRepository,
   POSTGRES_URL,
-  postgresContextStore,
+  postgresBusStore,
   publish
 } from './test'
 
@@ -59,12 +59,12 @@ describe('defineRepository', () => {
   let bus: BusInstance
 
   const sut = orderRepository({
-    ...postgresContextStore,
+    ...postgresBusStore,
     load: async (ctx, id) => {
       if (unloadable.delete(id)) {
         throw new Error('The connection was lost')
       }
-      const loaded = await postgresContextStore.load(ctx, id)
+      const loaded = await postgresBusStore.load(ctx, id)
       if (overtaken.delete(id)) {
         await pool.query(
           `update orders set note = 'Overtaken', version = version + 1 where id = $1`,
@@ -316,14 +316,14 @@ describe('defineRepository', () => {
         bothLoaded = resolve
       })
       const waiting = orderRepository({
-        ...postgresContextStore,
+        ...postgresBusStore,
         update: async (...args) => {
           numLoaded++
           if (numLoaded === 2) {
             bothLoaded()
           }
           await areLoaded
-          return postgresContextStore.update(...args)
+          return postgresBusStore.update(...args)
         }
       })
       const results = await Promise.allSettled([
@@ -369,7 +369,7 @@ describe('defineRepository', () => {
       {
         name: "its message's NAME isn't its $name",
         refused: 0,
-        repository: orderRepository(postgresContextStore, {
+        repository: orderRepository(postgresBusStore, {
           ...publish,
           OrderPaid: () => new Misnamed()
         })

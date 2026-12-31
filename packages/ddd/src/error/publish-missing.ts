@@ -4,7 +4,7 @@
  */
 export class PublishMissing extends Error {
   readonly help =
-    "Add `publish` to defineRepository(), with what to publish for each event, or 'private' for one that nobody else should know about. Its store then takes the context too: see contextStore()."
+    "Add `publish` to defineRepository(), with what to publish for each event, or 'private' for one that nobody else should know about. Its store then takes the context too: see busStore(). Don't pass the transaction inside the context instead, since the events would still be lost. If this isn't a bus, pass the transaction itself, and not an object with a `publish()` method."
 
   /**
    * @param aggregateName the repository's name for the aggregate

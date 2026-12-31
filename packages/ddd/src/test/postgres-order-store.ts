@@ -1,7 +1,7 @@
 import { postgresTransaction } from '@node-ts/bus-postgres'
 import { PoolClient } from 'pg'
 import { AggregateStore } from '../aggregate-store'
-import { contextStore } from '../context-store'
+import { busStore } from '../bus-store'
 import { OrderState } from './order'
 
 export const CREATE_ORDERS = `create table orders (
@@ -51,7 +51,7 @@ export const postgresOrderStore: AggregateStore<
 }
 
 /** The same, in the transaction of the bus */
-export const postgresContextStore = contextStore(
+export const postgresBusStore = busStore(
   postgresOrderStore,
   postgresTransaction
 )

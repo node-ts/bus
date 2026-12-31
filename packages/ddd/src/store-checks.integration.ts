@@ -12,7 +12,7 @@ import {
   inTransaction,
   OrderState,
   POSTGRES_URL,
-  postgresContextStore,
+  postgresBusStore,
   postgresOrderStore
 } from './test'
 
@@ -105,7 +105,7 @@ describe('storeChecks', () => {
 
     it.each(
       storeChecks({
-        store: postgresContextStore,
+        store: postgresBusStore,
         transaction: async work => bus.transaction(work),
         ...states
       })

@@ -25,7 +25,7 @@ type WholeMember<TState, TMember = TState> = TMember extends unknown
 
 /**
  * The fields of an aggregate's state that can change by themselves: all but its `id`, and in a union type those that are
- * the same in each member
+ * the same in each member. It's exported because `record()` names it, and may change in a minor version.
  */
 export type ChangeableKey<TState> = Exclude<
   keyof TState,
@@ -37,6 +37,8 @@ export type ChangeableKey<TState> = Exclude<
  *
  * If the state is a union type, a change from one member to another has all the fields of the new one, and `undefined` for
  * those that it doesn't have.
+ *
+ * It's exported because `record()` names it, and may change in a minor version.
  */
 export type StateChanges<TState, TKey extends keyof TState> =
   | {

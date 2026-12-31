@@ -8,7 +8,7 @@ import { AggregateStore, StoredAggregate } from './aggregate-store'
  * @param states the aggregates that it starts with, at version 1
  * @returns the store
  * @example
- * const orders = orderRepository(inMemoryStore(Order.place('order-1', lines).state))
+ * const orders = orderRepository(inMemoryStore(Order.place({ id: 'order-1', lines }).state))
  */
 export const inMemoryStore = <TState extends AggregateState>(
   ...states: TState[]

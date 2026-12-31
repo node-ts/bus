@@ -7,7 +7,7 @@ import { IntegrationEvent } from './integration-event'
 export interface BusContext {
   /**
    * Holds the open transaction. Read it with the accessor of your persistence, such as `postgresTransaction(ctx)` or
-   * `mongoSession(ctx)`, which `contextStore()` does for a store.
+   * `mongoSession(ctx)`, which `busStore()` does for a store.
    */
   readonly transaction?: unknown
 

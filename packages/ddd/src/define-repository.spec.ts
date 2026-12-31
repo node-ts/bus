@@ -6,11 +6,11 @@ import {
   serializeError,
   TransactionContext
 } from '@node-ts/bus-core'
-import { Pool, PoolClient } from 'pg'
+import { Client, Pool, PoolClient } from 'pg'
 import { AggregateChange } from './aggregate-change'
 import { AggregateStore } from './aggregate-store'
 import { BusContext } from './bus-context'
-import { contextStore } from './context-store'
+import { busStore } from './bus-store'
 import { defineRepository } from './define-repository'
 import {
   AggregateAlreadyExists,
@@ -558,6 +558,207 @@ describe('defineRepository without publish', () => {
     })
   })
 
+  describe('when a change records nothing', () => {
+    let numUpdates: number
+    const loaded: OrderState = {
+      id: orderId,
+      status: 'paid',
+      lines: [{ sku: 'kettle', quantity: 2 }]
+    }
+
+    /** A repository of functions, whose store loads a state with something of its own in it */
+    const functionsOn = (
+      extra: object = {}
+    ): FunctionRepository<OrderState, OrderEvent, unknown> =>
+      defineRepository<OrderState, OrderEvent, unknown>({
+        name: 'Order',
+        store: {
+          load: async () => ({ state: { ...loaded, ...extra }, version: 1 }),
+          insert: async () => true,
+          update: async () => {
+            numUpdates++
+            return true
+          }
+        }
+      })
+
+    beforeEach(() => {
+      numUpdates = 0
+    })
+
+    it('should write nothing for a class, and leave the version as it is', async () => {
+      const { state, events } = await sut.change(tx, orderId, () => undefined)
+      expect(events).toEqual([])
+      expect(await store.load(tx, orderId)).toEqual({ state, version: 1 })
+    })
+
+    it('should not mind that someone else saved it since', async () => {
+      sut = defineRepository({
+        name: 'Order',
+        aggregate: Order,
+        store: { ...store, update: async () => false }
+      })
+      await expect(
+        sut.change(tx, orderId, () => undefined)
+      ).resolves.toMatchObject({ events: [] })
+    })
+
+    it.each([
+      { name: 'the same state', change: (state: OrderState) => state },
+      {
+        name: 'a copy of it',
+        change: (state: OrderState) => ({
+          ...state,
+          lines: state.lines.map(line => ({ ...line }))
+        })
+      }
+    ])(
+      'should write nothing for a function that returns $name',
+      async ({ change }) => {
+        await functionsOn({ placedAt: new Date(0) }).change(
+          tx,
+          orderId,
+          state => ({ state: change(state), events: [] })
+        )
+        expect(numUpdates).toEqual(0)
+      }
+    )
+
+    class Email {
+      #value = 'anna@example.com'
+      change(): void {
+        this.#value = 'bob@example.com'
+      }
+      get value(): string {
+        return this.#value
+      }
+    }
+
+    it.each<{ name: string; extra?: object; change: (state: any) => object }>([
+      { name: 'another field', change: s => ({ ...s, status: 'cancelled' }) },
+      { name: 'a new field', change: s => ({ ...s, note: 'Ring twice' }) },
+      { name: 'a field less', change: ({ lines: _, ...s }) => s },
+      {
+        name: 'a field changed in place',
+        change: s => Object.assign(s, { status: 'cancelled' })
+      },
+      {
+        name: 'a line changed in place',
+        change: s => {
+          s.lines[0].quantity = 3
+          return s
+        }
+      },
+      {
+        name: 'a line added in place',
+        change: s => {
+          s.lines.push({ sku: 'toaster', quantity: 1 })
+          return s
+        }
+      },
+      {
+        name: 'a date changed in place',
+        extra: { placedAt: new Date(0) },
+        change: s => {
+          s.placedAt.setTime(1)
+          return s
+        }
+      },
+      {
+        name: 'a set changed in place',
+        extra: { tags: new Set(['a']) },
+        change: s => {
+          s.tags.add('b')
+          return s
+        }
+      },
+      {
+        name: 'a private field changed in place',
+        extra: { email: new Email() },
+        change: s => {
+          s.email.change()
+          return s
+        }
+      },
+      {
+        name: 'a value under a symbol',
+        change: s => ({ ...s, [Symbol.for('note')]: 'Ring twice' })
+      },
+      { name: 'null for undefined', change: s => ({ ...s, note: null }) },
+      {
+        name: 'a list for an object',
+        extra: { extra: {} },
+        change: s => ({ ...s, extra: [] })
+      }
+    ])('should still save $name', async ({ extra, change }) => {
+      await functionsOn(extra).change(tx, orderId, state => ({
+        state: change(state) as OrderState,
+        events: []
+      }))
+      expect(numUpdates).toEqual(1)
+    })
+
+    it('should still save a state that refers to itself', async () => {
+      const extra: { self?: object } = {}
+      extra.self = extra
+      await functionsOn({ extra }).change(tx, orderId, state => ({
+        state,
+        events: []
+      }))
+      expect(numUpdates).toEqual(1)
+    })
+
+    it('should still save an event that changes nothing', async () => {
+      await functionsOn().change(tx, orderId, state => ({
+        state,
+        events: [new NoteChanged()]
+      }))
+      expect(numUpdates).toEqual(1)
+    })
+
+    it('should still refuse another id', async () => {
+      const change = functionsOn().change(tx, orderId, state => ({
+        state: Object.assign(state, { id: 'order-2' }),
+        events: []
+      }))
+      await expect(change).rejects.toBeInstanceOf(AggregateIdChanged)
+    })
+  })
+
+  describe('when it is given a pool', () => {
+    const pool = new Pool()
+
+    it.each([
+      { name: 'of pg', transaction: pool },
+      // As Drizzle's db has it
+      { name: 'inside an ORM', transaction: { $client: pool } }
+    ])(
+      'should refuse the one $name, and say what to pass',
+      async ({ transaction }) => {
+        for (const work of [
+          async () => sut.add(transaction, Order.place({ id: 'order-2' })),
+          async () => sut.change(transaction, orderId, order => order.pay())
+        ]) {
+          const error = await rejectionOf(work())
+          expect(error).toBeInstanceOf(TransactionMissing)
+          expect(error).toMatchObject({
+            help: expect.stringMatching(/`begin`.*pool/)
+          })
+        }
+        expect(await store.load(tx, 'order-2')).toBeUndefined()
+        expect(await store.load(tx, orderId)).toMatchObject({ version: 1 })
+      }
+    )
+
+    it.each([
+      { name: 'a client', transaction: new Client() },
+      { name: 'an ORM on a client', transaction: { $client: new Client() } }
+    ])('should take $name', async ({ transaction }) => {
+      await sut.change(transaction, orderId, order => order.pay())
+      expect(await store.load(tx, orderId)).toMatchObject({ version: 2 })
+    })
+  })
+
   describe('when it is given the context of a bus', () => {
     let numFailed: number
     const transactionContext = {
@@ -704,7 +905,7 @@ export const ownTransactionTypes = (
   // @ts-expect-error it has nowhere to publish to
   defineRepository({ name: 'Order', aggregate: Order, store, publish })
 
-  const ofBus = contextStore(store, () => client)
+  const ofBus = busStore(store, () => client)
   // @ts-expect-error in a transaction of the bus, it has to say what to publish
   defineRepository({ name: 'Order', aggregate: Order, store: ofBus })
   const publishing = defineRepository({

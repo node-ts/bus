@@ -43,6 +43,9 @@ export class Order extends Aggregate<OrderState, OrderEvent> {
     if (this.state.status === 'paid') {
       throw new OrderAlreadyPaid()
     }
+    if (this.state.status === 'cancelled') {
+      return
+    }
     this.record(new OrderCancelled({ reason }), { status: 'cancelled' })
   }
 
