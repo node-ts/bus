@@ -222,7 +222,7 @@ export class GooglePubSubProvisioner {
       ADMINISTRATION_CONCURRENCY,
       async topic => {
         try {
-          await this.clients.request(
+          await this.clients.administrationRequest(
             'look at a topic',
             ADMINISTRATION_TIMEOUT_MS,
             async options => this.clients.publisher.getTopic({ topic }, options)
@@ -258,7 +258,7 @@ export class GooglePubSubProvisioner {
     const description = `Pub/Sub subscription ${name}`
     let existing: ISubscription
     try {
-      ;[existing] = await this.clients.request(
+      ;[existing] = await this.clients.administrationRequest(
         'look at a subscription',
         ADMINISTRATION_TIMEOUT_MS,
         async options =>
@@ -360,7 +360,11 @@ export class GooglePubSubProvisioner {
     timeoutMs = ADMINISTRATION_TIMEOUT_MS
   ): Promise<T> {
     try {
-      return await this.clients.request(operation, timeoutMs, request)
+      return await this.clients.administrationRequest(
+        operation,
+        timeoutMs,
+        request
+      )
     } catch (error) {
       throw hasCode(error, StatusCode.PermissionDenied)
         ? explainError(

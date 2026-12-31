@@ -6,7 +6,12 @@ import {
   GooglePubSubProjectMissing,
   GooglePubSubTransportDisposed
 } from './error'
-import { isConnectionProblem, StatusCode } from './pubsub-error'
+import {
+  explainError,
+  hasCode,
+  isConnectionProblem,
+  StatusCode
+} from './pubsub-error'
 
 /**
  * The parts of a `PubSub` client that the transport uses. It's typed by these, so that one from another copy or version of the
@@ -27,6 +32,11 @@ const POLLS_PER_CONNECTION = 80
  * How long gRPC waits at the most before it tries to connect again. Its default is 2 minutes.
  */
 const MAX_RECONNECT_DELAY_MS: Milliseconds = 5_000
+
+/**
+ * How long to wait for the emulator to answer its first administration request. Unlike the service, it has no quotas.
+ */
+const EMULATOR_STARTUP_TIMEOUT_MS: Milliseconds = 5_000
 
 /**
  * How long before its limit a request stops trying again, so that it rejects with what went wrong rather than that it took
@@ -221,6 +231,45 @@ export class GooglePubSubClients {
    */
   pollerFor(index: number): v1.SubscriberClient {
     return this.pollers[Math.floor(index / POLLS_PER_CONNECTION)]
+  }
+
+  /**
+   * Creates or checks resources. On the emulator, give a first connection failure a shorter deadline and name its
+   * address. Once it has answered, ordinary request deadlines and retries apply.
+   */
+  async administrationRequest<T>(
+    operation: string,
+    timeoutMs: Milliseconds,
+    request: (options: RequestOptions) => Promise<T>
+  ): Promise<T> {
+    const isEmulatorStartup = this.isEmulator && !this.answeredAt
+    try {
+      return await this.request(
+        operation,
+        isEmulatorStartup
+          ? Math.min(timeoutMs, EMULATOR_STARTUP_TIMEOUT_MS)
+          : timeoutMs,
+        request
+      )
+    } catch (error) {
+      if (
+        isEmulatorStartup &&
+        !this.answeredAt &&
+        (error instanceof GooglePubSubOperationTimedOut ||
+          hasCode(error, StatusCode.DeadlineExceeded, StatusCode.Unavailable))
+      ) {
+        const host = this.config?.servicePath
+        const port = this.config?.port
+        const address = host
+          ? `${host}${port === undefined ? '' : `:${port}`}`
+          : 'the configured endpoint'
+        throw explainError(
+          error,
+          `Check PUBSUB_EMULATOR_HOST (emulator address: ${address}) or the client's endpoint, and make sure the emulator is running`
+        )
+      }
+      throw error
+    }
   }
 
   /**
