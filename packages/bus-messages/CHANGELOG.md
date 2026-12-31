@@ -1,5 +1,11 @@
 # @node-ts/bus-messages
 
+## 2.5.0
+
+### Patch Changes
+
+- 7928a89: The README, `AGENTS.md` and API reference declare messages with `defineCommand()` and `defineEvent()`, and name their fields where they're created, as in `ReserveRoom({ roomId, bookingId })` (#528). Message classes work as before.
+
 ## 2.3.0
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@node-ts/bus-google-pubsub",
-  "version": "0.0.0",
+  "version": "2.5.0",
   "description": "Reliable events and sagas between TypeScript services on Google Cloud Pub/Sub: the Pub/Sub transport for @node-ts/bus.",
   "homepage": "https://node-ts.github.io/bus/transports/google-pubsub",
   "license": "MIT",

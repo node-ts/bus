@@ -1,5 +1,30 @@
 # @node-ts/bus-postgres
 
+## 2.5.0
+
+### Minor Changes
+
+- 2e6adfa: **Breaking:** a handler can no longer end the transaction of `withOutbox()` (#494). Until now the bus only logged an error, and what the handler had written stayed if the message then failed.
+
+  - `postgresTransaction(ctx)` refuses `begin`, `start transaction`, `commit`, `end`, `rollback`, `abort` and `prepare transaction` with `TransactionStatementRefused`, before they run, and so an ORM's own `transaction()`, such as Drizzle's or Kysely's. The message fails, and nothing it wrote or sent is kept, even if the handler catches the error. Take that transaction out: everything a handler writes is in the bus' transaction already. Savepoints still work.
+  - If a statement that couldn't be refused ends the transaction, the message fails with `TransactionEndedEarly` and is retried. [A transaction of its own](https://node-ts.github.io/bus/guide/outbox-orms#a-transaction-of-its-own) has the few cases that the bus can't tell.
+
+  The same goes for the work of `bus.transaction()`, and for `postgresTestTransaction()`. See [MIGRATING.md](https://github.com/node-ts/bus/blob/master/MIGRATING.md#changes-since-20).
+
+### Patch Changes
+
+- d866575: Fixed cases where a pool shared with the application made the persistence or transport lose data without an error (#523):
+
+  - If the application left a transaction open on a connection, workflows weren't found, and saved state, stored messages and messages sent through the transport were lost with it. The bus now rolls that transaction back first, and logs a warning. In a pool with `max: 1`, or one that doesn't say how many connections it has, it leaves the transaction as it is and logs a warning once, so transactions that the application or its tests run with `pool.query()` work as before. In a pool with more connections, which `pg` doesn't support that with, such a transaction is rolled back too, if the bus gets its connection: use a client from `pool.connect()`, or in tests, `max: 1`.
+  - Type parsers that the application sets on `pg`, such as ones that return JSON or times as text, no longer change what the bus reads. `pg-native` still uses them.
+  - A connection that's read-only after a failover isn't used again for the next message, so the pool can connect to the new primary.
+  - The bus logs an error as it starts if the application runs `set client_encoding` on the pool's connections with an encoding other than UTF-8. Postgres then stores anything but ASCII as other text, which only connections with the same setting read back as it was. Don't only remove the setting: [Text encoding](https://node-ts.github.io/bus/persistence/postgres#client-encoding) says how to repair what's stored first. From 3.0, the bus won't start with it.
+
+  The bus now checks clients out of a pool that you pass in with `connect()`, also for single statements, rather than call its `query()`.
+
+- Updated dependencies [7928a89]
+  - @node-ts/bus-messages@2.5.0
+
 ## 2.4.0
 
 ### Minor Changes

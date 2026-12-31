@@ -1,5 +1,11 @@
 # @node-ts/bus-cli
 
+## 2.5.0
+
+### Patch Changes
+
+- d3c63c9: The README says that `bus failed` works on NATS (#349) and Google Cloud Pub/Sub too.
+
 ## 2.2.0
 
 ### Minor Changes

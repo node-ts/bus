@@ -1,5 +1,17 @@
 # @node-ts/bus-mysql
 
+## 2.5.0
+
+### Minor Changes
+
+- 2e6adfa: **Breaking:** a `begin`, `commit` or `rollback` that `mysqlTransaction(ctx)` refuses now fails the message even if the handler catches the error (#494). Until now the transaction went on, so a handler that caught the error of its own `rollback` had committed what it meant to undo. Nothing more runs in the transaction, nothing it wrote or sent is kept, and the message fails with `TransactionStatementRefused`. The same goes for the work of `bus.transaction()`. See [MIGRATING.md](https://github.com/node-ts/bus/blob/master/MIGRATING.md#changes-since-20).
+
+### Patch Changes
+
+- d866575: On MariaDB, a pool with `unique_checks` and `foreign_key_checks` both off no longer has the first message recorded in an empty inbox lock the whole table until it's handled (#523). The same goes for the tables of stored messages and workflow state.
+- Updated dependencies [7928a89]
+  - @node-ts/bus-messages@2.5.0
+
 ## 2.4.0
 
 ### Minor Changes

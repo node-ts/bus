@@ -1,5 +1,13 @@
 # @node-ts/bus-nestjs
 
+## 2.5.0
+
+### Patch Changes
+
+- d3c63c9: The handler in the README takes the fields it uses from the message, as in `handle({ creditCardToken, amount })` (#528).
+- Updated dependencies [7928a89]
+  - @node-ts/bus-messages@2.5.0
+
 ## 2.3.0
 
 ### Patch Changes
