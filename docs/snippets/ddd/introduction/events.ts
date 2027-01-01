@@ -14,10 +14,12 @@ export const cancelOrder = async ({
   // #region cancel
   const order = new Order(rows[0])
   order.cancel({ reason })
-  await pool.query('update orders set status = $2 where id = $1', [
-    orderId,
-    order.state.status
-  ])
+  if (order.state.status !== rows[0].status) {
+    await pool.query('update orders set status = $2 where id = $1', [
+      orderId,
+      order.state.status
+    ])
+  }
   for (const { type, ...fields } of order.events) {
     await broker.publish(type, { orderId, ...fields })
   }
@@ -35,10 +37,12 @@ export const receivePayment = async ({
   )
   const order = new Order(rows[0])
   order.pay()
-  await pool.query('update orders set status = $2 where id = $1', [
-    orderId,
-    order.state.status
-  ])
+  if (order.state.status !== rows[0].status) {
+    await pool.query('update orders set status = $2 where id = $1', [
+      orderId,
+      order.state.status
+    ])
+  }
   for (const { type, ...fields } of order.events) {
     await broker.publish(type, { orderId, ...fields })
   }

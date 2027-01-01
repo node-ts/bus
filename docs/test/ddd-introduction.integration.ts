@@ -8,7 +8,9 @@ import {
 } from '@node-ts/bus-core'
 import { Event } from '@node-ts/bus-messages'
 import { PostgresPersistence } from '@node-ts/bus-postgres'
+import { AggregateNotFound } from '@node-ts/ddd'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import { Pool } from 'pg'
 import { Mock } from 'typemoq'
 import { inTransaction } from '../snippets/ddd/in-transaction.js'
@@ -59,32 +61,39 @@ const statusOf = async (orderId: string): Promise<string | undefined> => {
   return rows[0]?.status
 }
 
-/** Resolves once a query waits for the row that a transaction has changed, so it has read the order from before */
-const queryToWait = async (): Promise<void> => {
-  for (;;) {
-    const { rows } = await pool.query(
-      `select 1 from pg_stat_activity
-       where datname = current_database() and wait_event_type = 'Lock'`
-    )
-    if (rows.length > 0) {
-      return
-    }
-  }
+const isQueryWaiting = async (): Promise<boolean> => {
+  const { rows } = await pool.query(
+    `select 1 from pg_stat_activity
+     where datname = current_database() and wait_event_type = 'Lock'`
+  )
+  return rows.length > 0
 }
 
-/** Pays for an order in a transaction that's only committed once `work` has read the order, and waits to save it */
-const payDuring = async <T>(
+/**
+ * Pays for an order in a transaction that's only committed once `work` has read the order from before, and either waits
+ * to save it or is done without. The event of this payment isn't published.
+ */
+const payDuring = async (
   orderId: string,
-  work: () => Promise<T>
-): Promise<T> => {
-  const { result } = await inTransaction(pool, async client => {
+  work: () => Promise<void>
+): Promise<void> => {
+  const { working } = await inTransaction(pool, async client => {
     await orders.change(client, orderId, order => order.pay())
-    const result = work()
-    await queryToWait()
+    let isDone = false
+    const working = work().finally(() => {
+      isDone = true
+    })
+    const deadline = Date.now() + 5_000
+    while (!isDone && !(await isQueryWaiting())) {
+      if (Date.now() > deadline) {
+        throw new Error('Nothing waited for the payment to be committed')
+      }
+      await wait(10)
+    }
     // In an object, so that the payment is committed without waiting for it
-    return { result }
+    return { working }
   })
-  return result
+  await working
 }
 
 beforeAll(async () => {
@@ -105,92 +114,193 @@ beforeEach(() => {
 
 // Problem 2 is gone from the second step on, and 3 from the third. Only the bus solves 4.
 describe.each([
-  { name: 'start', sut: start, tellsOfRefusal: false, losesRace: true },
-  { name: 'rules', sut: rules, tellsOfRefusal: false, losesRace: true },
-  { name: 'events', sut: events, tellsOfRefusal: true, losesRace: true },
+  {
+    name: 'start',
+    sut: start,
+    tellsOfRefusal: false,
+    losesRace: true,
+    unknownOrderError: TypeError
+  },
+  {
+    name: 'rules',
+    sut: rules,
+    tellsOfRefusal: false,
+    losesRace: true,
+    unknownOrderError: TypeError
+  },
+  {
+    name: 'events',
+    sut: events,
+    tellsOfRefusal: true,
+    losesRace: true,
+    unknownOrderError: TypeError
+  },
   {
     name: 'repository',
     sut: repository,
     tellsOfRefusal: true,
-    losesRace: false
+    losesRace: false,
+    unknownOrderError: AggregateNotFound
   }
-])('the functions of $name.ts', ({ sut, tellsOfRefusal, losesRace }) => {
-  const refusal = (orderId: string) => ({
-    name: 'CancellationRefused',
-    body: { orderId }
-  })
+])(
+  'the functions of $name.ts',
+  ({ sut, tellsOfRefusal, losesRace, unknownOrderError }) => {
+    let orderId: string
 
-  describe('when an order is cancelled twice', () => {
-    it('should cancel it, and say so once', async () => {
-      const orderId = await place('awaiting-payment')
-      await sut.cancelOrder({ pool, broker, orderId, reason })
-      await sut.cancelOrder({ pool, broker, orderId, reason })
-      expect(await statusOf(orderId)).toEqual('cancelled')
-      expect(published).toEqual([
-        { name: 'OrderCancelled', body: { orderId, reason } }
-      ])
-    })
-  })
+    const cancel = async () =>
+      sut.cancelOrder({ pool, broker, orderId, reason })
+    const pay = async () => sut.receivePayment({ pool, broker, orderId })
 
-  describe('when an order is paid for twice', () => {
-    it('should be paid, and say so once', async () => {
-      const orderId = await place('awaiting-payment')
-      await sut.receivePayment({ pool, broker, orderId })
-      await sut.receivePayment({ pool, broker, orderId })
-      expect(await statusOf(orderId)).toEqual('paid')
-      expect(published).toEqual([{ name: 'OrderPaid', body: { orderId } }])
+    const cancelled = () => ({
+      name: 'OrderCancelled',
+      body: { orderId, reason }
     })
-  })
+    const refused = () => ({ name: 'CancellationRefused', body: { orderId } })
+    const paid = () => ({ name: 'OrderPaid', body: { orderId } })
+    const refundDue = () => ({
+      name: 'RefundDue',
+      body: { orderId, amount: 9_000 }
+    })
 
-  describe('when the payment comes after the cancellation', () => {
-    it('should give the money back', async () => {
-      const orderId = await place('cancelled')
-      await sut.receivePayment({ pool, broker, orderId })
-      expect(await statusOf(orderId)).toEqual('refund-due')
-      expect(published).toEqual([
-        { name: 'RefundDue', body: { orderId, amount: 9_000 } }
-      ])
-    })
-  })
+    describe('when an order is cancelled twice', () => {
+      beforeEach(async () => {
+        orderId = await place('awaiting-payment')
+        await cancel()
+        await cancel()
+      })
 
-  describe('when a paid order is to be cancelled', () => {
-    it(`should keep it paid, and ${tellsOfRefusal ? 'say so' : 'tell nobody'}`, async () => {
-      const orderId = await place('paid')
-      await sut.cancelOrder({ pool, broker, orderId, reason })
-      expect(await statusOf(orderId)).toEqual('paid')
-      expect(published).toEqual(tellsOfRefusal ? [refusal(orderId)] : [])
-    })
-  })
+      it('should be cancelled', async () => {
+        expect(await statusOf(orderId)).toEqual('cancelled')
+      })
 
-  describe('when the payment arrives while the order is being cancelled', () => {
-    it(`should ${losesRace ? 'cancel an order that was paid for' : 'refuse to cancel it'}`, async () => {
-      const orderId = await place('awaiting-payment')
-      await payDuring(orderId, async () =>
-        sut.cancelOrder({ pool, broker, orderId, reason })
-      )
-      expect(await statusOf(orderId)).toEqual(losesRace ? 'cancelled' : 'paid')
-      expect(published).toEqual([
-        losesRace
-          ? { name: 'OrderCancelled', body: { orderId, reason } }
-          : refusal(orderId)
-      ])
-    })
-  })
+      it('should say so once', () => {
+        expect(published).toEqual([cancelled()])
+      })
 
-  describe('when the broker is down', () => {
-    it('should cancel the order, and never say so', async () => {
-      const orderId = await place('awaiting-payment')
-      isDown = true
-      await expect(
-        sut.cancelOrder({ pool, broker, orderId, reason })
-      ).rejects.toThrow('The broker is down')
-      isDown = false
-      await sut.cancelOrder({ pool, broker, orderId, reason })
-      expect(await statusOf(orderId)).toEqual('cancelled')
-      expect(published).toEqual([])
+      describe('and then paid for twice', () => {
+        beforeEach(async () => {
+          await pay()
+          await pay()
+        })
+
+        it('should have a refund due', async () => {
+          expect(await statusOf(orderId)).toEqual('refund-due')
+        })
+
+        it('should give the money back once', () => {
+          expect(published).toEqual([cancelled(), refundDue()])
+        })
+      })
     })
-  })
-})
+
+    describe('when an order is paid for twice', () => {
+      beforeEach(async () => {
+        orderId = await place('awaiting-payment')
+        await pay()
+        await pay()
+      })
+
+      it('should be paid', async () => {
+        expect(await statusOf(orderId)).toEqual('paid')
+      })
+
+      it('should say so once', () => {
+        expect(published).toEqual([paid()])
+      })
+
+      describe('and then cancelled twice', () => {
+        beforeEach(async () => {
+          await cancel()
+          await cancel()
+        })
+
+        it('should stay paid', async () => {
+          expect(await statusOf(orderId)).toEqual('paid')
+        })
+
+        it(`should ${tellsOfRefusal ? 'say so each time' : 'tell nobody'}`, () => {
+          expect(published).toEqual(
+            tellsOfRefusal ? [paid(), refused(), refused()] : [paid()]
+          )
+        })
+      })
+    })
+
+    describe('when the payment arrives while the order is being cancelled', () => {
+      beforeEach(async () => {
+        orderId = await place('awaiting-payment')
+        await payDuring(orderId, cancel)
+      })
+
+      it(`should ${losesRace ? 'be cancelled, although it was paid for' : 'stay paid'}`, async () => {
+        expect(await statusOf(orderId)).toEqual(
+          losesRace ? 'cancelled' : 'paid'
+        )
+      })
+
+      it(`should ${losesRace ? 'say that it was cancelled' : 'refuse to cancel it'}`, () => {
+        expect(published).toEqual([losesRace ? cancelled() : refused()])
+      })
+    })
+
+    describe('when the payment arrives while the order is being cancelled again', () => {
+      beforeEach(async () => {
+        orderId = await place('cancelled')
+        await payDuring(orderId, cancel)
+      })
+
+      it('should have a refund due', async () => {
+        expect(await statusOf(orderId)).toEqual('refund-due')
+      })
+
+      describe('and the payment is repeated', () => {
+        beforeEach(pay)
+
+        it('should not give the money back a second time', () => {
+          expect(published).toEqual([])
+        })
+      })
+    })
+
+    describe('when the broker is down', () => {
+      let cancelling: Promise<void>
+
+      beforeEach(async () => {
+        orderId = await place('awaiting-payment')
+        isDown = true
+        cancelling = cancel()
+        await cancelling.catch(() => undefined)
+        isDown = false
+      })
+
+      it('should fail', async () => {
+        await expect(cancelling).rejects.toThrow('The broker is down')
+      })
+
+      it('should cancel the order', async () => {
+        expect(await statusOf(orderId)).toEqual('cancelled')
+      })
+
+      describe('and the order is cancelled again', () => {
+        beforeEach(cancel)
+
+        it('should never say so', () => {
+          expect(published).toEqual([])
+        })
+      })
+    })
+
+    describe('when the order does not exist', () => {
+      beforeEach(() => {
+        orderId = randomUUID()
+      })
+
+      it(`should fail with ${unknownOrderError.name}`, async () => {
+        await expect(cancel()).rejects.toThrow(unknownOrderError)
+      })
+    })
+  }
+)
 
 describe('the handlers of on-the-bus.ts', () => {
   let queue: InMemoryQueue
@@ -246,6 +356,7 @@ describe('the handlers of on-the-bus.ts', () => {
   afterAll(async () => sut.dispose())
 
   let firstReceived: Promise<void>
+  let orderId: string
 
   beforeEach(() => {
     received = []
@@ -254,14 +365,29 @@ describe('the handlers of on-the-bus.ts', () => {
     })
   })
 
-  describe('when an order is cancelled, and then paid for', () => {
-    it('should give the money back', async () => {
-      const orderId = await place('awaiting-payment')
-      await sut.send(messages.CancelOrder({ orderId, reason }))
-      await queue.idle()
-      await sut.publish(messages.PaymentReceived({ orderId }))
-      await queue.idle()
+  const cancel = async () => {
+    await sut.send(messages.CancelOrder({ orderId, reason }))
+    await queue.idle()
+  }
+  const pay = async () => {
+    await sut.publish(messages.PaymentReceived({ orderId }))
+    await queue.idle()
+  }
+
+  describe('when an order is cancelled twice, and then paid for twice', () => {
+    beforeEach(async () => {
+      orderId = await place('awaiting-payment')
+      await cancel()
+      await cancel()
+      await pay()
+      await pay()
+    })
+
+    it('should have a refund due', async () => {
       expect(await statusOf(orderId)).toEqual('refund-due')
+    })
+
+    it('should say that it was cancelled, and give the money back, once', () => {
       expect(received).toEqual([
         messages.OrderCancelled({ orderId }),
         messages.RefundDue({ orderId, amount: 9_000 })
@@ -269,26 +395,73 @@ describe('the handlers of on-the-bus.ts', () => {
     })
   })
 
-  describe('when the payment arrives while the order is being cancelled', () => {
-    it('should refuse to cancel it, and say so', async () => {
-      const orderId = await place('awaiting-payment')
-      await payDuring(orderId, async () =>
-        sut.send(messages.CancelOrder({ orderId, reason }))
-      )
-      await queue.idle()
+  describe('when an order is paid for twice', () => {
+    beforeEach(async () => {
+      orderId = await place('awaiting-payment')
+      await pay()
+      await pay()
+    })
+
+    it('should be paid', async () => {
       expect(await statusOf(orderId)).toEqual('paid')
+    })
+
+    it('should say so once', () => {
+      expect(received).toEqual([messages.OrderPaid({ orderId })])
+    })
+  })
+
+  describe('when the payment arrives while the order is being cancelled', () => {
+    beforeEach(async () => {
+      orderId = await place('awaiting-payment')
+      await payDuring(orderId, cancel)
+    })
+
+    it('should stay paid', async () => {
+      expect(await statusOf(orderId)).toEqual('paid')
+    })
+
+    it('should refuse to cancel it', () => {
       expect(received).toEqual([messages.CancellationRefused({ orderId })])
     })
   })
 
+  describe('when the payment arrives while the order is being cancelled again', () => {
+    beforeEach(async () => {
+      orderId = await place('cancelled')
+      await payDuring(orderId, cancel)
+    })
+
+    it('should have a refund due', async () => {
+      expect(await statusOf(orderId)).toEqual('refund-due')
+    })
+
+    describe('and the payment is repeated', () => {
+      beforeEach(pay)
+
+      it('should not give the money back a second time', () => {
+        expect(received).toEqual([])
+      })
+    })
+  })
+
   describe('when the broker is down', () => {
-    it('should cancel the order, and say so later', async () => {
-      const orderId = await place('awaiting-payment')
+    beforeEach(async () => {
+      orderId = await place('awaiting-payment')
       isDown = true
       await sut.send(messages.CancelOrder({ orderId, reason }))
       await firstReceived
+    })
+
+    it('should have failed to send the event once', () => {
       expect(isDown).toEqual(false)
+    })
+
+    it('should cancel the order', async () => {
       expect(await statusOf(orderId)).toEqual('cancelled')
+    })
+
+    it('should say so later', () => {
       expect(received).toEqual([messages.OrderCancelled({ orderId })])
     })
   })
