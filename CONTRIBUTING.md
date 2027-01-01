@@ -122,7 +122,7 @@ Done once:
 
 ### Moving bus.node-ts.com to the new site (maintainers)
 
-`bus.node-ts.com` is a CNAME to `hosting.gitbook.io` in the `node-ts.com` Cloudflare zone. Until the domain lapses on 2027-10-27, a Cloudflare redirect rule sends every old URL to the same path on the new site, where the redirect stubs send it on to its page: `bus.node-ts.com/installing/installation` → `node-ts.github.io/bus/installing/installation` → `node-ts.github.io/bus/getting-started/installation`.
+`bus.node-ts.com` was a CNAME to `hosting.gitbook.io` in the `node-ts.com` Cloudflare zone. Until the domain lapses on 2027-10-27, a Cloudflare redirect rule sends every old URL to the same path on the new site, where the redirect stubs send it on to its page: `bus.node-ts.com/installing/installation` → `node-ts.github.io/bus/installing/installation` → `node-ts.github.io/bus/getting-started/installation`.
 
 1. Set up GitHub Pages (above).
 2. In the Cloudflare dashboard, open the `node-ts.com` zone, then **DNS → Records**. Delete the `bus` CNAME and **Add record**: **Type** `AAAA`, **Name** `bus`, **IPv6 address** `100::`, **Proxy status** Proxied. A redirect rule only runs on proxied records, and the address is a placeholder, since every request is redirected.
@@ -132,10 +132,10 @@ Done once:
    - **Then**: **Type** `Dynamic`, **Expression** `concat("https://node-ts.github.io/bus", http.request.uri.path)`, **Status code** `301`, **Preserve query string** on
    - **Deploy**
 4. Check that `https://bus.node-ts.com/installing/installation` ends on `https://node-ts.github.io/bus/getting-started/installation`, and `https://bus.node-ts.com/` on the home page.
-5. In GitBook, remove the custom domain from the space, so it's served at `https://node-ts.gitbook.io/bus`. Then freeze the space: leave it published as the unmaintained 1.x docs, which `/upgrading/v2` links to, and stop editing it.
+5. The GitBook site, which served the 1.x docs, is unpublished. A copy of it is on the [`docs-1.x` branch](https://github.com/node-ts/bus/tree/docs-1.x), which `/upgrading/v2` links to.
 6. In Google Search Console, **Add property → URL prefix** `https://node-ts.github.io/bus/`. The legacy site's verification file is still deployed (`docs/public/google54b7168c649f74a6.html`), so the HTML file method should verify it. Then **Sitemaps → Add a new sitemap** `https://node-ts.github.io/bus/sitemap.xml`.
 
-**Rolling back:** delete the redirect rule, put the `bus` record back as a CNAME to `hosting.gitbook.io` with **Proxy status** DNS only, and add `bus.node-ts.com` as the custom domain of the GitBook space again.
+**Rolling back:** there's no GitBook site to point the domain back at, so fix the redirect rule instead.
 
 When the domain lapses, the redirect stops, and links to bus.node-ts.com stop working. Everything in this repository links to node-ts.github.io/bus.
 
