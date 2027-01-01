@@ -5,7 +5,6 @@ import * as messages from '../messages.js'
 import { orderStore } from '../order-store.js'
 import { Order } from './order.js'
 
-// #region functions
 // #region repository
 export const orders = defineRepository({
   name: 'Order',
@@ -22,7 +21,9 @@ export const orders = defineRepository({
       messages.RefundDue({ orderId: id, amount })
   }
 })
+// #endregion repository
 
+// #region functions
 /** A customer cancels */
 export const cancelOrder = handlerFor(
   messages.CancelOrder,
@@ -30,7 +31,6 @@ export const cancelOrder = handlerFor(
     await orders.change(ctx, orderId, order => order.cancel({ reason }))
   }
 )
-// #endregion repository
 
 /** The payment provider says that the customer has paid */
 export const receivePayment = handlerFor(
