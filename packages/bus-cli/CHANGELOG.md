@@ -1,5 +1,11 @@
 # @node-ts/bus-cli
 
+## 2.6.0
+
+### Patch Changes
+
+- 4639fa0: The README says that `bus prune` also works on Google Cloud Pub/Sub and NATS.
+
 ## 2.5.0
 
 ### Patch Changes

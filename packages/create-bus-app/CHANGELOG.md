@@ -1,5 +1,11 @@
 # @node-ts/create-bus-app
 
+## 2.6.0
+
+### Minor Changes
+
+- 4639fa0: A new service can use Google Cloud Pub/Sub, with `--transport google-pubsub`. It runs on Google's emulator until you give it a project (#543).
+
 ## 2.5.0
 
 ### Minor Changes
