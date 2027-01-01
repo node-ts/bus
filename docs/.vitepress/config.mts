@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type DefaultTheme } from 'vitepress'
 import llmstxt from 'vitepress-plugin-llms'
+import { checkAnchors } from './anchors'
 import { checkMarkdownLinks, makeMarkdownLinksAbsolute } from './markdown-links'
 import { writeRedirectStubs } from './redirect-stubs'
 
@@ -321,7 +322,7 @@ export default defineConfig({
   base: BASE,
   cleanUrls: true,
   lastUpdated: true,
-  // Dead internal links fail the build
+  // Dead internal links fail the build. buildEnd checks their #sections, which this doesn't.
   ignoreDeadLinks: false,
   srcExclude: ['README.md', 'snippets/**', 'scripts/**', 'typedoc/**'],
   sitemap: { hostname: `${SITE_URL}/` },
@@ -340,6 +341,8 @@ export default defineConfig({
     makeMarkdownLinksAbsolute(outDir, SITE_URL)
     const links = checkMarkdownLinks(outDir, SITE_URL)
     console.log(`Checked ${links} links in the markdown for agents`)
+    const anchors = checkAnchors(outDir, SITE_URL)
+    console.log(`Checked ${anchors} links to a section of a page`)
     const count = writeRedirectStubs(outDir, SITE_URL)
     console.log(`Wrote redirect stubs for ${count} old paths`)
   },

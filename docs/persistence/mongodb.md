@@ -143,7 +143,7 @@ It works on a standalone server too, but [the outbox](/guide/outbox), which keep
 - **If documents have the same key already**, such as after the index was dropped, provisioning fails with `WorkflowKeysDuplicated`. Decide which instance keeps it, and `$unset` the `key` of the others.
 - **Never drop the index while a service runs.** Nothing keeps keys unique from then on, and MongoDB gives no error. The same goes for a bus with `withResourceVerification(false)` and no index.
 - **A start doesn't wait long for a key that's held.** With the outbox, MongoDB refuses it at once, and the persistence looks for up to 250 milliseconds whether the other transaction is committed. Without it, the insert waits for up to a second. Then the message is [put back and tried again](/guide/workflows/creating-a-workflow#while-another-message-holds-the-key). That's only for the key: once the state is saved, the start waits for a majority of the replica set to have it, as any other write does.
-- **Services that share a database** need [different state names](/guide/workflows/creating-a-workflow#what-it-doesnt-do).
+- **Services that share a database** need [different state names](/guide/workflows/creating-a-workflow#what-it-doesn-t-do).
 
 To let a completed instance's key be used again without deleting its document, `$unset` its `key`, and clear or change the key's field in `data`.
 

@@ -1,0 +1,79 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+
+const LINK = /<a\s(?:[^>]*?\s)?href="([^"]*)"/g
+const ID = /<[a-z][^>]*?\sid="([^"]+)"/gi
+
+const isFile = (path: string) => existsSync(path) && statSync(path).isFile()
+
+const unescapeHtml = (value: string) =>
+  value
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+
+/**
+ * Checks that every link to a `#section` of the site's pages leads to one that exists, in the HTML that visitors get.
+ * VitePress only checks that the page does.
+ * @param outDir the build output, before the redirect stubs are written
+ * @param siteUrl the site's URL, including its base, such as `https://node-ts.github.io/bus`
+ * @returns the number of links to a section
+ * @throws if a section doesn't exist, with the pages that link to it
+ */
+export const checkAnchors = (outDir: string, siteUrl: string): number => {
+  const idsByFile = new Map<string, Set<string>>()
+  const idsOf = (file: string): Set<string> => {
+    let ids = idsByFile.get(file)
+    if (!ids) {
+      ids = new Set(
+        [...readFileSync(file, 'utf8').matchAll(ID)].map(([, id]) =>
+          unescapeHtml(id)
+        )
+      )
+      idsByFile.set(file, ids)
+    }
+    return ids
+  }
+
+  let count = 0
+  const problems = new Set<string>()
+  const pages = readdirSync(outDir, {
+    recursive: true,
+    encoding: 'utf8'
+  }).filter(path => path.endsWith('.html'))
+
+  for (const page of pages) {
+    const pageUrl = `${siteUrl}/${page.replace(/(^|\/)index\.html$|\.html$/, '$1')}`
+    for (const [, href] of readFileSync(join(outDir, page), 'utf8').matchAll(
+      LINK
+    )) {
+      const url = new URL(unescapeHtml(href), pageUrl)
+      const target = `${url.origin}${url.pathname}`
+      const section = decodeURIComponent(url.hash.slice(1))
+      if (
+        !section ||
+        (target !== siteUrl && !target.startsWith(`${siteUrl}/`))
+      ) {
+        continue
+      }
+      count++
+      const path = join(
+        outDir,
+        decodeURIComponent(target.slice(siteUrl.length))
+      )
+      const file = [path, `${path}.html`, join(path, 'index.html')].find(isFile)
+      if (!file || !idsOf(file).has(section)) {
+        problems.add(`${page}: ${unescapeHtml(href)}`)
+      }
+    }
+  }
+
+  if (problems.size) {
+    throw new Error(
+      `Links to a section that doesn't exist:\n- ${[...problems].join('\n- ')}`
+    )
+  }
+  return count
+}
