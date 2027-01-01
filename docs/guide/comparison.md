@@ -1,7 +1,7 @@
 ---
 title: Comparison
 titleTemplate: ':title with BullMQ, pg-boss, Temporal and others | @node-ts/bus'
-description: How @node-ts/bus compares with a raw broker client, BullMQ, pg-boss, NestJS, Temporal, Inngest, DBOS and Moleculer, when each of them is the better choice, and what this library doesn't do.
+description: How @node-ts/bus compares with BullMQ, pg-boss, NestJS, Temporal, Inngest, DBOS and Moleculer, when each is the better choice, and what it doesn't do.
 outline: [2, 2]
 ---
 
