@@ -1,6 +1,5 @@
 import { Test } from '@nestjs/testing'
 import {
-  Bus,
   BusConfiguration,
   BusInstance,
   defaultRecoverability,
@@ -25,7 +24,6 @@ import {
   placeAndCancel as placeAndCancelWithFunctions,
   testFunctions
 } from '../snippets/ddd/order-functions-usage.js'
-import { cancelOrderHandler } from '../snippets/ddd/order-handlers.js'
 import { OrdersModule as BusOrdersModule } from '../snippets/ddd/order-nestjs-bus.js'
 import { OrderService, OrdersModule } from '../snippets/ddd/order-nestjs.js'
 import { orderRepository } from '../snippets/ddd/order-publishing.js'
@@ -47,7 +45,6 @@ import {
   Order,
   OrderCancelled
 } from '../snippets/ddd/order.js'
-import { cancelOrder as plainCancelOrder } from '../snippets/ddd/plain-function.js'
 import { tryAgain } from '../snippets/ddd/try-again.js'
 import {
   EmailAddress,
@@ -586,98 +583,5 @@ describe('when a container makes the handler', () => {
     await placeAndCancel(app.get(BusInstance))
     await app.close()
     expect(await statusOf(orderId)).toEqual('cancelled')
-  })
-})
-
-// What the guide says goes wrong with the function that it starts with
-describe('the plain function', () => {
-  const orderId = randomUUID()
-  let published: string[]
-  let isDown: boolean
-
-  const broker = {
-    publish: async (name: string) => {
-      if (isDown) {
-        throw new Error('The broker is down')
-      }
-      published.push(name)
-    }
-  }
-
-  const pay = async (): Promise<unknown> =>
-    pool.query(
-      `update orders set status = 'paid', version = version + 1 where id = $1 and status = 'awaiting-payment'`,
-      [orderId]
-    )
-
-  beforeEach(async () => {
-    published = []
-    isDown = false
-    await pool.query('delete from orders')
-    await pool.query(
-      `insert into orders (id, lines, status, version) values ($1, $2, 'awaiting-payment', 1)`,
-      [orderId, JSON.stringify(lines)]
-    )
-  })
-
-  describe('when nothing goes wrong', () => {
-    it('should cancel the order, and say so', async () => {
-      await plainCancelOrder({ pool, broker, orderId })
-      expect(await statusOf(orderId)).toEqual('cancelled')
-      expect(published).toEqual(['order-cancelled'])
-    })
-  })
-
-  describe('when the payment arrives between its queries', () => {
-    it('should cancel an order that was paid for', async () => {
-      const slowPool = {
-        query: async (text: string, values: unknown[]) => {
-          const result = await pool.query(text, values)
-          if (text.startsWith('select')) {
-            await pay()
-          }
-          return result
-        }
-      } as unknown as Pool
-      await plainCancelOrder({ pool: slowPool, broker, orderId })
-      expect(await statusOf(orderId)).toEqual('cancelled')
-    })
-
-    it('should stay paid with a repository on the bus, which says that it was refused', async () => {
-      const slowOrders = orderRepository({
-        ...storeOnBus,
-        load: async (ctx, id) => {
-          const loaded = await storeOnBus.load(ctx, id)
-          await pay()
-          return loaded
-        }
-      })
-      const bus = await startBus(
-        Bus.configure()
-          .withPersistence(createPersistence())
-          .withOutbox()
-          .withHandler(cancelOrderHandler(slowOrders))
-      )
-      await bus.send(messages.CancelOrder({ orderId, reason: 'Too slow' }))
-      await queue.idle()
-      expect(await statusOf(orderId)).toEqual('paid')
-      expect(receivedAbout(orderId)).toEqual([
-        messages.CancellationRefused.NAME
-      ])
-      await bus.dispose()
-    })
-  })
-
-  describe('when the event cannot be sent the first time', () => {
-    it('should cancel the order, and never say so', async () => {
-      isDown = true
-      await expect(plainCancelOrder({ pool, broker, orderId })).rejects.toThrow(
-        'The broker is down'
-      )
-      isDown = false
-      await plainCancelOrder({ pool, broker, orderId })
-      expect(await statusOf(orderId)).toEqual('cancelled')
-      expect(published).toEqual([])
-    })
   })
 })

@@ -83,7 +83,8 @@ Every TypeScript code block comes from a file in `snippets/`, or [for the tutori
 - Show a whole file with `<<< @/snippets/file.ts`, or part of one with `<<< @/snippets/file.ts#region`, marking the part with `// #region name` and `// #endregion name`. Add `[Label]` after it to title it in a code group.
 - A bus that receives messages with Dates or classes needs `.withMessageTypes(messageTypes)` before its handlers. After adding or changing a message or workflow state in `snippets/`, run `pnpm --filter bus-docs run generate:message-types` and commit `snippets/message-types.generated.ts`.
 - `orms/prisma-7/generated` is what Prisma makes from the `schema.prisma` beside it. After changing that, run `pnpm dlx --allow-build=prisma --allow-build=@prisma/engines prisma@7 generate --schema docs/snippets/orms/prisma-7/schema.prisma` and `pnpm format`. The CLI isn't a dependency, since it takes 180 MB.
-- `order-saga.ts` is the example in the root and bus-core READMEs and on the home page. People paste it into one file, so it has everything in it and exports nothing, and `generate:message-types` skips it. `ddd/quick-start.ts` is the same for the DDD guide and README, and `docs:test` runs it.
+- `order-saga.ts` is the example in the root and bus-core READMEs and on the home page. People paste it into one file, so it has everything in it and exports nothing, and `generate:message-types` skips it. `ddd/quick-start.ts` is the same for the DDD README, and `docs:test` runs it.
+- `ddd/introduction` has the code of `ddd.md` after each of its steps. `docs:test` shows which problems each version has, and that its `Order` does what that of the rest of the guide does.
 - Snippets are linted and formatted like the rest of the repo.
 
 ## The tutorial

@@ -255,6 +255,7 @@ const ddd: DefaultTheme.SidebarItem[] = [
       { text: 'Stores for Postgres, MongoDB and ORMs', link: '/ddd/stores' },
       { text: 'Concurrent changes and duplicates', link: '/ddd/concurrency' },
       { text: 'Testing', link: '/ddd/testing' },
+      { text: 'Bounded contexts', link: '/ddd/bounded-contexts' },
       { text: 'Common mistakes', link: '/ddd/common-mistakes' },
       { text: 'Plain functions instead of classes', link: '/ddd/functions' },
       { text: 'NestJS and other containers', link: '/ddd/containers' },
