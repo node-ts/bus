@@ -38,7 +38,9 @@ export const requestPaymentHandler = handlerFor(
       amount,
       idempotencyKey: `charge:${orderId}`
     })
-    await ctx.publish(PaymentReceived({ orderId }))
+    await ctx.publish(PaymentReceived({ orderId }), {
+      messageId: `payment-received:${orderId}`
+    })
   }
 )
 // #endregion provider-key
