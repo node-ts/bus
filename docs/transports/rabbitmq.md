@@ -1,6 +1,6 @@
 ---
 title: RabbitMQ
-titleTemplate: ':title transport | @node-ts/bus'
+titleTemplate: ':title in Node.js and TypeScript | @node-ts/bus'
 description: Send events and commands between TypeScript services on RabbitMQ, with retries and dead letters, using @node-ts/bus-rabbitmq.
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: AWS Lambda (SQS)
+titleTemplate: 'SQS messages in AWS Lambda with TypeScript | @node-ts/bus'
 description: Handle Amazon SQS messages in an AWS Lambda function written in TypeScript, with partial batch failures, using @node-ts/bus-sqs-lambda.
 ---
 

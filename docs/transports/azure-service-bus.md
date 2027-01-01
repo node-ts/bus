@@ -1,6 +1,6 @@
 ---
 title: Azure Service Bus
-titleTemplate: ':title transport | @node-ts/bus'
+titleTemplate: ':title in TypeScript | @node-ts/bus'
 description: Send events and commands between TypeScript services on Azure Service Bus, with retries and dead letters, using @node-ts/bus-azure-service-bus.
 ---
 

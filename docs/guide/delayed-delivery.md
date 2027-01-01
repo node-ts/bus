@@ -1,5 +1,6 @@
 ---
 title: Delayed delivery
+titleTemplate: 'Delayed and scheduled messages in Node.js | @node-ts/bus'
 description: Schedule a message to be delivered later, in minutes or months, with deliverAfter or deliverAt, on any message broker.
 ---
 
@@ -32,6 +33,8 @@ Like any message sent from a handler, it's only scheduled once the message's han
 A scheduled message is stored in the bus' [persistence](/persistence) until it's due, and every started bus sends the messages in its persistence once they're due:
 
 <<< @/snippets/delayed-delivery.ts#configure
+
+Amazon SQS itself [delays a message for 15 minutes at most](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-delay-queues.html), but that limit doesn't apply here, since the bus keeps every delayed message in its persistence, however short the delay, and only sends it to the broker once it's due.
 
 - [Outgoing middleware](/guide/middleware#outgoing-middleware) runs once, when the message is scheduled. The message is stored with the attributes, headers and `messageId` the middleware left it with, and sent to the transport as it is. Its `sentAt` is when it was scheduled.
 - The bus checks its persistence every second, and when it stored a message itself, it also checks when that message is due. Postgres, MySQL and MongoDB compare due times with the database's clock, so instances whose clocks differ agree on when a message is due. A message is never delivered before its due time by that clock, and usually arrives within a second of it.

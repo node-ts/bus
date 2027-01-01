@@ -1,6 +1,6 @@
 ---
 title: NATS
-titleTemplate: ':title transport | @node-ts/bus'
+titleTemplate: ':title JetStream in TypeScript | @node-ts/bus'
 description: Run @node-ts/bus on NATS JetStream, with durable consumers, delayed retries and dead letters, using NatsTransport from @node-ts/bus-nats.
 ---
 

@@ -1,12 +1,12 @@
 ---
 title: MongoDB
-titleTemplate: ':title persistence | @node-ts/bus'
+titleTemplate: 'Sagas and the outbox pattern in :title | @node-ts/bus'
 description: Store sagas, delayed messages and the transactional outbox in MongoDB with @node-ts/bus-mongodb.
 ---
 
 # MongoDB
 
-`@node-ts/bus-mongodb` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MongoDB](https://www.mongodb.com/), using version 7 (7.9.1 or later) or 8 of the `mongodb` driver (MongoDB server 4.4 or later). It supports the [transactional outbox](/guide/outbox) on a replica set. This page covers installing, configuring and provisioning it, and its transactions.
+`@node-ts/bus-mongodb` stores workflow state, messages sent with [delayed delivery](/guide/delayed-delivery) and those of the [transactional outbox](/guide/outbox) in [MongoDB](https://www.mongodb.com/), using version 7 (7.9.1 or later) or 8 of the `mongodb` driver (MongoDB server 4.4 or later). The outbox needs a replica set or a sharded cluster. This page covers installing, configuring and provisioning it, and its transactions.
 
 <PackageBadge pkg="bus-mongodb" />
 

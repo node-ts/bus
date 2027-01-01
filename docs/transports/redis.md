@@ -1,6 +1,6 @@
 ---
 title: Redis
-titleTemplate: ':title transport | @node-ts/bus'
+titleTemplate: 'Redis Streams as a queue in Node.js | @node-ts/bus'
 description: Run @node-ts/bus on Redis or Valkey, with each service's queue in a Redis Stream, using RedisTransport from @node-ts/bus-redis.
 ---
 

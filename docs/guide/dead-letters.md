@@ -1,5 +1,6 @@
 ---
 title: Handling dead letters
+titleTemplate: 'Dead letter queues: replay or remove messages | @node-ts/bus'
 description: What to do when a message is in the dead letter queue. List dead letters with bus failed, find out why each failed, then replay or remove it.
 ---
 

@@ -6,7 +6,7 @@ description: Save your data and the messages a handler sends in one database tra
 
 # Transactional outbox
 
-When a handler saves something and sends a message, both should happen or neither should. `withOutbox()` handles each message in one transaction of the persistence, which covers the workflow state its handlers save, the data they write and the messages they send. It also keeps an inbox, so a message delivered more than once is handled once. This page covers what it guarantees, how to turn it on, the inbox, and how to use its transaction in handlers and outside them.
+When a handler saves something and sends a message, both should happen or neither should. Doing one after the other is a **dual write**: a crash in between leaves it half done. `withOutbox()` solves that with the **outbox pattern**. It handles each message in one transaction of the persistence, which covers the workflow state its handlers save, the data they write and the messages they send. It also keeps an inbox, so a message delivered more than once is handled once. This page covers what it guarantees, how to turn it on, the inbox, and how to use its transaction in handlers and outside them.
 
 ## The problem it solves
 
@@ -50,7 +50,7 @@ Call `withOutbox()` with a persistence that supports it:
 
 ## The inbox
 
-The outbox keeps what a message's handlers do together, but the message itself can be delivered more than once: the outbox sends a message again if the process stops before deleting it from the table, and a broker redelivers a message it isn't told was handled, such as when deleting it fails. So with `withOutbox()`, the bus also keeps an inbox, which records the messages each endpoint has handled:
+The outbox keeps what a message's handlers do together, but the message itself can be delivered more than once: the outbox sends a message again if the process stops before deleting it from the table, and a broker redelivers a message it isn't told was handled, such as when deleting it fails. So with `withOutbox()`, the bus also keeps an inbox, which records the messages each endpoint has handled. This is the **inbox pattern**, also called an **idempotent consumer**:
 
 - The first thing done in a message's transaction, before any handler or handler middleware runs, is recording its `messageId` with the transport's `endpointName`.
 - If the endpoint has already handled a message with that `messageId`, its handlers are skipped and it's deleted from the queue, as if it had been handled. The skip is logged at info level.

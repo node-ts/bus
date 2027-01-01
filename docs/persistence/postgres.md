@@ -1,12 +1,12 @@
 ---
 title: Postgres
-titleTemplate: ':title persistence | @node-ts/bus'
+titleTemplate: 'Sagas and the outbox pattern in :title | @node-ts/bus'
 description: Store sagas, delayed messages and the transactional outbox in Postgres with @node-ts/bus-postgres.
 ---
 
 # Postgres
 
-`@node-ts/bus-postgres` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [PostgreSQL](https://www.postgresql.org/). This page covers installing, configuring and provisioning it. The package also has a transport that keeps the bus' queues in Postgres: see [Postgres transport](/transports/postgres).
+`@node-ts/bus-postgres` stores workflow state, messages sent with [delayed delivery](/guide/delayed-delivery) and those of the [transactional outbox](/guide/outbox) in [PostgreSQL](https://www.postgresql.org/). This page covers installing, configuring and provisioning it. The package also has a transport that keeps the bus' queues in Postgres: see [Postgres transport](/transports/postgres).
 
 <PackageBadge pkg="bus-postgres" />
 
