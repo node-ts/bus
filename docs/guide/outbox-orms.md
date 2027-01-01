@@ -134,7 +134,7 @@ The queries run on the bus' connection, so what you set on the library's own doe
 
 Some libraries only run on connections of their own. Their writes are then committed before the bus' transaction, so make sure that doing them again is harmless:
 
-- **In a handler**, write first, then send. If the process stops in between, the message is retried, so the write has to be [idempotent](/guide/message-attributes/message-id), such as an upsert with an id from the message.
+- **In a handler**, write first, then send. If the process stops in between, the message is retried, so the write has to be [idempotent](/guide/idempotent-handlers), such as an upsert with an id from the message.
 - **Outside a handler**, nothing retries the work. Rather than write in `bus.transaction()`, send a command, and write in its handler.
 - **For a write that can't be repeated**, use SQL with [`postgresTransaction(ctx)`](/guide/outbox#writing-your-own-data-in-the-transaction). Many libraries can give you the SQL of a query without running it.
 

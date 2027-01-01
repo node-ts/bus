@@ -142,6 +142,10 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Workflow state', link: '/guide/workflows/state' },
       { text: 'Timeouts', link: '/guide/workflows/timeouts' },
       { text: 'Request and reply', link: '/guide/workflows/request-reply' },
+      {
+        text: 'Undoing a step (compensation)',
+        link: '/guide/workflows/compensation'
+      },
       { text: 'A complete workflow', link: '/guide/workflows/example' }
     ]
   },
@@ -149,6 +153,10 @@ const guide: DefaultTheme.SidebarItem[] = [
     text: 'Reliability',
     items: [
       { text: 'Retries and dead letters', link: '/guide/recoverability' },
+      {
+        text: 'Idempotent handlers and duplicate messages',
+        link: '/guide/idempotent-handlers'
+      },
       { text: 'Transactional outbox', link: '/guide/outbox' },
       { text: 'Using an ORM with the outbox', link: '/guide/outbox-orms' },
       { text: 'Delayed delivery', link: '/guide/delayed-delivery' },

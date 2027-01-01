@@ -91,7 +91,7 @@ Say that `OrderPlaced` has its address as one line of text, and it has to become
 To go back at any point, deploy the previous version of the service you're on. Up to step 3, every receiver handles whatever arrives. After it, start again from step 1.
 
 ::: warning Don't publish both
-Publishing the old and the new event side by side looks easier, but a service that moves from one to the other gets every order twice, once in each form, and handles both while its versions overlap. If you can't reach everyone who handles an event, so that you have to publish both, tell them that their handlers must be [idempotent](/guide/message-attributes/message-id) while they change over.
+Publishing the old and the new event side by side looks easier, but a service that moves from one to the other gets every order twice, once in each form, and handles both while its versions overlap. If you can't reach everyone who handles an event, so that you have to publish both, tell them that their handlers must be [idempotent](/guide/idempotent-handlers) while they change over.
 :::
 
 A [command](/guide/messages/commands) is replaced the same way. It has one receiver, the service that owns it, so step 1 is a single deployment.

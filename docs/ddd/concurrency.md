@@ -41,7 +41,7 @@ If nothing was recorded and the state is as it was, the order isn't saved, and i
 
 The bus' [inbox](/guide/outbox#the-inbox) skips a message that the service has already handled. But it knows it by its `messageId`, for 7 days. It can't recognise two messages that say the same, such as when a payment service publishes `PaymentReceived` twice with different ids.
 
-What you do outside the database, such as charging a card, isn't undone when the transaction is rolled back. Give such calls an id that stays the same when they're repeated. On the bus, that's [the message's](/guide/message-attributes/message-id).
+What you do outside the database, such as charging a card, isn't undone when the transaction is rolled back. Give such calls an id that stays the same when they're repeated. On the bus, [make it from the message](/guide/idempotent-handlers#a-provider-s-idempotency-key).
 
 ## See also
 

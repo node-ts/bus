@@ -127,7 +127,7 @@ A query a handler runs on the pool, rather than through `postgresTransaction(ctx
 
 Without `withOutbox()`, the handlers of a message still share one outbox in memory. The workflow state they save and the messages they send are held until they all resolve, and dropped if any of them fails, so a retry makes the changes and sends the messages again, once. Once they've all resolved, the workflow state is saved first, checking each state's version, so a state saved elsewhere since it was read fails the message, which is retried; then the messages are sent. These steps aren't one transaction, so the gaps described in [the problem it solves](#the-problem-it-solves) remain: a crash or a broker outage between them loses the messages.
 
-When several workflows handle the same message, their states are saved one at a time, so a conflict on one leaves the states saved before it. The messages of the workflows whose state was saved are still sent before the message is retried, since the retry finds their state saved and could skip sending them, so they aren't lost, but they can be sent twice. If several workflows handle one message, use `withOutbox()`, which saves every state and message together, or make the handlers of the messages they send idempotent.
+When several workflows handle the same message, their states are saved one at a time, so a conflict on one leaves the states saved before it. The messages of the workflows whose state was saved are still sent before the message is retried, since the retry finds their state saved and could skip sending them, so they aren't lost, but they can be sent twice. If several workflows handle one message, use `withOutbox()`, which saves every state and message together, or make the handlers of the messages they send [idempotent](/guide/idempotent-handlers).
 
 A workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) has the gap too. If the broker refuses what the start sent, or the process stops before it's sent, the retry finds the instance that was saved, and with `ifRunning: 'ignore'` it never sends it.
 
@@ -141,6 +141,7 @@ A workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-in
 
 ## See also
 
+- [Idempotent handlers and duplicate messages](/guide/idempotent-handlers), for what the inbox doesn't cover
 - [Using an ORM with the outbox](/guide/outbox-orms)
 - [Publishing the events of an aggregate](/ddd/integration-events), for domain-driven design
 - [Delayed delivery](/guide/delayed-delivery), which sends the messages left in the table

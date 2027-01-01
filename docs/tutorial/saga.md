@@ -208,7 +208,7 @@ order-… was paid too late, so it needs a refund
 
 :::
 
-The workflow made it right. This is the point of a saga: no transaction spans three services, so when a step can't be prevented, another step undoes it.
+The workflow made it right. This is the point of a saga: no transaction spans three services, so when a step can't be prevented, another step undoes it. That's called [compensation](/guide/workflows/compensation).
 
 ## Test it without waiting
 

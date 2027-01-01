@@ -6,6 +6,16 @@ export const paymentService = {
   charge: async (_creditCardToken: string, _amount: number): Promise<void> => {}
 }
 
+export const paymentProvider = {
+  /**
+   * Charges a customer, or does nothing if it already did with the key
+   */
+  charge: async (_payment: {
+    amount: number
+    idempotencyKey: string
+  }): Promise<void> => {}
+}
+
 export const creditService = {
   /**
    * Resolves with whether the customer has the credit for the amount

@@ -35,7 +35,7 @@ The last two mostly mean that the process couldn't renew it in time:
 - **Code that blocks the event loop**, such as parsing a large file or hashing passwords synchronously, blocks renewals too. Run it in a [worker thread](https://nodejs.org/api/worker_threads.html).
 - **A pool that's used up.** A `Pool` that the Postgres transport shares with your handlers, or with a persistence's transactions, needs more connections than the bus' concurrency. Otherwise nothing is left to renew with.
 
-A message can still be delivered twice, so keep handlers [idempotent](/guide/message-attributes/message-id), or use the [outbox](/guide/outbox).
+A message can still be delivered twice, so keep handlers [idempotent](/guide/idempotent-handlers), or use the [outbox](/guide/outbox).
 
 ## Why not in a handler
 

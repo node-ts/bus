@@ -1,11 +1,12 @@
 ---
 title: Message ids and idempotent handlers
+titleTemplate: 'Message ids: messageId and sentAt | @node-ts/bus'
 description: Recognise a message that's delivered twice by its messageId, which stays the same across retries and in the dead letter queue, or set an id of your own.
 ---
 
 # Message ids and idempotent handlers
 
-The bus gives every message it sends a `messageId` and a `sentAt`. This page shows how to read them, and how to set your own id.
+The bus gives every message it sends a `messageId` and a `sentAt`. This page shows how to read them, and how to set your own id. [Idempotent handlers and duplicate messages](/guide/idempotent-handlers) shows how to use the id to do a message's work only once.
 
 - `messageId` is a unique id for the message, a new UUID unless you give one.
 - `sentAt` is when it was sent, as an ISO 8601 timestamp such as `2026-10-03T09:30:00.000Z`.
@@ -34,5 +35,6 @@ The handler receives it unchanged. `sentAt` can be passed the same way, but is u
 
 ## See also
 
+- [Idempotent handlers and duplicate messages](/guide/idempotent-handlers)
 - [Correlation id](/guide/message-attributes#correlation-id), which relates messages to each other
 - [`MessageAttributes`](/api/bus-messages/interfaces/MessageAttributes) in the API reference

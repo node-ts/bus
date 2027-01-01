@@ -49,7 +49,7 @@ Handlers therefore need to be **idempotent**: handling a message twice has the s
 
 <<< @/snippets/concepts.ts#idempotent-handler
 
-Some work is idempotent already, such as setting an order's status to `shipped`. More in [Message ids and idempotent handlers](/guide/message-attributes/message-id).
+Some work is idempotent already, such as setting an order's status to `shipped`. More in [Idempotent handlers and duplicate messages](/guide/idempotent-handlers).
 
 ## Workflows
 
