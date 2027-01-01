@@ -20,7 +20,8 @@ const unescapeHtml = (value: string) =>
  * @param outDir the build output, before the redirect stubs are written
  * @param siteUrl the site's URL, including its base, such as `https://node-ts.github.io/bus`
  * @returns the number of links to a section
- * @throws if a section doesn't exist, with the pages that link to it
+ * @throws if a section doesn't exist or a link can't be read, with the pages that link to it, or if there are no links to
+ * a section at all
  */
 export const checkAnchors = (outDir: string, siteUrl: string): number => {
   const idsByFile = new Map<string, Set<string>>()
@@ -49,30 +50,41 @@ export const checkAnchors = (outDir: string, siteUrl: string): number => {
     for (const [, href] of readFileSync(join(outDir, page), 'utf8').matchAll(
       LINK
     )) {
-      const url = new URL(unescapeHtml(href), pageUrl)
-      const target = `${url.origin}${url.pathname}`
-      const section = decodeURIComponent(url.hash.slice(1))
-      if (
-        !section ||
-        (target !== siteUrl && !target.startsWith(`${siteUrl}/`))
-      ) {
-        continue
-      }
-      count++
-      const path = join(
-        outDir,
-        decodeURIComponent(target.slice(siteUrl.length))
-      )
-      const file = [path, `${path}.html`, join(path, 'index.html')].find(isFile)
-      if (!file || !idsOf(file).has(section)) {
-        problems.add(`${page}: ${unescapeHtml(href)}`)
+      const link = unescapeHtml(href)
+      try {
+        const url = new URL(link, pageUrl)
+        const target = `${url.origin}${url.pathname}`
+        const isOnSite = target === siteUrl || target.startsWith(`${siteUrl}/`)
+        if (!isOnSite || url.hash.length < 2) {
+          continue
+        }
+        count++
+        const section = decodeURIComponent(url.hash.slice(1))
+        const path = join(
+          outDir,
+          decodeURIComponent(target.slice(siteUrl.length))
+        )
+        const file = [path, `${path}.html`, join(path, 'index.html')].find(
+          isFile
+        )
+        if (!file || !idsOf(file).has(section)) {
+          problems.add(`${page}: ${link}`)
+        }
+      } catch (error) {
+        // An invalid URL, or one that can't be decoded
+        problems.add(`${page}: ${link} (${(error as Error).message})`)
       }
     }
   }
 
   if (problems.size) {
     throw new Error(
-      `Links to a section that doesn't exist:\n- ${[...problems].join('\n- ')}`
+      `Links to a section that doesn't exist, or that can't be read:\n- ${[...problems].join('\n- ')}`
+    )
+  }
+  if (!count) {
+    throw new Error(
+      `No links to a section found in ${outDir}. Check that LINK still matches the HTML that VitePress writes.`
     )
   }
   return count
