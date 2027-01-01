@@ -24,5 +24,5 @@ It's in [`examples/ddd-order`](https://github.com/node-ts/bus/tree/master/exampl
 
 ## See also
 
-- [Domain-driven design](/ddd), for the ideas and when they're worth it
+- [Domain-driven design](/ddd), for the ideas, and when to use them
 - [The bus' own tutorial](/tutorial), which builds a system of three services
