@@ -1,6 +1,6 @@
 ---
 title: RabbitMQ
-titleTemplate: ':title transport | @node-ts/bus'
+titleTemplate: ':title in Node.js and TypeScript | @node-ts/bus'
 description: Send events and commands between TypeScript services on RabbitMQ, with retries and dead letters, using @node-ts/bus-rabbitmq.
 ---
 
@@ -227,7 +227,7 @@ A message can be delivered more than once:
 - A stored message that isn't confirmed in time is sent again when its lease ends, 30 seconds later or more. If RabbitMQ had the first copy, the queue gets a second.
 - A message is retried or dead-lettered by copying it to another queue, and it's only removed from the service queue once RabbitMQ confirms the copy. If the connection is lost in between, the original is handled again as well.
 
-Each copy has the same `messageId`, so a receiver that uses `withOutbox()` skips the second. Otherwise, make [handlers idempotent](/guide/message-attributes/message-id).
+Each copy has the same `messageId`, so a receiver that uses `withOutbox()` skips the second. Otherwise, make [handlers idempotent](/guide/idempotent-handlers).
 
 A message can be lost:
 

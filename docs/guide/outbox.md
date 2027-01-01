@@ -6,7 +6,7 @@ description: Save your data and the messages a handler sends in one database tra
 
 # Transactional outbox
 
-When a handler saves something and sends a message, both should happen or neither should. `withOutbox()` handles each message in one transaction of the persistence, which covers the workflow state its handlers save, the data they write and the messages they send. It also keeps an inbox, so a message delivered more than once is handled once. This page covers what it guarantees, how to turn it on, the inbox, and how to use its transaction in handlers and outside them.
+When a handler saves something and sends a message, both should happen or neither should. Doing one after the other is a **dual write**: a crash in between leaves it half done. `withOutbox()` solves that with the **outbox pattern**. It handles each message in one transaction of the persistence, which covers the workflow state its handlers save, the data they write and the messages they send. It also keeps an inbox, so a message delivered more than once is handled once. This page covers what it guarantees, how to turn it on, the inbox, and how to use its transaction in handlers and outside them.
 
 ## The problem it solves
 
@@ -50,7 +50,7 @@ Call `withOutbox()` with a persistence that supports it:
 
 ## The inbox
 
-The outbox keeps what a message's handlers do together, but the message itself can be delivered more than once: the outbox sends a message again if the process stops before deleting it from the table, and a broker redelivers a message it isn't told was handled, such as when deleting it fails. So with `withOutbox()`, the bus also keeps an inbox, which records the messages each endpoint has handled:
+The outbox keeps what a message's handlers do together, but the message itself can be delivered more than once: the outbox sends a message again if the process stops before deleting it from the table, and a broker redelivers a message it isn't told was handled, such as when deleting it fails. So with `withOutbox()`, the bus also keeps an inbox, which records the messages each endpoint has handled. This is the **inbox pattern**, also called an **idempotent consumer**:
 
 - The first thing done in a message's transaction, before any handler or handler middleware runs, is recording its `messageId` with the transport's `endpointName`.
 - If the endpoint has already handled a message with that `messageId`, its handlers are skipped and it's deleted from the queue, as if it had been handled. The skip is logged at info level.
@@ -127,7 +127,7 @@ A query a handler runs on the pool, rather than through `postgresTransaction(ctx
 
 Without `withOutbox()`, the handlers of a message still share one outbox in memory. The workflow state they save and the messages they send are held until they all resolve, and dropped if any of them fails, so a retry makes the changes and sends the messages again, once. Once they've all resolved, the workflow state is saved first, checking each state's version, so a state saved elsewhere since it was read fails the message, which is retried; then the messages are sent. These steps aren't one transaction, so the gaps described in [the problem it solves](#the-problem-it-solves) remain: a crash or a broker outage between them loses the messages.
 
-When several workflows handle the same message, their states are saved one at a time, so a conflict on one leaves the states saved before it. The messages of the workflows whose state was saved are still sent before the message is retried, since the retry finds their state saved and could skip sending them, so they aren't lost, but they can be sent twice. If several workflows handle one message, use `withOutbox()`, which saves every state and message together, or make the handlers of the messages they send idempotent.
+When several workflows handle the same message, their states are saved one at a time, so a conflict on one leaves the states saved before it. The messages of the workflows whose state was saved are still sent before the message is retried, since the retry finds their state saved and could skip sending them, so they aren't lost, but they can be sent twice. If several workflows handle one message, use `withOutbox()`, which saves every state and message together, or make the handlers of the messages they send [idempotent](/guide/idempotent-handlers).
 
 A workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-instance-for-each-key) has the gap too. If the broker refuses what the start sent, or the process stops before it's sent, the retry finds the instance that was saved, and with `ifRunning: 'ignore'` it never sends it.
 
@@ -141,6 +141,7 @@ A workflow that's [started by a key](/guide/workflows/creating-a-workflow#one-in
 
 ## See also
 
+- [Idempotent handlers and duplicate messages](/guide/idempotent-handlers), for what the inbox doesn't cover
 - [Using an ORM with the outbox](/guide/outbox-orms)
 - [Publishing the events of an aggregate](/ddd/integration-events), for domain-driven design
 - [Delayed delivery](/guide/delayed-delivery), which sends the messages left in the table

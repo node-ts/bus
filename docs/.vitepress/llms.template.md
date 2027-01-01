@@ -16,6 +16,7 @@ It's a library that runs inside your services, so there's no server to operate. 
 - For workflows written as one function whose steps are recorded and replayed, use Temporal, Inngest or DBOS.
 - For calls that wait for an answer, use HTTP or an RPC framework. The bus has no call that waits for a reply.
 - For messages that must be handled in order, or exactly once, use something else. Delivery is at least once, in any order.
+- It has no Kafka transport yet.
 - It needs Node.js 24 or later, and has no version for other languages.
 
 Domain-driven design has a small package of its own, `@node-ts/ddd`, which saves aggregates safely in the transactions of any ORM or driver. It doesn't need the bus, and the bus doesn't need it. Together, they also publish an aggregate's events in the transaction that saves it.

@@ -1,6 +1,6 @@
 ---
 title: Workflows (sagas)
-titleTemplate: ':title in TypeScript | @node-ts/bus'
+titleTemplate: 'Workflows: the saga pattern in TypeScript | @node-ts/bus'
 description: "Write sagas, or process managers, in TypeScript: workflows that coordinate long processes across services, with state that's saved between steps."
 ---
 
@@ -10,7 +10,7 @@ Workflows coordinate processes in a distributed system. This page explains what 
 
 A business process is often a series of steps. Each step is a command, and the next one runs once the one before it completes. Fulfilling an order might mean taking payment, picking stock, shipping and sending a receipt. Some steps depend on others, and the whole process might take seconds or weeks.
 
-That's hard in a distributed system. You can't choose which instance of a service receives the event that triggers the next step, so you can't keep the process' state in memory. Workflows, also known as sagas or process managers, solve this: a workflow subscribes to the messages of its process, decides what to do next, and sends commands. Its state is kept in a [persistence](/persistence) such as Postgres, so any instance of the service can carry on from where the last step left off, and a restart loses nothing.
+That's hard in a distributed system. You can't choose which instance of a service receives the event that triggers the next step, so you can't keep the process' state in memory. A workflow solves this: it subscribes to the messages of its process, decides what to do next, and sends commands. This is the **saga pattern**, and a workflow is also called a saga or a process manager. Its state is kept in a [persistence](/persistence) such as Postgres, so any instance of the service can carry on from where the last step left off, and a restart loses nothing.
 
 <Diagram src="/diagrams/workflow.svg" alt="A fulfilment workflow is started by ItemPurchased and sends ShipItem. When ItemShipped arrives it sends EmailReceipt, and when ReceiptEmailed arrives it completes." caption="The fulfilment workflow used in these guides" />
 
@@ -41,5 +41,6 @@ Messages are delivered at least once. Without [`withOutbox()`](/guide/outbox), a
 - [A complete workflow](/guide/workflows/example), the whole code of one
 - [Request and reply](/guide/workflows/request-reply), a workflow that asks another service and handles its reply
 - [Timeouts](/guide/workflows/timeouts), a step that times out if a message doesn't arrive in time
+- [Undoing a step](/guide/workflows/compensation), when a later one fails or comes too late
 - [Several aggregates and workflows](/ddd/workflows), for domain-driven design
 - [Persistence](/persistence)

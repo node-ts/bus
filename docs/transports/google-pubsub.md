@@ -1,6 +1,6 @@
 ---
 title: Google Cloud Pub/Sub
-titleTemplate: ':title transport | @node-ts/bus'
+titleTemplate: ':title in TypeScript | @node-ts/bus'
 description: Send events and commands between TypeScript services on Google Cloud Pub/Sub, with retries and dead letters, using @node-ts/bus-google-pubsub.
 ---
 
@@ -106,7 +106,7 @@ The first requests on a new subscription take Google 3 to 4 seconds, which is pa
 
 What an instance has read ahead, others can't have. It puts a message back once that has waited 10 seconds for a worker, so an instance that hangs doesn't keep them.
 
-**Workers don't wait for Google to confirm that a message is gone.** When a process is killed, up to 50 messages that it had just handled are handled again, and one more for each it can handle at a time, so make handlers [idempotent](/guide/outbox).
+**Workers don't wait for Google to confirm that a message is gone.** When a process is killed, up to 50 messages that it had just handled are handled again, and one more for each it can handle at a time, so make handlers [idempotent](/guide/idempotent-handlers).
 
 Once 50 confirmations are missing, the workers do wait. So with handlers that take a few milliseconds and 50 ms to Google, an instance handles about 850 messages a second at most with a concurrency of 10, and 1,500 with 50. It's more from within Google Cloud, which is closer. To handle more, run more instances.
 

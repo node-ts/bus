@@ -1,6 +1,6 @@
 ---
 title: Azure Service Bus
-titleTemplate: ':title transport | @node-ts/bus'
+titleTemplate: ':title in TypeScript | @node-ts/bus'
 description: Send events and commands between TypeScript services on Azure Service Bus, with retries and dead letters, using @node-ts/bus-azure-service-bus.
 ---
 
@@ -53,7 +53,7 @@ The transport creates a `ServiceBusClient` from the configuration, and a `Servic
 
 When the bus is disposed and Service Bus doesn't answer, the transport closes its connection after 20 seconds, or as soon as the bus' [time to close](/getting-started/shutting-down#what-dispose-waits-for) is up. Messages it was still settling are delivered again once their locks expire. Settling or sending a message after that rejects with `AzureServiceBusTransportDisposed`, or the SDK's own error. The SDK's own timers can still keep the process running for up to about 95 seconds after that, so call `process.exit()` if it has to end sooner.
 
-The transport receives `concurrency` messages at a time in peek-lock mode, and renews each one's lock while it's being handled. Renewal ends after `maxAutoLockRenewalDurationInMs`, or if Service Bus closes the link the message arrived on, which it may do during maintenance. A handler that outlives its lock gets the message delivered again, possibly while it's still running, so keep handlers short or [idempotent](/guide/outbox), and set a `lockDuration` longer than they usually take. When the bus stops, messages that were delivered but not yet handled are abandoned, so Service Bus delivers them again straight away.
+The transport receives `concurrency` messages at a time in peek-lock mode, and renews each one's lock while it's being handled. Renewal ends after `maxAutoLockRenewalDurationInMs`, or if Service Bus closes the link the message arrived on, which it may do during maintenance. A handler that outlives its lock gets the message delivered again, possibly while it's still running, so keep handlers short or [idempotent](/guide/idempotent-handlers), and set a `lockDuration` longer than they usually take. When the bus stops, messages that were delivered but not yet handled are abandoned, so Service Bus delivers them again straight away.
 
 If the connection drops while a message is being handled, the message is still completed, retried or dead-lettered once the client reconnects. If it can't settle a message, it logs `Could not settle message` with the error. When Service Bus doesn't answer, that's `AzureServiceBusOperationTimedOut`, after up to 10 seconds for each call. When the connection is refused, the call fails within milliseconds with the SDK's own error instead, so even a short outage can make a handler that had finished run again. The message is delivered again once its lock expires, but the SDK can keep renewing the lock after a failed settle, for up to `maxAutoLockRenewalDurationInMs` (5 minutes by default), so it can take that long.
 

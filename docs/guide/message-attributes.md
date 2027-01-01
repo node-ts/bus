@@ -75,6 +75,6 @@ To fix it, change the attribute where it's set, which is often in the service th
 
 ## See also
 
-- [Message ids and idempotent handlers](/guide/message-attributes/message-id)
+- [Message ids](/guide/message-attributes/message-id)
 - [Finding a message's workflow](/guide/workflows/handling), for how workflows use a sticky attribute
 - [`MessageAttributes`](/api/bus-messages/interfaces/MessageAttributes) in the API reference

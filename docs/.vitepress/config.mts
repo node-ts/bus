@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type DefaultTheme } from 'vitepress'
 import llmstxt from 'vitepress-plugin-llms'
+import { checkAnchors } from './anchors'
 import { checkMarkdownLinks, makeMarkdownLinksAbsolute } from './markdown-links'
 import { writeRedirectStubs } from './redirect-stubs'
 
@@ -108,7 +109,7 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Events', link: '/guide/messages/events' },
       { text: 'Message attributes', link: '/guide/message-attributes' },
       {
-        text: 'Message ids and idempotent handlers',
+        text: 'Message ids',
         link: '/guide/message-attributes/message-id'
       },
       { text: 'Message schemas', link: '/guide/messages/schemas' },
@@ -142,6 +143,10 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Workflow state', link: '/guide/workflows/state' },
       { text: 'Timeouts', link: '/guide/workflows/timeouts' },
       { text: 'Request and reply', link: '/guide/workflows/request-reply' },
+      {
+        text: 'Undoing a step (compensation)',
+        link: '/guide/workflows/compensation'
+      },
       { text: 'A complete workflow', link: '/guide/workflows/example' }
     ]
   },
@@ -149,6 +154,10 @@ const guide: DefaultTheme.SidebarItem[] = [
     text: 'Reliability',
     items: [
       { text: 'Retries and dead letters', link: '/guide/recoverability' },
+      {
+        text: 'Idempotent handlers and duplicate messages',
+        link: '/guide/idempotent-handlers'
+      },
       { text: 'Transactional outbox', link: '/guide/outbox' },
       { text: 'Using an ORM with the outbox', link: '/guide/outbox-orms' },
       { text: 'Delayed delivery', link: '/guide/delayed-delivery' },
@@ -313,7 +322,7 @@ export default defineConfig({
   base: BASE,
   cleanUrls: true,
   lastUpdated: true,
-  // Dead internal links fail the build
+  // Dead internal links fail the build. buildEnd checks their #sections, which this doesn't.
   ignoreDeadLinks: false,
   srcExclude: ['README.md', 'snippets/**', 'scripts/**', 'typedoc/**'],
   sitemap: { hostname: `${SITE_URL}/` },
@@ -332,6 +341,8 @@ export default defineConfig({
     makeMarkdownLinksAbsolute(outDir, SITE_URL)
     const links = checkMarkdownLinks(outDir, SITE_URL)
     console.log(`Checked ${links} links in the markdown for agents`)
+    const anchors = checkAnchors(outDir, SITE_URL)
+    console.log(`Checked ${anchors} links to a section of a page`)
     const count = writeRedirectStubs(outDir, SITE_URL)
     console.log(`Wrote redirect stubs for ${count} old paths`)
   },
@@ -344,6 +355,17 @@ export default defineConfig({
     if (pageData.relativePath.startsWith('api/')) {
       pageData.frontmatter.editLink = false
       pageData.frontmatter.lastUpdated = false
+    }
+    // VitePress adds a template without :title after the page's title, which says the same twice. Here it's the whole
+    // title. Only the home page wants both, since its title is the name of the library.
+    const { titleTemplate } = pageData
+    if (
+      pageData.relativePath !== 'index.md' &&
+      typeof titleTemplate === 'string' &&
+      !titleTemplate.includes(':title')
+    ) {
+      pageData.title = titleTemplate
+      pageData.titleTemplate = false
     }
     const canonical = `${SITE_URL}/${pageData.relativePath.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '')}`
     pageData.frontmatter.head ??= []

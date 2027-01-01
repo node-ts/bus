@@ -8,7 +8,7 @@
   "rules": [
     "Install @node-ts/bus-core and @node-ts/bus-messages. No package is called just @node-ts/bus.",
     "Send and publish through the handler's context, ctx, and await each call.",
-    "Give each message a unique static NAME that equals its $name.",
+    "Declare messages with defineCommand() and defineEvent(), each with a unique name, and create them without `new`.",
     "Return the changes to a workflow's state from its handler. Don't change the state in place.",
     "Run `bus provision` after adding a message, handler or workflow. A bus creates nothing when it starts.",
     "Test handlers with handlerContext() and workflows with testWorkflow(), without a broker."

@@ -1,7 +1,7 @@
 ---
 title: Comparison
 titleTemplate: ':title with BullMQ, pg-boss, Temporal and others | @node-ts/bus'
-description: How @node-ts/bus compares with a raw broker client, BullMQ, pg-boss, NestJS, Temporal, Inngest, DBOS and Moleculer, when each of them is the better choice, and what this library doesn't do.
+description: How @node-ts/bus compares with BullMQ, pg-boss, NestJS, Temporal, Inngest, DBOS and Moleculer, when each is the better choice, and what it doesn't do.
 outline: [2, 2]
 ---
 
@@ -138,7 +138,7 @@ Sources: [What is Moleculer](https://moleculer.services/docs/0.15/), [actions](h
 - **No cancelling a delayed message.** Its handler [checks whether it's still needed](/guide/workflows/timeouts#when-the-step-already-happened).
 - **No waiting for a reply.** A handler can [reply](/guide/workflows/request-reply) and a workflow can handle the reply, but there's [no call that waits for one](/guide/workflows/request-reply#why-there-s-no-bus-request).
 - **No ordering, priorities or rate limits.** Messages can be handled out of order. The only control is how many each process handles at once, with `withConcurrency()`.
-- **No automatic compensation.** A workflow that needs to undo a step sends the command that undoes it.
+- **No automatic compensation.** A workflow that needs to undo a step [sends the command that undoes it](/guide/workflows/compensation).
 - **No long tasks in handlers.** A handler has to finish within the time the transport allows. See [Long tasks](/guide/long-running-processes) for what to do instead.
 - **Only Node.js.** It's written for TypeScript on Node.js 24 or later, with no version for other languages. A service in another language can still publish messages that a [custom handler](/guide/messages/system-messages) takes.
 

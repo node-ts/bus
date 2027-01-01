@@ -6,7 +6,7 @@ description: How to write a DDD aggregate in TypeScript. It checks its own rules
 
 # Aggregates and domain events
 
-An aggregate is data that changes together, with the rules that protect it. This page writes one, the order that the rest of the guide uses. Its rules are:
+An aggregate is data that changes together, with the rules that protect it. Other code only changes it through one object, its **aggregate root**. This page writes one, the order that the rest of the guide uses. Its rules are:
 
 - an order has at least one line, and quantities are whole numbers of at least 1,
 - an order that's paid for can't be cancelled, and

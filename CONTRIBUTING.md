@@ -88,7 +88,7 @@ The consumer docs at [node-ts.github.io/bus](https://node-ts.github.io/bus) are 
 pnpm build            # the snippets and API reference are built from the packages
 pnpm docs:dev         # preview at http://localhost:5173/bus/
 pnpm docs:typecheck   # type check the snippets
-pnpm docs:build       # fails on a dead internal link or an unresolved {@link}
+pnpm docs:build       # fails on a dead internal link or #section, or an unresolved {@link}
 pnpm docs:check-redirects
 pnpm docs:check-readmes   # the package READMEs match the snippets, and their links resolve
 ```

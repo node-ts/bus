@@ -7,7 +7,7 @@ pnpm build             # the packages, which the snippets and API reference are 
 pnpm docs:dev          # http://localhost:5173/bus/, reloading as you edit
 pnpm docs:typecheck    # type check every snippet against the built packages, esm/ as an ES module app and cjs/ as a CommonJS one
 pnpm docs:test         # run the examples in guide/outbox-orms.md and ddd/ on Postgres and MongoDB, and those in persistence/mysql.md on MySQL (POSTGRES_URL, MONGODB_URL and MYSQL_URL, or docker compose's)
-pnpm docs:build        # build to docs/.vitepress/dist; fails on dead links, in the markdown for agents too
+pnpm docs:build        # build to docs/.vitepress/dist; fails on a link to a page or #section that doesn't exist, and on dead links in the markdown for agents
 pnpm docs:check-redirects
 pnpm docs:sync-readmes # write the code blocks of the READMEs and AGENTS.md files from snippets/
 pnpm docs:check-readmes
@@ -68,11 +68,11 @@ Frontmatter:
 
 - `title` (required): the page's title, as in the sidebar.
 - `description` (required): one sentence, used for the meta description, social cards and `llms.txt`. Search results cut it off after about 160 characters.
-- `titleTemplate` (optional): the title in search results and social cards, when the page's own is too short to say what it is, such as `':title transport | @node-ts/bus'`.
+- `titleTemplate` (optional): the title in search results and social cards, when the page's own is too short to say what it is, such as `':title in TypeScript | @node-ts/bus'`. `:title` stands for the page's `title`. A template without it is the whole title, so write the package's name in it too. Only the home page's is added after its `title`. Search results cut a title off after about 60 characters, so put the words that matter first. The heading and the sidebar don't change.
 - `outline` (optional): the heading levels in "On this page", such as `[2, 2]`. The default is `[2, 3]`.
 - `next` / `prev` (optional): only on the last or first page of a section, to link across sections.
 
-Write in plain, short sentences. Link to other pages with root-relative paths without `.md`, such as `/guide/workflows`, and to the API reference for the details of a type. The build fails on a link to a page that doesn't exist.
+Write in plain, short sentences. Link to other pages with root-relative paths without `.md`, such as `/guide/workflows`, and to the API reference for the details of a type. The build fails on a link to a page, or to a `#section` of one, that doesn't exist (`.vitepress/anchors.ts`). An apostrophe in a heading becomes a dash: "What it doesn't do" is `#what-it-doesn-t-do`.
 
 ## Snippets
 

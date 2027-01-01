@@ -1,4 +1,4 @@
-// The messages of the timeouts guide
+// The messages of the guides to timeouts, compensation and idempotent handlers
 import { defineCommand, defineEvent, MessageOf } from '@node-ts/bus-messages'
 
 /**
@@ -9,6 +9,22 @@ export const OrderPlaced = defineEvent('my-app/orders/order-placed')<{
   amount: number
 }>()
 export type OrderPlaced = MessageOf<typeof OrderPlaced>
+
+/**
+ * Charge a customer for an order
+ */
+export const RequestPayment = defineCommand('my-app/payments/request-payment')<{
+  orderId: string
+  amount: number
+}>()
+
+/**
+ * Give a customer their money back
+ */
+export const RefundPayment = defineCommand('my-app/payments/refund-payment')<{
+  orderId: string
+  amount: number
+}>()
 
 /**
  * A customer paid for an order

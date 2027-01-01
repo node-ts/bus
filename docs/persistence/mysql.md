@@ -1,12 +1,12 @@
 ---
 title: MySQL and MariaDB
-titleTemplate: ':title persistence | @node-ts/bus'
+titleTemplate: 'Sagas and the outbox pattern in :title | @node-ts/bus'
 description: Store sagas, delayed messages and the transactional outbox in MySQL or MariaDB with @node-ts/bus-mysql.
 ---
 
 # MySQL and MariaDB
 
-`@node-ts/bus-mysql` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [MySQL](https://www.mysql.com/) or [MariaDB](https://mariadb.org/). This page covers installing, configuring and provisioning it.
+`@node-ts/bus-mysql` stores workflow state, messages sent with [delayed delivery](/guide/delayed-delivery) and those of the [transactional outbox](/guide/outbox) in [MySQL](https://www.mysql.com/) or [MariaDB](https://mariadb.org/). This page covers installing, configuring and provisioning it.
 
 <PackageBadge pkg="bus-mysql" />
 
@@ -150,7 +150,7 @@ A completed instance keeps its key until you free it:
 
 Messages that start the same key at once wait for each other, each with a connection of the pool, for about a second. Then the message is [put back and tried again](/guide/workflows/creating-a-workflow#while-another-message-holds-the-key). So is one that MySQL ends with a deadlock, such as when several wait and the first fails. For the statement that inserts the state, the bus sets the session's `innodb_lock_wait_timeout`, and puts it back after it. Your own queries in the transaction keep the one they had.
 
-Services that share a database need [different state names](/guide/workflows/creating-a-workflow#what-it-doesnt-do).
+Services that share a database need [different state names](/guide/workflows/creating-a-workflow#what-it-doesn-t-do).
 
 ### Runtime permissions
 

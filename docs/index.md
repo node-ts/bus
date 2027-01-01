@@ -2,12 +2,12 @@
 layout: home
 title: '@node-ts/bus'
 titleTemplate: A service bus for Node.js and TypeScript
-description: 'A TypeScript service bus for Node.js: reliable events, sagas and a transactional outbox on RabbitMQ, SQS, Azure Service Bus, Google Cloud Pub/Sub, Redis, NATS, Postgres, MySQL or MongoDB.'
+description: 'A TypeScript service bus for Node.js: reliable events, sagas and a transactional outbox on RabbitMQ, SQS, Azure Service Bus, NATS, Redis, Postgres and more.'
 
 hero:
   name: '@node-ts/bus'
   text: Reliable events and sagas between TypeScript services
-  tagline: On the broker and database you already run. Failed messages are retried, long processes pick up where they left off, and your handlers stay plain functions.
+  tagline: A service bus for Node.js, on the broker and database you already run. Failed messages are retried, long processes pick up where they left off, and your handlers stay plain functions.
   image:
     src: /logo.svg
     alt: ''

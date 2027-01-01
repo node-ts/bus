@@ -1,12 +1,12 @@
 ---
 title: Postgres
-titleTemplate: ':title persistence | @node-ts/bus'
+titleTemplate: 'Sagas and the outbox pattern in :title | @node-ts/bus'
 description: Store sagas, delayed messages and the transactional outbox in Postgres with @node-ts/bus-postgres.
 ---
 
 # Postgres
 
-`@node-ts/bus-postgres` stores workflow state, and messages sent with [delayed delivery](/guide/delayed-delivery), in [PostgreSQL](https://www.postgresql.org/). This page covers installing, configuring and provisioning it. The package also has a transport that keeps the bus' queues in Postgres: see [Postgres transport](/transports/postgres).
+`@node-ts/bus-postgres` stores workflow state, messages sent with [delayed delivery](/guide/delayed-delivery) and those of the [transactional outbox](/guide/outbox) in [PostgreSQL](https://www.postgresql.org/). This page covers installing, configuring and provisioning it. The package also has a transport that keeps the bus' queues in Postgres: see [Postgres transport](/transports/postgres).
 
 <PackageBadge pkg="bus-postgres" />
 
@@ -169,7 +169,7 @@ The table of a workflow that's [started by a key](/guide/workflows/creating-a-wo
 
 Messages that start the same key at once wait for each other, each with a connection of the pool, for up to a second. Then the message is [put back and tried again](/guide/workflows/creating-a-workflow#while-another-message-holds-the-key). The limit is a `lock_timeout` on the statement that inserts the state. Your own queries in the transaction keep the `lock_timeout` they had.
 
-Services that share a schema need [different state names](/guide/workflows/creating-a-workflow#what-it-doesnt-do).
+Services that share a schema need [different state names](/guide/workflows/creating-a-workflow#what-it-doesn-t-do).
 
 ### Runtime permissions
 

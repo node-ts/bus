@@ -1,5 +1,6 @@
 ---
 title: Handling dead letters
+titleTemplate: 'Dead letter queues: replay or remove messages | @node-ts/bus'
 description: What to do when a message is in the dead letter queue. List dead letters with bus failed, find out why each failed, then replay or remove it.
 ---
 
@@ -175,7 +176,7 @@ These errors come from the bus rather than from your code:
 **Replay** a message when its work still has to be done. It goes to the back of the service's queue, behind newer messages, with the attributes and `messageId` it had. It gets all its attempts again, except perhaps after an [SQS redrive](#amazon-sqs-redrive). Before you do:
 
 - **Check that it's still wanted.** Hours later, an old command can do harm, such as charging for an order that was cancelled since.
-- **Check what its handlers did before they failed.** What they wrote to your own database, or did in another system, isn't undone, unless it was written in the [outbox](/guide/outbox)'s transaction. If they aren't [idempotent](/guide/message-attributes/message-id), it happens again.
+- **Check what its handlers did before they failed.** What they wrote to your own database, or did in another system, isn't undone, unless it was written in the [outbox](/guide/outbox)'s transaction. If they aren't [idempotent](/guide/idempotent-handlers), it happens again.
 - **Check that order doesn't matter.** What was sent after it has probably been handled already, so an old update can overwrite a newer one.
 - **Replay one first**, and see that it's handled. Then replay the rest.
 
