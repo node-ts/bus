@@ -345,6 +345,17 @@ export default defineConfig({
       pageData.frontmatter.editLink = false
       pageData.frontmatter.lastUpdated = false
     }
+    // VitePress adds a template without :title after the page's title, which says the same twice. Here it's the whole
+    // title. Only the home page wants both, since its title is the name of the library.
+    const { titleTemplate } = pageData
+    if (
+      pageData.relativePath !== 'index.md' &&
+      typeof titleTemplate === 'string' &&
+      !titleTemplate.includes(':title')
+    ) {
+      pageData.title = titleTemplate
+      pageData.titleTemplate = false
+    }
     const canonical = `${SITE_URL}/${pageData.relativePath.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '')}`
     pageData.frontmatter.head ??= []
     pageData.frontmatter.head.push(

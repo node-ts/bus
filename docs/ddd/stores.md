@@ -1,6 +1,6 @@
 ---
 title: Stores for Postgres, MongoDB and ORMs
-titleTemplate: 'DDD repositories with Prisma, Drizzle, TypeORM, pg and MongoDB | @node-ts/ddd'
+titleTemplate: 'DDD repositories with Prisma, Drizzle and TypeORM | @node-ts/ddd'
 description: Save DDD aggregates with Prisma, Drizzle, TypeORM, plain SQL or MongoDB. Copy a store of three queries, and check it on your own database.
 ---
 

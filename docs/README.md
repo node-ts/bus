@@ -68,7 +68,7 @@ Frontmatter:
 
 - `title` (required): the page's title, as in the sidebar.
 - `description` (required): one sentence, used for the meta description, social cards and `llms.txt`. Search results cut it off after about 160 characters.
-- `titleTemplate` (optional): the title in search results and social cards, when the page's own is too short to say what it is, such as `':title transport | @node-ts/bus'`.
+- `titleTemplate` (optional): the title in search results and social cards, when the page's own is too short to say what it is, such as `':title in TypeScript | @node-ts/bus'`. `:title` stands for the page's `title`. A template without it is the whole title, so write the package's name in it too. Only the home page's is added after its `title`. Search results cut a title off after about 60 characters, so put the words that matter first. The heading and the sidebar don't change.
 - `outline` (optional): the heading levels in "On this page", such as `[2, 2]`. The default is `[2, 3]`.
 - `next` / `prev` (optional): only on the last or first page of a section, to link across sections.
 
