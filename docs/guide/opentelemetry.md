@@ -159,6 +159,6 @@ Span, metric and attribute names follow the [OpenTelemetry messaging semantic co
 
 - [Middleware](/guide/middleware)
 - [Wide events](/guide/wide-events#which-one-do-i-need), for one log record per message instead
-- [Message ids and idempotent handlers](/guide/message-attributes/message-id)
+- [Message ids](/guide/message-attributes/message-id)
 - [Correlation id](/guide/message-attributes#correlation-id)
 - [`openTelemetry`](/api/bus-opentelemetry/functions/openTelemetry) and [`OpenTelemetryOptions`](/api/bus-opentelemetry/interfaces/OpenTelemetryOptions) in the API reference

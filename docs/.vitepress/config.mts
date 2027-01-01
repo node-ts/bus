@@ -109,7 +109,7 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Events', link: '/guide/messages/events' },
       { text: 'Message attributes', link: '/guide/message-attributes' },
       {
-        text: 'Message ids and idempotent handlers',
+        text: 'Message ids',
         link: '/guide/message-attributes/message-id'
       },
       { text: 'Message schemas', link: '/guide/messages/schemas' },
